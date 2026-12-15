@@ -3,7 +3,7 @@
 
 use super::edit::{self, Buffer};
 use super::text::{self, TextLayout, TextPaint, TextSource};
-use super::{text_control_kind, BoxGeom, Composition, Drag, TextInputKind};
+use super::{history, text_control_kind, BoxGeom, Composition, Drag, TextInputKind};
 use crate::dom::{DomTree, NodeId, Pseudo};
 use crate::forms;
 use crate::geom::{Point, Rect};
@@ -63,18 +63,59 @@ impl Page {
 
     /// Writes a buffer back to its control. `changed` tells whether the text is different.
     fn store(&mut self, n: NodeId, buffer: &Buffer, changed: bool) {
+        let input_type = self.input.input_type.take().unwrap_or("insertText");
+        let (anchor, focus) = self.dom.selection(n);
         if changed {
+            // The history gets the state before the edit. A page has the histories of a limited number of controls.
+            let before = history::State { text: self.dom.control_value(n), anchor, focus };
+            if !self.input.histories.contains_key(&n) && self.input.histories.len() >= history::MAX_CONTROLS {
+                let other = self.input.histories.keys().next().copied();
+                if let Some(other) = other {
+                    self.input.histories.remove(&other);
+                }
+            }
+            self.input.histories.entry(n).or_default().record(before, &buffer.text, input_type);
             self.dom.set_control_value(n, &buffer.text);
+        } else if (anchor, focus) != (buffer.anchor, buffer.focus) {
+            if let Some(history) = self.input.histories.get_mut(&n) {
+                history.end_group();
+            }
         }
         self.dom.set_selection(n, buffer.anchor, buffer.focus);
         self.input.column = None;
         self.input.reveal_caret = true;
         self.input.blink_start = self.c.hosts.clock.now();
         self.c.paint_dirty = true;
-        let input_type = self.input.input_type.take().unwrap_or("insertText");
         if changed {
             self.dispatch_event(n, crate::page::DomEvent::input("input", None, input_type, false));
         }
+    }
+
+    /// Takes back the last edit of the text control with the focus. Returns false if no text control that the
+    /// user can change has the focus, or if its history has no edit.
+    pub fn undo(&mut self) -> bool {
+        self.history_step(false)
+    }
+
+    /// Does again the edit that `undo` took back last.
+    pub fn redo(&mut self) -> bool {
+        self.history_step(true)
+    }
+
+    fn history_step(&mut self, redo: bool) -> bool {
+        let Some(n) = self.editable_focus() else { return false };
+        self.input.composition = None;
+        let (anchor, focus) = self.dom.selection(n);
+        let now = history::State { text: self.dom.control_value(n), anchor, focus };
+        let Some(state) = self.input.histories.get_mut(&n).and_then(|h| h.step(now, redo)) else { return false };
+        self.dom.set_control_value(n, &state.text);
+        self.dom.set_selection(n, state.anchor.min(state.text.len()), state.focus.min(state.text.len()));
+        self.input.column = None;
+        self.input.reveal_caret = true;
+        self.input.blink_start = self.c.hosts.clock.now();
+        self.c.paint_dirty = true;
+        self.dispatch_event(n, crate::page::DomEvent::input("input", None, if redo { "historyRedo" } else { "historyUndo" }, false));
+        true
     }
 
     fn max_length(&self, n: NodeId) -> Option<usize> {
@@ -308,6 +349,15 @@ impl Page {
                     'c' => self.copy(),
                     'x' => self.cut(),
                     'v' => self.paste(),
+                    // The keys of undo and redo do no other thing in a text control.
+                    'z' | 'y' => {
+                        if c.eq_ignore_ascii_case(&'y') || m.shift {
+                            self.redo();
+                        } else {
+                            self.undo();
+                        }
+                        true
+                    }
                     _ => false,
                 };
             }

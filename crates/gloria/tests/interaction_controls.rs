@@ -296,3 +296,38 @@ fn novalidate_and_formnovalidate_skip_the_validation() {
     h.click_id("go2");
     assert_eq!(h.net.take_requests()[0].url, format!("{ORIGIN}/b?n="));
 }
+
+#[test]
+fn the_drop_down_list_shows_the_labels_of_the_option_groups() {
+    let mut h = harness(&format!(
+        "{PLAIN}<select id=s><option>none<optgroup label=Fruit><option>apple<option>pear</optgroup>
+         <optgroup label=Metal disabled><option>iron</optgroup><option>last</select>"
+    ));
+    let rows = |h: &common::Harness| -> Vec<(String, f32, f32)> {
+        h.page.display_list().items.iter().filter_map(|i| match i {
+            gloria::paint::DisplayItem::Text { text, origin, .. } => Some((text.clone(), origin.x, origin.y)),
+            _ => None,
+        }).collect()
+    };
+    h.key("Tab");
+    h.key("Space");
+    let list = rows(&h);
+    let names: Vec<&str> = list.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(names, ["none", "none", "Fruit", "apple", "pear", "Metal", "iron", "last"]);
+    // The rows are in order from the top. An option of a group starts to the right of an option without a group.
+    assert!(list[1..].windows(2).all(|w| w[0].2 < w[1].2));
+    assert_eq!(list[1].1, list[2].1);
+    assert!(list[3].1 > list[1].1 && list[4].1 == list[3].1 && list[7].1 == list[1].1);
+    // The arrows do not stop at a label, and they do not stop at an option of a disabled group.
+    h.steps("Down Down Down Enter");
+    assert_eq!(h.value("s"), "last");
+    // A press on a label selects nothing, and the list stays open. A press on an option of a group selects it.
+    h.key("Space");
+    let (x, label, pear) = (list[2].1 + 2.0, list[2].2 - 4.0, list[4].2 - 4.0);
+    h.click(x, label);
+    assert_eq!(h.value("s"), "last");
+    assert_eq!(rows(&h).len(), 8);
+    h.click(x, pear);
+    assert_eq!(h.value("s"), "pear");
+    assert_eq!(h.texts(), ["pear"]);
+}

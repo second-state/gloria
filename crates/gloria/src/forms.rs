@@ -1,11 +1,13 @@
 //! Forms: the form owner, disabled controls, radio button groups, the entry list, constraint validation, reset,
 //! and submission.
 //!
-//! HTML Standard, section 4.10. Not implemented: the `pattern` and `step` attributes, `dirname`, files in a
-//! file control (the entry of a file control is an empty file), and the `dialog` method.
+//! HTML Standard, section 4.10. Not implemented: `dirname`, files in a file control (the entry of a file control
+//! is an empty file), and the `dialog` method.
 //!
 //! A form-associated custom element (HTML Standard, section 4.13.7) is a control too: its submission value and its
 //! validity come from its `ElementInternals` object (`dom::CustomData`, `js/custom.js`).
+
+pub mod number;
 
 use crate::page::{DomEvent, EventField};
 use crate::dom::{DomTree, Dom, ElementState, FormValue, NodeId, Table};
@@ -325,8 +327,10 @@ pub enum ValidationProblem {
     TooLong,
     RangeUnderflow,
     RangeOverflow,
-    /// The value does not match the `pattern` attribute. The RegExp of the engine checks it.
+    /// The value does not match the `pattern` attribute.
     PatternMismatch,
+    /// The value is not on a step of the `step` attribute.
+    StepMismatch,
     /// A script gave the control a message with `setCustomValidity`.
     CustomError,
 }
@@ -417,11 +421,16 @@ fn range_value(dom: &Dom, n: NodeId, value: &str) -> String {
 /// The value of a color control: the CSS color of the value as `#rrggbb`, or `#000000` if the value is not a
 /// color. The alpha is ignored and `currentcolor` is black (HTML Standard, "update a color well control color").
 fn color_value(value: &str) -> String {
+    color_of(value).unwrap_or_else(|| "#000000".to_string())
+}
+
+/// The CSS color of a text as `#rrggbb`, or `None` if the text is not a color.
+pub(crate) fn color_of(value: &str) -> Option<String> {
     let mut input = cssparser::ParserInput::new(value);
     let mut parser = cssparser::Parser::new(&mut input);
-    let color = crate::css::values::parse_color(&mut parser).ok().filter(|_| parser.expect_exhausted().is_ok());
-    let c = color.map_or(crate::geom::Color::BLACK, |c| c.resolve(crate::geom::Color::BLACK));
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+    let color = crate::css::values::parse_color(&mut parser).ok().filter(|_| parser.expect_exhausted().is_ok())?;
+    let c = color.resolve(crate::geom::Color::BLACK);
+    Some(format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b))
 }
 
 /// The mode of the `value` IDL attribute of a type of `input` (HTML Standard, section 4.10.5.4).
@@ -516,31 +525,115 @@ fn is_email(text: &str) -> bool {
     !local.is_empty() && local.chars().all(atext) && domain.split('.').all(label)
 }
 
-/// Checks the constraints of one control. The result is the problem and a message for the user, or `None` if
-/// the control is valid or if it is barred from constraint validation.
-pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
-    if let Some(c) = crate::dom::custom_data(dom, n).filter(|c| c.form_associated) {
-        if c.validity == 0 || is_barred(dom, n) {
-            return None;
+/// The largest number of bytes of a `pattern` attribute that the page compiles. A longer pattern is ignored.
+const MAX_PATTERN_BYTES: usize = 16 * 1024;
+/// The steps of the regular expression engine for one match of a pattern. A match that needs more is a match.
+const PATTERN_STEPS: u64 = 1_000_000;
+
+/// True if the value does not match the `pattern` attribute (HTML Standard, section 4.10.5.3.6): the pattern is
+/// compiled with the flag `v`, and it must match the whole value. A pattern that does not compile is ignored.
+/// The function uses the regular expression engine directly: no object of a script takes part.
+fn pattern_mismatch(pattern: &str, value: &str) -> bool {
+    use gloria_js::regexp::{Flags, Regex};
+    use std::rc::Rc;
+    thread_local! {
+        /// The patterns that the thread compiled last. The cascade asks for each control with a pattern.
+        static COMPILED: std::cell::RefCell<Vec<(String, Option<Rc<Regex>>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if pattern.len() > MAX_PATTERN_BYTES {
+        return false;
+    }
+    let regex = COMPILED.with_borrow_mut(|list| {
+        if let Some(at) = list.iter().position(|(p, _)| p == pattern) {
+            return list[at].1.clone();
         }
-        // The first flag in the order of `ValidityState`. `stepMismatch` has no problem of its own.
-        use ValidationProblem as V;
-        const PROBLEMS: [ValidationProblem; 10] =
-            [V::ValueMissing, V::TypeMismatch, V::PatternMismatch, V::TooLong, V::TooShort, V::RangeUnderflow, V::RangeOverflow, V::CustomError, V::BadInput, V::CustomError];
-        return Some((PROBLEMS[c.validity.trailing_zeros() as usize], c.message.clone()));
+        let source: Vec<u16> = format!("^(?:{pattern})$").encode_utf16().collect();
+        let regex = Regex::new(&source, Flags { unicode_sets: true, ..Flags::default() }).ok().map(Rc::new);
+        if list.len() == 8 {
+            list.remove(0);
+        }
+        list.push((pattern.to_string(), regex.clone()));
+        regex
+    });
+    let Some(regex) = regex else { return false };
+    let input: Vec<u16> = value.encode_utf16().collect();
+    let mut budget = PATTERN_STEPS;
+    matches!(regex.exec_at(&input, 0, &mut budget), Ok(None))
+}
+
+/// True if an element is a candidate for constraint validation: it is a submittable element that is not barred
+/// (HTML Standard, section 4.10.20.1).
+pub fn will_validate(dom: &Dom, n: NodeId) -> bool {
+    if is_form_associated(dom, n) {
+        return !is_barred(dom, n);
+    }
+    if is_disabled(dom, n) || has_datalist_ancestor(dom, n) {
+        return false;
+    }
+    if dom.is_html(n, "select") {
+        return true;
+    }
+    if dom.is_html(n, "button") {
+        return is_submit_button(dom, n);
+    }
+    if dom.is_html(n, "textarea") {
+        return !dom.has_attr(n, "readonly");
+    }
+    dom.is_html(n, "input") && !dom.has_attr(n, "readonly") && !matches!(input_type(dom, n).as_str(), "hidden" | "button" | "reset")
+}
+
+/// Checks the constraints of one control. The result is the first problem and a message for the user, or `None`
+/// if the control is valid or if it is barred from constraint validation.
+pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
+    problems(dom, n).into_iter().next()
+}
+
+/// The validity of a control for the pseudo-classes `:valid` and `:invalid`: `None` for an element that is not a
+/// candidate for constraint validation.
+pub fn is_valid(dom: &Dom, n: NodeId) -> Option<bool> {
+    will_validate(dom, n).then(|| problems(dom, n).is_empty())
+}
+
+/// The state of a control for the pseudo-classes `:in-range` and `:out-of-range`: `None` for an element that
+/// is not a candidate for constraint validation or that has no minimum and no maximum.
+pub fn in_range(dom: &Dom, n: NodeId) -> Option<bool> {
+    if !dom.is_html(n, "input") || !will_validate(dom, n) {
+        return None;
+    }
+    let ty = input_type(dom, n);
+    if !number::has_number(&ty) {
+        return None;
+    }
+    let limits = number::limits(dom, n, &ty);
+    if !limits.limited() {
+        return None;
+    }
+    let out = number::to_number(&ty, &value(dom, n)).is_some_and(|v| limits.out_of_range(&ty, v) != (false, false));
+    Some(!out)
+}
+
+/// The constraints that a control does not satisfy, each with a message for the user. The list is empty if the
+/// control is valid or if it is barred from constraint validation. The first problem is the one that the page
+/// shows.
+pub fn problems(dom: &Dom, n: NodeId) -> Vec<(ValidationProblem, String)> {
+    use ValidationProblem as V;
+    let mut out: Vec<(ValidationProblem, String)> = Vec::new();
+    if let Some(c) = crate::dom::custom_data(dom, n).filter(|c| c.form_associated) {
+        if !is_barred(dom, n) {
+            // The flags in the order of `ValidityState`.
+            const PROBLEMS: [ValidationProblem; 10] =
+                [V::ValueMissing, V::TypeMismatch, V::PatternMismatch, V::TooLong, V::TooShort, V::RangeUnderflow, V::RangeOverflow, V::StepMismatch, V::BadInput, V::CustomError];
+            out.extend(PROBLEMS.iter().enumerate().filter(|(i, _)| c.validity & (1 << i) != 0).map(|(_, p)| (*p, c.message.clone())));
+        }
+        return out;
+    }
+    if !will_validate(dom, n) || dom.is_html(n, "button") {
+        return out;
     }
     let is_select = dom.is_html(n, "select");
-    let is_textarea = dom.is_html(n, "textarea");
-    if !(is_select || is_textarea || dom.is_html(n, "input")) || is_disabled(dom, n) || has_datalist_ancestor(dom, n) {
-        return None;
-    }
-    let ty = if is_select || is_textarea { String::new() } else { input_type(dom, n) };
-    if matches!(ty.as_str(), "hidden" | "button" | "reset" | "submit" | "image") || (!is_select && dom.has_attr(n, "readonly")) {
-        return None;
-    }
-    let problem = |p: ValidationProblem, message: &str| Some((p, message.to_string()));
+    let ty = if is_select || dom.is_html(n, "textarea") { String::new() } else { input_type(dom, n) };
     if let Some(message) = dom.custom_validity(n) {
-        return problem(ValidationProblem::CustomError, message);
+        out.push((V::CustomError, message.to_string()));
     }
     let required = dom.has_attr(n, "required");
     if is_select {
@@ -550,74 +643,101 @@ pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
         // The first option with an empty value is the placeholder label option of a drop-down list.
         let only_placeholder = !dom.has_attr(n, "multiple") && shown == options.first().copied() && shown.is_some_and(|o| dom.control_value(o).is_empty());
         if required && ((chosen.is_empty() && shown.is_none()) || only_placeholder) {
-            return problem(ValidationProblem::ValueMissing, "Select an item in the list.");
+            out.push((V::ValueMissing, "Select an item in the list.".to_string()));
         }
-        return None;
+        return out;
     }
     match ty.as_str() {
         "checkbox" => {
             if required && !dom.checked(n) {
-                return problem(ValidationProblem::ValueMissing, "Check this box to continue.");
+                out.push((V::ValueMissing, "Check this box to continue.".to_string()));
             }
-            return None;
+            return out;
         }
         "radio" => {
             let group = radio_group(dom, n);
             if group.iter().any(|r| dom.has_attr(*r, "required")) && !group.iter().any(|r| dom.checked(*r)) {
-                return problem(ValidationProblem::ValueMissing, "Select one of these options.");
+                out.push((V::ValueMissing, "Select one of these options.".to_string()));
             }
-            return None;
+            return out;
         }
-        "file" | "range" | "color" => return None,
+        // A range control and a color control always have a valid value.
+        "file" | "range" | "color" | "submit" | "image" => return out,
         _ => {}
     }
     let value = value(dom, n);
-    // The text of a number control that is not a number gives the empty value and bad input.
-    if ty == "number" && value.is_empty() && !dom.control_value(n).is_empty() {
-        return problem(ValidationProblem::BadInput, "Enter a number.");
-    }
     if value.is_empty() {
-        return if required { problem(ValidationProblem::ValueMissing, "Fill in this field.") } else { None };
+        // The text of a control that is not a value of its type gives the empty value and bad input.
+        if number::has_number(&ty) && dom.has_changed_value(n) && !dom.control_value(n).is_empty() {
+            out.push((V::BadInput, if ty == "number" { "Enter a number." } else { "Enter a valid value." }.to_string()));
+        } else if required {
+            out.push((V::ValueMissing, "Fill in this field.".to_string()));
+        }
+        return out;
     }
     match ty.as_str() {
         "email" => {
             let valid = if dom.has_attr(n, "multiple") { value.split(',').all(|part| is_email(part.trim_ascii())) } else { is_email(&value) };
             if !valid {
-                return problem(ValidationProblem::TypeMismatch, "Enter an email address.");
+                out.push((V::TypeMismatch, "Enter an email address.".to_string()));
             }
         }
         "url" => {
             if Url::parse(value.trim_ascii(), None).is_err() {
-                return problem(ValidationProblem::TypeMismatch, "Enter a URL.");
+                out.push((V::TypeMismatch, "Enter a URL.".to_string()));
             }
         }
-        "number" => {
-            use crate::microsyntax::parse_float;
-            let Some(number) = parse_float(&value) else {
-                return problem(ValidationProblem::BadInput, "Enter a number.");
-            };
-            let limit = |name: &str| dom.attr(n, name).and_then(parse_float);
-            if let Some(min) = limit("min").filter(|min| number < *min) {
-                return Some((ValidationProblem::RangeUnderflow, format!("The value must be {min} or more.")));
+        _ if number::has_number(&ty) => match number::to_number(&ty, &value) {
+            None => out.push((V::BadInput, "Enter a valid value.".to_string())),
+            Some(v) => {
+                let limits = number::limits(dom, n, &ty);
+                let text = |v: f64| number::to_text(&ty, v);
+                let (under, over) = limits.out_of_range(&ty, v);
+                if let Some(min) = limits.min.and_then(text).filter(|_| under) {
+                    out.push((V::RangeUnderflow, format!("The value must be {min} or more.")));
+                }
+                if let Some(max) = limits.max.and_then(text).filter(|_| over) {
+                    out.push((V::RangeOverflow, format!("The value must be {max} or less.")));
+                }
+                if let Some((low, high)) = limits.step_mismatch(v) {
+                    // A number on a step that is outside of the range is not a value that the user can enter.
+                    let near: Vec<String> = [low, high].into_iter().filter(|x| limits.out_of_range(&ty, *x) == (false, false)).filter_map(text).collect();
+                    out.push((
+                        V::StepMismatch,
+                        match &near[..] {
+                            [a, b] => format!("Enter a valid value. The two nearest values are {a} and {b}."),
+                            [a] => format!("Enter a valid value. The nearest value is {a}."),
+                            _ => "Enter a valid value.".to_string(),
+                        },
+                    ));
+                }
             }
-            if let Some(max) = limit("max").filter(|max| number > *max) {
-                return Some((ValidationProblem::RangeOverflow, format!("The value must be {max} or less.")));
-            }
-        }
+        },
         _ => {}
     }
+    let is_text = matches!(ty.as_str(), "text" | "search" | "tel" | "url" | "email" | "password");
+    if let Some(pattern) = dom.attr(n, "pattern").filter(|_| is_text) {
+        let mismatch = if ty == "email" && dom.has_attr(n, "multiple") {
+            value.split(',').any(|part| pattern_mismatch(pattern, part.trim_ascii()))
+        } else {
+            pattern_mismatch(pattern, &value)
+        };
+        if mismatch {
+            out.push((V::PatternMismatch, "Match the requested format.".to_string()));
+        }
+    }
     // The length limits apply only to a value that the user changed.
-    if dom.has_changed_value(n) && matches!(ty.as_str(), "" | "text" | "search" | "tel" | "url" | "email" | "password") {
+    if dom.has_changed_value(n) && (is_text || ty.is_empty()) {
         let length = utf16_len(&value);
         let limit = |name: &str| dom.attr(n, name).and_then(crate::microsyntax::parse_non_negative_integer).map(|v| v as usize);
         if let Some(min) = limit("minlength").filter(|min| length < *min) {
-            return Some((ValidationProblem::TooShort, format!("Use {min} characters or more. The text has {length} now.")));
+            out.push((V::TooShort, format!("Use {min} characters or more. The text has {length} now.")));
         }
         if let Some(max) = limit("maxlength").filter(|max| length > *max) {
-            return Some((ValidationProblem::TooLong, format!("Use {max} characters or less. The text has {length} now.")));
+            out.push((V::TooLong, format!("Use {max} characters or less. The text has {length} now.")));
         }
     }
-    None
+    out
 }
 
 /// True if a form-associated custom element is barred from constraint validation: it is disabled, it has the
@@ -726,20 +846,6 @@ impl Page {
         }
     }
 
-    /// The first control of a form whose value does not match its `pattern` attribute.
-    fn first_pattern_mismatch(&mut self, form: NodeId) -> Option<NodeId> {
-        let has_pattern = form_controls(&self.dom, form).into_iter().any(|n| self.dom.has_attr(n, "pattern"));
-        if !has_pattern || !self.c.is_here() {
-            return None;
-        }
-        self.task(move |vm| {
-            let form = crate::js::nv(Some(form));
-            let out = crate::js::hook(vm, "patternMismatch", &[form])?;
-            crate::js::opt_node_arg(vm, out)
-        })
-        .flatten()
-    }
-
     /// Submits a form: validates the controls, constructs the entry list, and navigates the page.
     /// `submitter` is the button that the user activated. If a control is not valid, the page does not navigate:
     /// the control gets the focus and `validation_message` gives the message.
@@ -747,16 +853,7 @@ impl Page {
         let dom = &self.dom;
         let no_validate = dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| dom.has_attr(s, "formnovalidate"));
         if !no_validate {
-            let mut invalid = first_invalid(dom, form);
-            // The `pattern` attribute: the bindings check it with the RegExp of the engine.
-            if let Some(node) = self.first_pattern_mismatch(form) {
-                let controls = form_controls(&self.dom, form);
-                let place = |n: NodeId| controls.iter().position(|c| *c == n).unwrap_or(usize::MAX);
-                if invalid.as_ref().is_none_or(|(other, _, _)| place(node) < place(*other)) {
-                    invalid = Some((node, ValidationProblem::PatternMismatch, "Match the requested format.".to_string()));
-                }
-            }
-            if let Some((node, problem, message)) = invalid {
+            if let Some((node, problem, message)) = first_invalid(dom, form) {
                 // A listener of the `invalid` event can cancel the message of the page. The form does not submit.
                 if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {
                     self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });

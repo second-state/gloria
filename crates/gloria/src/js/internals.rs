@@ -119,6 +119,8 @@ fn internals(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 c.validity = bits;
                 c.message = message;
             }
+            // `:valid` and `:invalid` read the flags.
+            dom::note_custom(vm, el);
             vm.note_host_bytes(size);
             let ok = match anchor {
                 Some(a) => shadow_including_descendant(vm, a, el)?,

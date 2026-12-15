@@ -357,7 +357,7 @@ impl<'a> LayoutCx<'a> {
             },
             Replaced::BrokenIcon => tree::BROKEN_ICON,
             Replaced::Check { .. } => (13.0, 13.0),
-            Replaced::Empty(w, h) | Replaced::Canvas(w, h) => (*w, *h),
+            Replaced::Empty(w, h) | Replaced::Canvas(w, h) | Replaced::Control(w, h) => (*w, *h),
         }
     }
 
@@ -366,7 +366,7 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let (iw, ih) = self.replaced_intrinsic(r);
         // The box of an image that is not loaded has a default size, but no ratio.
-        let missing = matches!(r, Replaced::Image { info: None, .. });
+        let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
         let ratio = match r {
             Replaced::Svg { ratio, .. } => *ratio,

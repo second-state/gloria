@@ -368,3 +368,53 @@ fn the_placeholder_and_the_selection_take_the_styles_of_their_pseudo_elements() 
     let items = &h.page.display_list().items;
     assert!(items.iter().any(|i| matches!(i, DisplayItem::Rect { rect, color, .. } if *color == blue && rect.width == 20.0)));
 }
+
+#[test]
+fn text_align_moves_the_text_the_caret_and_the_hit_test() {
+    // Each character is 10 pixels wide. The text "abc" is 30 pixels wide in a box of 100 pixels.
+    let origin = |h: &common::Harness| {
+        h.page.display_list().items.iter().find_map(|i| match i {
+            DisplayItem::Text { origin, .. } => Some(origin.x),
+            _ => None,
+        })
+    };
+    let mut h = harness(&format!("{PLAIN}<input id=t value=abc style='width:100px;text-align:center'>"));
+    assert_eq!(origin(&h), Some(35.0));
+    h.clock.advance(1000.0);
+    h.down(47.0, 10.0);
+    assert_eq!(h.marked("t"), "a|bc");
+    assert_eq!(h.caret().map(|r| r.x), Some(45.0));
+    h.moved(90.0, 10.0);
+    assert_eq!(h.marked("t"), "a[bc]");
+    h.up(90.0, 10.0);
+
+    let mut h = harness(&format!("{PLAIN}<input id=t value=abc style='width:100px;text-align:right'>"));
+    assert_eq!(origin(&h), Some(70.0));
+    h.clock.advance(1000.0);
+    h.down(5.0, 10.0);
+    assert_eq!(h.marked("t"), "|abc");
+    h.key("End");
+    assert_eq!(h.caret().map(|r| r.x), Some(99.0));
+    // Text that is wider than the box starts at the left edge and scrolls.
+    h.text("0123456789");
+    assert_eq!(h.caret().map(|r| r.x), Some(99.0));
+    h.key("Home");
+    assert_eq!(origin(&h), Some(0.0));
+
+    // Each line of a text area has its own place. The placeholder has the place of the text.
+    let mut h = harness(&format!("{PLAIN}<textarea id=t style='width:100px;height:60px;text-align:right'>abc\nabcde</textarea><input placeholder=abc style='width:100px;text-align:center'>"));
+    let places: Vec<f32> = h.page.display_list().items.iter().filter_map(|i| match i {
+        DisplayItem::Text { origin, .. } => Some(origin.x),
+        _ => None,
+    }).collect();
+    assert_eq!(places[..2], [70.0, 50.0]);
+    assert!(places[2..].iter().any(|x| x % 100.0 == 35.0), "{places:?}");
+    h.down(2.0, 30.0);
+    assert_eq!(h.marked("t"), "abc\n|abcde");
+
+    // `start` and `end` follow the direction of the control.
+    for (style, x) in [("direction:rtl", 70.0), ("direction:rtl;text-align:end", 0.0), ("text-align:end", 70.0), ("direction:rtl;text-align:left", 0.0)] {
+        let h = harness(&format!("{PLAIN}<input id=t value=abc style='width:100px;{style}'>"));
+        assert_eq!(origin(&h), Some(x), "{style}");
+    }
+}

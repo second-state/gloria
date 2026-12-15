@@ -537,11 +537,14 @@ roots of the new pass:
 | The `style` attribute | The element; then its descendants while a style is different |
 | A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children, if a selector has a structural pseudo-class (`:nth-child()`, `:first-child`, and the others); all of them with their descendants, if a selector has `+` or `~` |
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
+| The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
 | An effect changes an inherited property | The descendants of the element |
 
 The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
 `:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
-or the tree changed; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
+or the tree changed; a selector has a validity pseudo-class, and an attribute that selects the candidates for
+constraint validation or the groups changed (`type`, `name`, `form`, `disabled`, `readonly`), or a child came or went
+in a document that has an element with a `form` attribute, or in a `select`; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
 changed. A change of the font size of the root element computes the styles of all its descendants.
 
 A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
@@ -1841,6 +1844,8 @@ Form controls are drawn by Gloria, not by the host. The user-agent style sheet g
 | `checkbox`, `radio` | a box of 13 by 13 pixels | a box or a circle, with a mark when `checked` |
 | `select` | inline-block, the width comes from the widest option | the selected option and an arrow |
 | `textarea` | inline-block, the size comes from `cols` and `rows` | the text, with `white-space: pre-wrap` |
+| `range` | a replaced box of 129 by 16 pixels without a ratio | a track, its part below the value, and a round thumb (`input/slider.rs`) |
+| `color` | a replaced box of 44 by 23 pixels without a ratio | a swatch with the color of the value |
 | `label` | an inline box | none |
 
 Editing (the caret, selection, the input method), the list of a `select`, and form submission are not in this round.
@@ -2175,8 +2180,10 @@ impl Page {
     pub fn insert_text(&mut self, text: &str);
     pub fn select_all(&mut self) -> bool; pub fn copy(&mut self) -> bool;   // false: no text control has the focus
     pub fn cut(&mut self) -> bool; pub fn paste(&mut self) -> bool;
+    pub fn undo(&mut self) -> bool; pub fn redo(&mut self) -> bool;         // false: the history has no edit
     pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
     pub fn validation_message(&self) -> Option<(NodeId, &str)>;
+    pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool;   // the value of a picker of the host
     // Navigation.
     pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
     pub fn can_go_back(&self) -> bool; pub fn can_go_forward(&self) -> bool;
@@ -2216,7 +2223,8 @@ pub enum PageEvent {
     ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
     OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
     TextInputChanged,                                            // read `text_input_state` again
-    ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
+    ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },   // the first problem of the control
+    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color
 }
 ```
 
@@ -3539,7 +3547,7 @@ site): a frame of the origin A in a frame of the origin B shares the channels of
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `compose TEXT`, `key NAME`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
 - The command loads the page with a `file:` URL through `FileNetwork`. `FileNetwork` ignores the method and the query of a
@@ -3911,8 +3919,6 @@ Not implemented:
   - The validation anchor of `setValidity` counts only while it is a shadow-including descendant of the element
     (`forms::validation_anchor`). A script can move the anchor after the call, also into another document: then the
     element gets the focus and the message, as an element without an anchor does.
-  - A `stepMismatch` flag gives `ValidationProblem::CustomError` in `PageEvent::ValidationFailed`: the enumeration has
-    no `StepMismatch`. The message is the message of `setValidity`.
   - The "is value" exists only for `document.createElement(name, { is })` of an element without a definition.
   - The `ARIAMixin` members of `ElementInternals` that are strings keep their values; the page has no accessibility
     tree. The members that refer to elements (`ariaLabelledByElements` and the others) are not implemented.
@@ -3979,7 +3985,7 @@ Notes on the table:
 
 ### Interaction, forms, and navigation
 
-The tests: `crates/gloria/tests/interaction_*.rs` (59 tests with `FixedText`, `ScriptedNetwork`, and `ManualClock`), the unit
+The tests: `crates/gloria/tests/interaction_*.rs` (85 tests with `FixedText`, `ScriptedNetwork`, and `ManualClock`), the unit
 tests of `input/edit.rs`, and the script test in `crates/gloria-ref/tests/pages.rs`.
 
 Implemented:
@@ -3991,8 +3997,55 @@ Implemented:
   the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
   copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
   one-line field, vertical scroll in a text area, a caret that blinks, and Enter as implicit submission.
+  - `text-align` moves each line that is narrower than the content box. `start` and `end` follow the `direction`
+    of the control. A line that is wider than the box starts at the left edge, so the control scrolls. The
+    placeholder has the same place.
+  - Undo and redo (`input/history.rs`; tests: `crates/gloria/tests/interaction_undo.rs`). Each text control has a
+    history of its states: the value and the selection before each edit. Ctrl+Z or Meta+Z takes back an edit, and
+    Ctrl+Y, Ctrl+Shift+Z, or Meta+Shift+Z does it again. A host with its own menu calls `Page::undo` and
+    `Page::redo`. The `input` event has the `inputType` `historyUndo` or `historyRedo`.
+    Characters that the user types one after the other are one entry, and so are deletions one after the other;
+    a move of the caret ends the entry. A new edit removes the entries for redo.
+    The history is for the edits of the user: when a script or a reset changes the value, the history of the
+    control is empty again, because its entries do not agree with the value.
+    The limits: 100 entries and 1 MiB of text for one control (the oldest entries go away first), and the
+    histories of 16 controls for one page.
+- The slider of `input type=range` (`input/slider.rs`; tests: `crates/gloria/tests/interaction_range.rs`). The page
+  paints a track and a thumb into the content box, so the size, the margin, and the border of the author apply.
+  - A press of the primary button puts the thumb below the pointer and starts a drag. The drag follows the pointer
+    also outside of the box. Each change of the value fires an `input` event. The release fires a `change` event if
+    the value is not the value at the press.
+  - The keys: the arrows move by one step, Page Up and Page Down by the larger of one step and one tenth of the
+    range, Home and End go to the limits. A key that changes the value fires `input` and `change`. A slider with
+    `step=any` moves by one hundredth of its range.
+  - The value sanitization algorithm puts each new value into the range and on a step. The default actions run
+    after the listeners of `mousedown` and `keydown`, and a listener can cancel them.
+  - A slider with `direction: rtl` goes from right to left: the smallest value is at the right end, and the left
+    arrow makes the value larger.
+  - Not implemented: a vertical slider and the ticks of a `datalist`.
 - Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
   `details` and `summary` (see below), `disabled` on a control and on a `fieldset`.
+  The drop-down list has a row with the `label` of each `optgroup` before the first option of the group, in a bold
+  font. The row is not an option: the pointer and the arrows do not select it. The options of a group start
+  12 pixels to the right. An `optgroup` without options has no row.
+- The date and time types (`date`, `month`, `week`, `time`, `datetime-local`) are text fields
+  (`input/picker.rs`; tests: `crates/gloria/tests/interaction_pickers.rs`).
+  - The user types the value in the format of the standard (`2024-02-29`, `13:45`). While the text is not a value
+    of the type, the value of the control is empty and `validity.badInput` is true. At the commit (the control
+    loses the focus), the text becomes the value: text that is not a value goes away, and a local date and time
+    gets its normalized form.
+  - The Up key and the Down key step the part of the value at the caret by one. A part goes around in its range,
+    and a new year or month keeps the day in the month. The year does not go around. The keys do not read `min`,
+    `max`, and `step`: the validation shows a value outside of them.
+- The color well of `input type=color` shows its value as a swatch. The user changes the value only with a picker of the host.
+- The picker of the host. Gloria is a library and has no picker. When the user activates a date field or a color
+  well (a click, or the Space key or the Enter key on a color well), and no listener canceled the `click` event, the
+  host gets `PageEvent::PickerRequested { node, kind, value, rect }`. `rect` is in the viewport of the page, also
+  for a control in a frame. The host gives the result to `Page::set_picked_value(node, value)`: the page runs the
+  value sanitization algorithm, sets the value, and fires `input` and `change`. The function changes nothing and
+  returns false for a control that went away, that is disabled, or that is `readonly`, and for a value that is not
+  a value of the type. The request needs a user activation of the document in the last 5 seconds, so `click()`
+  of a script alone opens no picker. `showPicker()` is not implemented.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
   - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
     children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
@@ -4015,8 +4068,24 @@ Implemented:
   - The `name` attribute: when an element opens, the other open elements of its tree with the same name close.
     An open element that gets a name, or that comes into a tree, closes if its group has an open element.
     Limit: the engine examines only the node that came, not its descendants.
-- Validation: `required`, `minlength`, `maxlength`, `min`, `max`, and the types `email`, `url`, and `number`; a message at
-  the first control that is not valid; `novalidate` and `formnovalidate`.
+- Validation: `required`, `minlength`, `maxlength`, `pattern`, `min`, `max`, `step`, and the types `email` and `url`; a
+  message at the first control that is not valid; `novalidate` and `formnovalidate`. `forms::problems` gives each
+  constraint that a control does not satisfy, and `ValidityState` has one flag for each.
+  - `pattern` (`forms::pattern_mismatch`): the page compiles `^(?:pattern)$` with the flag `v` and runs the regular
+    expression engine directly (`gloria_js::regexp::Regex`). No object of a script takes part, so a script that
+    changes `RegExp.prototype` does not change the result. A pattern that does not compile is ignored. Limits: a
+    pattern of more than 16 KiB is ignored, and a match that needs more than 1,000,000 steps of the engine counts
+    as a match. The thread keeps the 8 patterns that it compiled last.
+  - The numbers (`forms/number.rs`): the types `date`, `month`, `week`, `time`, `datetime-local`, `number`, and
+    `range` convert their value to a number and back. `min`, `max`, and `step` use the numbers: the step base is
+    the `min` attribute, then the `value` attribute, then the default of the type. A time control whose maximum is
+    less than its minimum has a range through midnight. A number is on a step if it is on it to 9 decimal digits,
+    so `0.3` with the step `0.1` is valid. `stepUp()`, `stepDown()`, `valueAsNumber`, and `valueAsDate` use the same
+    functions. A year after 275760 has no number.
+  - `:valid`, `:invalid`, `:in-range`, and `:out-of-range` read the same functions (`forms::is_valid`,
+    `forms::in_range`). A `form` is not valid if one of its controls is not valid, and a `fieldset` if one of its
+    descendants is not valid. The cascade runs the pattern of a control when it matches such a selector.
+  - `input.list` gives the `datalist` element. The page shows no suggestions.
 - Values: the value of an `input` gets the value sanitization algorithm of its type (`forms::sanitize`) when a script
   sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). A change of the
   state of the `type` attribute runs the steps of section 4.10.5 (`forms::type_changed`): the value modes `value`,
@@ -4049,16 +4118,37 @@ Implemented:
 
 Not implemented:
 
-- `pattern` and `step`. Undo. `text-align` in a text control. Labels of `optgroup` in the drop-down list.
+- The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
-- Editors for the types `range`, `color`, `date`, `time`, and `file`: `range`, `color`, and `file` are boxes without input, and the
-  date and time types are text fields. `contenteditable`.
+- A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
+  empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
+  `contenteditable`.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
 - Reload and history traversal of an entry that came from a POST send a GET. The values of a form are not restored.
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.
+
+### The files of a file control: a proposal
+
+Not implemented. This is the design that fits the picker request, for a decision of the owner.
+
+- The request: `PageEvent::PickerRequested` with the new kind `PickerKind::Files { multiple: bool, accept: String }`,
+  after a user activation of the control.
+- The answer: `Page::set_picked_files(node, files: Vec<PickedFile>) -> bool`, with
+  `PickedFile { name: String, mime_type: String, last_modified: f64, bytes: Vec<u8> }`. The host reads the files. The
+  engine gets bytes, and it never gets a path.
+- What a script sees: `input.files` (a `FileList` of `File` objects), `input.value` as `C:\fakepath\name`, and the
+  `input` and `change` events. `name` must be a file name without a directory: the page removes each part before
+  the last `/` or `\`. No interface gives a script a path of the device.
+- Memory: the bytes belong to the budget of the Blob objects of the document (`budget.rs`), so a foreign document
+  holds at most its half. A call above the budget returns false.
+- The entry list gives each file as a file entry; `multipart/form-data` sends the bytes. The other encoding types
+  send the name.
+- The work that this needs: the `FileList` interface, the files in `dom::ElementData` with a `budget::Charge`,
+  the entries of `forms::entry_list`, a reset that clears the files, and an attack test that no member gives a path.
+  The size of this work is the reason why it is not in this round.
 
 ## 13. Open choices
 

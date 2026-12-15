@@ -204,7 +204,8 @@ fn is_leap(year: u64) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
-fn days_in_month(year: u64, month: u32) -> u32 {
+/// The number of days of a month of the proleptic Gregorian calendar.
+pub fn days_in_month(year: u64, month: u32) -> u32 {
     match month {
         2 if is_leap(year) => 29,
         2 => 28,
@@ -220,11 +221,11 @@ fn month_of(text: &str) -> Option<(u64, u32, &str)> {
     (1..=12).contains(&month).then_some((year, month, rest))
 }
 
-/// A date string: `YYYY-MM-DD`.
-fn date_of(text: &str) -> Option<&str> {
+/// A date string: `YYYY-MM-DD`. The result is the year, the month, the day, and the text after the date.
+fn date_of(text: &str) -> Option<(u64, u32, u32, &str)> {
     let (year, month, rest) = month_of(text)?;
     let (day, rest) = digits_of(rest.strip_prefix('-')?, 2)?;
-    (1..=days_in_month(year, month)).contains(&day).then_some(rest)
+    (1..=days_in_month(year, month)).contains(&day).then_some((year, month, day, rest))
 }
 
 /// A time string that is all of the text: `HH:MM`, with optional seconds and one to three digits of a fraction.
@@ -261,18 +262,76 @@ pub fn is_valid_month(text: &str) -> bool {
 
 /// True for a valid date string (`2024-02-29`).
 pub fn is_valid_date(text: &str) -> bool {
-    date_of(text).is_some_and(str::is_empty)
+    parse_date(text).is_some()
+}
+
+/// The year, the month, and the day of a valid date string.
+pub fn parse_date(text: &str) -> Option<(u64, u32, u32)> {
+    date_of(text).filter(|d| d.3.is_empty()).map(|(y, m, d, _)| (y, m, d))
+}
+
+/// The year and the month of a valid month string.
+pub fn parse_month(text: &str) -> Option<(u64, u32)> {
+    month_of(text).filter(|m| m.2.is_empty()).map(|(y, m, _)| (y, m))
+}
+
+/// The number of weeks of a week-year: 53 if 1 January is a Thursday, or a Wednesday in a leap year.
+pub fn weeks_in_year(year: u64) -> u32 {
+    // The weekday of 1 January (0 is Monday), from the Gregorian calendar.
+    let y = (year - 1) % 400;
+    let jan1 = (y + y / 4 - y / 100 + y / 400) % 7;
+    if jan1 == 3 || (jan1 == 2 && is_leap(year)) { 53 } else { 52 }
+}
+
+/// The week-year and the week of a valid week string.
+pub fn parse_week(text: &str) -> Option<(u64, u32)> {
+    let (year, rest) = year_of(text)?;
+    let (week, rest) = rest.strip_prefix("-W").and_then(|r| digits_of(r, 2))?;
+    (rest.is_empty() && (1..=weeks_in_year(year)).contains(&week)).then_some((year, week))
+}
+
+/// The milliseconds after midnight of a valid time string.
+pub fn parse_time(text: &str) -> Option<u32> {
+    let (hour, minute, second, fraction) = time_of(text)?;
+    let n = |part: &str| part.parse::<u32>().unwrap_or(0);
+    // One to three digits of a fraction: "5" is 500 ms.
+    let ms = n(&format!("{fraction:0<3}"));
+    Some(((n(hour) * 60 + n(minute)) * 60 + n(second)) * 1000 + ms)
+}
+
+/// The date and the milliseconds after midnight of a valid local date and time string.
+pub fn parse_local_date_time(text: &str) -> Option<((u64, u32, u32), u32)> {
+    let at = text.find(['T', ' '])?;
+    Some((parse_date(&text[..at])?, parse_time(&text[at + 1..])?))
+}
+
+/// The number of days from 1 January 1970 to a date of the proleptic Gregorian calendar.
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The year, the month, and the day of a number of days from 1 January 1970.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
 /// True for a valid week string (`2024-W09`). Week 53 is valid only in a year that has 53 weeks.
 pub fn is_valid_week(text: &str) -> bool {
-    let Some((year, rest)) = year_of(text) else { return false };
-    let Some((week, rest)) = rest.strip_prefix("-W").and_then(|r| digits_of(r, 2)) else { return false };
-    // The weekday of 1 January (0 is Monday), from the Gregorian calendar.
-    let y = (year - 1) % 400;
-    let jan1 = (y + y / 4 - y / 100 + y / 400) % 7;
-    let weeks = if jan1 == 3 || (jan1 == 2 && is_leap(year)) { 53 } else { 52 };
-    rest.is_empty() && (1..=weeks).contains(&week)
+    parse_week(text).is_some()
 }
 
 /// True for a valid time string (`13:45`, `13:45:30`, `13:45:30.5`).

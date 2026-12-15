@@ -7,23 +7,44 @@ use super::{labeled_control, text_control_kind, Popup};
 use crate::dom::{DomTree, NodeId};
 use crate::forms;
 use crate::geom::{Color, Edges, Point, Radii, Rect};
-use crate::host::FontId;
+use crate::host::{FontId, FontQuery};
 use crate::page::{Key, Modifiers, Page};
 use crate::paint::{BorderStyle, DisplayItem};
+
+/// One row of the open list of a `select`: an option, or the label of an option group.
+struct PopupRow {
+    label: String,
+    /// The index of the option. A label of an option group has none.
+    option: Option<usize>,
+    /// True if the user can select the option.
+    enabled: bool,
+    /// True for an option of an option group: its label starts to the right.
+    grouped: bool,
+}
+
+impl PopupLayout {
+    /// The index of the row of an option.
+    fn row_of(&self, option: usize) -> Option<usize> {
+        self.rows.iter().position(|r| r.option == Some(option))
+    }
+}
 
 /// The geometry of the open list of a `select`, in the viewport.
 struct PopupLayout {
     rect: Rect,
     row: f32,
-    /// The label of each option, and true if the user can select the option.
-    rows: Vec<(String, bool)>,
+    rows: Vec<PopupRow>,
     font: FontId,
+    /// The font of the label of an option group.
+    bold: FontId,
     size: f32,
     ascent: f32,
     descent: f32,
 }
 
 const POPUP_PAD: f32 = 8.0;
+/// The distance that the label of an option of an option group starts to the right in the open list.
+const GROUP_INDENT: f32 = 12.0;
 
 fn is_list_box(page: &Page, select: NodeId) -> bool {
     let dom = &page.dom;
@@ -82,6 +103,9 @@ impl Page {
                 if let Some(form) = forms::form_owner(dom, n) {
                     self.reset_form(form);
                 }
+            } else {
+                // A date field and a color well ask the host for a picker.
+                self.request_picker(n);
             }
             return true;
         }
@@ -207,25 +231,33 @@ impl Page {
         let select = self.input.popup.as_ref()?.select;
         let geom = self.box_of(select)?;
         let style = self.dom.style(select)?.clone();
-        let rows: Vec<(String, bool)> = self
-            .dom
-            .select_options(select)
-            .into_iter()
-            .map(|o| {
-                let label = match self.dom.attr(o, "label") {
-                    Some(l) => l.to_string(),
-                    None => self.dom.text_content(o).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
-                };
-                (label, !forms::is_disabled(&self.dom, o))
-            })
-            .collect();
+        let mut rows = Vec::new();
+        let mut group = None;
+        for (i, o) in self.dom.select_options(select).into_iter().enumerate() {
+            // The label of an option group is a row before the first option of the group.
+            let parent = self.dom.parent(o).filter(|p| self.dom.is_html(*p, "optgroup"));
+            if let Some(g) = parent.filter(|g| group != Some(*g)) {
+                let label = self.dom.attr(g, "label").unwrap_or_default().to_string();
+                rows.push(PopupRow { label, option: None, enabled: false, grouped: false });
+            }
+            group = parent;
+            let label = match self.dom.attr(o, "label") {
+                Some(l) => l.to_string(),
+                None => self.dom.text_content(o).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+            };
+            rows.push(PopupRow { label, option: Some(i), enabled: !forms::is_disabled(&self.dom, o), grouped: parent.is_some() });
+        }
         let host = self.c.hosts.text.as_mut();
         let font = font_of(host, &style);
+        let bold = host.font(&FontQuery { families: &style.font_family, weight: 700, italic: false, web_fonts: &[] });
         let size = style.font_size;
         let m = host.metrics(font, size);
         // A row has the height of a touch target.
         let row = (m.ascent + m.descent + 10.0).max(28.0).round();
-        let widest = rows.iter().map(|(label, _)| host.measure(font, size, label)).fold(0.0, f32::max);
+        let widest = rows
+            .iter()
+            .map(|r| host.measure(if r.option.is_some() { font } else { bold }, size, &r.label) + if r.grouped { GROUP_INDENT } else { 0.0 })
+            .fold(0.0, f32::max);
         let (vw, vh) = (self.c.viewport.width, self.c.viewport.height);
         let width = (widest + 2.0 * POPUP_PAD).max(geom.rect.width).min(vw).max(40.0);
         let below = vh - geom.rect.bottom() - 4.0;
@@ -238,7 +270,7 @@ impl Page {
             (geom.rect.y - 1.0 - h, h)
         };
         let x = geom.rect.x.min(vw - width).max(0.0);
-        Some(PopupLayout { rect: Rect::new(x, y, width, height), row, rows, font, size, ascent: m.ascent, descent: m.descent })
+        Some(PopupLayout { rect: Rect::new(x, y, width, height), row, rows, font, bold, size, ascent: m.ascent, descent: m.descent })
     }
 
     /// Scrolls the open list so that the highlighted option shows.
@@ -246,7 +278,7 @@ impl Page {
         let Some(layout) = self.popup_layout() else { return };
         let Some(popup) = &mut self.input.popup else { return };
         let inner = layout.rect.height - 2.0;
-        if let Some(i) = popup.highlighted {
+        if let Some(i) = popup.highlighted.and_then(|i| layout.row_of(i)) {
             let top = i as f32 * layout.row;
             if top < popup.scroll {
                 popup.scroll = top;
@@ -265,7 +297,7 @@ impl Page {
         }
         let scroll = self.input.popup.as_ref()?.scroll;
         let i = ((y - layout.rect.y - 1.0 + scroll) / layout.row).floor();
-        Some((i >= 0.0 && (i as usize) < layout.rows.len() && layout.rows[i as usize].1).then_some(i as usize))
+        Some(if i >= 0.0 { layout.rows.get(i as usize).filter(|r| r.enabled).and_then(|r| r.option) } else { None })
     }
 
     /// A pointer press while the list of a `select` is open. A press in the list highlights an option. A press at
@@ -368,6 +400,9 @@ impl Page {
 
     /// The default action of a key for a control that is not a text control. Returns true if the control used the key.
     pub(crate) fn control_key(&mut self, n: NodeId, key: &Key, m: Modifiers) -> bool {
+        if self.slider_key(n, key) {
+            return true;
+        }
         let dom = &self.dom;
         let press = matches!(key, Key::Enter | Key::Space);
         if forms::is_checkbox(dom, n) {
@@ -416,7 +451,7 @@ impl Page {
                 self.fire_input_change(n);
             }
             return true;
-        } else if ((forms::is_button(dom, n) || is_details_summary(dom, n)) && press)
+        } else if ((forms::is_button(dom, n) || is_details_summary(dom, n) || forms::input_type(dom, n) == "color" && dom.is_html(n, "input")) && press)
             || ((dom.is_html(n, "a") || dom.is_html(n, "area")) && *key == Key::Enter)
         {
             self.click_element(n);
@@ -445,12 +480,13 @@ impl Page {
             out.push(DisplayItem::Rect { rect, color: Color::WHITE, radii: Radii::ZERO });
             let inner = rect.inset(&Edges::new(1.0, 1.0, 1.0, 1.0));
             out.push(DisplayItem::PushClip { rect: inner, radii: Radii::ZERO });
-            for (i, (label, enabled)) in layout.rows.iter().enumerate() {
+            for (i, row) in layout.rows.iter().enumerate() {
+                let label = &row.label;
                 let y = inner.y + i as f32 * layout.row - scroll;
                 if y + layout.row < inner.y || y > inner.bottom() {
                     continue;
                 }
-                let on = highlighted == Some(i);
+                let on = row.option.is_some() && highlighted == row.option;
                 if on {
                     out.push(DisplayItem::Rect {
                         rect: Rect::new(inner.x, y, inner.width, layout.row),
@@ -461,13 +497,15 @@ impl Page {
                 if label.chars().all(gloria_js::unicode::is_white_space) {
                     continue;
                 }
-                let color = match (on, enabled) {
+                let color = match (on, row.enabled || row.option.is_none()) {
                     (true, _) => Color::WHITE,
                     (false, true) => Color { r: 0, g: 0, b: 0, a: 0xff },
                     (false, false) => Color { r: 0x9a, g: 0x9a, b: 0x9a, a: 0xff },
                 };
-                let origin = Point::new(inner.x + POPUP_PAD - 1.0, y + (layout.row - layout.ascent - layout.descent) / 2.0 + layout.ascent);
-                super::text::push_line(out, self.c.hosts.text.as_mut(), layout.font, layout.size, label, origin, color);
+                let font = if row.option.is_some() { layout.font } else { layout.bold };
+                let indent = if row.grouped { GROUP_INDENT } else { 0.0 };
+                let origin = Point::new(inner.x + POPUP_PAD - 1.0 + indent, y + (layout.row - layout.ascent - layout.descent) / 2.0 + layout.ascent);
+                super::text::push_line(out, self.c.hosts.text.as_mut(), font, layout.size, label, origin, color);
             }
             out.push(DisplayItem::PopClip);
             out.push(DisplayItem::Border { rect, widths: Edges::new(1.0, 1.0, 1.0, 1.0), colors: [border; 4], styles: [BorderStyle::Solid; 4], radii: Radii::ZERO });

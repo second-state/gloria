@@ -957,6 +957,19 @@ try {
   say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + f.reportValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(L(...entries)).toString());
   say('controls ' + input.labels.length + ' ' + (f.querySelector('label').control === input) + ' ' + input.validity.valid + ' ' + input.validationMessage.length + ' ' + input.value + ' ' +
     f.querySelector('select').value + ' ' + f.querySelector('option').selected + ' ' + f.querySelector('option').index + ' ' + f.querySelector('textarea').textLength + ' ' + input.form.localName);
+  // The numbers of the `input` types.
+  const num_nf = document.createElement('form');
+  num_nf.innerHTML = '<datalist id=dl><option>d</option></datalist><input type=number min=1 max=9 step=2 value=4 list=dl><input type=date value=2024-02-29>' +
+    '<input type=week><input type=text pattern=a+ value=ab>';
+  own(num_nf);
+  document.body.appendChild(num_nf);
+  const num_ni = num_nf.querySelectorAll('input'), num_nn = num_ni[0], num_nd = num_ni[1], num_nw = num_ni[2], num_nt = num_ni[3];
+  num_nn.stepUp();
+  num_nd.stepDown(2);
+  num_nw.valueAsDate = num_nd.valueAsDate;
+  num_nn.valueAsNumber = num_nn.valueAsNumber + 2;
+  say('numbers ' + num_nn.value + ' ' + num_nd.value + ' ' + num_nw.value + ' ' + num_nn.validity.stepMismatch + ' ' + num_nt.validity.patternMismatch + ' ' + num_nn.willValidate + ' ' +
+    num_nn.list.localName + ' ' + num_nn.matches(':in-range') + ' ' + num_nf.matches(':invalid'));
   // The elements of the forms that are not controls, and the other element interfaces.
   const ef = document.createElement('form');
   ef.innerHTML = '<fieldset><legend>L</legend><label>M <meter min=0 max=10 low=2 high=8 optimum=5 value=4></meter></label><output for=a>o</output>' +
@@ -1041,7 +1054,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     assert!(!plain.contains("ERROR"), "{plain}");
     for line in ["fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
-        "controls 1 true true 0 1 o true 0 1 form", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
+        "controls 1 true true 0 1 o true 0 1 form", "numbers 7 2024-02-27 2024-W09 false true true datalist true true", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
         "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed,6,9,0 IndexSizeError IndexSizeError",
         "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",

@@ -326,6 +326,22 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- The form controls (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation"):
+  - Constraint validation is in Rust (`forms::problems`; `forms/number.rs` has the numbers, the dates, and the steps
+    of each input type). The validity selectors, the bindings, and the submission read that one result. A script
+    cannot change the result of `pattern`: Rust runs the expression (`forms::pattern_mismatch`). A new attribute
+    that changes the validity of a control must be in the list of `Invalidation` in `css/invalidate.rs`.
+    The tests are `crates/gloria/tests/dom_input_numbers.rs`.
+  - `input type=range` is a slider and `type=color` is a color well: the page paints them into a replaced box
+    (`input/slider.rs`, `layout::Replaced::Control`; tests: `tests/interaction_range.rs`).
+  - The page has no picker. The date and time types are text fields with value sanitization at the commit
+    (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
+    with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
+    A new kind of picker must need the user activation, as `request_picker` does.
+  - `input type=file` selects no file. The design has the proposal for the host interface ("The files of a file
+    control: a proposal"): a script must never read a path.
+  - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
+    `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`

@@ -7,6 +7,9 @@
 //! - [`text`]: the lines, the caret, and the display items of the text of a control.
 //! - `focus`: the focusable areas, sequential focus navigation, labels, and the state for the on-screen keyboard.
 //! - `editing`: the edit operations of the page on the control that has the focus.
+//! - `history`: the history of the edits of a text control, for undo and redo.
+//! - `picker`: the date fields, and the request for a picker of the host.
+//! - `slider`: the slider of a range control and the swatch of a color control.
 //! - `controls`: the activation of check boxes, buttons, `select`, and `details`, and the overlay of the page.
 
 pub mod edit;
@@ -15,8 +18,12 @@ pub mod text;
 mod controls;
 mod editing;
 pub(crate) mod focus;
+mod history;
+mod picker;
+mod slider;
 
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
+pub use picker::PickerKind;
 
 use crate::dom::{DomTree, Dom, NodeId};
 use crate::geom::{Edges, Point, Rect};
@@ -111,6 +118,10 @@ pub(crate) struct InputState {
     /// The next layout scrolls the page so that the element with the focus shows.
     pub reveal_focus: bool,
     pub drag: Option<Drag>,
+    /// The histories of the edits of the text controls, for undo and redo.
+    pub histories: HashMap<NodeId, history::History>,
+    /// The slider that the pointer drags.
+    pub slider: Option<slider::SliderDrag>,
     /// The time, the place, and the count of the last press of the primary button.
     pub last_down: Option<(f64, Point, u32)>,
     /// The horizontal place that the caret keeps while it moves up and down.
@@ -142,6 +153,8 @@ impl InputState {
             reveal_caret: false,
             reveal_focus: false,
             drag: None,
+            slider: None,
+            histories: HashMap::new(),
             last_down: None,
             input_type: None,
             column: None,
@@ -161,6 +174,8 @@ impl InputState {
         let mut out: Vec<NodeId> = self.scrolls.keys().copied().collect();
         out.extend(self.composition.as_ref().map(|c| c.node));
         out.extend(self.drag.as_ref().map(|d| d.node));
+        out.extend(self.slider.as_ref().map(|d| d.node));
+        out.extend(self.histories.keys().copied());
         out.extend(self.popup.as_ref().map(|p| p.select));
         out.extend(self.validation.as_ref().map(|v| v.0));
         out.extend(self.focus_seen);
@@ -170,11 +185,15 @@ impl InputState {
     /// Forgets the nodes that a script removed from the document.
     pub fn forget(&mut self, gone: &dyn Fn(&NodeId) -> bool) {
         self.scrolls.retain(|n, _| !gone(n));
+        self.histories.retain(|n, _| !gone(n));
         if self.composition.as_ref().is_some_and(|c| gone(&c.node)) {
             self.composition = None;
         }
         if self.drag.as_ref().is_some_and(|d| gone(&d.node)) {
             self.drag = None;
+        }
+        if self.slider.as_ref().is_some_and(|d| gone(&d.node)) {
+            self.slider = None;
         }
         if self.popup.as_ref().is_some_and(|p| gone(&p.select)) {
             self.popup = None;
@@ -208,7 +227,7 @@ const DOUBLE_CLICK_TIME: f64 = 500.0;
 const DOUBLE_CLICK_DISTANCE: f32 = 6.0;
 
 /// The kind of the text control of an element, or `None` if the element is not a text control.
-/// The date and time types are text controls: Gloria has no pickers for them.
+/// The date and time types are text controls: Gloria has no pickers for them (`picker`).
 pub fn text_control_kind(dom: &Dom, n: NodeId) -> Option<TextInputKind> {
     if dom.is_html(n, "textarea") {
         return Some(TextInputKind::Multiline);
@@ -367,6 +386,7 @@ impl Page {
         if self.input.drag.is_some() {
             self.drag_selection(x, y);
         }
+        self.slider_pointer_move(x);
     }
 
     /// The default action of a pointer press: the active state, the focus, the caret, and the list of a `select`.
@@ -409,7 +429,9 @@ impl Page {
             }
         }
         if let Some(n) = to {
-            self.control_pointer_down(n);
+            if !self.slider_pointer_down(n, x) {
+                self.control_pointer_down(n);
+            }
         }
     }
 
@@ -420,6 +442,7 @@ impl Page {
             return None;
         }
         self.input.drag = None;
+        self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
         if self.popup_pointer_up(x, y) {
@@ -432,6 +455,7 @@ impl Page {
     /// The default action of a pointer cancel: the press ends and nothing is clicked.
     pub fn pointer_cancel_default(&mut self) {
         self.input.drag = None;
+        self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
         if let Some(popup) = &mut self.input.popup {
@@ -451,7 +475,9 @@ impl Page {
         }
         if let Some(n) = self.dom.document_data().focus {
             if !crate::forms::is_disabled(&self.dom, n) {
-                let used = if text_control_kind(&self.dom, n).is_some() {
+                let used = if matches!(key, Key::ArrowUp | Key::ArrowDown) && self.date_key(n, *key == Key::ArrowUp) {
+                    true
+                } else if text_control_kind(&self.dom, n).is_some() {
                     self.text_key(n, key, modifiers)
                 } else {
                     self.control_key(n, key, modifiers)
@@ -525,6 +551,9 @@ impl Page {
 
     /// Makes the display items of the text controls. `update` calls this before it builds the display list.
     pub(crate) fn paint_controls(&mut self) -> HashMap<NodeId, Vec<DisplayItem>> {
-        self.paint_text_controls()
+        let mut out = self.paint_text_controls();
+        let boxes = self.boxes();
+        self.paint_other_controls(&boxes, &mut out);
+        out
     }
 }
