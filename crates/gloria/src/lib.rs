@@ -28,6 +28,7 @@ pub mod js;
 mod keepalive;
 pub mod input;
 pub mod layout;
+pub mod linebreak;
 pub mod microsyntax;
 pub mod navigate;
 pub mod net;
