@@ -5029,7 +5029,7 @@ impl Page {
         let target = captured.filter(|n| self.dom.is_connected(*n)).or(hit);
         self.move_over(Border::Mouse, target, at, pressed);
         match target {
-            Some(t) => self.dispatch_event(t, DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed)),
+            Some(t) => self.tell(t, DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed)),
             None => true,
         }
     }

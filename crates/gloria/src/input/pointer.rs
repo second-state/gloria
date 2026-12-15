@@ -108,7 +108,7 @@ impl Page {
         let target = self.captured(p).or(hit);
         self.move_over(Border::Pointer(p), target, at, pressed);
         match target {
-            Some(t) => self.dispatch_event(t, p.event(kind, at, button, pressed)),
+            Some(t) => self.tell(t, p.event(kind, at, button, pressed)),
             None => true,
         }
     }
@@ -161,7 +161,7 @@ impl Page {
         };
         for (kind, chain, target, related) in [("out", &left, from, to), ("over", &came, to, from)] {
             if let Some(n) = target {
-                self.dispatch_event(n, event(kind, related));
+                self.tell(n, event(kind, related));
             }
             let kind = if kind == "out" { "leave" } else { "enter" };
             let name = event(kind, None).kind;
@@ -174,6 +174,12 @@ impl Page {
                 }
             }
         }
+    }
+
+    /// Dispatches an event if a listener can get it. Each move of the pointer has some events, and most pages
+    /// listen to none of them. Returns true if no listener canceled the event.
+    pub(crate) fn tell(&mut self, n: NodeId, event: DomEvent) -> bool {
+        !crate::js::events::hears(&self.dom, n, &event.kind) || self.dispatch_event(n, event)
     }
 
     /// Makes nodes roots of the collector until the next input event of the document.

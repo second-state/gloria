@@ -271,3 +271,28 @@ fn a_popstate_listener_that_navigates_does_not_stop_the_page() {
         assert_eq!(h.page.eval("globalThis.bad ?? 0").unwrap(), "0", "{act}");
     }
 }
+
+/// Each move of the mouse has six kinds of events. The page makes no object for them if nothing listens, and it
+/// gives them to a listener that comes later, also to one in a shadow tree or an attribute.
+#[test]
+fn a_move_of_the_mouse_makes_no_event_object_without_a_listener() {
+    let mut h = open("<p id=a style='height:100px;margin:0'>a</p><p id=b style='height:100px;margin:0'>b</p><div id=s style='height:100px'></div>
+        <script>var log = []; s.attachShadow({ mode: 'open' }).innerHTML = '<p id=t style=\"height:100px;margin:0\">t</p>';</script>", &[]);
+    let around = |h: &mut Harness| {
+        for y in [50.0, 150.0, 250.0] {
+            h.page.handle_event(InputEvent::PointerMove { x: 5.0, y });
+        }
+        h.settle();
+    };
+    around(&mut h);
+    let before = h.page.heap_memory().bytes;
+    for _ in 0..50 {
+        around(&mut h);
+    }
+    assert_eq!(h.page.heap_memory().bytes, before);
+    js(&mut h, "b.setAttribute('onmouseover', \"log.push('attribute')\"); document.addEventListener('pointermove', (e) => log.push(e.target.id));
+        s.shadowRoot.addEventListener('mouseout', () => log.push('shadow')); 0");
+    around(&mut h);
+    around(&mut h);
+    assert_eq!(js(&mut h, "log.join()"), "a,shadow,b,attribute,s,a,shadow,b,attribute,s");
+}
