@@ -413,7 +413,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   first, then the events). A new operation that changes an animation must set `dirty` and `unscanned`, ask for a new
   style of the target (`dom::request_restyle`), and push the animation to `notes.changed`. A cascade pass that
   changes an animation whose effect is on another element records that element (`Animator::moved`). The keyframes of
-  a script count in the Blob budget. `ScrollTimeline`, `ViewTimeline`, and the group effects are not defined.
+  a script count in the Blob budget. The thing that has effects is an element or its `::before`, `::after`, or
+  `::marker` (`animate::Who`): each has its own style slot and its own effect stack, and the cascade gives the
+  style of the pseudo-element to `restyle` too. New code that reads or writes the style slot of a target uses
+  `Who::style` and `Who::set_style`, not `dom.style`. `getComputedStyle` reads the slot of these three
+  pseudo-elements. `ScrollTimeline`, `ViewTimeline`, and the group effects are not defined.
   `linear()` is a timing function (`Easing::LinearStops`), so `Easing` is not `Copy`.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps

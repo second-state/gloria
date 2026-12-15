@@ -1001,3 +1001,192 @@ fn the_limits_of_the_design_hold() {
     assert_eq!(computed(&mut h, "a", "border-top-left-radius"), "4px");
     assert_eq!(json(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.rotate, s.scale, s.translate, s.textShadow, s.transformOrigin]"), r#"["10deg","2 2","3px 4px","none","50% 50%"]"#);
 }
+
+// ---- Pseudo-elements ----
+
+/// The computed value of a property of a pseudo-element of the element `c`.
+fn pseudo(h: &mut Harness, selector: &str, property: &str) -> String {
+    eval(h, &format!("getComputedStyle(document.getElementById('c'), '{selector}').getPropertyValue('{property}')"))
+}
+
+const C: &str = "const c = document.getElementById('c');";
+/// The events of the effects of CSS at `c`, with the pseudo-element of each one.
+const EVENTS: &str = "window.log = []; for (const type of ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'])
+    c.addEventListener(type, (e) => log.push(type + ' ' + (e.propertyName ?? e.animationName) + ' ' + e.pseudoElement + ' ' + (e.target === c)));";
+
+#[test]
+fn get_computed_style_gives_the_style_of_a_pseudo_element() {
+    let mut h = page("<style>#c{color:rgb(1, 2, 3)}#c::before{content:'x';display:block;height:10px;opacity:0.5}#c:after{content:'y';color:rgb(9, 9, 9)}li::marker{color:rgb(4, 5, 6)}</style><div id=c></div><ul><li id=l>item</li></ul>");
+    assert_eq!(pseudo(&mut h, "::before", "height"), "10px");
+    assert_eq!(pseudo(&mut h, ":before", "opacity"), "0.5");
+    assert_eq!(pseudo(&mut h, "::before", "color"), "rgb(1, 2, 3)");
+    assert_eq!(pseudo(&mut h, "::after", "color"), "rgb(9, 9, 9)");
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::marker').color"), "rgb(4, 5, 6)");
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::before').color"), "", "the pseudo-element has no box");
+    // A selector that is not one of the three gives the style of the element, as before.
+    assert_eq!(pseudo(&mut h, "", "color"), "rgb(1, 2, 3)");
+    assert_eq!(json(&mut h, &format!("{C} const s = getComputedStyle(c, '::before'); try {{ s.setProperty('height', '5px'); return 'set'; }} catch (e) {{ return [e.name, s.height, String(s)]; }}")), r#"["NoModificationAllowedError","10px","[object CSSStyleDeclaration]"]"#);
+}
+
+#[test]
+fn a_pseudo_element_has_transitions() {
+    let mut h = page("<style>#c::before{content:'';display:block;height:10px;opacity:1;transition:height 100ms linear,opacity 100ms linear}#c.on::before{height:30px;opacity:0}</style><div id=c></div>");
+    eval(&mut h, &format!("{C} {EVENTS} c.className = 'on'"));
+    h.page.pump();
+    assert_eq!(json(&mut h, "return log"), r#"["transitionrun opacity ::before true","transitionstart opacity ::before true","transitionrun height ::before true","transitionstart height ::before true"]"#);
+    step(&mut h, 50.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "20px");
+    assert_eq!(pseudo(&mut h, "::before", "opacity"), "0.5");
+    assert_eq!(h.rect("c").height, 20.0);
+    h.page.check_incremental().unwrap();
+    // The transitions are animations of the pseudo-element, not of the element.
+    let out = json(
+        &mut h,
+        "const all = c.getAnimations({ subtree: true }); window.t = all[0];
+         return [c.getAnimations().length, all.length, document.getAnimations().length, all.map((x) => [x instanceof CSSTransition, x.transitionProperty, x.effect.target === c, x.effect.pseudoElement].join()),
+           t.effect.getKeyframes().map((f) => f.height)]",
+    );
+    assert_eq!(out, r#"[0,2,2,["true,height,true,::before","true,opacity,true,::before"],["10px","30px"]]"#);
+    // A script moves the transition of the pseudo-element.
+    eval(&mut h, "t.currentTime = 75");
+    h.page.pump();
+    assert_eq!(h.rect("c").height, 25.0);
+    step(&mut h, 60.0);
+    assert_eq!(h.rect("c").height, 30.0);
+    assert_eq!(pseudo(&mut h, "::before", "opacity"), "0");
+    assert_eq!(json(&mut h, "return [log.slice(4), c.getAnimations({ subtree: true }).length]"), r#"[["transitionend opacity ::before true","transitionend height ::before true"],0]"#);
+    // The transition goes back, and the element loses its box: no event tells it, and no effect stays.
+    eval(&mut h, "log.length = 0; c.className = ''");
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(h.rect("c").height, 20.0);
+    eval(&mut h, "c.style.display = 'none'");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [log.filter((x) => !x.startsWith('transitionrun') && !x.startsWith('transitionstart')), document.getAnimations().length]"), "[[],0]");
+    eval(&mut h, "c.style.display = ''");
+    h.page.pump();
+    assert_eq!(h.rect("c").height, 10.0);
+    h.page.check_incremental().unwrap();
+}
+
+#[test]
+fn a_pseudo_element_has_animations_of_css() {
+    let mut h = page(
+        "<style>@keyframes grow{from{height:10px}to{height:30px}}@keyframes fade{from{opacity:0}to{opacity:1}}
+         #c{animation:fade 100ms linear}#c::before{content:'';display:block;height:0;animation:grow 100ms linear}#c::after{content:'';display:block;height:0;animation:grow 100ms linear 2}
+         li{animation:fade 100ms linear}li::marker{animation:fade 100ms linear}</style><ul><li id=l>item</li></ul><div id=c></div>",
+    );
+    // The animations started with the document: their `animationstart` events went out before this script.
+    eval(&mut h, &format!("{C} {EVENTS}"));
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "20px");
+    assert_eq!(pseudo(&mut h, "::after", "height"), "20px");
+    assert_eq!(h.rect("c").height, 40.0);
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::marker').opacity"), "0.5");
+    // The order of a document: an element, then its marker, its `::before`, and its `::after`.
+    let out = json(
+        &mut h,
+        "const l = document.getElementById('l'); const name = (x) => (x.effect.target === l ? 'l' : 'c') + (x.effect.pseudoElement ?? '') + ' ' + x.animationName;
+         return [document.getAnimations().map(name), c.getAnimations().map(name), c.getAnimations({ subtree: true }).map(name), document.getAnimations().every((x) => x instanceof CSSAnimation)]",
+    );
+    assert_eq!(out, r#"[["l fade","l::marker fade","c fade","c::before grow","c::after grow"],["c fade"],["c fade","c::before grow","c::after grow"],true]"#);
+    step(&mut h, 60.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "0px");
+    assert_eq!(pseudo(&mut h, "::after", "height"), "12px");
+    assert_eq!(
+        json(&mut h, "return log"),
+        r#"["animationend fade  true","animationend grow ::before true","animationiteration grow ::after true"]"#
+    );
+    // A script pauses the animation of the pseudo-element and gives it other keyframes.
+    eval(&mut h, "window.n = c.getAnimations({ subtree: true })[0]; n.pause(); n.currentTime = 150; n.effect.setKeyframes({ height: ['100px', '200px'] })");
+    h.page.pump();
+    assert_eq!(pseudo(&mut h, "::after", "height"), "150px");
+    assert_eq!(h.rect("c").height, 150.0);
+    // The style of the pseudo-element names no animation: the animation ends with a cancel.
+    eval(&mut h, "log.length = 0; window.sheet = document.querySelectorAll('style')[1].sheet; sheet.insertRule('#c::after{animation:none}', sheet.cssRules.length)");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [log, n.playState, document.getAnimations().length]"), r#"[["animationcancel grow ::after true"],"idle",0]"#);
+    assert_eq!(h.rect("c").height, 0.0);
+    // The pseudo-element loses its box while an animation runs: no event tells it, as for an element.
+    eval(&mut h, "log.length = 0; sheet.insertRule('@keyframes tall{from{height:10px}to{height:30px}}', 0); sheet.insertRule('#c::before{animation:tall 100ms linear}', sheet.cssRules.length)");
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(h.rect("c").height, 20.0);
+    eval(&mut h, "sheet.insertRule('#c::before{content:none}', sheet.cssRules.length)");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [log, document.getAnimations().length]"), r#"[["animationstart tall ::before true"],0]"#);
+    assert_eq!(h.rect("c").height, 0.0);
+    h.page.check_incremental().unwrap();
+}
+
+#[test]
+fn animate_has_a_pseudo_element_as_its_target() {
+    let mut h = page("<style>#c::before{content:'';display:block;height:10px}#c::after{content:'';display:block;height:10px}</style><div id=c></div><div id=a></div>");
+    eval(&mut h, &format!("{C} window.x = c.animate({{ height: ['10px', '50px'] }}, {{ duration: 100, pseudoElement: '::before' }});"));
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "30px");
+    assert_eq!(pseudo(&mut h, "::after", "height"), "10px");
+    assert_eq!(h.rect("c").height, 40.0);
+    let out = json(&mut h, "return [x.effect.pseudoElement, x.effect.target === c, c.getAnimations().length, c.getAnimations({ subtree: true })[0] === x, document.getAnimations()[0] === x]");
+    assert_eq!(out, r#"["::before",true,0,true,true]"#);
+    // The script moves the effect to the other pseudo-element, to the element, and to a pseudo-element that has no animations.
+    eval(&mut h, "x.pause(); x.effect.pseudoElement = ':after'");
+    h.page.pump();
+    assert_eq!((pseudo(&mut h, "::before", "height"), pseudo(&mut h, "::after", "height"), h.rect("c").height), ("10px".to_string(), "30px".to_string(), 40.0));
+    eval(&mut h, "x.effect.pseudoElement = null");
+    h.page.pump();
+    assert_eq!((pseudo(&mut h, "::after", "height"), h.rect("c").height, eval(&mut h, "c.getAnimations().length")), ("10px".to_string(), 30.0, "1".to_string()));
+    eval(&mut h, "x.effect.pseudoElement = '::first-letter'");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [x.effect.pseudoElement, x.playState, c.getAnimations().length, c.getAnimations({ subtree: true }).length]"), r#"["::first-letter","paused",0,1]"#);
+    assert_eq!(h.rect("c").height, 20.0);
+    // An effect of the constructor, the composite order of the two kinds of target, and `commitStyles`.
+    let out = json(
+        &mut h,
+        "x.cancel();
+         const e = new KeyframeEffect(c, { height: ['20px', '20px'] }, { duration: 100, fill: 'both', pseudoElement: '::after' });
+         window.y = new Animation(e); y.play();
+         window.z = c.animate({ height: ['7px', '7px'] }, { duration: 100, fill: 'both' });
+         const copy = new KeyframeEffect(e);
+         const fails = (f) => { try { f(); return 'no error'; } catch (e) { return e.name; } };
+         return [e.pseudoElement, copy.pseudoElement, fails(() => y.commitStyles()), fails(() => z.commitStyles()), c.getAttribute('style'), fails(() => { e.pseudoElement = 'before'; }),
+           fails(() => c.animate([], { pseudoElement: '::' })), c.getAnimations({ subtree: true }).map((n) => n.effect.pseudoElement)]",
+    );
+    assert_eq!(out, r#"["::after","::after","NoModificationAllowedError","no error","height: 7px;","SyntaxError","SyntaxError",["::after",null]]"#);
+    h.page.pump();
+    assert_eq!((pseudo(&mut h, "::after", "height"), h.rect("c").height), ("20px".to_string(), 7.0));
+    // An element without the pseudo-element: the animation has its timing, and it shows nothing.
+    eval(&mut h, "window.w = document.getElementById('a').animate({ height: ['90px', '90px'] }, { duration: 100, pseudoElement: '::before' });");
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!((h.rect("a").height, eval(&mut h, "w.currentTime")), (20.0, "50".to_string()));
+    step(&mut h, 60.0);
+    assert_eq!(eval(&mut h, "w.playState"), "finished");
+    h.page.check_incremental().unwrap();
+}
+
+#[test]
+fn an_animation_of_a_paint_property_of_a_pseudo_element_runs_no_layout() {
+    let count = Rc::new(Cell::new(0));
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(CountingText(FixedText::new(), count.clone())), network: Box::new(ScriptedNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(gloria::host::TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    page.load_html("<!doctype html><style>#c::before{content:'some text';display:block;opacity:1}</style><div id=c>more text</div>", "http://portal.test/");
+    page.pump();
+    let before = count.get();
+    assert!(before > 0);
+    page.eval("window.x = document.getElementById('c').animate({ opacity: [0, 1], backgroundColor: ['red', 'blue'] }, { duration: 1000, pseudoElement: '::before' })").expect("the script runs");
+    let list = |page: &Page| format!("{:?}", page.display_list().items);
+    page.pump();
+    for _ in 0..4 {
+        let old = list(&page);
+        clock.advance(100.0);
+        assert!(page.pump().needs_paint);
+        assert_ne!(old, list(&page), "the display list has the new values");
+    }
+    assert_eq!(page.eval("getComputedStyle(document.getElementById('c'), '::before').opacity").expect("the script runs"), "0.4");
+    assert_eq!(count.get(), before, "layout did not run");
+    assert!(page.check_incremental().is_ok());
+}

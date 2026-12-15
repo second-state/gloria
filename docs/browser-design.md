@@ -270,8 +270,8 @@ through its host. An element that the page does not show gives its text content.
 - **The fragment of a URL** (`#id`, `:target`) finds only an element of the document tree.
 - **Limits.** The Tab order is the order of the flat tree: a `tabindex` larger than zero is not local to its
   shadow tree. `ElementInternals.shadowRoot` gives the shadow root also when a script attached it before the
-  element had its definition. `getComputedStyle` ignores its pseudo-element argument, also for `::slotted()` and `::part()` rules
-  on a pseudo-element. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
+  element had its definition. `getComputedStyle` gives the style of `::before`, `::after`, and `::marker`; it ignores
+  each other pseudo-element argument. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
 
 ### The cost
 
@@ -886,6 +886,25 @@ An animation wins over a transition of the same property.
 it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
 style of the cascade (the base style) of each element that has an effect.
 
+**Pseudo-elements.** `::before`, `::after`, and `::marker` have transitions and animations. The thing that has
+effects is an element or one of these three pseudo-elements of an element (`animate::Who`: the node and the
+`Part`). Each one has its own style slot, its own base style, its own running transitions, and its own effect
+stack.
+
+- The cascade gives the style of the pseudo-element to `Animator::restyle` after the style of its element, with
+  the style of the element as the parent. A pseudo-element without a box (no `content`, `display: none`, an
+  element without a box, a list item that is no list item any more) loses its effects of CSS, and no event tells
+  it. A pseudo-element has no starting style (`@starting-style`) and no transition of `display`.
+- `tick` writes the style of the pseudo-element into its slot. A partial cascade pass and `tick` give the
+  fragment tree the new style of `::before` and `::after` without a layout, if only paint properties changed
+  (`Restyled::pseudo_paint`). A change of the style of `::marker` runs layout: the tree builder makes the style
+  of the marker box from the slot, and it reads only the text properties.
+- The events go to the element. Their `pseudoElement` is `::before`, `::after`, or `::marker`, and it is the
+  empty string for the element.
+- `getComputedStyle(element, '::before')` reads the slot of the pseudo-element (also `::after`, `::marker`, and
+  the forms with one colon). A pseudo-element without a box gives empty values. The used values of `width` and
+  `height` are not calculated for a pseudo-element.
+
 **Time.** The time of the effects is the time of the Clock at the last `Animator::tick`, with the precision of the
 times of scripts (`Core::script_clock`; section 9, "The precision of time"): a script reads the sample through the
 computed styles and `elapsedTime`. `Page::pump` calls `tick`
@@ -905,7 +924,7 @@ a page without a running effect does not wake the host.
 
 **Events.** `transitionrun`, `transitionstart`, `transitionend`, `transitioncancel` (`TransitionEvent` with
 `propertyName` and `elapsedTime`), `animationstart`, `animationiteration`, `animationend`, and `animationcancel`
-(`AnimationEvent` with `animationName` and `elapsedTime`). They bubble. `elapsedTime` is in seconds. The page
+(`AnimationEvent` with `animationName` and `elapsedTime`). The two interfaces have `pseudoElement`. They bubble. `elapsedTime` is in seconds. The page
 dispatches them in `pump`: after `tick`, and after the update of the style that started an effect. A `cancel` event
 is not sent for an element that lost its box or left the document.
 
@@ -965,6 +984,18 @@ Animations 2 and CSS Transitions 2.
   promises run before the events, and the events run before the animation frame callbacks. A call of `finish` or
   `cancel` settles the promises in the call, and its event waits for the frame. No callback of a script runs in
   `tick` or in a cascade pass: the `Animator` only records the changes (`animate::Notes`).
+- *Pseudo-elements.* The `pseudoElement` member of the options of `animate` and of `KeyframeEffect`, and the
+  attribute of `KeyframeEffect`, select `::before`, `::after`, or `::marker` of the target as the thing that the
+  effect changes ("Pseudo-elements" above). The forms `:before` and `:after` become `::before` and `::after`, and
+  the names have no case. An effect of a script shows only if the pseudo-element has a box; it has its timing
+  and its events without one. Each other pseudo-element selector that parses (`::first-letter`,
+  `::selection`) keeps its value: the effect has its timing, and it shows nothing. A `CSSAnimation` or
+  `CSSTransition` object of a pseudo-element has the element as the `target` of its effect and the selector as
+  `pseudoElement`. `getAnimations()` of an element gives the animations of the element only; with `subtree:
+  true`, and for a document and a shadow root, the list has the animations of the pseudo-elements too. In the
+  order of the animations of CSS, an element comes before its `::marker`, its `::before`, and its `::after`,
+  and these come before its children. `commitStyles` of an animation of a pseudo-element throws a
+  `NoModificationAllowedError`.
 - *The other documents.* An animation belongs to the document of the realm that made it. Rust takes that document
   from the caller, and a handle works only in its document (a `TypeError` in another one). The target can be an
   element of another document of the same origin (a frame, or a document of `DOMParser`): the animation has its
@@ -980,8 +1011,8 @@ Animations 2 and CSS Transitions 2.
   more pass for that element in the same update (`Animator::take_stale`).
 
 Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and the group effects (they are not
-defined); `iterationComposite`; effects on pseudo-elements (`pseudoElement` keeps its value, and the effect has its
-timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
+defined); `iterationComposite`; effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
+(`pseudoElement` keeps its value, and the effect has its timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
 API is not in the global scope of a worker.

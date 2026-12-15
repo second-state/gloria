@@ -162,9 +162,19 @@
   const pseudoOf = (v) => {
     if (v === undefined || v === null) return null;
     let s = str(v);
+    // The names of the pseudo-elements of CSS 2 and of the marker have no case.
+    const low = s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+    if (/^(::?(before|after|first-letter|first-line)|::marker)$/.test(low)) s = low;
     if (/^:(before|after|first-letter|first-line)$/.test(s)) s = ':' + s;
     if (!/^::[a-zA-Z][a-zA-Z0-9-]*(\([^()]*\))?$/.test(s)) fail('SyntaxError', `'${s}' is not a pseudo-element`);
     return s;
+  };
+  // The number of the part of an element for Rust: the element, the three pseudo-elements that have effects, and
+  // each other pseudo-element.
+  const PARTS = [null, '::marker', '::before', '::after'];
+  const partOf = (pseudo) => {
+    const i = PARTS.indexOf(pseudo);
+    return i < 0 ? 4 : i;
   };
   // The options of the constructor of `KeyframeEffect` or of `animate`: a duration, or a dictionary.
   const readOptions = (options, forAnimate) => {
@@ -346,7 +356,7 @@
   // Gives the state of an effect to the animation of the effect. With `frames`, Rust gets the keyframes again.
   const push = (e, timing, frames) => {
     if (!attached(e)) return;
-    $.animSetEffect(stateOf(e.anim).handle, e.target, e.pseudo !== null, COMPOSITES.indexOf(e.composite), timingList(timing), frames && e.frames !== null ? framesList(e.frames) : null);
+    $.animSetEffect(stateOf(e.anim).handle, e.target, partOf(e.pseudo), COMPOSITES.indexOf(e.composite), timingList(timing), frames && e.frames !== null ? framesList(e.frames) : null);
     settle(e.anim, false);
   };
   // The effect leaves its animation: the object of the effect keeps the timing and the keyframes.
@@ -581,14 +591,14 @@
     persist() { run(this, 'persist'); }
     commitStyles() {
       const error = $.animCommit(stateOf(this).handle);
-      if (error !== null) fail(error, 'The target of the animation has no box');
+      if (error !== null) fail(error, 'The animation cannot write the style of its target');
     }
   }
   for (const kind of ['finish', 'cancel', 'remove']) handlerAccessor(Animation.prototype, kind);
   tag(Animation, 'Animation');
   expose('Animation', Animation);
 
-  const GONE = [0, false, null, null, 1, 0, false, 0, ''];
+  const GONE = [0, false, null, null, 1, 0, false, 0, '', 0];
   // The state of an animation, as `$.animState` gives it.
   const read = (anim) => $.animState(stateOf(anim).handle) ?? GONE;
   const abort = () => new DOMException('The animation was canceled', 'AbortError');
@@ -649,7 +659,7 @@
     const a = stateOf(anim);
     if (a.effect === undefined) {
       a.effect = $.animTiming(a.handle) === null ? null
-        : makeEffect({ __proto__: null, target: $.animTarget(a.handle), pseudo: null, composite: 'replace', timing: defaultTiming(), frames: null, anim });
+        : makeEffect({ __proto__: null, target: $.animTarget(a.handle), pseudo: PARTS[read(anim)[9]] ?? null, composite: 'replace', timing: defaultTiming(), frames: null, anim });
     }
     return a.effect;
   };
