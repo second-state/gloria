@@ -250,7 +250,7 @@ through its host. An element that the page does not show gives its text content.
   microtask.
 - **The hosts.** `attachShadow` accepts the element names of the DOM Standard and the valid custom element
   names (`dom::SHADOW_HOSTS`, `is_custom_name`). A definition with `disabledFeatures: ['shadow']` gives a
-  `NotSupportedError`.
+  `NotSupportedError`, also for a customized built-in element.
 - **Closed trees.** `element.shadowRoot` is `null` for a closed tree, and `composedPath()` hides the nodes of a
   closed tree from a listener outside of it.
 - **The box tree.** `Builder::children` reads `flat_children`. A `slot` element has `display: contents` in the
@@ -4734,14 +4734,44 @@ Not implemented:
 - An `iframe` shows a document of each origin. For a frame of another origin, `contentDocument` is `null` and
   `contentWindow` is the cross-origin window. The `sandbox` attribute is implemented. Section 9, "Frames", has
   the rule and the list of what is not implemented.
-- Custom elements (`js/custom.js`; the tests are `tests/dom_custom_elements.rs`): `customElements.define`, `get`,
-  `getName`, `whenDefined`, and `upgrade` for autonomous custom elements, `new` of a defined class, and the
-  reactions `connectedCallback`, `disconnectedCallback`, and `attributeChangedCallback` with
-  `observedAttributes`. A reaction runs before the function of the DOM that caused it returns
-  (`node::record` calls the prelude). The parser does not run a script, so the page upgrades the elements of
-  the parser before each script and at the end of the parse (`Page::upgrade_custom_elements`).
-  Not implemented: a customized built-in element (`extends` gives a `NotSupportedError`), `adoptedCallback`
-  (the page does not call it), and `formStateRestoreCallback` (the page restores no state of a form). The pseudo-class
+- Custom elements (`js/custom.js`; the tests are `tests/dom_custom_elements.rs` and `tests/custom_builtin.rs`):
+  `customElements.define`, `get`, `getName`, `whenDefined`, and `upgrade` for autonomous custom elements and for
+  customized built-in elements, `new` of a defined class, and the reactions `connectedCallback`,
+  `disconnectedCallback`, `adoptedCallback`, and `attributeChangedCallback` with `observedAttributes`. A reaction
+  runs before the function of the DOM that caused it returns (`node::record` calls the prelude). The parser does
+  not run a script, so the page upgrades the elements of the parser before each script and at the end of the
+  parse (`Page::upgrade_custom_elements`).
+  - **Customized built-in elements.** `define(name, C, { extends })` makes a definition whose elements have the
+    local name of `extends`. `extends` must be the name of an HTML element with an interface: a valid name of a
+    custom element and a name with the interface `HTMLUnknownElement` give a `NotSupportedError`.
+  - **The "is value".** An element keeps the name of its definition in Rust (`ElementData::is_value`,
+    `dom::is_value`). The HTML parser and the XML parser read it from the `is` attribute of the tag.
+    `createElement` and `createElementNS` read it from the `is` member of their options, and such an element has
+    no `is` attribute. `new C()` gives the name of the definition. The value does not change after that: a
+    script that sets, changes, or removes the `is` attribute changes no definition. A copy (`cloneNode`,
+    `importNode`) has the value of its node. `innerHTML`, `outerHTML`, and `getHTML` write `is="value"` for an
+    element with a value and without the attribute. The XML serializer does not write it.
+  - **The lookup.** A definition applies to an HTML element if its local name is the local name of the element,
+    and if the name of the definition is that local name (an autonomous custom element) or the "is value" of the
+    element (`lookup` in `custom.js`). `:defined` does not match an HTML element that has a valid custom element
+    name or an "is value" and that has no definition.
+  - **The constructor.** `super()` runs the HTML element constructor steps. Each element interface has a native
+    constructor function of its own (`element_constructor` in `js/mod.rs`), and the function gives the prelude
+    the name of its interface. An autonomous definition must call `HTMLElement`; a customized built-in
+    definition must call the interface of the element that it extends (`interface_name`). Each other call is a
+    TypeError. The check reads no object of the page: a script that changes the prototype of an interface or of
+    a class does not change the result. The element gets the `prototype` of `new.target`, or the prototype of
+    the interface if that value is not an object.
+  - **The form.** A customized built-in element is not a form-associated custom element. It has the behavior
+    of the element that it extends in a form, it gets no form reaction, and `attachInternals` gives a
+    `NotSupportedError` for each element with an "is value".
+  - **`adoptedCallback`.** `node::insert` and `adoptNode` tell the prelude when a node gets another document
+    (`node::adopted`, `hooks.customAdopted`). The reaction is in the queue after the `disconnectedCallback` of
+    the removal and before the `connectedCallback` of the insertion. The custom elements in the content of a
+    `template` element that moves get no `adoptedCallback`.
+  - The reactions of all elements are in one queue. The standard has one queue for each element, so the order
+    of the reactions of two elements can be different when a reaction changes the tree.
+  Not implemented: `formStateRestoreCallback` (the page restores no state of a form). The pseudo-class
   `:defined` reads the state `ElementState::CUSTOM_DEFINED`, which the prelude sets when an element gets its definition.
 - `attachInternals`, `ElementInternals`, `CustomStateSet`, and form-associated custom elements (`js/custom.js`,
   `js/internals.rs`; the tests are `tests/form_associated.rs`). The state of an element is in the element
@@ -4785,7 +4815,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |

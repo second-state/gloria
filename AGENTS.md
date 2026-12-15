@@ -159,7 +159,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `template` elements. Each node knows its owner document; `DomTree::is_connected` is true only in the document
   that the page shows. `Range` and `Selection` are in `js/documents.js`. `document.write` gives its text to the
   parser in the call (`html::DocumentParser`, `docs/browser-design.md`, section 4).
-  Autonomous custom elements are in `js/custom.js`.
+  Autonomous custom elements and customized built-in elements are in `js/custom.js` (`docs/browser-design.md`,
+  section 12; tests: `tests/dom_custom_elements.rs`, `tests/custom_builtin.rs`). An element
+  keeps its "is value" in Rust (`dom::is_value`); the lookup of a definition reads it there, never from the `is`
+  attribute. Each element interface has its own constructor function (`element_constructor` in `js/mod.rs`): a
+  new interface of an HTML element needs no change if `ELEMENT_CONSTRUCTORS` has room. A new path of Rust that
+  gives a node another document calls `node::adopted`.
   Shadow DOM is done (`docs/browser-design.md`, section 3, "Shadow trees", and section 5, "The style sheets of
   shadow trees"; `js/shadow.rs`, `js/shadow.js`; tests: `tests/shadow_*.rs`, `crates/gloria-ref/pages/shadow.html`).
   A shadow root has no parent, so `parent` and `descendants` stay in one tree. Code that must see the shadow trees

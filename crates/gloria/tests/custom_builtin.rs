@@ -291,9 +291,12 @@ fn a_copy_of_a_customized_built_in_element_is_upgraded() {
              const inert = t.content.firstChild;
              const imported = document.importNode(t.content, true);
              const b = [inert.constructor === HTMLButtonElement, imported.firstChild instanceof XBtn, t.innerHTML, log.splice(0).join('|')];
-             return [a, b, errors];"
+             // The XML parser reads the attribute too.
+             const xml = new DOMParser().parseFromString('<button xmlns=\"http://www.w3.org/1999/xhtml\" is=\"x-btn\" id=\"x\"/>', 'application/xhtml+xml');
+             const c = [xml.documentElement.constructor === HTMLButtonElement, document.importNode(xml.documentElement, true) instanceof XBtn, log.splice(0).join('|')];
+             return [a, b, c, errors];"
         ),
-        r#"[[true,true,"<button is=\"x-btn\"></button>",true,"<button is=\"x-btn\" id=\"p\" a=\"1\"><i>t</i></button>","new ?|new ?|new p|a null 1 null"],[true,true,"<button is=\"x-btn\" id=\"t1\"></button>","new t1"],[]]"#
+        r#"[[true,true,"<button is=\"x-btn\"></button>",true,"<button is=\"x-btn\" id=\"p\" a=\"1\"><i>t</i></button>","new ?|new ?|new p|a null 1 null"],[true,true,"<button is=\"x-btn\" id=\"t1\"></button>","new t1"],[true,true,"new x"],[]]"#
     );
 }
 
