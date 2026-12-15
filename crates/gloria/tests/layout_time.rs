@@ -151,3 +151,28 @@ fn orthogonal_flows() {
     check("<div style='display:flex;writing-mode:vertical-rl'><div style='display:grid;writing-mode:horizontal-tb'>");
     check("<table style='writing-mode:vertical-rl'><tr><td style='writing-mode:horizontal-tb'>a b ");
 }
+
+/// An item that reads the height of its container has a second layout, and a box with a ratio has a layout for the
+/// height of its content. A grid with such an item sizes its columns two times.
+#[test]
+fn items_that_read_the_height_do_not_multiply_the_layouts() {
+    for level in [
+        "<div style='display:flex;height:100%;padding:1px'>",
+        "<div style='display:flex;flex-direction:column;flex:1;height:100%;padding:1px'>",
+        "<div style='display:flex;flex-direction:column;min-height:50%'>",
+        "<div style='display:flex;flex:1;aspect-ratio:2;padding:1px'>",
+        "<div style='display:grid;height:100%;padding:1px'>",
+        "<div style='display:grid;grid-template:auto auto / auto 1fr;height:50%;padding:1px'>",
+        "<div style='display:grid;aspect-ratio:1;padding:1px'>",
+        "<div style='display:grid;grid-template-rows:50% 50%;gap:10%'>",
+        "<div style='display:grid;height:100%'><div style='display:flex;flex-direction:column;aspect-ratio:2'>",
+        "<div style='display:flex;flex-wrap:wrap;aspect-ratio:2'>a b ",
+        "<div style='display:flex;aspect-ratio:2'><p>a b</p><div>a",
+        "<div style='display:grid;justify-items:start;height:100%'><div style='aspect-ratio:1;display:grid'>a",
+        "<div style='display:grid;grid-template-columns:auto 1fr'><div style='aspect-ratio:2'>a</div><div>b",
+        "<div style='display:flex'><div style='height:50%'>a</div><div style='display:flex;flex-direction:column'>a b ",
+    ] {
+        let r = nested(level);
+        assert!(r.width.is_finite() && r.height.is_finite(), "{level:?} {r:?}");
+    }
+}

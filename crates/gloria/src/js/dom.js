@@ -149,9 +149,9 @@
 
   const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
-    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
+    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
-  const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
+  const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'scrollend', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
     'pagehide', 'message', 'online', 'offline', 'storage'];
   for (const kind of elementHandlers) {
     handlerAccessor(P('HTMLElement'), kind);
@@ -478,6 +478,14 @@
     }
     return [x === undefined ? undefined : num(x), y === undefined ? undefined : num(y)];
   };
+  // `el` is null for the viewport.
+  const scrollTarget = (el, [x, y], by) => {
+    const viewport = el === null || isViewportElement(el);
+    const [left, top] = viewport ? $.viewport().slice(3, 5) : $.scroll(el);
+    x = x === undefined ? left : by ? left + x : x;
+    y = y === undefined ? top : by ? top + y : y;
+    if (viewport) $.scrollTo(x, y); else $.setScroll(el, x, y);
+  };
   // The size and the sides of an inline box are zero.
   const clientSize = (el, i) => {
     if (isRoot(el)) return $.viewport()[i];
@@ -516,11 +524,9 @@
       }
       $.scrollIntoView(this, block, inline);
     },
-    scrollTo(x, y) {
-      [x, y] = scrollPoint(x, y);
-      const s = $.scroll(this);
-      $.setScroll(this, x === undefined ? s[0] : x, y === undefined ? s[1] : y);
-    },
+    scroll(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
+    scrollTo(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
+    scrollBy(x, y) { scrollTarget(this, scrollPoint(x, y), true); },
   });
   mix(P('HTMLElement'), {
     get offsetParent() { return offsetParent(this, $.rect(this)); },
@@ -1606,12 +1612,48 @@
     return $.collection(el, kind);
   });
 
+  const mediaF = { media: '', matches: false };
+  class MediaQueryListEvent extends Event {
+    #d;
+    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, mediaF); }
+    static { props(this, mediaF, (o) => o.#d); }
+  }
+  exposeEvents({ MediaQueryListEvent });
+  // The lists with a `change` listener: they stay alive, and `mediaUpdate` evaluates them. A list without a
+  // listener goes away at the next `prune`.
+  const listened = new Set();
+  let pruneAt = 64, mediaCount = 0, mediaRound = 0;
+  const prune = () => {
+    for (const m of listened) if (!$.listens(m, 'change')) listened.delete(m);
+    pruneAt = Math.max(64, listened.size * 2);
+  };
   class MediaQueryList extends win.EventTarget {
-    #media;
+    // `#first` is the answer at the time `#round`: the list is newer than the evaluation before that round.
+    #media; #number = mediaCount++; #round = mediaRound; #first;
     constructor(key, media) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       super();
       this.#media = media;
+      this.#first = $.matchMedia(media);
+    }
+    static {
+      hooks.mediaListened = (target) => {
+        if (!(#media in target)) return;
+        listened.add(target);
+        if (listened.size >= pruneAt) prune();
+      };
+      // Rust calls this function in a frame after a change of the device (`Page::media_events`).
+      hooks.mediaUpdate = () => {
+        prune();
+        const changed = [];
+        for (const m of listened) {
+          const matches = $.matchMedia(m.#media);
+          if (matches !== (m.#round === mediaRound ? m.#first : $.matchMedia(m.#media, true))) changed.push({ m, matches });
+        }
+        mediaRound++;
+        changed.sort((a, b) => a.m.#number - b.m.#number);
+        for (const { m, matches } of changed) dispatch.call(m, new MediaQueryListEvent('change', { __proto__: null, media: m.#media, matches }));
+      };
     }
     get media() { return this.#media; }
     get matches() { return $.matchMedia(this.#media); }
@@ -1622,14 +1664,9 @@
   expose('MediaQueryList', MediaQueryList);
   expose('matchMedia', (query) => new MediaQueryList(secret, str(query)));
 
-  const scrollArgs = (x, y, base) => {
-    [x, y] = scrollPoint(x, y);
-    const v = $.viewport();
-    $.scrollTo((base ? v[3] : 0) + (x === undefined ? (base ? 0 : v[3]) : x), (base ? v[4] : 0) + (y === undefined ? (base ? 0 : v[4]) : y));
-  };
-  expose('scrollTo', (x, y) => scrollArgs(x, y, false));
-  expose('scroll', (x, y) => scrollArgs(x, y, false));
-  expose('scrollBy', (x, y) => scrollArgs(x, y, true));
+  expose('scrollTo', (x, y) => scrollTarget(null, scrollPoint(x, y), false));
+  expose('scroll', (x, y) => scrollTarget(null, scrollPoint(x, y), false));
+  expose('scrollBy', (x, y) => scrollTarget(null, scrollPoint(x, y), true));
   expose('focus', () => {});
   expose('blur', () => {});
   expose('close', () => {});

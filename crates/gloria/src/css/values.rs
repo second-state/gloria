@@ -8,12 +8,19 @@ pub type PR<T> = Result<T, ()>;
 /// A computed length with a percentage part: `px + percent * base`. `percent` is a fraction (50% is 0.5).
 /// `lo` and `hi` are limits in pixels. They hold a `min()`, a `max()`, or a `clamp()` that compares a percentage
 /// with lengths: `min(100%, 600px)` is 100% with `hi` 600.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct LP {
     pub px: f32,
     pub percent: f32,
     pub lo: f32,
     pub hi: f32,
+}
+
+/// `0px` and `0%` are different values: a percentage of an unknown size is `auto`.
+impl PartialEq for LP {
+    fn eq(&self, other: &LP) -> bool {
+        (self.px, self.percent, self.lo, self.hi) == (other.px, other.percent, other.lo, other.hi) && self.has_percent() == other.has_percent()
+    }
 }
 
 impl Default for LP {
@@ -27,19 +34,24 @@ impl LP {
     /// The value `normal` of `row-gap` and `column-gap`: a length of zero that `is_normal` knows. Its lower
     /// limit is zero, which no other length without a percentage has (see `limited`).
     pub const NORMAL: LP = LP { px: 0.0, percent: 0.0, lo: 0.0, hi: f32::INFINITY };
-    /// `0%`. The value is `ZERO`, and the sign of the percentage shows the serialization that the zero was one.
-    pub const ZERO_PERCENT: LP = LP::new(0.0, -0.0);
+    /// `0%`. The sign of the percentage shows that the zero is a percentage.
+    pub const ZERO_PERCENT: LP = LP { px: 0.0, percent: -0.0, lo: f32::NEG_INFINITY, hi: f32::INFINITY };
     /// True for the value `normal` of a gap.
     pub fn is_normal(&self) -> bool {
         *self == LP::NORMAL
     }
     pub const fn new(px: f32, percent: f32) -> LP {
+        // `calc(-1 * 10px)` gives a percentage of -0 here: it is not a percentage.
+        let percent = if percent == 0.0 { 0.0 } else { percent };
         LP { px, percent, lo: f32::NEG_INFINITY, hi: f32::INFINITY }
     }
     pub const fn px(px: f32) -> LP {
         LP::new(px, 0.0)
     }
     pub const fn percent(percent: f32) -> LP {
+        if percent == 0.0 {
+            return LP::ZERO_PERCENT;
+        }
         LP::new(0.0, percent)
     }
     pub fn resolve(&self, base: f32) -> f32 {
@@ -53,8 +65,9 @@ impl LP {
             LP { lo, hi, ..self }
         }
     }
+    /// True for a length with a percentage, also for `0%`.
     pub fn has_percent(&self) -> bool {
-        self.percent != 0.0
+        self.percent != 0.0 || self.percent.is_sign_negative()
     }
     /// The value, or `None` if it has a percentage and the base is not known.
     pub fn resolve_opt(&self, base: Option<f32>) -> Option<f32> {
@@ -198,7 +211,6 @@ impl Len {
             Len::Vh(v) => LP::px(v * ctx.vh / 100.0),
             Len::Vmin(v) => LP::px(v * ctx.vw.min(ctx.vh) / 100.0),
             Len::Vmax(v) => LP::px(v * ctx.vw.max(ctx.vh) / 100.0),
-            Len::Pct(0.0) => LP::ZERO_PERCENT,
             Len::Pct(v) => LP::percent(*v),
             Len::Calc(c) => match c.eval(ctx) {
                 CalcValue::Len(lp) => lp,

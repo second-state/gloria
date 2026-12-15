@@ -84,7 +84,7 @@ impl Page {
 ### The pump loop
 
 `Page::pump` does all work of the page that waits: it reads the network events (`Network::poll`, until `None`),
-continues the parse, runs the scripts, the timers that are due, the transitions and animations of CSS, and the
+continues the parse, runs the scripts, the timers that are due, the scroll events, the transitions and animations of CSS, and the
 animation frame callbacks, and then it makes the style, the layout, and the display list current. It does not block.
 
 ```rust
@@ -901,7 +901,8 @@ impl Page {
   `overflow: hidden`.
 - The drag of a finger scrolls with the same rules (section 4.1). It moves on one axis, and it keeps its scroll
   container until the finger leaves the screen. The host does the inertia with `Wheel` events.
-- `scroll_to` and `scroll_by` move only the viewport. A scroll of the viewport dispatches `scroll`.
+- `scroll_to` and `scroll_by` move only the viewport. The next `pump` dispatches `scroll` and
+  `scrollend`, one time for all scrolls since the last one.
 - The scroll origin is the start of the content, as in CSSOM View. In a document from left to right the range of
   `x` is from 0 to `content_size().width - viewport().width`. In a document from right to left (`direction: rtl`
   on the `body` element, or on the root element if there is no `body` element) the content overflows to the left:

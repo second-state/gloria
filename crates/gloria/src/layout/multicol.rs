@@ -17,7 +17,7 @@
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment};
 use super::tree::{BoxKind, Fieldset, LayoutBox};
-use super::{meter, Cb, LayoutCx};
+use super::{BoxHeight, meter, Cb, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
 use std::rc::Rc;
@@ -419,7 +419,7 @@ fn plain(cx: &mut LayoutCx) -> Rc<ComputedStyle> {
 }
 
 /// Lays out a multi-column container with a known content-box width. The fragment is at (0, 0).
-pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, box_height: BoxHeight) -> Fragment {
     let style = &b.style;
     let dims = cx.dims(style, cb.width);
     let mark = cx.abs.len();
@@ -430,18 +430,15 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
         let x = j as f32 * (width + gap);
         if rtl { content_w - width - x } else { x }
     };
-    let ratio_h = if forced_height.is_none() { cx.ratio_height(style, content_w, cb.height, &dims) } else { None };
-    let inner_h = match forced_height {
-        Some(h) => Some(h),
-        None => cx.definite_height(style, cb.height, &dims).or(ratio_h).map(|h| cx.clamp_height(style, h, cb.height, &dims)),
-    };
+    let ratio_h = if box_height.value().is_none() { cx.ratio_height(style, content_w, cb.height, &dims) } else { None };
+    let inner_h = cx.known_height(style, box_height, cb.height, &dims).or(ratio_h.map(|h| cx.clamp_height(style, h, cb.height, &dims)));
     // The largest height of a column: the height of the container, or its `max-height`.
     let limit = inner_h.or_else(|| LayoutCx::height_of(style, style.max_height, cb.height, &dims).map(|v| v.max(0.0)));
 
     // The strip. A box with `column-span: all` in it only records its place.
     let outer = cx.spanners.replace(Vec::new());
     let mut floats = FloatCtx::new();
-    let flow = cx.layout_contents(b, width, inner_h, &mut floats, Point::default(), false, false);
+    let flow = cx.layout_contents(b, width, box_height.base(inner_h), &mut floats, Point::default(), false, false);
     let spanners = std::mem::replace(&mut cx.spanners, outer).unwrap_or_default();
     let strip_abs = cx.abs.len();
     let mut strip = Strip::default();
@@ -519,7 +516,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
 
     let content_h = match inner_h {
         Some(h) => h,
-        None => cx.auto_height(style, y, cb.height, &dims),
+        None => cx.content_height(style, box_height, y, cb.height, &dims),
     };
     let mut frag = cx.make_box(b, GSize::new(content_w, content_h), &dims, "multicol");
     let (ox, oy) = (dims.content_x(), dims.content_y());

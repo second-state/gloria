@@ -294,6 +294,8 @@ pub(crate) struct SheetSlot {
 
 /// The file of the sheet of a `link` element, for the bindings (`link.sheet`).
 struct SheetFile {
+    /// The number of the file. No other file of the document has it: a slot gets more than one file in its life.
+    id: usize,
     /// The URL of the response: the base URL of the sheet.
     base: String,
     /// The text, or `None` if the document must not read it: the file is of another origin, and no CORS check
@@ -331,7 +333,7 @@ pub(crate) struct DocSheet {
     /// The slot of the file of a `link` element. It is `slot`, until a script changes the rules: then `slot` has
     /// the rules of `edited`.
     file: Option<usize>,
-    edited: Option<String>,
+    edited: Option<Rc<str>>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
     scope: Option<NodeId>,
 }
@@ -831,6 +833,8 @@ frame_core! {
     title: String = String::new(),
     quirks: bool = false,
     slots: Vec<SheetSlot> = Vec::new(),
+    free_slots: Vec<usize> = Vec::new(),
+    file_count: usize = 0,
     top_slots: Vec<usize> = Vec::new(),
     doc_sheets: Vec<DocSheet> = Vec::new(),
     loads: HashMap<RequestId, Load> = HashMap::new(),
@@ -880,6 +884,9 @@ frame_core! {
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
+    scrolled: ScrollTargets = Default::default(),
+    scroll_ends: ScrollTargets = Default::default(),
+    media_device: Option<Device> = None,
     sheet_done: Vec<(usize, bool)> = Vec::new(),
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
@@ -1034,6 +1041,30 @@ pub(crate) struct CoreHosts {
     pub(crate) entropy: Box<dyn Entropy>,
 }
 
+/// A list of scroll containers without duplicates, in the order of their first change. `None` is the viewport.
+#[derive(Default)]
+pub(crate) struct ScrollTargets {
+    order: VecDeque<Option<NodeId>>,
+    known: HashSet<Option<NodeId>>,
+}
+
+impl ScrollTargets {
+    /// Returns false if the list had the target.
+    fn add(&mut self, target: Option<NodeId>) -> bool {
+        let new = self.known.insert(target);
+        if new {
+            self.order.push_back(target);
+        }
+        new
+    }
+
+    fn take(&mut self) -> Option<Option<NodeId>> {
+        let target = self.order.pop_front()?;
+        self.known.remove(&target);
+        Some(target)
+    }
+}
+
 /// The state of the page that the native functions of the bindings use. See the comment of the module.
 pub(crate) struct Core {
     pub(crate) hosts: CoreHosts,
@@ -1119,6 +1150,10 @@ pub(crate) struct Core {
     ua_sheet: Rc<Stylesheet>,
     quirks: bool,
     slots: Vec<SheetSlot>,
+    /// The slots of `slots` that no sheet uses (`Core::free_slots`).
+    free_slots: Vec<usize>,
+    /// The number of the last file of a sheet (`SheetFile::id`).
+    file_count: usize,
     top_slots: Vec<usize>,
     doc_sheets: Vec<DocSheet>,
     pub(crate) loads: HashMap<RequestId, Load>,
@@ -1275,6 +1310,12 @@ pub(crate) struct Core {
     pub(crate) resource_events: Vec<(NodeId, bool)>,
     /// The `load` and `error` events that `Page::resource_events` dispatches now. The next event is the last item.
     pub(crate) resource_dispatch: Vec<(NodeId, bool)>,
+    /// The scroll containers whose offset changed since their last `scroll` event (`Page::scroll_events`).
+    pub(crate) scrolled: ScrollTargets,
+    /// The scroll containers that had `scroll` and did not have `scrollend`.
+    pub(crate) scroll_ends: ScrollTargets,
+    /// The device of the last evaluation of the media query lists of scripts (`Page::media_events`).
+    pub(crate) media_device: Option<Device>,
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
@@ -1538,12 +1579,47 @@ impl Core {
     }
 
     fn new_slot(&mut self, parent: Option<usize>) -> usize {
-        let slot = self.slots.len();
-        self.slots.push(SheetSlot::default());
+        let slot = self.free_slots.pop().unwrap_or(self.slots.len());
+        if slot == self.slots.len() {
+            self.slots.push(SheetSlot::default());
+        }
         if let Some(p) = parent {
             self.slots[p].imports.push(slot);
         }
         slot
+    }
+
+    /// Makes the slots free that no sheet of the document and no load uses. A script that changes a sheet in a loop gets
+    /// the same slots again. `old` is the list of the sheets before the change.
+    fn free_unused_slots(&mut self, old: &[DocSheet]) {
+        let mut todo: Vec<usize> = self.doc_sheets.iter().flat_map(|s| [Some(s.slot), s.file]).flatten().collect();
+        let mut used = vec![false; self.slots.len()];
+        for slot in &todo {
+            used[*slot] = true;
+        }
+        if old.iter().flat_map(|s| [Some(s.slot), s.file]).flatten().all(|slot| used[slot]) {
+            return;
+        }
+        used.fill(false);
+        todo.extend(self.loads.values().filter_map(|load| if let Pending::Sheet { slot, .. } = load.what { Some(slot) } else { None }));
+        todo.extend(self.sheet_done.iter().map(|(slot, _)| *slot));
+        while let Some(slot) = todo.pop() {
+            if !std::mem::replace(&mut used[slot], true) {
+                todo.extend(&self.slots[slot].imports);
+            }
+        }
+        self.free_slots.clear();
+        for (slot, used) in used.into_iter().enumerate().rev() {
+            if !used {
+                self.slots[slot] = SheetSlot::default();
+                self.free_slots.push(slot);
+            }
+        }
+    }
+
+    fn set_file(&mut self, slot: usize, base: String, text: Option<String>) {
+        self.file_count += 1;
+        self.slots[slot].file = Some(SheetFile { id: self.file_count, base, text });
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
@@ -1568,7 +1644,7 @@ impl Core {
             let css = String::from_utf8_lossy(&bytes).into_owned();
             self.install_sheet(slot, &css, "", media, depth, &layers);
             if depth == 0 {
-                self.slots[slot].file = Some(SheetFile { base: String::new(), text: Some(css) });
+                self.set_file(slot, String::new(), Some(css));
             }
         } else {
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, link);
@@ -1681,7 +1757,7 @@ impl Core {
                     if depth == 0 {
                         // A load with a CORS mode ended with an error if its CORS check failed.
                         let readable = !load.foreign || load.cors.is_some();
-                        self.slots[slot].file = Some(SheetFile { base: load.url, text: readable.then_some(css) });
+                        self.set_file(slot, load.url, readable.then_some(css));
                     }
                 }
             }
@@ -1899,30 +1975,30 @@ impl Core {
             self.collect(dom);
         }
         let source = self.link_source(dom, n)?;
-        let id = self.doc_sheets.iter().find(|s| s.node == n && s.key == source.key)?.file?;
-        let file = self.slots[id].file.as_ref()?;
-        Some(LinkSheet { id, href: source.target, readable: file.text.is_some() })
+        let slot = self.doc_sheets.iter().find(|s| s.node == n && s.key == source.key)?.file?;
+        let file = self.slots[slot].file.as_ref()?;
+        Some(LinkSheet { id: file.id, href: source.target, readable: file.text.is_some() })
     }
 
     /// The text of the file of a `LinkSheet`, if the document can read it.
     pub(crate) fn link_sheet_text(&self, id: usize) -> Option<&str> {
-        self.slots.get(id)?.file.as_ref()?.text.as_deref()
+        self.slots.iter().filter_map(|s| s.file.as_ref()).find(|f| f.id == id)?.text.as_deref()
     }
 
     /// The slot that the document uses for a `link` element: the slot of its file, or a slot with the rules that a
     /// script gave to the sheet.
-    fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<String>) {
-        let Some(rules) = dom.edited_rules(n, &file.to_string()) else { return (file, None) };
-        let Some(base) = self.slots[file].file.as_ref().map(|f| f.base.clone()) else { return (file, None) };
-        let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_deref() == Some(rules)) {
+    fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<Rc<str>>) {
+        let Some((id, base)) = self.slots[file].file.as_ref().map(|f| (f.id, f.base.clone())) else { return (file, None) };
+        let Some(rules) = crate::dom::edited_rules(dom, n, &id.to_string()).map(|r| r.text()) else { return (file, None) };
+        let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_ref() == Some(&rules)) {
             Some(s) => s.slot,
             None => {
                 let slot = self.new_slot(None);
-                self.install_sheet(slot, rules, &base, media_list(media), 0, &ImportLayers::default());
+                self.install_sheet(slot, &rules, &base, media_list(media), 0, &ImportLayers::default());
                 slot
             }
         };
-        (slot, Some(rules.to_string()))
+        (slot, Some(rules))
     }
 
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
@@ -2003,7 +2079,8 @@ impl Core {
         let roots = std::iter::once(dom.document()).chain(nodes.iter().copied().filter(|n| shadow && dom.shadow_data(*n).is_some()));
         for root in roots {
             let scope = (root != dom.document()).then_some(root);
-            for (media, text) in dom.adopted_sheets(root) {
+            for crate::dom::AdoptedSheet { media, rules, .. } in crate::dom::adopted_sheets(dom, root) {
+                let text = rules.text();
                 let key = format!("a{media}\0{text}");
                 let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
                 let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
@@ -2011,7 +2088,7 @@ impl Core {
                     let media = media_list(media);
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
-                    self.install_sheet(slot, text, &base, media, 0, &ImportLayers::default());
+                    self.install_sheet(slot, &text, &base, media, 0, &ImportLayers::default());
                     slot
                 });
                 if scope.is_none() {
@@ -2025,6 +2102,7 @@ impl Core {
         if of_document(&old) != of_document(&self.doc_sheets) {
             self.style_dirty = true;
         }
+        self.free_unused_slots(&old);
     }
 
     /// Makes the rule sets of the shadow trees current. Returns the hosts of the shadow trees whose rules changed.
@@ -2165,11 +2243,29 @@ impl Core {
     }
 
     /// Puts the scroll offset of each scroll container into its range. The range changes with the layout.
-    fn limit_scrolls(&self, dom: &mut Dom) {
+    fn limit_scrolls(&mut self, dom: &mut Dom) {
+        let mut moved = Vec::new();
         for (n, range) in &self.scroll_areas {
             let old = dom.scroll_offset(*n);
-            if old != Point::default() {
-                dom.set_scroll_offset(*n, range.clamp(old));
+            if old != Point::default() && range.clamp(old) != old {
+                moved.push((*n, range.clamp(old)));
+            }
+        }
+        // The order of a hash map is not fixed: the events have the order of the nodes.
+        moved.sort_by_key(|(n, _)| *n);
+        for (n, to) in moved {
+            self.scroll_node(dom, n, to);
+        }
+    }
+
+    /// Sets the scroll offset of a scroll container. A change gives a `scroll` event in the next frame.
+    pub(crate) fn scroll_node(&mut self, dom: &mut Dom, n: NodeId, to: Point) {
+        if dom.scroll_offset(n) != to {
+            dom.set_scroll_offset(n, to);
+            self.paint_dirty = true;
+            if self.scrolled.add(Some(n)) {
+                // The task of now can remove the element and collect. The next tasks read `held_nodes`.
+                dom.document_data_mut().pinned.push(n);
             }
         }
     }
@@ -2436,6 +2532,7 @@ impl Core {
         if to != self.scroll {
             self.scroll = to;
             self.paint_dirty = true;
+            self.scrolled.add(None);
         }
     }
 
@@ -2793,6 +2890,8 @@ impl Page {
             ua_sheet: ua::sheet(),
             quirks: false,
             slots: Vec::new(),
+            free_slots: Vec::new(),
+            file_count: 0,
             top_slots: Vec::new(),
             doc_sheets: Vec::new(),
             loads: HashMap::new(),
@@ -2883,6 +2982,9 @@ impl Page {
             image_waiters: Vec::new(),
             resource_events: Vec::new(),
             resource_dispatch: Vec::new(),
+            scrolled: Default::default(),
+            scroll_ends: Default::default(),
+            media_device: None,
             sheet_done: Vec::new(),
             image_done: Vec::new(),
             fonts_changed: false,
@@ -3028,7 +3130,7 @@ impl Page {
     /// The nodes that the page holds outside of the heap. The GC must keep them while a script runs.
     fn held_nodes(&self) -> Vec<NodeId> {
         let c = &self.c;
-        let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator);
+        let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
@@ -3355,6 +3457,7 @@ impl Page {
 
     /// Collects the heap now. A host does not need this function. The tests of the GC use it.
     pub fn gc(&mut self) -> usize {
+        self.pin_held_nodes();
         self.dom.engine().gc()
     }
 
@@ -3546,6 +3649,7 @@ impl Page {
         core.base_url = base_url.to_string();
         core.title.clear();
         core.slots.clear();
+        core.free_slots.clear();
         core.top_slots.clear();
         core.doc_sheets.clear();
         core.images.clear();
@@ -3571,6 +3675,9 @@ impl Page {
         core.image_waiters.clear();
         core.resource_events.clear();
         core.resource_dispatch.clear();
+        core.scrolled = Default::default();
+        core.scroll_ends = Default::default();
+        core.media_device = None;
         core.sheet_done.clear();
         core.image_done.clear();
         core.visual = None;
@@ -4054,7 +4161,8 @@ impl Page {
         // The messages that the tasks of this call sent go to the host now.
         self.c.drive_sockets();
         let next_timer = self.min_over_frames(|page| {
-            let script_timer = if page.c.frame_requested { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
+            let scrolled = !page.c.scrolled.order.is_empty() || (!page.c.scroll_ends.order.is_empty() && !page.touch_scrolls());
+            let script_timer = if page.c.frame_requested || scrolled || page.c.media_device.is_some_and(|d| d != page.c.device()) { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
@@ -4152,6 +4260,8 @@ impl Page {
         self.resource_events();
         self.advance();
         self.run_timers();
+        self.scroll_events();
+        self.media_events();
         // The transitions and the animations get the time of the Clock, and their events are dispatched.
         crate::animate::sample(&mut self.c, &mut self.dom);
         self.dispatch_effect_events();
@@ -4185,6 +4295,47 @@ impl Page {
     fn font_events(&mut self) {
         if self.c.fonts_watched && std::mem::take(&mut self.c.fonts_changed) {
             self.task(|vm| js::hook(vm, "fontsUpdate", &[]).map(|_| ()));
+        }
+    }
+
+    /// Dispatches `scroll` and `scrollend` at the scroll containers whose offset changed since the last frame, one time
+    /// for each (CSSOM View, section 13.1, "run the scroll steps"). The scrolls of scripts, of the user, and of the
+    /// host, and the changes of the layout that move an offset, all come here. A scroll in a listener waits for the
+    /// next frame. Each scroll is at its end at once, except the scroll of a finger that is on the screen.
+    fn scroll_events(&mut self) {
+        // A target stays in `scroll_ends` between its two events: a root of the collector.
+        if !self.touch_scrolls() {
+            self.scroll_end_events();
+        }
+        for _ in 0..self.c.scrolled.order.len() {
+            let Some(target) = self.c.scrolled.take() else { break };
+            self.c.scroll_ends.add(target);
+            self.fire_scroll(target, "scroll");
+            if !self.touch_scrolls() {
+                self.scroll_end_events();
+            }
+        }
+    }
+
+    fn scroll_end_events(&mut self) {
+        while let Some(target) = self.c.scroll_ends.take() {
+            self.fire_scroll(target, "scrollend");
+        }
+    }
+
+    /// An event of the viewport goes to the document and bubbles to the window.
+    fn fire_scroll(&mut self, target: Option<NodeId>, name: &str) {
+        let node = target.unwrap_or_else(|| self.dom.document());
+        self.dispatch_event(node, DomEvent::new(name, target.is_none(), false));
+    }
+
+    /// Dispatches `change` at the `MediaQueryList` objects whose answer changed since the last frame (CSSOM View,
+    /// section 4.2, "evaluate media queries and report changes"; `hooks.mediaUpdate` of `js/dom.js`).
+    fn media_events(&mut self) {
+        let device = self.c.device();
+        if self.c.media_device != Some(device) {
+            self.task(|vm| js::hook(vm, "mediaUpdate", &[]).map(|_| ()));
+            self.c.media_device = Some(device);
         }
     }
 
@@ -4638,14 +4789,9 @@ impl Page {
         (self.c.scroll_range.min, self.c.scroll_range.max)
     }
 
-    /// Moves the viewport. The page puts the offset into `scroll_range`.
+    /// Moves the viewport. The page puts the offset into `scroll_range`. The next `pump` dispatches `scroll`.
     pub fn scroll_to(&mut self, x: f32, y: f32) {
-        let before = self.c.scroll;
         self.c.scroll_to(x, y);
-        if self.c.scroll != before {
-            let document = self.dom.document();
-            self.dispatch_event(document, DomEvent::new("scroll", true, false));
-        }
     }
 
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
@@ -4847,9 +4993,7 @@ impl Page {
         if new == old {
             return false;
         }
-        self.dom.set_scroll_offset(node, new);
-        self.c.paint_dirty = true;
-        self.dispatch_event(node, DomEvent::new("scroll", false, false));
+        self.c.scroll_node(&mut self.dom, node, new);
         true
     }
 
@@ -5066,6 +5210,7 @@ pub(crate) fn held_nodes(
     actions: &VecDeque<Action>,
     dynamic_scripts: &[NodeId],
     animator: &crate::animate::Animator,
+    scrolled: [&ScrollTargets; 2],
 ) -> Vec<NodeId> {
     let mut held: Vec<NodeId> = scripts.iter().filter(|s| !matches!(s.state, ScriptState::Done)).map(|s| s.node).collect();
     held.extend(image_waiters.iter().map(|(n, _)| *n));
@@ -5082,6 +5227,7 @@ pub(crate) fn held_nodes(
     }
     held.extend(dynamic_scripts.iter().copied());
     held.extend(animator.nodes());
+    held.extend(scrolled.iter().flat_map(|s| &s.order).flatten());
     held
 }
 
@@ -5172,4 +5318,82 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
         engine.vm().set_guest_heap_limit(heap_limit / 2);
     }
     engine
+}
+
+/// The slots of the style sheets: the fields are private, so the tests are here.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{FixedText, ManualClock, ScriptedNetwork, ScriptedResponse, TestEntropy};
+
+    fn page(net: &ScriptedNetwork, html: &str) -> Page {
+        let hosts = Hosts { text: Box::new(FixedText::new()), network: Box::new(net.clone()), clock: Box::new(ManualClock::new()), entropy: Box::new(TestEntropy::new()) };
+        let mut p = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+        p.load_html(&format!("<!doctype html>{html}"), "http://site.test/");
+        for _ in 0..4 {
+            p.pump();
+        }
+        p
+    }
+
+    /// The number of slots and the bytes of the heap after a number of steps. Each step is a frame.
+    fn run(p: &mut Page, steps: u32, script: &str) -> (usize, usize) {
+        for _ in 0..steps {
+            // The text is the same in each step: the engine keeps the strings of each new source text.
+            p.eval(&format!("n++; {script}")).unwrap();
+            p.pump();
+        }
+        p.gc();
+        (p.c.slots.len(), p.heap_memory().bytes)
+    }
+
+    #[test]
+    fn a_script_that_changes_sheets_in_a_loop_gets_the_same_slots() {
+        let net = ScriptedNetwork::new();
+        net.respond("GET", "http://site.test/a.css", ScriptedResponse::new(200, "text/css", b"p { left: 0 }"));
+        let start = "<style id=s>p { top: 0 }</style><link id=l rel=stylesheet href=/a.css><p>x</p><div id=host></div>
+            <script>var n = 0; var made = new CSSStyleSheet(); document.adoptedStyleSheets = [made]; host.attachShadow({ mode: 'open' }).adoptedStyleSheets = [made];</script>";
+        for script in [
+            "s.sheet.insertRule(`p { width: ${n}px }`); s.sheet.deleteRule(1);",
+            "s.textContent = `p { width: ${n}px }`;",
+            "made.replaceSync(`p { width: ${n}px }`);",
+            "l.sheet.insertRule(`p { width: ${n}px }`); l.sheet.deleteRule(1);",
+            "s.textContent = `@import url(data:text/css,p{top:${n}px}); @import url(/a.css); p { width: ${n}px }`;",
+            "s.media = `(min-width: ${n}px)`;",
+            "{ const e = document.createElement('style'); e.textContent = `p { width: ${n}px }`; s.replaceWith(e); e.id = 's'; window.s = e; }",
+            "{ const e = document.createElement('link'); e.rel = 'stylesheet'; e.href = '/a.css?' + n; l.replaceWith(e); e.id = 'l'; window.l = e; }",
+        ] {
+            let mut p = page(&net, start);
+            let (slots, _) = run(&mut p, 20, script);
+            let (_, bytes) = run(&mut p, 500, script);
+            let (more, last) = run(&mut p, 1500, script);
+            assert!(slots <= 10 && more <= slots + 1, "{script}: {slots} {more} slots");
+            assert!(last < bytes + 200_000, "{script}: {bytes} {last} bytes");
+        }
+    }
+
+    #[test]
+    fn a_free_slot_does_not_mix_two_files() {
+        let net = ScriptedNetwork::new();
+        for n in 0..4 {
+            net.respond("GET", &format!("http://site.test/{n}.css"), ScriptedResponse::new(200, "text/css", format!("p {{ width: {}px }}", 10 + n).as_bytes()));
+        }
+        let mut p = page(&net, "<link id=l rel=stylesheet href=/0.css><p id=p>x</p>");
+        let read = "[l.sheet.cssRules.length, l.sheet.cssRules[0].cssText, getComputedStyle(p).width].join()";
+        for n in 0..8 {
+            p.eval(&format!("window.old = l.sheet; l.href = '/{}.css'", n % 4)).unwrap();
+            p.pump();
+            p.pump();
+            assert_eq!(p.eval(read).unwrap(), format!("1,p {{ width: {}px; }},{}px", 10 + n % 4, 10 + n % 4));
+            // The rules of the script belong to the old file, also when the new file gets its slot.
+            p.eval("l.sheet.insertRule('p { width: 99px }', 1)").unwrap();
+            p.pump();
+            assert_eq!(p.eval("getComputedStyle(p).width").unwrap(), "99px");
+        }
+        // The load of a sheet that is not in the document any more does not write into the slot of another one.
+        p.eval("l.href = '/1.css'; document.styleSheets.length; l.remove(); const e = document.createElement('style'); e.textContent = 'p { width: 5px }'; document.head.append(e); e.sheet; getComputedStyle(p).width").unwrap();
+        p.pump();
+        p.pump();
+        assert_eq!(p.eval("getComputedStyle(p).width").unwrap(), "5px");
+    }
 }

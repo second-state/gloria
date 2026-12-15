@@ -1731,13 +1731,13 @@ fn internal_set_slot(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 }
 
 /// `$.setSheetRules(el, source, rules)`: a script changed the rules of the sheet of a `style` element or of a
-/// `link` element. `source` is the text of a `style` element, or the number that `$.linkSheet` gave. With `null` for
-/// the rules, the sheet has the rules of its source again.
+/// `link` element. `source` is the text of a `style` element, or the number that `$.linkSheet` gave. `rules` is a list of
+/// `$.ruleTexts`. With `null` for the rules, the sheet has the rules of its source again.
 fn internal_set_sheet_rules(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let source = string(vm, arg(args, 1))?;
-    let rules = if arg(args, 2).is_null() { None } else { Some(string(vm, arg(args, 2))?) };
-    vm.set_sheet_rules(el, &source, rules.as_deref());
+    let rules = super::sheets::rules_of(vm, arg(args, 2));
+    dom::set_sheet_rules(vm, el, &source, rules);
     Ok(Value::UNDEFINED)
 }
 

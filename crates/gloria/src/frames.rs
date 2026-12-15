@@ -209,7 +209,7 @@ pub(crate) fn can_read(vm: &Vm, id: u32) -> bool {
 }
 
 /// True if the document of the current realm is a secure context (Secure Contexts, section 3.1): its URL and the
-/// URL of each document around it have the scheme `https`. A document with the URL `about:srcdoc` or `about:blank`
+/// URL of each document around it are potentially trustworthy (`policy::potentially_trustworthy`). A document with the URL `about:srcdoc` or `about:blank`
 /// has the URL of the document that made it.
 pub(crate) fn secure_context(vm: &Vm) -> bool {
     dom::state(vm).page.as_deref().is_some_and(|core| secure_from(vm, core, core.frame_id))
@@ -230,11 +230,11 @@ fn secure_from(vm: &Vm, core: &Core, mut id: u32) -> bool {
     }
 }
 
-/// True if the URL of a document has the scheme `https`. `source` is `FrameCore::origin_source`: the URL of the
+/// True if the URL of a document is potentially trustworthy. `source` is `FrameCore::origin_source`: the URL of the
 /// document that made a document with an `about:` URL.
 pub(crate) fn secure_url(url: &str, source: Option<&str>) -> bool {
     let url = source.filter(|_| url.starts_with("about:")).unwrap_or(url);
-    url.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("https:"))
+    Url::parse(url, None).is_ok_and(|u| crate::policy::potentially_trustworthy(&u))
 }
 
 /// The window of a frame for a script of the current realm. This is the one function that gives a window to a
@@ -1008,7 +1008,7 @@ impl Page {
         }
         for entry in dom::state(&self.dom).frames.values() {
             let c = &entry.core;
-            held.extend(crate::page::held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator));
+            held.extend(crate::page::held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]));
         }
         held
     }

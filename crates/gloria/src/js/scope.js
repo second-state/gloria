@@ -8,7 +8,7 @@
   'use strict';
   const self = globalThis;
   const { secret, expose, fail, handlerAccessor, messageEvent, pack, unpack, usv } = S;
-  const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN } = S.net;
+  const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, ORIGIN } = S.net;
 
   // The attributes of a global scope are properties of the global object (WebIDL, `[Global]`): `var onmessage`
   // of a script then sets the handler.
@@ -105,6 +105,6 @@
   attribute('location', () => location);
   attribute('name', () => $.workerInfo()[0]);
   attribute('origin', () => { const d = documentParts(); return d ? d[ORIGIN] : 'null'; });
-  attribute('isSecureContext', () => { const d = documentParts(); return Boolean(d) && d[PROTOCOL] === 'https:'; });
+  attribute('isSecureContext', () => $.workerInfo()[3]);
   for (const key of ['navigator', 'performance', 'crypto', 'console']) Object.defineProperty(self, key, { enumerable: true });
 })

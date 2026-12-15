@@ -386,6 +386,13 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   `prefers-reduced-motion`; other features have a fixed answer. A length can be a math function (`calc()`,
   `min()`, `max()`, `clamp()`). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
   nested parentheses are read (Media Queries 4, section 3).
+- A `MediaQueryList` gives `change` (`MediaQueryListEvent`) when its answer is not the answer of the last frame
+  (CSSOM View, section 4.2; `Page::media_events`, `hooks.mediaUpdate` in `js/dom.js`). The step runs only after a
+  change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`, or
+  `Page::set_touch_points`. It is after the scroll events and before the animation frame callbacks, in the order in
+  which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away. The
+  color scheme is always `light`: the host has no setting for it. The tests are
+  `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
   `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), and `@starting-style` (the section
@@ -550,9 +557,21 @@ A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/glob
 - Rust keeps the text of the file of each `link` element (`SheetSlot::file`). The object parses it at the first read
   of the rules. `#source` of the object is the number of the load: a new load gives a new object, and an old object
   changes nothing in the document.
-- A change of the rules gives the text of all rules to the element (`DomTree::set_sheet_rules`). The page parses that
-  text into a slot of its own (`Core::edited_slot`) with the URL of the file as the base URL. The slot of the file
-  stays, so the page does not load the file again.
+- Rust has the text of each rule of a changed sheet in a list (`js/sheets.rs`, `RuleTexts`). The sheet object, the
+  element (`dom::set_sheet_rules`), and the documents and shadow roots that adopt the sheet share one list. A call of
+  `insertRule` or `deleteRule` gives Rust one text, so its work does not grow with the number of rules; before, each
+  call made the text of the sheet again, and 10000 calls were above the step budget of a task. If a script
+  changed the array of `cssRules`, the object makes a new list.
+- The page joins the list one time in the next update and parses the text into a slot of its own
+  (`Core::edited_slot`) with the URL of the file as the base URL. The slot of the file stays, so the page does not
+  load the file again.
+- **The slots.** Each sheet and each `@import` file has a slot (`Core::slots`). A change of a text, of a media query, or
+  of the rules makes a new sheet in a new slot. After each change `Core::free_unused_slots` marks the slots that the
+  sheets of the document, their imports, and the open loads use, and the others are free for the next sheets. Thus
+  a script that changes a sheet in a loop does not make the page grow. A slot gets more than one file in its life, so
+  the number of a load (`SheetFile::id`) is not the number of its slot. The tests are the unit tests of
+  `page.rs` and `crates/gloria/tests/sheet_rules.rs`. An update after a change parses the full text of the sheet:
+  a script that reads the layout after each `insertRule` pays for all rules each time.
 - **The document reads only a file that it may read.** The file is readable if each URL of its request has the origin
   of the document, or if the element has `crossorigin` and the CORS check passed. Else each read and each change of
   the rules gives a `SecurityError`, and Rust keeps no text (CSSOM, section 6.1, the origin-clean flag). `href` is the
@@ -1208,7 +1227,7 @@ A layout tree dump prints the fragment tree. The tests compare this text.
 A container can lay out one child more than one time: a flex container lays out a column item for its content
 height and then for its used size, and a stretched item of a row or of a grid area has a second layout.
 `LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
-containing block, the forced height, and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
+containing block, the height (`BoxHeight`), and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
 key, so a box with one layout makes no copy of its fragment. Without the table, the time for nested containers
 grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode. It does not measure time: it compares the number of
 the fragments of boxes that the layout makes (`gloria::work::boxes`) for 6 levels and for 12 levels.
@@ -1382,7 +1401,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   at the left. If `left` and `right` are `auto`, the box is at its static position, and the direction of the
   block that has the static position decides the side: in a block from right to left, the right margin edge of
   the box is at the right edge of the content, or at the place in the line where the box is in logical order
-  (`AbsPending::rtl`). The same for the static position in a flex container and in a grid. The grid area of an
+  (`AbsPending::anchor`). The grid area of an
   absolutely positioned child of a grid from right to left counts its column lines from the right.
 - The initial containing block has the principal direction of the document ("Overflow and scrolling"): a root
   element that is narrower than the viewport is at the right, and the rules above apply to the boxes whose
@@ -1403,7 +1422,38 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 The algorithm of CSS Flexible Box Layout Level 1 section 9, in full: `order`, flex base sizes, hypothetical main sizes,
 line collection, the resolution of flexible lengths with the freeze loop, cross sizes, `align-content`, `justify-content`,
 `align-items` and `align-self` (also `baseline`, as `flex-start` for column containers), `auto` margins, `gap`, the reverse directions,
-and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the content size suggestion, clamped by the specified size.
+and `wrap-reverse`. The tests are `tests/flex_sizes.rs` and `crates/gloria-ref/tests/flex_grid.rs`; their expected
+values are the values of Chrome. The second test reads `flex_grid_cases.txt`: the HTML of 297 cases and the rectangles
+that Chrome gives to their elements. `flex_grid.py` writes the rectangles with headless Chrome.
+
+- **The automatic minimum size** (`min-width: auto`, section 4.5) is the content size suggestion, clamped by the specified size.
+- **An item with a ratio** (a replaced element, or a box with `aspect-ratio`; `LayoutCx::ratio`). If its cross size is
+  definite (`flex::item_cross`: a size of the style, or the stretch in the one line of a container with a definite
+  cross size), the ratio gives its flex base size and its automatic minimum size (`flex::transferred`). Thus an image of
+  100 by 50 pixels in a row with the height 30 is 60 pixels wide.
+- **A container that shrinks to fit** (`flex::intrinsic`, section 9.9). An item gives its min-content and max-content
+  contributions. A flex basis that is a length limits them, as in Chrome: an item that cannot grow has not more than its
+  hypothetical size, and an item that cannot shrink has not less.
+- **Definite and indefinite heights** (section 9.8). `layout_box` gets a `BoxHeight`. `Fixed` is a height that the
+  caller decided and that the percentages in the content read: the stretch, and the main size of an item in a column if
+  the container has a definite height or the item has a definite flex basis. `Loose` is the main size of an item in
+  another column: the percentages in the content are `auto`. `Content` is the height of the content without the
+  `height` of the style: the content size suggestion of an item in a column. `Style` is each other box.
+- **The second layout.** An item that stretches has a second layout with its definite height, also if the height does
+  not change, when its content reads the height (`LayoutCx::reads_height`: a percentage on the block axis, or an item
+  with a ratio in a flex container). The intrinsic width of a box reads its height too, for an image with
+  `height: 100%` (`LayoutCx::intrinsic_in`).
+
+The differences from Chrome that the comparison found, and the reason for each one:
+
+- `align-items: baseline` in a column is `flex-start`, as in the standard. Chrome aligns the left margins of the items.
+- The intrinsic width of a column container with `flex-wrap: wrap` and a definite height is the width of one line
+  of items, not the sum of its lines: the standard gives this size as an algorithm that needs a layout for each width.
+- `flex-basis: content` is `auto`. An `input` with `type=checkbox` does not stretch.
+- A box with `aspect-ratio` and a percentage height without a base grows with its content, as with `height: auto`.
+  Chrome does not let it grow.
+- `justify-self` and `justify-items` have no effect on a block box in normal flow (CSS Box Alignment 3, section 6.1).
+- The rectangle of a `br` element is empty.
 
 ### Grid layout
 
@@ -1421,10 +1471,15 @@ and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the conten
    the maximization of the tracks, the size of one `fr`, and the stretch of `auto` tracks. The columns come first. Then
    each item gets a fragment at the width of its columns, and the height of the fragment sizes the rows. The rows of a
    container with `height: auto` are sized with the max-content constraint; `min-height` and `max-height` then give a
-   definite size if the content does not fit them.
+   definite size if the content does not fit them. A percentage in the rows or in the row gap then reads the height that
+   the rows gave to the container. If the width of an item can come from the height of its area (an image with
+   `height: 50%`, a box with `aspect-ratio`), the columns get their sizes one more time with the heights of the areas,
+   and the rows after them (section 11.1, steps 3 and 4; `grid::set_area_heights`).
 4. **Alignment.** `justify-content` and `align-content` put the tracks into the content box. `justify-self` and
    `align-self` (from `justify-items` and `align-items`) put an item into its area; `stretch` gives the item the size of
-   the area; `auto` margins take the free space. The items of one row with `baseline` share a baseline.
+   the area; `auto` margins take the free space. The items of one row with `baseline` share a baseline. A replaced
+   element stretches only with `stretch` in its own property or in `justify-items`, and its ratio gives the other size. A
+   box with `aspect-ratio` that stretches on the inline axis gets its height from the ratio.
 5. **Positioned children.** A child with `position: absolute` and a grid position has its grid area as its containing
    block, if the grid container is its containing block. A line that is `auto` is the padding edge of the container.
 
@@ -1458,10 +1513,10 @@ The limits of subgrid: the baseline alignment does not go through a subgrid (the
 of its parent share no baseline); a gap of a subgrid with a percentage is zero while the tracks get their sizes; the
 placement in a subgrid for the track sizing reads no `repeat(auto-fill)` of the other axis with its definite size.
 
-The other limits: the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
-replaced element does not stretch (`normal` and `stretch` are the same value in `ComputedStyle`); the baseline alignment
-is only for the block axis and for items that span one row; a percentage track or gap in a container of unknown size is `auto` or zero;
-an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.
+The other limits: the repetition of the column sizing does not go into a subgrid; `align-items: stretch` is the same
+value as `normal` in `ComputedStyle`, so a replaced element and a box with a ratio do not stretch with it; the baseline
+alignment is only for the block axis and for items that span one row; a percentage column or column gap in a container
+that shrinks to fit is `auto` or zero for the width of the container; an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.
 
 ### Multi-column layout
 
@@ -1811,7 +1866,12 @@ rendered legend is the first `legend` child that does not float and is in the fl
 - `absolute`: the containing block is the padding box of the nearest positioned ancestor, or the initial containing block.
   Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
   The static position of a block-level box after the content of a line is below that line; the static position
-  of an inline-level box is after the content, on the line.
+  of an inline-level box is after the content, on the line. In a flex container, the static position is the place of
+  the box as the only item: `justify-content` and `align-self` apply (CSS Flexbox 1, section 4.1). In a grid, it is
+  the place that `justify-self` and `align-self` give in the content box, or in the padding box if the grid is the
+  containing block. `AbsPending` keeps a point and the part of the box that is at this point (`anchor`: 0 for the
+  start edge, 0.5 for the center, 1 for the end edge). The available width goes from this point to the edge of the
+  containing block.
 - An inline box that is positioned or that has a filter is a containing block too (`inline::place_contained`). The
   block goes from the start of the first fragment of the inline box to the end of its last fragment, and its size is
   not less than zero. The boxes out of flow are children of the first fragment. An inline box without a line is an
@@ -1891,6 +1951,15 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   makes the layout current and puts the value into the range; an element that is not a scroll container keeps
   the offset zero. `scrollWidth` and `scrollHeight` are the client size plus the size of the range, also for a
   box with `overflow: visible`.
+- Each change of a scroll offset gives a `scroll` event and a `scrollend` event in the next frame, one time for each
+  scroll container (CSSOM View, section 13.1; `Page::scroll_events`). `Core::scroll_node` and `Core::scroll_to` are
+  the only functions that write an offset, and they record the container (`Core::scrolled`): a scroll of a script, of
+  the user, of the host, and a layout that puts an offset into its range. The events come in the order of the first
+  changes, after the timers and before the animations and the animation frame callbacks. The event of the viewport
+  is at the document and bubbles; the event of an element does not bubble. A scroll in a listener waits for the
+  next frame. While a finger scrolls, `scrollend` waits until the finger leaves. Chrome gives the same lists, except
+  that Chrome gives `scrollend` after its animation for a scroll of the wheel. The scroll of the text in a text control
+  gives no event, because no script can read its offset. The tests are `crates/gloria/tests/scroll_events.rs`.
 - `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
   `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. The move has no
@@ -1914,7 +1983,9 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - `aspect-ratio` replaces the intrinsic ratio of a replaced element, unless the value has `auto` and the content has a ratio.
   A box that is not replaced, with a ratio and an `auto` height, gets its height from its width; the content can make it
   taller if `overflow` is `visible`. A float, an inline-block, or an absolutely positioned box with a ratio, a definite
-  height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
+  height, and an `auto` width gets its width from its height, and so does a block in normal flow. The width is not less
+  than the min-content width, unless the box clips its content or has a `min-width`. `min-height` and `max-height` limit
+  an `auto` width through the ratio (`LayoutCx::limit_by_ratio`). The ratio is for the box that `box-sizing` names.
 - `<canvas>` is a replaced box with the size of its bitmap: its `width` and `height` attributes, or 300 by 150 pixels
   (see "Canvas" below). The attributes are not presentational hints: they give the natural size and the ratio.
 - `<video>` shows its `poster` (tests: `crates/gloria/tests/poster.rs`). The engine plays no media, so the video always
@@ -2957,7 +3028,7 @@ a navigation cannot leave a handle of an old heap.
 |---|---|
 | A finger comes | `pointerover`, `pointerenter`, `pointerdown`, `touchstart` |
 | It moves more than 10 px | `gotpointercapture` (before the first event after `pointerdown`), `pointermove`, `touchmove` |
-| The page starts to scroll | `pointercancel`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchcancel`; then only `scroll` |
+| The page starts to scroll | `pointercancel`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchcancel`; then only `scroll`, and `scrollend` at the end |
 | It leaves | `pointerup`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchend` |
 | It was a tap | `mouseover`, `mouseenter`, `mousemove`, `mousedown`, `mouseup`, `click` (with `pointerType` `touch`) |
 
@@ -3093,9 +3164,11 @@ and `text/html` (`js/editing.js`, `js/editing.rs`; tests: `crates/gloria/tests/c
 has these names. Each function gives a promise. Rust makes each decision (`clipboard_allowed`), and it reads the facts
 from `Core`, not from the bindings. A call without permission gives a `NotAllowedError`:
 
-- **The secure context.** The URL of the document and of each document around it has the scheme `https`
-  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent.
-  `http://localhost` is not a secure context here.
+- **The secure context.** The URL of the document and of each document around it is potentially trustworthy
+  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent, and a
+  worker has the value of its owner. One function decides about a URL (`policy::potentially_trustworthy`; Secure
+  Contexts, section 3.1): the schemes `https` and `wss`, and the hosts `localhost`, `*.localhost`, `127.0.0.0/8`, and
+  `[::1]` with `http` or `ws`.
 - **The origin.** The document has the origin of the page. A frame of another origin and a sandboxed frame without
   `allow-same-origin` get no access, also after a click of the user in the frame. The `allow` attribute that gives a
   frame this permission in other browsers is not implemented.
@@ -3502,7 +3575,7 @@ pub enum InputEvent {
 - `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
   canceled it (see "Scripts" and "Interaction and navigation").
 - The dirty region is the full viewport after each change in this round.
-- The order in `pump`: the network events, the timers of scripts, the transitions and animations of CSS (they get the
+- The order in `pump`: the network events, the timers of scripts, the scroll events, the transitions and animations of CSS (they get the
   time of the Clock, and their events are dispatched), the animation frame callbacks, then style, layout, and the
   display list.
 
@@ -5781,7 +5854,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
@@ -5804,8 +5877,8 @@ Notes on the table:
   (`Page::set_viewport`), so `height` follows the keyboard. The page dispatches the events at the end of a `pump`
   (`Page::visual_viewport_events`): `resize` after a change of the size in CSS pixels, and `scroll` after a change of
   `pageLeft` or `pageTop`, also by a script. Chrome dispatches `scroll` there only when a zoomed viewport moves in the
-  page. Gloria dispatches it for each scroll, so a listener that reads `pageTop` gets the new value. `scrollend` is
-  not implemented. The tests are `crates/gloria/tests/visual_viewport.rs`.
+  page. Gloria dispatches it for each scroll, so a listener that reads `pageTop` gets the new value. `scrollend` does
+  not go to this object. The tests are `crates/gloria/tests/visual_viewport.rs`.
 - `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
   "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
   `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.

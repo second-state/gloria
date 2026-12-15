@@ -152,6 +152,7 @@ fn worker_create(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let module = vm.to_boolean(arg(args, 1));
     let name = string(vm, arg(args, 2))?;
     let foreign = foreign(vm);
+    let secure = crate::frames::secure_context(vm);
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
     let by = Creator {
         doc: c.doc_id,
@@ -163,6 +164,7 @@ fn worker_create(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         third_party: c.third_party,
         sandbox: c.sandbox,
         csp: c.csp.clone(),
+        secure,
         foreign,
     };
     let doc_id = c.new_doc_id();
@@ -245,10 +247,10 @@ fn worker_close(vm: &mut Vm, _: Value, _: &[Value]) -> R {
 fn worker_info(vm: &mut Vm, _: Value, _: &[Value]) -> R {
     let facts = core(vm).and_then(|c| {
         let id = c.worker_id;
-        c.workers.rec(id).map(|r| (r.name.clone(), r.module, r.life == crate::worker::Life::Closing))
+        c.workers.rec(id).map(|r| (r.name.clone(), r.module, r.life == crate::worker::Life::Closing, r.secure))
     });
-    let (name, module, closing) = facts.unwrap_or_default();
-    let values = vec![vm.str(&name), Value::bool(module), Value::bool(closing)];
+    let (name, module, closing, secure) = facts.unwrap_or_default();
+    let values = vec![vm.str(&name), Value::bool(module), Value::bool(closing), Value::bool(secure)];
     Ok(Value::obj(vm.new_array(values)))
 }
 

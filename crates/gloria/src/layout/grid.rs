@@ -5,12 +5,12 @@
 //! contributions of the items of its subgrids (`column_spans`, `row_spans`), sizes the tracks, and gives each
 //! subgrid the positions of the tracks that it covers (`SubAxis`, `LayoutCx::set_subgrid`).
 //!
-//! Not implemented: the repetition of the column sizing after the row sizing (section 11.1, step 3), and the
-//! stretch of a replaced element.
+//! An item can get its width from the height of its area (an image with `height: 100%`, for example). Then the
+//! columns get their sizes again after the rows (section 11.1, step 3 and 4; `set_area_heights`).
 
 use super::fragment::Fragment;
-use super::tree::{BoxKind, LayoutBox};
-use super::{AbsPending, Cb, Dims, LayoutCx};
+use super::tree::{BoxKind, LayoutBox, Replaced};
+use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
 use crate::css::grid::{is_subgrid, subgrid_names, subgrid_span, MAX_TRACKS};
 use crate::css::values::LP;
 use crate::geom::{Edges, Point, Rect, Size as GSize};
@@ -75,6 +75,16 @@ fn subgrid_axis(list: &[TrackEntry<LP>], areas: &GridAreas, axis: usize, sa: &Su
         names[end.min(count)].push(format!("{}-end", a.name));
     }
     Explicit { template: Vec::new(), count, names, auto_fit: None, fixed: true }
+}
+
+/// True if a row of the container has a percentage of the height of the container.
+pub(super) fn percent_rows(style: &ComputedStyle) -> bool {
+    fn track(t: &TrackSize<LP>) -> bool {
+        [&t.min, &t.max].iter().any(|b| matches!(b, Breadth::Len(lp) | Breadth::FitContent(lp) if lp.has_percent()))
+    }
+    let entry = |e: &TrackEntry<LP>| matches!(e, TrackEntry::Track(t) if track(t));
+    style.grid_auto_rows.iter().any(track)
+        || style.grid_template_rows.iter().any(|e| entry(e) || matches!(e, TrackEntry::Repeat { entries, .. } if entries.iter().any(entry)))
 }
 
 /// The size of a track for the count of an automatic repetition: the maximum if it is definite, or the minimum.
@@ -265,6 +275,9 @@ struct Item<'a> {
     abs: Vec<AbsPending<'a>>,
     /// The distance that the item moves down for the baseline of its row.
     shim: f32,
+    /// The height of the area and the content-box height that the stretch gives in it, after the first row sizing.
+    /// The contributions to the columns read them.
+    area_h: Option<(f32, Option<f32>)>,
 }
 
 struct Grid<'a> {
@@ -474,7 +487,7 @@ fn place<'a>(b: &'a LayoutBox, available: [Option<f32>; 2], gaps: [f32; 2], sub:
             item_span[axis] = (s, s + n);
             count[axis] = count[axis].max(s + n);
         }
-        items.push(Item { b: c, span: item_span, sub: child_sub[i], dims: Dims::default(), frag: None, abs: Vec::new(), shim: 0.0 });
+        items.push(Item { b: c, span: item_span, sub: child_sub[i], dims: Dims::default(), frag: None, abs: Vec::new(), shim: 0.0, area_h: None });
     }
     let mut collapsed = [vec![false; count[COL]], vec![false; count[ROW]]];
     for axis in 0..2 {
@@ -750,10 +763,16 @@ fn has_content_minimum(tracks: &[Track], start: usize, end: usize) -> bool {
 
 /// The sum of the maximums of the tracks of a span, if each one is a length.
 fn fixed_max(tracks: &[Track], start: usize, end: usize) -> Option<f32> {
+    limit_of(tracks, start, end, false)
+}
+
+/// `fixed_max`. With `fit_content`, the limit of a `fit-content()` is a maximum too.
+fn limit_of(tracks: &[Track], start: usize, end: usize, fit_content: bool) -> Option<f32> {
     let mut sum = inner_gaps(tracks, start, end);
     for t in &tracks[start..end] {
         match t.max {
             MaxFn::Fixed(v) => sum += v,
+            MaxFn::FitContent(v) if fit_content => sum += v,
             _ => return None,
         }
     }
@@ -803,13 +822,16 @@ fn run_phases(tracks: &mut [Track], group: &[&Span], avail: Avail, flex_only: bo
                 t.infinitely_growable = false;
             }
         }
+        // The tracks that an item of the group spans and that this phase changes.
+        let mut touched = vec![false; tracks.len()];
         for item in group {
             let affects = |t: &Track| {
                 (!flex_only || t.is_flexible())
                     && match phase {
                         IntrinsicMin => !matches!(t.min, MinFn::Fixed(_)),
                         ContentMin => matches!(t.min, MinFn::MinContent | MinFn::MaxContent),
-                        MaxContentMin => t.min == MinFn::MaxContent || (avail == Avail::MaxContent && t.min == MinFn::Auto),
+                        // The size of the `fr` reads the max-content contributions to the flexible tracks (section 11.7).
+                        MaxContentMin => t.min == MinFn::MaxContent || (avail == Avail::MaxContent && t.min == MinFn::Auto && !flex_only),
                         IntrinsicMax => matches!(t.max, MaxFn::MinContent | MaxFn::MaxContent | MaxFn::Auto | MaxFn::FitContent(_)),
                         MaxContentMax => matches!(t.max, MaxFn::MaxContent | MaxFn::Auto | MaxFn::FitContent(_)),
                     }
@@ -818,14 +840,17 @@ fn run_phases(tracks: &mut [Track], group: &[&Span], avail: Avail, flex_only: bo
             if affected.is_empty() {
                 continue;
             }
+            for &i in &affected {
+                touched[i] = true;
+            }
             // A limited contribution: not more than the fixed maximums of the tracks, and not less than the minimum.
-            let limited = |c: f32| match fixed_max(tracks, item.start, item.end) {
+            // The limit of `fit-content()` is such a maximum.
+            let limited = |c: f32| match limit_of(tracks, item.start, item.end, true) {
                 Some(limit) => c.min(limit).max(item.minimum),
                 None => c,
             };
             let contribution = match phase {
-                IntrinsicMin if matches!(avail, Avail::Definite(_)) => item.minimum,
-                IntrinsicMin => limited(item.min_content),
+                IntrinsicMin => item.minimum,
                 ContentMin | IntrinsicMax => item.min_content,
                 MaxContentMin if avail == Avail::MaxContent => limited(item.max_content),
                 MaxContentMin | MaxContentMax => item.max_content,
@@ -888,13 +913,14 @@ fn run_phases(tracks: &mut [Track], group: &[&Span], avail: Avail, flex_only: bo
                 tracks[i].planned = tracks[i].planned.max(incr[k]);
             }
         }
-        for t in tracks.iter_mut() {
-            if t.planned > 0.0 {
+        for (t, touched) in tracks.iter_mut().zip(touched) {
+            if touched && !base_phase && t.limit.is_infinite() {
+                // The track has a growth limit now, also if its base size is sufficient.
+                t.limit = t.base + t.planned;
+                t.infinitely_growable = phase == IntrinsicMax;
+            } else if t.planned > 0.0 {
                 if base_phase {
                     t.base += t.planned;
-                } else if t.limit.is_infinite() {
-                    t.limit = t.base + t.planned;
-                    t.infinitely_growable = phase == IntrinsicMax;
                 } else {
                     t.limit += t.planned;
                 }
@@ -1083,6 +1109,21 @@ fn is_replaced(b: &LayoutBox) -> bool {
     matches!(b.kind, BoxKind::Replaced(_))
 }
 
+/// The content-box size of a replaced item. `stretch` (not `normal`) gives it the size of its area.
+fn replaced_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, b: &'a LayoutBox, r: &Replaced, cb: Cb, dims: &Dims) -> GSize {
+    let s = &b.style;
+    let across = s.width.is_auto() && !s.margin_left.is_auto() && !s.margin_right.is_auto()
+        && matches!((s.justify_self, container.justify_items), (JustifySelf::Stretch, _) | (JustifySelf::Auto, JustifyItems::Stretch));
+    let down = s.height.is_auto() && !s.margin_top.is_auto() && !s.margin_bottom.is_auto() && s.align_self == AlignSelf::Stretch;
+    let fill = (cb.width - dims.margin.horizontal() - dims.bp_h()).max(0.0);
+    let w = if across { Some(fill) } else { cx.definite_width(s, cb.width, dims) };
+    let h = match cb.height {
+        Some(h) if down => Some((h - dims.margin.vertical() - dims.bp_v()).max(0.0)),
+        _ => cx.definite_height(s, cb.height, dims),
+    };
+    cx.replaced_size_of(b, r, cb, dims, fill, (w, h), (true, true))
+}
+
 /// The alignment of an item on the inline axis. `normal` is `stretch`, and `start` for a replaced element.
 fn justify_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
     let from_items = match container.justify_items {
@@ -1103,6 +1144,13 @@ fn justify_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
     }
 }
 
+/// True for a box whose width comes from its height through `aspect-ratio`, because its width does not stretch.
+fn width_from_height(container: &ComputedStyle, b: &LayoutBox) -> bool {
+    let s = &b.style;
+    let auto_h = s.margin_left.is_auto() || s.margin_right.is_auto();
+    !is_replaced(b) && s.aspect_ratio.ratio.is_some() && s.width.is_auto() && (auto_h || justify_of(container, b) != Align::Stretch)
+}
+
 /// The alignment of an item on the block axis.
 fn align_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
     let v = match b.style.align_self {
@@ -1115,6 +1163,9 @@ fn align_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
     };
     match v {
         AlignItems::Stretch if is_replaced(b) => Align::Start,
+        // `normal` is `start` for a box with a ratio whose width is known: the ratio gives the height (section 6.2).
+        // `align-items: stretch` of the container has the same value as `normal` here.
+        AlignItems::Stretch if b.style.align_self == AlignSelf::Auto && b.style.aspect_ratio.ratio.is_some() && !width_from_height(container, b) => Align::Start,
         AlignItems::Stretch => Align::Stretch,
         AlignItems::FlexStart => Align::Start,
         AlignItems::FlexEnd => Align::End,
@@ -1123,13 +1174,37 @@ fn align_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
     }
 }
 
+/// The alignment of a box out of flow in the area of its static position (`AbsPending::anchor`).
+fn anchor_of(container: &ComputedStyle, b: &LayoutBox, rtl: bool) -> (f32, f32) {
+    let part = |a: Align| match a {
+        Align::Start | Align::Stretch | Align::Baseline => 0.0,
+        Align::Center => 0.5,
+        Align::End => 1.0,
+    };
+    let x = part(justify_of(container, b));
+    (if rtl { 1.0 - x } else { x }, part(align_of(container, b)))
+}
+
 /// The contribution of an item to the columns `start..end`.
 fn column_span<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, tracks: &[Track], (start, end): (usize, usize)) -> Span {
     let b = item.b;
     let s = &b.style;
     let dims = cx.dims(s, 0.0);
     let mbp = dims.bp_h() + dims.margin.horizontal();
-    let (min_content, max_content) = cx.outer_intrinsic(b);
+    let (min_content, max_content) = match item.area_h {
+        None => cx.outer_intrinsic(b),
+        Some((area, stretched)) => {
+            let height = cx.own_height(s, Some(area), &dims).or(stretched);
+            let (min, max) = cx.contributions(b, Some(area), height);
+            match (stretched, cx.ratio(b)) {
+                (Some(h), Some(ratio)) if s.width.is_auto() && !is_replaced(b) => {
+                    let w = ratio.width(h, &dims) + mbp;
+                    (min.max(w), max.max(w))
+                }
+                _ => (min, max),
+            }
+        }
+    };
     let definite = |v: Size| match v {
         Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(s, lp.px.max(0.0), dims.bp_h()) + mbp),
         _ => None,
@@ -1138,7 +1213,7 @@ fn column_span<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, tracks: &[Track], (st
         min_content
     } else if let Some(m) = definite(s.min_width) {
         m
-    } else if s.clips_overflow() || !has_content_minimum(tracks, start, end) {
+    } else if s.min_width.needs_base() || s.clips_overflow() || !has_content_minimum(tracks, start, end) {
         mbp
     } else {
         min_content
@@ -1207,6 +1282,31 @@ fn first_layouts<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a
     grid.items = items;
 }
 
+/// Gives the items whose width can come from their height the height of their area. Returns false if there is none.
+fn set_area_heights<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, grid: &mut Grid<'a>, rows: &[(f32, f32)]) -> bool {
+    let mut any = false;
+    for item in grid.items.iter_mut().filter(|i| i.sub == [false, false]) {
+        let s = &item.b.style;
+        let percent = [s.height, s.min_height, s.max_height].iter().any(Size::needs_base);
+        let ratio = cx.ratio(item.b).is_some();
+        let stretches = s.height.is_auto()
+            && !s.margin_top.is_auto()
+            && !s.margin_bottom.is_auto()
+            && match s.align_self {
+                AlignSelf::Auto => container.align_items == AlignItems::Stretch && !is_replaced(item.b),
+                v => v == AlignSelf::Stretch,
+            };
+        if (ratio && (percent || stretches)) || ((percent || stretches) && cx.reads_height(item.b)) {
+            let (_, h) = area(rows, item.span[ROW]);
+            let dims = cx.dims(s, 0.0);
+            let inner = cx.clamp_height(s, (h - dims.margin.vertical() - dims.bp_v()).max(0.0), Some(h), &dims);
+            item.area_h = Some((h, stretches.then_some(inner)));
+            any = true;
+        }
+    }
+    any
+}
+
 /// The contributions of the items of `grid` to the rows, after `first_layouts`. The items of a subgrid give
 /// their contributions to the rows that the subgrid covers: this function places them and lays them out.
 fn row_spans<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, cols: &AxisGeom, tracks: &[Track], map: Map, out: &mut Vec<Span>) {
@@ -1250,7 +1350,7 @@ fn row_span(item: &Item, tracks: &[Track], (start, end): (usize, usize)) -> Span
         height
     } else if let Some(m) = definite(s.min_height) {
         m
-    } else if s.clips_overflow() || !has_content_minimum(tracks, start, end) {
+    } else if s.min_height.needs_base() || s.clips_overflow() || !has_content_minimum(tracks, start, end) {
         mbp
     } else {
         height
@@ -1271,10 +1371,12 @@ fn item_width<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &Item<
         // A subgrid fills its area on a subgridded axis: the alignment and the sizes of its style do not apply
         // (Level 2, section 9.2).
         _ if item.sub[COL] => (area_w - dims.margin.horizontal() - dims.bp_h()).max(0.0),
-        BoxKind::Replaced(r) => cx.replaced_size(b, r, cb, dims).width,
+        BoxKind::Replaced(r) => replaced_item(cx, container, b, r, cb, dims).width,
         BoxKind::Table => cx.auto_or_specified_width(b, cb, area_w, dims),
+        // A definite height and the ratio give the width.
+        _ if s.width.is_auto() && cx.ratio_width(s, cb.height, dims).is_some() => cx.auto_or_specified_width(b, cb, area_w, dims),
         _ if justify_of(container, b) == Align::Stretch && s.width.is_auto() && !auto_h => {
-            let w = area_w - dims.margin.horizontal() - dims.bp_h();
+            let w = cx.limit_by_ratio(s, area_w - dims.margin.horizontal() - dims.bp_h(), cb.height, dims);
             cx.clamp_width(b, w.max(0.0), cb.width, dims)
         }
         _ => cx.auto_or_specified_width(b, cb, area_w, dims),
@@ -1288,17 +1390,28 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
     let cb = Cb { width: area_w, height: area_h };
     let dims = cx.dims(s, area_w);
     let auto_v = s.margin_top.is_auto() || s.margin_bottom.is_auto();
-    let width = item_width(cx, container, item, cb, &dims);
     let stretch = align_of(container, b) == Align::Stretch && s.height.is_auto() && !auto_v && b.kind != BoxKind::Table;
     let forced = match area_h {
         Some(h) if item.sub[ROW] => Some((h - dims.margin.vertical() - dims.bp_v()).max(0.0)),
+        _ if is_replaced(b) => match &b.kind {
+            BoxKind::Replaced(r) => Some(replaced_item(cx, container, b, r, cb, &dims).height),
+            _ => None,
+        },
         Some(h) if stretch => Some(cx.clamp_height(s, (h - dims.margin.vertical() - dims.bp_v()).max(0.0), cb.height, &dims)),
         _ => None,
+    };
+    let width = match (forced, cx.ratio(b)) {
+        (Some(h), Some(ratio)) if width_from_height(container, b) => {
+            let least = if s.clips_overflow() || !s.min_width.is_auto() { 0.0 } else { cx.intrinsic_in(b, forced).0 };
+            cx.clamp_width(b, ratio.width(h, &dims).max(least), area_w, &dims)
+        }
+        _ => item_width(cx, container, item, cb, &dims),
     };
     if let (Some(_), Some(frag)) = (area_h, &item.frag) {
         // The second layout is necessary only if the height of the area changes the result.
         let same = forced.is_none_or(|h| (frag.rect.height - dims.bp_v() - h).abs() < 0.01);
-        if same && ![s.height, s.min_height, s.max_height].iter().any(Size::needs_base) {
+        let same = same && (frag.rect.width - dims.bp_h() - width).abs() < 0.01;
+        if same && ![s.height, s.min_height, s.max_height].iter().any(Size::needs_base) && !(forced.is_some() && cx.reads_height(b)) {
             return;
         }
     }
@@ -1352,7 +1465,82 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
     (min, max.max(min))
 }
 
-pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+/// The limits of the content-box height of a grid whose height the caller did not decide.
+fn height_limits(style: &ComputedStyle, cb: Cb, height: BoxHeight, dims: &Dims) -> (Option<f32>, Option<f32>) {
+    let limit = |v: Size| match height.value() {
+        Some(_) => None,
+        None => LayoutCx::height_of(style, v, cb.height, dims),
+    };
+    (limit(style.min_height), limit(style.max_height))
+}
+
+/// The rows that a grid sizes, and the content-box height of the grid. Each item gets its fragment at the width of
+/// its columns `cols`.
+fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, cols: &AxisGeom, cb: Cb, height: BoxHeight) -> (AxisGeom, f32) {
+    let style = &b.style;
+    let dims = cx.dims(style, cb.width);
+    let definite_h = cx.known_height(style, height, cb.height, &dims);
+    let (min_h, max_h) = height_limits(style, cb, height, &dims);
+    let row_gap = style.row_gap.resolve(height.base(definite_h).unwrap_or(0.0));
+    // Each item gets its fragment at the width of its columns. The height of the fragment sizes the rows.
+    first_layouts(cx, b, grid, cols);
+    // The items of one row with `baseline` alignment move down to the baseline that is the lowest.
+    let baseline_of = |item: &Item| {
+        let frag = item.frag.as_ref();
+        item.dims.margin.top + frag.and_then(|f| f.as_box()).and_then(|bf| bf.first_baseline).unwrap_or(frag.map_or(0.0, |f| f.rect.height))
+    };
+    let on_baseline =
+        |item: &Item| align_of(style, item.b) == Align::Baseline && item.span[ROW].1 - item.span[ROW].0 == 1 && !item.sub[ROW];
+    let mut row_baseline: HashMap<usize, f32> = HashMap::new();
+    for item in grid.items.iter().filter(|i| on_baseline(i)) {
+        let e = row_baseline.entry(item.span[ROW].0).or_insert(0.0);
+        *e = e.max(baseline_of(item));
+    }
+    for item in grid.items.iter_mut() {
+        if on_baseline(item) {
+            item.shim = row_baseline[&item.span[ROW].0] - baseline_of(item);
+        }
+    }
+
+    // The rows. A contribution reads only the sizing functions of the tracks, so one list is correct for
+    // each run of the track sizing.
+    let (row_distribution, row_stretch) = distribution_of_rows(style.align_content);
+    let row_defs = grid.defs(style, ROW);
+    let mut spans = Vec::new();
+    let probe = make_tracks(&row_defs, &grid.collapsed[ROW], height.base(definite_h), row_gap);
+    row_spans(cx, b, grid, cols, &probe, Map::root(grid.count[ROW], row_gap), &mut spans);
+    let size_rows = |avail: Avail| {
+        let mut rows = make_tracks(&row_defs, &grid.collapsed[ROW], height.base(definite_h), row_gap);
+        size_tracks(&mut rows, &spans, avail, row_stretch);
+        rows
+    };
+    let mut rows = match definite_h {
+        Some(h) => size_rows(Avail::Definite(h)),
+        None => size_rows(Avail::MaxContent),
+    };
+    if definite_h.is_none() {
+        // `min-height` and `max-height` make the height definite when the content does not fit them.
+        let sum = total(&rows);
+        let max = max_h.filter(|m| sum > *m);
+        let min = min_h.filter(|m| sum < *m);
+        if let Some(h) = max.or(min) {
+            rows = size_rows(Avail::Definite(h.max(min_h.unwrap_or(0.0))));
+        }
+    }
+    // The percentages of the rows and of the gap read the height that the rows gave to the container (CSS Grid
+    // Layout 1, section 7.2.1).
+    let percent = percent_rows(style) || style.row_gap.has_percent();
+    let mut row_gap = row_gap;
+    let content_h = definite_h.unwrap_or_else(|| cx.content_height(style, height, total(&rows), cb.height, &dims));
+    if height.base(definite_h).is_none() && percent {
+        row_gap = style.row_gap.resolve(content_h);
+        rows = make_tracks(&row_defs, &grid.collapsed[ROW], Some(content_h), row_gap);
+        size_tracks(&mut rows, &spans, Avail::Definite(content_h), row_stretch);
+    }
+    (AxisGeom::own(positions(&rows, content_h, row_distribution), row_gap), content_h)
+}
+
+pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
     let style = &b.style;
     let dims = cx.dims(style, cb.width);
     // What the box gets as a subgrid. Only a grid item of a grid has it: for another box, `subgrid` is `none`.
@@ -1362,73 +1550,30 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             *slot = None;
         }
     }
-    let definite_h = forced_height
-        .or_else(|| cx.definite_height(style, cb.height, &dims).map(|h| cx.clamp_height(style, h, cb.height, &dims)));
-    let limit = |v: Size| match forced_height {
-        Some(_) => None,
-        None => LayoutCx::height_of(style, v, cb.height, &dims),
-    };
-    let (min_h, max_h) = (limit(style.min_height), limit(style.max_height));
+    let definite_h = cx.known_height(style, height, cb.height, &dims);
+    let max_h = height_limits(style, cb, height, &dims).1;
     let col_gap = style.column_gap.resolve(content_w);
-    let row_gap = style.row_gap.resolve(definite_h.unwrap_or(0.0));
+    let row_gap = style.row_gap.resolve(height.base(definite_h).unwrap_or(0.0));
     let mut grid = place(b, [Some(content_w), definite_h.or(max_h)], [col_gap, row_gap], &sub);
 
     // The columns.
-    let cols = columns(cx, b, &grid, content_w, &sub);
+    let mut cols = columns(cx, b, &grid, content_w, &sub);
 
     let (rows, content_h) = if let Some(sa) = &sub[ROW] {
         // The rows of the parent. The parent gave the height.
-        let content_h = forced_height.unwrap_or_else(|| sa.tracks.last().map_or(0.0, |t| (t.0 + t.1).max(0.0)));
+        let content_h = height.value().unwrap_or_else(|| sa.tracks.last().map_or(0.0, |t| (t.0 + t.1).max(0.0)));
         let rows = AxisGeom::of_subgrid(sa, style.row_gap, content_h);
         (rows, content_h)
     } else {
-        // Each item gets its fragment at the width of its columns. The height of the fragment sizes the rows.
-        first_layouts(cx, b, &mut grid, &cols);
-        // The items of one row with `baseline` alignment move down to the baseline that is the lowest.
-        let baseline_of = |item: &Item| {
-            let frag = item.frag.as_ref();
-            item.dims.margin.top + frag.and_then(|f| f.as_box()).and_then(|bf| bf.first_baseline).unwrap_or(frag.map_or(0.0, |f| f.rect.height))
-        };
-        let on_baseline =
-            |item: &Item| align_of(style, item.b) == Align::Baseline && item.span[ROW].1 - item.span[ROW].0 == 1 && !item.sub[ROW];
-        let mut row_baseline: HashMap<usize, f32> = HashMap::new();
-        for item in grid.items.iter().filter(|i| on_baseline(i)) {
-            let e = row_baseline.entry(item.span[ROW].0).or_insert(0.0);
-            *e = e.max(baseline_of(item));
-        }
-        for item in grid.items.iter_mut() {
-            if on_baseline(item) {
-                item.shim = row_baseline[&item.span[ROW].0] - baseline_of(item);
+        let mut result = own_rows(cx, b, &mut grid, &cols, cb, height);
+        if sub[COL].is_none() && set_area_heights(cx, style, &mut grid, &result.0.pos) {
+            let again = own_columns(cx, b, &grid, content_w);
+            if again.pos.iter().zip(&cols.pos).any(|(a, b)| (a.0 - b.0).abs() > 0.01 || (a.1 - b.1).abs() > 0.01) {
+                cols = again;
+                result = own_rows(cx, b, &mut grid, &cols, cb, height);
             }
         }
-
-        // The rows. A contribution reads only the sizing functions of the tracks, so one list is correct for
-        // each run of the track sizing.
-        let (row_distribution, row_stretch) = distribution_of_rows(style.align_content);
-        let row_defs = grid.defs(style, ROW);
-        let mut spans = Vec::new();
-        let probe = make_tracks(&row_defs, &grid.collapsed[ROW], definite_h, row_gap);
-        row_spans(cx, b, &grid, &cols, &probe, Map::root(grid.count[ROW], row_gap), &mut spans);
-        let size_rows = |avail: Avail| {
-            let mut rows = make_tracks(&row_defs, &grid.collapsed[ROW], definite_h, row_gap);
-            size_tracks(&mut rows, &spans, avail, row_stretch);
-            rows
-        };
-        let mut rows = match definite_h {
-            Some(h) => size_rows(Avail::Definite(h)),
-            None => size_rows(Avail::MaxContent),
-        };
-        if definite_h.is_none() {
-            // `min-height` and `max-height` make the height definite when the content does not fit them.
-            let sum = total(&rows);
-            let max = max_h.filter(|m| sum > *m);
-            let min = min_h.filter(|m| sum < *m);
-            if let Some(h) = max.or(min) {
-                rows = size_rows(Avail::Definite(h.max(min_h.unwrap_or(0.0))));
-            }
-        }
-        let content_h = definite_h.unwrap_or_else(|| cx.auto_height(style, total(&rows), cb.height, &dims));
-        (AxisGeom::own(positions(&rows, content_h, row_distribution), row_gap), content_h)
+        result
     };
     let (col_pos, row_pos) = (&cols.pos, &rows.pos);
 
@@ -1448,7 +1593,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             None => false,
         };
         if no_position || !contained || cx.is_measuring() {
-            cx.push_abs(c, Point::new(if abs_rtl { ox + content_w } else { ox }, oy), abs_rtl);
+            let anchor = anchor_of(style, c, abs_rtl);
+            // The area is the content box, or the padding box if the grid is the containing block.
+            let p = if contained { dims.padding } else { Edges::default() };
+            let (x, y) = (ox - p.left + anchor.0 * (content_w + p.horizontal()), oy - p.top + anchor.1 * (content_h + p.vertical()));
+            cx.push_abs_at(c, Point::new(x, y), anchor);
             continue;
         }
         let mut edges = [(0.0f32, 0.0f32); 2];
@@ -1481,8 +1630,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         }
         let col_start = if abs_rtl { content_w - edges[COL].0 - edges[COL].1 } else { edges[COL].0 };
         let rect = Rect::new(ox + col_start, oy + edges[ROW].0, edges[COL].1, edges[ROW].1);
-        let static_x = if abs_rtl { rect.right() } else { rect.x };
-        let child = cx.layout_abs_in(c, rect, Point::new(static_x, rect.y), abs_rtl);
+        let anchor = anchor_of(style, c, abs_rtl);
+        let static_pos = Point::new(rect.x + anchor.0 * rect.width, rect.y + anchor.1 * rect.height);
+        let child = cx.layout_abs_in(c, rect, static_pos, anchor, abs_rtl);
         frag.children.push(child);
     }
 
@@ -1549,9 +1699,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         // The baseline of the container is the baseline of the first item of the first row.
         let key = (item.span[ROW].0, item.span[COL].0);
         if first_baseline.is_none_or(|(k, _)| key < k) {
-            if let Some(v) = f.as_box().and_then(|bf| bf.first_baseline) {
-                first_baseline = Some((key, v + f.rect.y));
-            }
+            // An item without a baseline has its baseline at its bottom border edge.
+            first_baseline = Some((key, f.rect.y + f.as_box().and_then(|bf| bf.first_baseline).unwrap_or(f.rect.height)));
         }
         for mut e in item.abs {
             e.pos.x += f.rect.x;

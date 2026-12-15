@@ -352,10 +352,9 @@ fn contains_fixed(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// The range of the scroll offset of an element, for the current layout. An element that is not a scroll
 /// container has an empty range.
 fn scroll_range_of(vm: &mut Vm, el: NodeId) -> crate::paint::build::ScrollRange {
-    let container = vm.style(el).is_some_and(|s| s.clips_overflow());
     with_core(vm, |vm, c| {
         c.update_layout(vm);
-        if container { c.scroll_area(el) } else { Default::default() }
+        if vm.style(el).is_some_and(|s| s.clips_overflow()) { c.scroll_area(el) } else { Default::default() }
     })
     .unwrap_or_default()
 }
@@ -434,7 +433,6 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     // The rectangles of the layout have no scroll offsets. Thus the offset of each scroll container that puts
     // the element at its place does not depend on the offsets of the other scroll containers.
     let mut cur = vm.flat_parent_element(el);
-    let mut changed = false;
     while let Some(p) = cur {
         cur = vm.flat_parent_element(p);
         let Some((style, rect)) = vm.style(p).cloned().zip(vm.layout_rect(p)) else { continue };
@@ -449,10 +447,7 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let x = into_view(how_x, target.x - port.x, target.width, port.width, now.x);
         let y = into_view(how_y, target.y - port.y, target.height, port.height, now.y);
         let to = range.clamp(Point::new(x, y));
-        if to != now {
-            vm.set_scroll_offset(p, to);
-            changed = true;
-        }
+        with_core(vm, |vm, c| c.scroll_node(vm, p, to));
     }
     let rtl = crate::direction::principal(vm) == crate::style::Direction::Rtl;
     let (how_x, how_y) = physical(crate::direction::principal_mode(vm), rtl);
@@ -461,9 +456,6 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let x = into_view(how_x, target.x, target.width, w, c.scroll.x);
         let y = into_view(how_y, target.y, target.height, h, c.scroll.y);
         c.scroll_to(x, y);
-        if changed {
-            c.mark_paint();
-        }
     });
     Ok(Value::UNDEFINED)
 }
@@ -473,10 +465,7 @@ fn set_scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let (x, y) = (vm.to_number(arg(args, 1))? as f32, vm.to_number(arg(args, 2))? as f32);
     if x.is_finite() && y.is_finite() {
         let range = scroll_range_of(vm, el);
-        vm.set_scroll_offset(el, range.clamp(Point::new(x, y)));
-        if let Some(c) = core(vm) {
-            c.mark_paint();
-        }
+        with_core(vm, |vm, c| c.scroll_node(vm, el, range.clamp(Point::new(x, y))));
     }
     Ok(Value::UNDEFINED)
 }
@@ -495,11 +484,13 @@ fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(nv(el.map(|e| super::events::retarget(vm, e, document))))
 }
 
-/// `$.matchMedia(query)`: true if the media query list matches the viewport.
+/// `$.matchMedia(query, old)`: true if the media query list matches the device. With `old`, the device is the one
+/// of the last evaluation (`Page::media_events`).
 fn match_media(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let query = string(vm, arg(args, 0))?;
+    let old = vm.to_boolean(arg(args, 1));
     let Some(c) = core(vm) else { return Ok(Value::FALSE) };
-    let device = c.device();
+    let device = c.media_device.filter(|_| old).unwrap_or_else(|| c.device());
     Ok(Value::bool(MediaList::parse_str(&query).matches(&device)))
 }
 
@@ -814,7 +805,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("scrollArea", 1, scroll_area),
         ("scrollIntoView", 3, scroll_into_view),
         ("hitTest", 2, hit_test),
-        ("matchMedia", 1, match_media),
+        ("matchMedia", 2, match_media),
         ("url", 1, url),
         ("documentURL", 0, document_url),
         ("originURL", 0, origin_url),

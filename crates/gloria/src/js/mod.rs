@@ -27,6 +27,7 @@ pub(crate) mod node;
 pub(crate) mod pointer;
 pub(crate) mod offscreen;
 pub(crate) mod shadow;
+pub(crate) mod sheets;
 mod sockets;
 pub(crate) mod window;
 pub(crate) mod worker;
@@ -644,6 +645,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     internals::install_internal(vm, internal);
     frames::install_internal(vm, internal);
     shadow::install_internal(vm, internal);
+    sheets::install_internal(vm, internal);
     canvas::install_internal(vm, internal);
     offscreen::install_internal(vm, internal);
     worker::install_internal(vm, internal);

@@ -380,6 +380,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   user to scroll reads `Page::user_range` or `Page::viewport_scroll_range` (`overflow: hidden` does not scroll).
   `Page::set_touch_points` decides if a document has `TouchEvent` and `ontouchstart`. The inertia is the work of the host.
   `visualViewport` follows the layout viewport (`Page::visual_viewport_events`; tests: `crates/gloria/tests/visual_viewport.rs`).
+  A change of a scroll offset goes only through `Core::scroll_node` (an element) or `Core::scroll_to` (the viewport):
+  they record the container, and the next `pump` dispatches `scroll` and `scrollend` one time
+  (`Page::scroll_events`; `docs/browser-design.md`, section 6; tests: `crates/gloria/tests/scroll_events.rs`).
+  After them `Page::media_events` dispatches `change` at the `MediaQueryList` objects if `Core::device` changed: a new
+  setting that a media query reads must be a field of `css::sheet::Device` (tests: `tests/media_query_list.rs`).
   `gloria-ref --touch --do "swipe 200,600 200,200; tap 50,50; shot a.png"` operates a page with a finger.
 - The selection of a document by the user is done (`crates/gloria/src/editing/`, `input/select.rs`;
   `docs/browser-design.md`, section 7, "The selection of a document"; tests: `crates/gloria/tests/selection_user.rs`).
@@ -390,7 +395,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
   Scripts have `navigator.clipboard` in a secure context (`docs/browser-design.md`, section 7, "The clipboard for
   scripts"; tests: `tests/clipboard_api.rs`). A new way for a script to the clipboard asks `clipboard_allowed` of
-  `js/editing.rs`. A new name for secure contexts only goes into an `if ($.secureContext())`, and its operations go into
+  `js/editing.rs`. `policy::potentially_trustworthy` is the one function that decides if a URL is trustworthy
+  (HTTPS, or this device), and `frames::secure_context` uses it. A new name for secure contexts only goes into an `if ($.secureContext())`, and its operations go into
   the second test of `tests/bindings_hardening.rs`.
   A selection belongs to one document: a new path that reads a selection reads the one of the document of the caller.
   `Selection.modify` and the arrow keys move the focus with `Map::moved`; `left` and `right` are moves on the
@@ -514,6 +520,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`FINDER_BYTES_PER_CHAR`). A text control breaks its lines with the same algorithm and the same tailoring
   (`plain_breaks`, `input/text.rs`). The tests
   are `tests/linebreak_layout.rs`, the unit tests of the two modules, and `crates/gloria-ref/pages/linebreak.html`.
+- The sizes of flex and grid items follow Chrome (`layout/flex.rs`, `layout/grid.rs`; `docs/browser-design.md`,
+  section 6, "Flex layout" and "Grid layout", has the rules and the differences that stay). `layout_box` gets a
+  `BoxHeight`: `Fixed` is a base for the percentages in the content, `Loose` is not. New code that gives a box a
+  height must select one of the two on purpose. New code that finds the width or the height of a replaced element or
+  of a box with `aspect-ratio` uses `LayoutCx::ratio`. `0%` is a percentage, not the length 0: in a container
+  with an indefinite size it is `auto` or `content`. An absolutely positioned child of a flex container or of a grid
+  has its static position from the alignment (`AbsPending::anchor`). After a change of this code, run
+  `crates/gloria-ref/tests/flex_grid.rs`: it compares 297 cases with the rectangles of Chrome.
+  To add a case, use `flex_grid.py` of that directory.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
@@ -584,6 +599,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`docs/browser-design.md`, section 5, "The sheet objects"; tests: `crates/gloria/tests/link_sheets.rs`). Rust decides
   if a document reads the rules of a file (`page::SheetFile`): a file of another origin needs a CORS check. A new
   member that gives a script something of a rule must go through `#open` of `CSSStyleSheet` in `js/globals.js`.
+  The text of each rule of a changed sheet is in a list of Rust (`js/sheets.rs`) at the index of its rule object: a
+  new operation that changes the rules goes through `#splice` or `ruleChanged` of `js/globals.js`. The slots of the
+  sheets are used again (`Core::free_unused_slots`): a new place that keeps the number of a slot must be a root of that
+  function (tests: `crates/gloria/tests/sheet_rules.rs`, the unit tests of `page.rs`).
 - Border images are done (`crates/gloria/src/paint/border_image.rs`; `docs/browser-design.md`, section 7, "Border
   images"). The paint makes `Image` and `Gradient` items, with a limit for the number of tiles. The shorthand `border`
   resets `border-image`. The tests are `crates/gloria/tests/border_image.rs`.

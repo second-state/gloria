@@ -213,6 +213,8 @@ pub(crate) struct Rec {
     pub csp: Rc<Policies>,
     /// The policies of the headers of the script, when its response came.
     pub header_csp: Option<Policies>,
+    /// True if the owner is a secure context: then the worker is one, with each URL (HTML, "secure contexts").
+    pub secure: bool,
     /// True if the worker is foreign: the document at the start of its chain of owners is a document of a frame
     /// whose origin is not the origin of the document of the page (`frames::foreign_document`). The foreign
     /// global scopes together get at most one half of the workers and of the pipes of the page, so a frame of
@@ -280,6 +282,7 @@ pub(crate) struct Creator {
     pub third_party: bool,
     pub sandbox: Sandbox,
     pub csp: Rc<Policies>,
+    pub secure: bool,
     pub foreign: bool,
 }
 
@@ -299,9 +302,9 @@ impl Hub {
 
     /// `new Worker(url)`: makes the record. The error is the reason for which the page makes no worker.
     pub(crate) fn create(&mut self, by: Creator, doc_id: u64, module: bool, name: String) -> Result<u32, String> {
-        let depth = match by.worker {
-            0 => 0,
-            id => self.rec(id).map_or(0, |r| r.depth + 1),
+        let (depth, secure) = match by.worker {
+            0 => (0, by.secure),
+            id => self.rec(id).map_or((0, false), |r| (r.depth + 1, r.secure)),
         };
         if depth > MAX_WORKER_DEPTH {
             return Err("A worker of a worker cannot make a worker.".to_string());
@@ -335,6 +338,7 @@ impl Hub {
             sandbox: by.sandbox,
             csp: by.csp,
             header_csp: None,
+            secure,
             foreign: by.foreign,
             script: None,
             inbox: Queue::default(),

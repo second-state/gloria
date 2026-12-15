@@ -197,25 +197,16 @@ fn shadow_hit(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 }
 
 /// `$.setAdopted(root, list)`: the adopted style sheets of a document or of a shadow root. The list has the
-/// media query and the text of each sheet: `[media, text, media, text, ...]`.
+/// media query and the rules of each sheet (`$.ruleTexts`): `[media, rules, media, rules, ...]`.
 fn set_adopted(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let root = node_arg(vm, arg(args, 0))?;
     let mut sheets = Vec::new();
-    if let Some(o) = arg(args, 1).as_obj() {
-        let key = vm.key("length");
-        let length = vm.get(o, key, arg(args, 1))?;
-        let length = vm.to_number(length)? as u32;
-        for i in (0..length.saturating_sub(1)).step_by(2) {
-            let item = |vm: &mut Vm, i: u32| {
-                let key = vm.key(&i.to_string());
-                let v = vm.get(o, key, arg(args, 1))?;
-                string_or_empty(vm, v)
-            };
-            let (media, text) = (item(vm, i)?, item(vm, i + 1)?);
-            sheets.push((std::rc::Rc::from(media.trim_ascii()), std::rc::Rc::from(text.as_str())));
-        }
+    for pair in vm.array_elems(arg(args, 1)).as_chunks::<2>().0 {
+        let media = string_or_empty(vm, pair[0])?;
+        let Some(rules) = super::sheets::rules_of(vm, pair[1]) else { continue };
+        sheets.push(crate::dom::AdoptedSheet { media: std::rc::Rc::from(media.trim_ascii()), version: rules.version(), rules });
     }
-    vm.set_adopted_sheets(root, sheets);
+    crate::dom::set_adopted_sheets(vm, root, sheets);
     Ok(Value::UNDEFINED)
 }
 
