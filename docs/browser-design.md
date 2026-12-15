@@ -1929,6 +1929,15 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   makes the layout current and puts the value into the range; an element that is not a scroll container keeps
   the offset zero. `scrollWidth` and `scrollHeight` are the client size plus the size of the range, also for a
   box with `overflow: visible`.
+- Each change of a scroll offset gives a `scroll` event and a `scrollend` event in the next frame, one time for each
+  scroll container (CSSOM View, section 13.1; `Page::scroll_events`). `Core::scroll_node` and `Core::scroll_to` are
+  the only functions that write an offset, and they record the container (`Core::scrolled`): a scroll of a script, of
+  the user, of the host, and a layout that puts an offset into its range. The events come in the order of the first
+  changes, after the timers and before the animations and the animation frame callbacks. The event of the viewport
+  is at the document and bubbles; the event of an element does not bubble. A scroll in a listener waits for the
+  next frame. While a finger scrolls, `scrollend` waits until the finger leaves. Chrome gives the same lists, except
+  that Chrome gives `scrollend` after its animation for a scroll of the wheel. The scroll of the text in a text control
+  gives no event, because no script can read its offset. The tests are `crates/gloria/tests/scroll_events.rs`.
 - `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
   `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. The move has no
@@ -2996,7 +3005,7 @@ a navigation cannot leave a handle of an old heap.
 |---|---|
 | A finger comes | `pointerover`, `pointerenter`, `pointerdown`, `touchstart` |
 | It moves more than 10 px | `gotpointercapture` (before the first event after `pointerdown`), `pointermove`, `touchmove` |
-| The page starts to scroll | `pointercancel`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchcancel`; then only `scroll` |
+| The page starts to scroll | `pointercancel`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchcancel`; then only `scroll`, and `scrollend` at the end |
 | It leaves | `pointerup`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchend` |
 | It was a tap | `mouseover`, `mouseenter`, `mousemove`, `mousedown`, `mouseup`, `click` (with `pointerType` `touch`) |
 
@@ -3539,7 +3548,7 @@ pub enum InputEvent {
 - `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
   canceled it (see "Scripts" and "Interaction and navigation").
 - The dirty region is the full viewport after each change in this round.
-- The order in `pump`: the network events, the timers of scripts, the transitions and animations of CSS (they get the
+- The order in `pump`: the network events, the timers of scripts, the scroll events, the transitions and animations of CSS (they get the
   time of the Clock, and their events are dispatched), the animation frame callbacks, then style, layout, and the
   display list.
 
@@ -5734,8 +5743,8 @@ Notes on the table:
   (`Page::set_viewport`), so `height` follows the keyboard. The page dispatches the events at the end of a `pump`
   (`Page::visual_viewport_events`): `resize` after a change of the size in CSS pixels, and `scroll` after a change of
   `pageLeft` or `pageTop`, also by a script. Chrome dispatches `scroll` there only when a zoomed viewport moves in the
-  page. Gloria dispatches it for each scroll, so a listener that reads `pageTop` gets the new value. `scrollend` is
-  not implemented. The tests are `crates/gloria/tests/visual_viewport.rs`.
+  page. Gloria dispatches it for each scroll, so a listener that reads `pageTop` gets the new value. `scrollend` does
+  not go to this object. The tests are `crates/gloria/tests/visual_viewport.rs`.
 - `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
   "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
   `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.

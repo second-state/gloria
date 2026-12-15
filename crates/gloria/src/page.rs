@@ -831,6 +831,8 @@ frame_core! {
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
+    scrolled: ScrollTargets = Default::default(),
+    scroll_ends: ScrollTargets = Default::default(),
     sheet_done: Vec<(usize, bool)> = Vec::new(),
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
@@ -971,6 +973,30 @@ pub(crate) struct CoreHosts {
     pub(crate) network: SharedNetwork,
     pub(crate) clock: Rc<dyn Clock>,
     pub(crate) entropy: Box<dyn Entropy>,
+}
+
+/// A list of scroll containers without duplicates, in the order of their first change. `None` is the viewport.
+#[derive(Default)]
+pub(crate) struct ScrollTargets {
+    order: VecDeque<Option<NodeId>>,
+    known: HashSet<Option<NodeId>>,
+}
+
+impl ScrollTargets {
+    /// Returns false if the list had the target.
+    fn add(&mut self, target: Option<NodeId>) -> bool {
+        let new = self.known.insert(target);
+        if new {
+            self.order.push_back(target);
+        }
+        new
+    }
+
+    fn take(&mut self) -> Option<Option<NodeId>> {
+        let target = self.order.pop_front()?;
+        self.known.remove(&target);
+        Some(target)
+    }
 }
 
 /// The state of the page that the native functions of the bindings use. See the comment of the module.
@@ -1205,6 +1231,10 @@ pub(crate) struct Core {
     pub(crate) resource_events: Vec<(NodeId, bool)>,
     /// The `load` and `error` events that `Page::resource_events` dispatches now. The next event is the last item.
     pub(crate) resource_dispatch: Vec<(NodeId, bool)>,
+    /// The scroll containers whose offset changed since their last `scroll` event (`Page::scroll_events`).
+    pub(crate) scrolled: ScrollTargets,
+    /// The scroll containers that had `scroll` and did not have `scrollend`.
+    pub(crate) scroll_ends: ScrollTargets,
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
@@ -2027,11 +2057,29 @@ impl Core {
     }
 
     /// Puts the scroll offset of each scroll container into its range. The range changes with the layout.
-    fn limit_scrolls(&self, dom: &mut Dom) {
+    fn limit_scrolls(&mut self, dom: &mut Dom) {
+        let mut moved = Vec::new();
         for (n, range) in &self.scroll_areas {
             let old = dom.scroll_offset(*n);
-            if old != Point::default() {
-                dom.set_scroll_offset(*n, range.clamp(old));
+            if old != Point::default() && range.clamp(old) != old {
+                moved.push((*n, range.clamp(old)));
+            }
+        }
+        // The order of a hash map is not fixed: the events have the order of the nodes.
+        moved.sort_by_key(|(n, _)| *n);
+        for (n, to) in moved {
+            self.scroll_node(dom, n, to);
+        }
+    }
+
+    /// Sets the scroll offset of a scroll container. A change gives a `scroll` event in the next frame.
+    pub(crate) fn scroll_node(&mut self, dom: &mut Dom, n: NodeId, to: Point) {
+        if dom.scroll_offset(n) != to {
+            dom.set_scroll_offset(n, to);
+            self.paint_dirty = true;
+            if self.scrolled.add(Some(n)) {
+                // The task of now can remove the element and collect. The next tasks read `held_nodes`.
+                dom.document_data_mut().pinned.push(n);
             }
         }
     }
@@ -2295,6 +2343,7 @@ impl Core {
         if to != self.scroll {
             self.scroll = to;
             self.paint_dirty = true;
+            self.scrolled.add(None);
         }
     }
 
@@ -2738,6 +2787,8 @@ impl Page {
             image_waiters: Vec::new(),
             resource_events: Vec::new(),
             resource_dispatch: Vec::new(),
+            scrolled: Default::default(),
+            scroll_ends: Default::default(),
             sheet_done: Vec::new(),
             image_done: Vec::new(),
             fonts_changed: false,
@@ -2883,7 +2934,7 @@ impl Page {
     /// The nodes that the page holds outside of the heap. The GC must keep them while a script runs.
     fn held_nodes(&self) -> Vec<NodeId> {
         let c = &self.c;
-        let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator);
+        let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
@@ -3410,6 +3461,8 @@ impl Page {
         core.image_waiters.clear();
         core.resource_events.clear();
         core.resource_dispatch.clear();
+        core.scrolled = Default::default();
+        core.scroll_ends = Default::default();
         core.sheet_done.clear();
         core.image_done.clear();
         core.visual = None;
@@ -3866,7 +3919,8 @@ impl Page {
         // The messages that the tasks of this call sent go to the host now.
         self.c.drive_sockets();
         let next_timer = self.min_over_frames(|page| {
-            let script_timer = if page.c.frame_requested { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
+            let scrolled = !page.c.scrolled.order.is_empty() || (!page.c.scroll_ends.order.is_empty() && !page.touch_scrolls());
+            let script_timer = if page.c.frame_requested || scrolled { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
@@ -3960,6 +4014,7 @@ impl Page {
         self.resource_events();
         self.advance();
         self.run_timers();
+        self.scroll_events();
         // The transitions and the animations get the time of the Clock, and their events are dispatched.
         crate::animate::sample(&mut self.c, &mut self.dom);
         self.dispatch_effect_events();
@@ -3994,6 +4049,37 @@ impl Page {
         if self.c.fonts_watched && std::mem::take(&mut self.c.fonts_changed) {
             self.task(|vm| js::hook(vm, "fontsUpdate", &[]).map(|_| ()));
         }
+    }
+
+    /// Dispatches `scroll` and `scrollend` at the scroll containers whose offset changed since the last frame, one time
+    /// for each (CSSOM View, section 13.1, "run the scroll steps"). The scrolls of scripts, of the user, and of the
+    /// host, and the changes of the layout that move an offset, all come here. A scroll in a listener waits for the
+    /// next frame. Each scroll is at its end at once, except the scroll of a finger that is on the screen.
+    fn scroll_events(&mut self) {
+        // A target stays in `scroll_ends` between its two events: a root of the collector.
+        if !self.touch_scrolls() {
+            self.scroll_end_events();
+        }
+        for _ in 0..self.c.scrolled.order.len() {
+            let Some(target) = self.c.scrolled.take() else { break };
+            self.c.scroll_ends.add(target);
+            self.fire_scroll(target, "scroll");
+            if !self.touch_scrolls() {
+                self.scroll_end_events();
+            }
+        }
+    }
+
+    fn scroll_end_events(&mut self) {
+        while let Some(target) = self.c.scroll_ends.take() {
+            self.fire_scroll(target, "scrollend");
+        }
+    }
+
+    /// An event of the viewport goes to the document and bubbles to the window.
+    fn fire_scroll(&mut self, target: Option<NodeId>, name: &str) {
+        let node = target.unwrap_or_else(|| self.dom.document());
+        self.dispatch_event(node, DomEvent::new(name, target.is_none(), false));
     }
 
     /// Dispatches `resize` and `scroll` at `visualViewport` after a change of the viewport or of its scroll offset.
@@ -4446,14 +4532,9 @@ impl Page {
         (self.c.scroll_range.min, self.c.scroll_range.max)
     }
 
-    /// Moves the viewport. The page puts the offset into `scroll_range`.
+    /// Moves the viewport. The page puts the offset into `scroll_range`. The next `pump` dispatches `scroll`.
     pub fn scroll_to(&mut self, x: f32, y: f32) {
-        let before = self.c.scroll;
         self.c.scroll_to(x, y);
-        if self.c.scroll != before {
-            let document = self.dom.document();
-            self.dispatch_event(document, DomEvent::new("scroll", true, false));
-        }
     }
 
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
@@ -4655,9 +4736,7 @@ impl Page {
         if new == old {
             return false;
         }
-        self.dom.set_scroll_offset(node, new);
-        self.c.paint_dirty = true;
-        self.dispatch_event(node, DomEvent::new("scroll", false, false));
+        self.c.scroll_node(&mut self.dom, node, new);
         true
     }
 
@@ -4874,6 +4953,7 @@ pub(crate) fn held_nodes(
     actions: &VecDeque<Action>,
     dynamic_scripts: &[NodeId],
     animator: &crate::animate::Animator,
+    scrolled: [&ScrollTargets; 2],
 ) -> Vec<NodeId> {
     let mut held: Vec<NodeId> = scripts.iter().filter(|s| !matches!(s.state, ScriptState::Done)).map(|s| s.node).collect();
     held.extend(image_waiters.iter().map(|(n, _)| *n));
@@ -4890,6 +4970,7 @@ pub(crate) fn held_nodes(
     }
     held.extend(dynamic_scripts.iter().copied());
     held.extend(animator.nodes());
+    held.extend(scrolled.iter().flat_map(|s| &s.order).flatten());
     held
 }
 

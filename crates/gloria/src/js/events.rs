@@ -456,7 +456,7 @@ fn remove_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 /// The event types whose handler attribute on `body` belongs to the window.
 const WINDOW_HANDLERS: &[&str] =
-    &["load", "unload", "beforeunload", "resize", "scroll", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "online", "offline", "storage"];
+    &["load", "unload", "beforeunload", "resize", "scroll", "scrollend", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "online", "offline", "storage"];
 
 /// The source text of the handler attribute `on<kind>` of a target, and the element that has the attribute.
 fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)> {

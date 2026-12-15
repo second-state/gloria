@@ -369,6 +369,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   user to scroll reads `Page::user_range` or `Page::viewport_scroll_range` (`overflow: hidden` does not scroll).
   `Page::set_touch_points` decides if a document has `TouchEvent` and `ontouchstart`. The inertia is the work of the host.
   `visualViewport` follows the layout viewport (`Page::visual_viewport_events`; tests: `crates/gloria/tests/visual_viewport.rs`).
+  A change of a scroll offset goes only through `Core::scroll_node` (an element) or `Core::scroll_to` (the viewport):
+  they record the container, and the next `pump` dispatches `scroll` and `scrollend` one time
+  (`Page::scroll_events`; `docs/browser-design.md`, section 6; tests: `crates/gloria/tests/scroll_events.rs`).
   `gloria-ref --touch --do "swipe 200,600 200,200; tap 50,50; shot a.png"` operates a page with a finger.
 - The selection of a document by the user is done (`crates/gloria/src/editing/`, `input/select.rs`;
   `docs/browser-design.md`, section 7, "The selection of a document"; tests: `crates/gloria/tests/selection_user.rs`).

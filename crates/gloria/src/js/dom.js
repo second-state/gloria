@@ -149,9 +149,9 @@
 
   const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
-    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel',
+    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
-  const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
+  const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'scrollend', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
     'pagehide', 'message', 'online', 'offline', 'storage'];
   for (const kind of elementHandlers) {
     handlerAccessor(P('HTMLElement'), kind);
@@ -477,6 +477,14 @@
     }
     return [x === undefined ? undefined : num(x), y === undefined ? undefined : num(y)];
   };
+  // `el` is null for the viewport.
+  const scrollTarget = (el, [x, y], by) => {
+    const viewport = el === null || isViewportElement(el);
+    const [left, top] = viewport ? $.viewport().slice(3, 5) : $.scroll(el);
+    x = x === undefined ? left : by ? left + x : x;
+    y = y === undefined ? top : by ? top + y : y;
+    if (viewport) $.scrollTo(x, y); else $.setScroll(el, x, y);
+  };
   // The size and the sides of an inline box are zero.
   const clientSize = (el, i) => {
     if (isRoot(el)) return $.viewport()[i];
@@ -515,11 +523,9 @@
       }
       $.scrollIntoView(this, block, inline);
     },
-    scrollTo(x, y) {
-      [x, y] = scrollPoint(x, y);
-      const s = $.scroll(this);
-      $.setScroll(this, x === undefined ? s[0] : x, y === undefined ? s[1] : y);
-    },
+    scroll(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
+    scrollTo(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
+    scrollBy(x, y) { scrollTarget(this, scrollPoint(x, y), true); },
   });
   mix(P('HTMLElement'), {
     get offsetParent() { return offsetParent(this, $.rect(this)); },
@@ -1617,14 +1623,9 @@
   expose('MediaQueryList', MediaQueryList);
   expose('matchMedia', (query) => new MediaQueryList(secret, str(query)));
 
-  const scrollArgs = (x, y, base) => {
-    [x, y] = scrollPoint(x, y);
-    const v = $.viewport();
-    $.scrollTo((base ? v[3] : 0) + (x === undefined ? (base ? 0 : v[3]) : x), (base ? v[4] : 0) + (y === undefined ? (base ? 0 : v[4]) : y));
-  };
-  expose('scrollTo', (x, y) => scrollArgs(x, y, false));
-  expose('scroll', (x, y) => scrollArgs(x, y, false));
-  expose('scrollBy', (x, y) => scrollArgs(x, y, true));
+  expose('scrollTo', (x, y) => scrollTarget(null, scrollPoint(x, y), false));
+  expose('scroll', (x, y) => scrollTarget(null, scrollPoint(x, y), false));
+  expose('scrollBy', (x, y) => scrollTarget(null, scrollPoint(x, y), true));
   expose('focus', () => {});
   expose('blur', () => {});
   expose('close', () => {});
