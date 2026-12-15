@@ -13,6 +13,7 @@ pub(crate) mod convert;
 pub mod compression;
 pub(crate) mod documents;
 pub(crate) mod editing;
+pub(crate) mod crypto;
 pub mod digest;
 pub(crate) mod events;
 pub(crate) mod fonts;
@@ -44,9 +45,9 @@ pub(crate) const BYTES_PER_STEP: u64 = 64;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
 const WORKER_INTERFACES: &[(&str, &str)] = &[
@@ -69,6 +70,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "handler", "setHandler", "setTrusted", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netStart", "netCancel", "netPull", "netWait",
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
+    "keyImport", "keyGenerate", "keyInfo", "keyCheck", "keyExport", "keyClone", "keyPack", "keyUnpack", "cipher", "sign", "verify", "derive", "deriveStep",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
     "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
     "toStr", "toNum", "member", "callOperation", "sequence", "record",
@@ -565,6 +567,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     worker::install_internal(vm, all);
     broadcast::install_internal(vm, all);
     compression::install_internal(vm, all);
+    crypto::install_internal(vm, all);
     convert::install_internal(vm, all);
     canvas::install_internal(vm, all);
     offscreen::install_internal(vm, all);
@@ -629,6 +632,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     worker::install_internal(vm, internal);
     broadcast::install_internal(vm, internal);
     compression::install_internal(vm, internal);
+    crypto::install_internal(vm, internal);
     fonts::install_internal(vm, internal);
     animations::install_internal(vm, internal);
     convert::install_internal(vm, internal);

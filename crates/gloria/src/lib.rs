@@ -11,6 +11,7 @@ pub mod brotli;
 mod broadcast;
 pub mod budget;
 pub mod canvas;
+pub(crate) mod crypto;
 pub mod css;
 pub mod deflate;
 pub mod direction;

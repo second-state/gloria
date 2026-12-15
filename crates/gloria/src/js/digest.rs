@@ -1,9 +1,10 @@
-//! The hash functions of `crypto.subtle.digest`: SHA-1, SHA-256, SHA-384, and SHA-512 (FIPS 180-4).
+//! The hash functions of the Web Cryptography API: SHA-1, SHA-256, SHA-384, and SHA-512 (FIPS 180-4).
 //!
 //! The functions are written for Gloria, because the list of third-party crates has no hash crate.
-//! They take the full message. The time of a function does not depend on the bytes of the message.
+//! `digest` takes the full message, and a `Hasher` takes it in parts. The time of a function does not depend on
+//! the bytes of the message.
 
-/// The algorithms that `crypto.subtle.digest` knows.
+/// The hash algorithms of the Web Cryptography API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algorithm {
     Sha1,
@@ -23,66 +24,164 @@ impl Algorithm {
             _ => None,
         }
     }
+
+    /// The name of the algorithm in the Web Cryptography API.
+    pub fn name(self) -> &'static str {
+        match self {
+            Algorithm::Sha1 => "SHA-1",
+            Algorithm::Sha256 => "SHA-256",
+            Algorithm::Sha384 => "SHA-384",
+            Algorithm::Sha512 => "SHA-512",
+        }
+    }
+
+    /// The bytes of a digest.
+    pub fn output_len(self) -> usize {
+        match self {
+            Algorithm::Sha1 => 20,
+            Algorithm::Sha256 => 32,
+            Algorithm::Sha384 => 48,
+            Algorithm::Sha512 => 64,
+        }
+    }
+
+    /// The bytes of a block. HMAC fills its key to this size.
+    pub fn block_len(self) -> usize {
+        match self {
+            Algorithm::Sha1 | Algorithm::Sha256 => 64,
+            Algorithm::Sha384 | Algorithm::Sha512 => 128,
+        }
+    }
 }
 
 /// The digest of `message`.
 pub fn digest(algorithm: Algorithm, message: &[u8]) -> Vec<u8> {
-    match algorithm {
-        Algorithm::Sha1 => sha1(message).to_vec(),
-        Algorithm::Sha256 => sha256(message).to_vec(),
-        Algorithm::Sha384 => sha512_with(SHA384_INIT, message)[..48].to_vec(),
-        Algorithm::Sha512 => sha512_with(SHA512_INIT, message).to_vec(),
+    let mut h = Hasher::new(algorithm);
+    h.update(message);
+    h.finish()[..algorithm.output_len()].to_vec()
+}
+
+#[derive(Clone)]
+enum State {
+    Sha1([u32; 5]),
+    Sha256([u32; 8]),
+    /// SHA-512, and SHA-384 with its own initial value.
+    Sha512([u64; 8]),
+}
+
+impl State {
+    /// `block` has the block size of the algorithm.
+    fn compress(&mut self, block: &[u8]) {
+        match self {
+            State::Sha1(h) => sha1_block(h, block),
+            State::Sha256(h) => sha256_block(h, block),
+            State::Sha512(h) => sha512_block(h, block),
+        }
     }
 }
 
-/// The message with the padding of the SHA functions: a 1 bit, zero bits, and the length in bits as a
-/// big-endian integer of `length_bytes` bytes. The result is a whole number of blocks.
-fn padded(message: &[u8], block: usize, length_bytes: usize) -> Vec<u8> {
-    let mut m = Vec::with_capacity(message.len() + block + length_bytes + 1);
-    m.extend_from_slice(message);
-    m.push(0x80);
-    while !(m.len() + length_bytes).is_multiple_of(block) {
-        m.push(0);
-    }
-    let bits = (message.len() as u128) * 8;
-    m.extend_from_slice(&bits.to_be_bytes()[16 - length_bytes..]);
-    m
+/// A hash of a message that comes in parts. A copy of a hasher continues from the same state: HMAC and PBKDF2
+/// keep the state after the block of the key.
+#[derive(Clone)]
+pub struct Hasher {
+    algorithm: Algorithm,
+    state: State,
+    /// The bytes that do not fill a block. `used` is their number.
+    rest: [u8; 128],
+    used: usize,
+    total: u128,
 }
 
-pub fn sha1(message: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-    for block in padded(message, 64, 8).as_chunks::<64>().0 {
-        let mut w = [0u32; 80];
-        for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*word);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, word) in w.iter().enumerate() {
-            let (f, k) = match i / 20 {
-                0 => ((b & c) | (!b & d), 0x5A827999),
-                1 => (b ^ c ^ d, 0x6ED9EBA1),
-                2 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
-                _ => (b ^ c ^ d, 0xCA62C1D6u32),
-            };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = t;
-        }
-        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
-            *x = x.wrapping_add(y);
-        }
+impl Hasher {
+    pub fn new(algorithm: Algorithm) -> Hasher {
+        let state = match algorithm {
+            Algorithm::Sha1 => State::Sha1(SHA1_INIT),
+            Algorithm::Sha256 => State::Sha256(SHA256_INIT),
+            Algorithm::Sha384 => State::Sha512(SHA384_INIT),
+            Algorithm::Sha512 => State::Sha512(SHA512_INIT),
+        };
+        Hasher { algorithm, state, rest: [0; 128], used: 0, total: 0 }
     }
-    let mut out = [0u8; 20];
-    for (i, x) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
+
+    pub fn update(&mut self, mut bytes: &[u8]) {
+        let size = self.algorithm.block_len();
+        self.total += bytes.len() as u128;
+        if self.used != 0 {
+            let n = bytes.len().min(size - self.used);
+            self.rest[self.used..self.used + n].copy_from_slice(&bytes[..n]);
+            self.used += n;
+            bytes = &bytes[n..];
+            if self.used < size {
+                return;
+            }
+            self.state.compress(&self.rest[..size]);
+            self.used = 0;
+        }
+        let mut blocks = bytes.chunks_exact(size);
+        for block in &mut blocks {
+            self.state.compress(block);
+        }
+        let rest = blocks.remainder();
+        self.rest[..rest.len()].copy_from_slice(rest);
+        self.used = rest.len();
     }
-    out
+
+    /// The digest. The first `output_len` bytes are the digest, and the other bytes have no meaning.
+    pub fn finish(mut self) -> [u8; 64] {
+        // The padding: a 1 bit, zero bits, and the length in bits as a big-endian integer of 8 or 16 bytes.
+        let size = self.algorithm.block_len();
+        self.rest[self.used] = 0x80;
+        self.rest[self.used + 1..size].fill(0);
+        if self.used + 1 + size / 8 > size {
+            self.state.compress(&self.rest[..size]);
+            self.rest.fill(0);
+        }
+        self.rest[size - size / 8..size].copy_from_slice(&(self.total * 8).to_be_bytes()[16 - size / 8..]);
+        self.state.compress(&self.rest[..size]);
+        let mut out = [0u8; 64];
+        match self.state {
+            State::Sha1(h) => words(&mut out, h.map(u32::to_be_bytes)),
+            State::Sha256(h) => words(&mut out, h.map(u32::to_be_bytes)),
+            State::Sha512(h) => words(&mut out, h.map(u64::to_be_bytes)),
+        }
+        out
+    }
+}
+
+fn words<const W: usize, const N: usize>(out: &mut [u8; 64], words: [[u8; W]; N]) {
+    for (to, from) in out.chunks_exact_mut(W).zip(words) {
+        to.copy_from_slice(&from);
+    }
+}
+
+const SHA1_INIT: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+
+fn sha1_block(h: &mut [u32; 5], block: &[u8]) {
+    let mut w = [0u32; 80];
+    for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
+        w[i] = u32::from_be_bytes(*word);
+    }
+    for i in 16..80 {
+        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e] = *h;
+    for (i, word) in w.iter().enumerate() {
+        let (f, k) = match i / 20 {
+            0 => ((b & c) | (!b & d), 0x5A827999),
+            1 => (b ^ c ^ d, 0x6ED9EBA1),
+            2 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+            _ => (b ^ c ^ d, 0xCA62C1D6u32),
+        };
+        let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
+        e = d;
+        d = c;
+        c = b.rotate_left(30);
+        b = a;
+        a = t;
+    }
+    for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
+        *x = x.wrapping_add(y);
+    }
 }
 
 const K256: [u32; 64] = [
@@ -94,38 +193,32 @@ const K256: [u32; 64] = [
     0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-pub fn sha256(message: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    for block in padded(message, 64, 8).as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*word);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let mut v = h;
-        for i in 0..64 {
-            let [a, b, c, d, e, f, g, hh] = v;
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K256[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            v = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
-        }
-        for (x, y) in h.iter_mut().zip(v) {
-            *x = x.wrapping_add(y);
-        }
+const SHA256_INIT: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+
+fn sha256_block(h: &mut [u32; 8], block: &[u8]) {
+    let mut w = [0u32; 64];
+    for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
+        w[i] = u32::from_be_bytes(*word);
     }
-    let mut out = [0u8; 32];
-    for (i, x) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
     }
-    out
+    let mut v = *h;
+    for i in 0..64 {
+        let [a, b, c, d, e, f, g, hh] = v;
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ (!e & g);
+        let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K256[i]).wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        v = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
+    }
+    for (x, y) in h.iter_mut().zip(v) {
+        *x = x.wrapping_add(y);
+    }
 }
 
 const K512: [u64; 80] = [
@@ -146,38 +239,30 @@ const SHA512_INIT: [u64; 8] =
 const SHA384_INIT: [u64; 8] =
     [0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4];
 
-/// SHA-512 with the given initial hash value. SHA-384 is the first 48 bytes of the result with its own value.
-fn sha512_with(mut h: [u64; 8], message: &[u8]) -> [u8; 64] {
-    for block in padded(message, 128, 16).as_chunks::<128>().0 {
-        let mut w = [0u64; 80];
-        for (i, word) in block.as_chunks::<8>().0.iter().enumerate() {
-            w[i] = u64::from_be_bytes(*word);
-        }
-        for i in 16..80 {
-            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
-            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let mut v = h;
-        for i in 0..80 {
-            let [a, b, c, d, e, f, g, hh] = v;
-            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K512[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            v = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
-        }
-        for (x, y) in h.iter_mut().zip(v) {
-            *x = x.wrapping_add(y);
-        }
+fn sha512_block(h: &mut [u64; 8], block: &[u8]) {
+    let mut w = [0u64; 80];
+    for (i, word) in block.as_chunks::<8>().0.iter().enumerate() {
+        w[i] = u64::from_be_bytes(*word);
     }
-    let mut out = [0u8; 64];
-    for (i, x) in h.iter().enumerate() {
-        out[i * 8..i * 8 + 8].copy_from_slice(&x.to_be_bytes());
+    for i in 16..80 {
+        let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+        let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
     }
-    out
+    let mut v = *h;
+    for i in 0..80 {
+        let [a, b, c, d, e, f, g, hh] = v;
+        let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+        let ch = (e & f) ^ (!e & g);
+        let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K512[i]).wrapping_add(w[i]);
+        let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        v = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
+    }
+    for (x, y) in h.iter_mut().zip(v) {
+        *x = x.wrapping_add(y);
+    }
 }
 
 #[cfg(test)]
@@ -260,5 +345,17 @@ mod tests {
         check(Algorithm::Sha256, &[b'a'; 56], "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
         check(Algorithm::Sha256, &[b'a'; 64], "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
         check(Algorithm::Sha1, &[b'a'; 64], "0098ba824b5c16427bd7a1122a5a442a25ec644d");
+    }
+
+    #[test]
+    fn a_message_in_parts_has_the_same_digest() {
+        let message: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect();
+        for algorithm in [Algorithm::Sha1, Algorithm::Sha256, Algorithm::Sha384, Algorithm::Sha512] {
+            for part in [1, 3, 63, 64, 65, 127, 128, 129, 500] {
+                let mut h = Hasher::new(algorithm);
+                message.chunks(part).for_each(|c| h.update(c));
+                assert_eq!(h.finish()[..algorithm.output_len()], digest(algorithm, &message)[..], "{algorithm:?} in parts of {part}");
+            }
+        }
     }
 }

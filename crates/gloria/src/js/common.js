@@ -1,5 +1,5 @@
 // The globals that need no document, and that a document and a worker have: the report of a promise that no code
-// handles, `MessageEvent`, `MessageChannel`, `crypto`, and the marks and the measures of `performance`.
+// handles, `MessageEvent`, `MessageChannel`, and the marks and the measures of `performance`.
 //
 // A name here does its work, or it is not defined. `tests/dom_globals.rs` has the list of both groups.
 //
@@ -116,13 +116,15 @@
   const LONGEST_END = 4294967295;
   // A record of a Blob or a File has its bytes in the place 1 and its part of the budget in the place 2.
   const isBlobRecord = (r) => r[0] === 'Blob' || r[0] === 'File';
-  // The records of `serialize` for a text before the transfer: each port is `LONGEST_END`, and each ArrayBuffer and
-  // the bytes of each Blob are a number. The records do not change.
+  // A record of a message of another heap whose place 1 is the number of a buffer.
+  const inBuffer = (r) => r[0] === 'ArrayBuffer' || r[0] === 'ImageBitmap' || r[0] === 'CryptoKey' || isBlobRecord(r);
+  // The records of `serialize` for a text before the transfer: each port is `LONGEST_END`, and each ArrayBuffer,
+  // each CryptoKey, and the bytes of each Blob are a number. The records do not change.
   const trialRecords = (records) => {
     let buffer = 0;
     return records.map((r) => {
       const image = r[0] === 'ImageBitmap', canvas = r[0] === 'Offscreen';
-      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port' && !isBlobRecord(r) && !image && !canvas) return r;
+      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port' && r[0] !== 'CryptoKey' && !isBlobRecord(r) && !image && !canvas) return r;
       const copy = r.slice();
       copy[1] = r[0] === 'Port' || canvas ? LONGEST_END : buffer++;
       if (isBlobRecord(r)) copy[2] = null;
@@ -168,6 +170,9 @@
         const [buffer, width, height] = $.bitmapBytes(r[1], true);
         buffers.push(buffer);
         [r[1], r[2], r[3]] = [buffers.length - 1, width, height];
+      } else if (r[0] === 'CryptoKey') {
+        buffers.push($.keyPack(r[1]));
+        r[1] = buffers.length - 1;
       } else if (r[0] === 'Offscreen') {
         r[1] = $.offscreenLeave(r[1]);
         canvases.push(r[1]);
@@ -183,7 +188,7 @@
     const [root, records, ends] = win.JSON.parse(text);
     const ports = ends.map((end) => S.ports.arrive(end));
     for (const r of records) {
-      if (r[0] === 'ArrayBuffer' || isBlobRecord(r) || r[0] === 'ImageBitmap') r[1] = buffers[r[1]];
+      if (inBuffer(r)) r[1] = buffers[r[1]];
       else if (r[0] === 'Port') r[1] = ports[ends.indexOf(r[1])];
       // The page gives the canvas only to the global scope that gets the message, and only one time.
       else if (r[0] === 'Offscreen') r[1] = $.offscreenArrive(r[1]);
@@ -414,7 +419,7 @@
   const channelData = (text, buffers) => {
     const [root, records] = win.JSON.parse(text);
     for (const r of records) {
-      if (r[0] === 'ArrayBuffer' || isBlobRecord(r) || r[0] === 'ImageBitmap') r[1] = buffers[r[1]];
+      if (inBuffer(r)) r[1] = buffers[r[1]];
       else if (r[0] === 'Port' || r[0] === 'Offscreen') throw new TypeError('A message of a channel has no port and no canvas');
     }
     return { root, records, ports: [] };
@@ -433,62 +438,6 @@
     }
     dispatch.call(channel, messageEvent('message', { __proto__: null, data: value, origin }));
   };
-
-  // ---- crypto ----
-
-  const integerArrays = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array'];
-  const hex = (bytes, from, to) => Array.from(bytes.subarray(from, to), (b) => b.toString(16).padStart(2, '0')).join('');
-  // `crypto.subtle` has `digest` only: login pages hash a password with it. The other functions of the Web
-  // Cryptography API (keys, signatures, encryption) are not defined, so a feature test for them gives the true answer.
-  // `AlgorithmIdentifier`: a string, or a dictionary with the member `name`.
-  const digestName = (algorithm) => {
-    if (algorithm === null || (typeof algorithm !== 'object' && typeof algorithm !== 'function')) return str(algorithm);
-    const name = member(algorithm, 'name');
-    if (name === undefined) throw new TypeError('The algorithm needs a name');
-    return str(name);
-  };
-  const subtle = Object.create(Object.prototype, {
-    digest: {
-      value(algorithm, data) {
-        // The function does not throw: an error rejects the promise.
-        return new Promise((resolve, reject) => {
-          const name = digestName(algorithm);
-          let bytes;
-          if (S.isArrayBuffer(data) || ArrayBuffer.isView(data)) bytes = S.copyBuffer(data);
-          else throw new TypeError('The data is not an ArrayBuffer and not a view of one');
-          const out = $.digest(name, bytes);
-          if (out === null) reject(new DOMException(`The algorithm ${name} is not supported`, 'NotSupportedError'));
-          else resolve(out);
-        });
-      },
-      writable: true, enumerable: true, configurable: true,
-    },
-    [Symbol.toStringTag]: { value: 'SubtleCrypto', configurable: true },
-  });
-  const crypto = Object.create(Object.prototype, {
-    subtle: { get() { return subtle; }, enumerable: true, configurable: true },
-    getRandomValues: {
-      value(array) {
-        if (!ArrayBuffer.isView(array) || !integerArrays.includes(S.typedArrayName(array))) fail('TypeMismatchError', 'The argument is not an integer typed array');
-        const [, buffer, offset, size] = S.viewParts(array);
-        if (size > 65536) fail('QuotaExceededError', 'The array is larger than 65536 bytes');
-        new Uint8Array(buffer, offset, size).set(new Uint8Array($.randomBytes(size)));
-        return array;
-      },
-      writable: true, enumerable: true, configurable: true,
-    },
-    randomUUID: {
-      value() {
-        const b = new Uint8Array($.randomBytes(16));
-        b[6] = (b[6] & 0x0F) | 0x40;
-        b[8] = (b[8] & 0x3F) | 0x80;
-        return `${hex(b, 0, 4)}-${hex(b, 4, 6)}-${hex(b, 6, 8)}-${hex(b, 8, 10)}-${hex(b, 10, 16)}`;
-      },
-      writable: true, enumerable: true, configurable: true,
-    },
-    [Symbol.toStringTag]: { value: 'Crypto', configurable: true },
-  });
-  expose('crypto', crypto);
 
   // ---- User Timing and PerformanceObserver ----
   //
