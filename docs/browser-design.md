@@ -642,7 +642,7 @@ Round 1 (this round):
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
-`white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
+`white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
@@ -712,7 +712,7 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
-`white-space: break-spaces`, `hyphens: auto`,
+`hyphens: auto`, the values of `text-wrap-style` that are not `auto` (`balance`, `stable`, `pretty`),
 a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
@@ -821,8 +821,36 @@ the same in the same order; the shorter list (also `none`) gets the missing func
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
 matrices: each matrix is a rotation, a shear, and a scale, and these parts are interpolated. If a translation of
 such a list has a percentage, the value changes at the middle. `auto`, a content keyword, and a length with the
-limits of `min()` or `max()` have no values between them and another value. `visibility` is `visible` for the full
-time when one end is `visible`.
+limits of `min()` or `max()` have no values between them and another value ("The sizes with a keyword" has the
+exception). `visibility` is `visible` for the full time when one end is `visible`.
+
+**The sizes with a keyword** (CSS Values 5, sections 10 and 11; `style::CalcSize`; tests:
+`crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`, `tests/pages/calc-size.html`).
+`width` and `height` take `calc-size(<basis>, <calculation>)`. The basis is `auto`, `min-content`, `max-content`,
+`fit-content`, `any`, or a length; the calculation is a length with the keyword `size`, which is the size that the
+basis gives. The computed value is `calc-size(basis, size * a + b)` with a number `a` and a length `b`
+(`Size::Calc`); with the basis `any` or a length it is a length. Thus a length (`a` is zero) and a `calc-size()`
+have values between them, and two `calc-size()` values with the same basis too. Two different bases have none.
+
+- The layout finds the size of the basis as for the keyword, then it calculates. `size` is the size of the box
+  that `box-sizing` names. A result below zero is zero. `min-width`, `max-width`, `min-height`, and `max-height`
+  apply after the calculation.
+- On the block axis each basis is `auto`: `size` is the height of the content (`LayoutCx::auto_height`).
+- `calc-size(auto, ...)` on a box whose `auto` size is the size of a stretch has that size as `size`: the width of
+  a block in normal flow, the width and the height of an absolutely positioned box with two offsets, the width of
+  an item of a column flex container, and the height of an item in the one line of a row flex container with a
+  definite height. In each other place `auto` is the size of the content: a grid item with `calc-size()` does not
+  stretch, and a flex item in a line that has its size from the items does not stretch.
+- `interpolate-size: allow-keywords` (inherited; initial value `numeric-only`): for `width` and `height`, the
+  effects read `auto`, `min-content`, `max-content`, and `fit-content` as `calc-size(<keyword>, size)`
+  (`animate::keyword_size`). A transition or an animation between a length and such a keyword then has values
+  between its ends: `calc-size(auto, size * (1 - p) + L * p)`. The property changes no layout.
+- The limits: the calculation must have the form `size * a + b`. `size` in `min()`, `max()`, `clamp()`, or a
+  divisor, a product of two `size`, and `calc-size()` as a basis do not parse. A basis that is a length with the
+  limits of `min()` or `max()` keeps them only if the calculation is `size`. `calc-size()` is not a value of
+  `min-width`, `max-width`, `min-height`, `max-height`, and `flex-basis`, and `interpolate-size` does not change
+  these properties. A replaced element, a table, and a table cell read `calc-size()` as `auto`.
+  `composite: add` of the Web Animations API does not add two `calc-size()` values.
 
 **Transitions.** The cascade gives the style of an element to `Animator::restyle` if the style has a transition
 with a time or the name of an animation, or if the element has an effect. `restyle` compares each property of
@@ -1056,7 +1084,24 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 
 - An inline formatting context has a list of items: text, the start and the end of an inline box, atomic inlines
   (inline-block, replaced element, form control), forced breaks, floats, and the places of absolutely positioned boxes.
-- White space is collapsed or kept as `white-space` says (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`).
+- White space is collapsed or kept as `white-space-collapse` says, and `text-wrap-mode` says if the lines wrap
+  (CSS Text 4, section 3). `white-space` is the shorthand of the two, and `text-wrap` is the shorthand of
+  `text-wrap-mode` and `text-wrap-style`. `layout::linebreak::SpaceMode` has the four facts that the layout reads.
+
+  | `white-space-collapse` | spaces | line feeds | `white-space` with `wrap` | with `nowrap` |
+  |---|---|---|---|---|
+  | `collapse` | collapse | are spaces | `normal` | `nowrap` |
+  | `preserve` | stay | break the line | `pre-wrap` | `pre` |
+  | `preserve-breaks` | collapse | break the line | `pre-line` | |
+  | `preserve-spaces` | stay | are spaces | | |
+  | `break-spaces` | stay, see below | break the line | `break-spaces` | |
+
+- `break-spaces`: each preserved space is a unit of its own (`Unit::Space` with `solid`). It takes room on its
+  line, so it does not stay after the end of a line that is full, and a line can break after each space, also
+  between two spaces. A line does not break between a word and the first space after it. The spaces are in the
+  min-content width. With `text-wrap-mode: nowrap` the value is `preserve`.
+- `text-wrap-style` computes, but each value lays out as `auto`: the lines of `balance` and `pretty` are the
+  lines of `wrap`. `CSS.supports` is false for the other values.
 - Break opportunities come from the Unicode Line Breaking Algorithm: `crate::linebreak` is UAX 14 of Unicode 17.0.0
   with the rules LB2 to LB31. The tailorable rules have their default behavior: the rules for numbers (LB25), for
   the clusters of the Brahmic scripts (LB28a), for emoji and regional indicators (LB30a, LB30b), and for quotation
@@ -1102,9 +1147,18 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - `overflow-wrap: anywhere` and `break-word` permit a break between two typographic character units when a word is
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
-- Not done: a tab stop (a kept tab is eight spaces), `white-space: break-spaces` (it is `pre-wrap`), the longhands
-  of `white-space` (`white-space-collapse`, `text-wrap`), `hyphenate-character`, `word-break: auto-phrase`, and
-  `text-wrap: balance`. A text control breaks its lines with its own small rules (`input/text.rs`).
+- Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
+  `word-break: auto-phrase`, and the layout of `text-wrap-style: balance` and `pretty` (they are `auto`). The
+  spaces of `pre-wrap` at the end of a line do not hang: they are in the width of the line.
+- A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
+  each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
+  `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line.
+  With `overflow-wrap` other than `normal` (the style of the user agent has `break-word`), a word that is wider
+  than the box breaks between two clusters. A line of a text control is a byte range of the value, so the
+  caret, the selection, and the hit test read the same lines. The place after the last character of a line
+  that ends at an opportunity is the start of the next line: the End key stops before that character.
+  A text control does not read `white-space`: its lines wrap always, and a soft hyphen shows no hyphen.
+  The tests are in `crates/gloria/tests/interaction_edit.rs`.
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
   `crates/gloria-ref/pages/linebreak.html`.
 - The Text interface measures each word. The measurements are cached for one layout.
@@ -1357,6 +1411,29 @@ The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol
   paints in the stacking context of that box.
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
   (CSS Sizing 3, section 2.1).
+
+### The content keywords of a size
+
+`width`, `min-width`, `max-width`, and `flex-basis` take `min-content`, `max-content`, `fit-content`, and
+`fit-content(<length-percentage>)` (CSS Sizing 3, section 3.2; `style::Size`, `LayoutCx::keyword_width`;
+tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html`).
+
+- `fit-content` is the max-content width, but not more than the available width and not less than the min-content
+  width. `fit-content(L)` has the limit `L` in the place of the available width. `L` is a width of the box that
+  `box-sizing` names, and a percentage in `L` is a part of the width of the containing block.
+- A block, a float, an inline-block, an absolutely positioned box, and a grid item get the width of the keyword.
+- In a row, the keyword of `width` or `flex-basis` of a flex item is its flex base size, and the keyword of
+  `min-width` or `max-width` is its minimum or maximum. The available width of `fit-content` is the width of the
+  container.
+- The min-content and the max-content contribution of a box to its container read the keywords of the three
+  properties (`LayoutCx::outer_intrinsic`). A flex container reads also the keyword of `flex-basis` of an item in
+  a row.
+- On the block axis a keyword is the initial value of its property: `auto` for `height`, `min-height`, and
+  `flex-basis` in a column, and `none` for `max-height`. The computed value stays the keyword, so a flex item or a
+  grid item with `height: min-content` does not stretch.
+- Not done: the keywords for a replaced element (they are `auto`), for a table cell, and for a column of a table;
+  `stretch` and `-webkit-fill-available` (they are `fit-content`, and `CSS.supports` is false for them);
+  `flex-basis: content` (it is `auto`).
 
 ### Overflow and scrolling
 

@@ -43,6 +43,9 @@ pub struct SpaceMode {
     pub keep_newlines: bool,
     /// Lines can wrap.
     pub wrap: bool,
+    /// `white-space-collapse: break-spaces` in text whose lines wrap: each preserved space is a segment of its
+    /// own, because a line can break after each of them.
+    pub break_spaces: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +317,26 @@ impl Default for Finder {
     }
 }
 
+/// The break before each character of one paragraph of text that keeps its white space: the text of a text
+/// control (`crate::input::text`). A space and a tab are spaces of the algorithm.
+pub fn plain_breaks(text: &str, tailor: &Tailor) -> Vec<Break> {
+    let mut before = Before::default();
+    let entries: Vec<Entry> = text
+        .chars()
+        .map(|c| {
+            if matches!(c, ' ' | '\t' | '\r' | '\x0C') {
+                before = Before::default();
+                Entry::new(Class::SP, false)
+            } else {
+                tailor.entry(c, &mut before)
+            }
+        })
+        .collect();
+    let mut breaks = Vec::new();
+    linebreak::find_breaks(&entries, &mut breaks);
+    breaks
+}
+
 /// Splits text into words, spaces, and forced breaks, and gives each character that is not white space to
 /// the finder. A word has no white space; it can have break opportunities.
 pub fn segments(text: &str, mode: SpaceMode, tailor: &Tailor, state: &mut SegState, finder: &mut Finder) -> Vec<Seg> {
@@ -337,7 +360,7 @@ pub fn segments(text: &str, mode: SpaceMode, tailor: &Tailor, state: &mut SegSta
         if is_space || is_forced_break(c) {
             flush(text, &mut word, word_break_before, &mut out);
             state.in_word = false;
-            if c == '\r' && (chars.peek().is_some_and(|p| p.1 == '\n') || !mode.keep_newlines) {
+            if c == '\r' && (chars.peek().is_some_and(|p| p.1 == '\n') || (!mode.keep_newlines && mode.collapse)) {
                 if !mode.keep_newlines && !state.after_space && mode.collapse {
                     // A lone carriage return is white space.
                     out.push(Seg { kind: SegKind::Space, text: " ".to_string(), break_before: false, first: 0, at: here });
@@ -367,7 +390,7 @@ pub fn segments(text: &str, mode: SpaceMode, tailor: &Tailor, state: &mut SegSta
                 // Preserved white space. A tab is eight spaces: tab stops are not implemented.
                 let piece = if c == '\t' { "        " } else { " " };
                 match out.last_mut() {
-                    Some(s) if s.kind == SegKind::Space => {
+                    Some(s) if s.kind == SegKind::Space && !mode.break_spaces => {
                         s.text.push_str(piece);
                         s.at.1 = here.1;
                     }
@@ -434,7 +457,7 @@ pub fn pieces(word: &str, breaks: &[Break], first: u32, wrap: bool, mut add: imp
 mod tests {
     use super::*;
 
-    const NORMAL: SpaceMode = SpaceMode { collapse: true, keep_newlines: false, wrap: true };
+    const NORMAL: SpaceMode = SpaceMode { collapse: true, keep_newlines: false, wrap: true, break_spaces: false };
 
     fn start() -> SegState {
         SegState { after_space: true, in_word: false, space_wraps: None }
@@ -495,22 +518,22 @@ mod tests {
 
     #[test]
     fn keeps_spaces_and_newlines_in_pre() {
-        let pre = SpaceMode { collapse: false, keep_newlines: true, wrap: false };
+        let pre = SpaceMode { collapse: false, keep_newlines: true, wrap: false, break_spaces: false };
         assert_eq!(words("a  b\n c", pre), ["a", "__", "b", "\\n", "_", "c"]);
-        let pre_line = SpaceMode { collapse: true, keep_newlines: true, wrap: true };
+        let pre_line = SpaceMode { collapse: true, keep_newlines: true, wrap: true, break_spaces: false };
         assert_eq!(words("a  \n  b", pre_line), ["a", "\\n", "b"]);
     }
 
     #[test]
     fn no_break_in_nowrap_and_at_nbsp() {
-        let nowrap = SpaceMode { collapse: true, keep_newlines: false, wrap: false };
+        let nowrap = SpaceMode { collapse: true, keep_newlines: false, wrap: false, break_spaces: false };
         assert_eq!(words("a b", nowrap), ["a", "_", "b"]);
         assert_eq!(words("a\u{00A0}b c", NORMAL), ["a\u{00A0}b", "_", "|c"]);
     }
 
     #[test]
     fn the_text_with_the_space_decides_the_break_after_it() {
-        let nowrap = SpaceMode { collapse: true, keep_newlines: false, wrap: false };
+        let nowrap = SpaceMode { collapse: true, keep_newlines: false, wrap: false, break_spaces: false };
         let style = ComputedStyle::initial();
         // The space is in text that wraps, and the next word is in text that does not: a line can break.
         assert_eq!(words_of(&[("a ", NORMAL, &style), ("b c", nowrap, &style)]), ["a", "_", "|b", "_", "c"]);

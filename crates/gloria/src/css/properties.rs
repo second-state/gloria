@@ -12,6 +12,10 @@ pub enum Sv {
     Kw(String),
     Len(Len),
     Num(f32),
+    /// `fit-content(<length-percentage>)` of a size property.
+    FitContent(Len),
+    /// `calc-size()` of `width` and `height`.
+    CalcSize(Box<CalcSizeSv>),
     Color(CssColor),
     Families(Vec<String>),
     Image(BgImage),
@@ -144,6 +148,8 @@ pub enum Syn {
     Lp,
     LpNN,
     Size,
+    /// The syntax of `Size`, and `calc-size()`: `width` and `height`.
+    BoxSize,
     Margin,
     Color,
     Num,
@@ -274,8 +280,8 @@ properties! {
     Right, "right", right, false, Syn::Margin;
     Bottom, "bottom", bottom, false, Syn::Margin;
     Left, "left", left, false, Syn::Margin;
-    Width, "width", width, false, Syn::Size;
-    Height, "height", height, false, Syn::Size;
+    Width, "width", width, false, Syn::BoxSize;
+    Height, "height", height, false, Syn::BoxSize;
     MinWidth, "min-width", min_width, false, Syn::Size;
     MinHeight, "min-height", min_height, false, Syn::Size;
     MaxWidth, "max-width", max_width, false, Syn::Size;
@@ -371,6 +377,7 @@ properties! {
     BackdropFilter, "backdrop-filter", backdrop_filter, false, Syn::Filter;
     MixBlendMode, "mix-blend-mode", mix_blend_mode, false, Syn::Kw(|s| crate::paint::BlendMode::from_kw(s).is_some());
     Isolation, "isolation", isolation, false, kw!(Isolation);
+    InterpolateSize, "interpolate-size", interpolate_size, true, kw!(InterpolateSize);
     Transform, "transform", transform, false, Syn::Transform;
     TransformOrigin, "transform-origin", transform_origin, false, Syn::Origin;
     Translate, "translate", translate, false, Syn::Translate;
@@ -407,7 +414,9 @@ properties! {
     TextAlign, "text-align", text_align, true, kw!(TextAlign);
     Direction, "direction", direction, true, kw!(Direction);
     TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
-    WhiteSpace, "white-space", white_space, true, kw!(WhiteSpace);
+    WhiteSpaceCollapse, "white-space-collapse", white_space_collapse, true, kw!(WhiteSpaceCollapse);
+    TextWrapMode, "text-wrap-mode", text_wrap_mode, true, kw!(TextWrapMode);
+    TextWrapStyle, "text-wrap-style", text_wrap_style, true, kw!(TextWrapStyle);
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;
     WordSpacing, "word-spacing", word_spacing, true, Syn::Spacing;
     TextIndent, "text-indent", text_indent, true, Syn::Lp;
@@ -566,6 +575,8 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "grid-template" => vec![P::GridTemplateRows, P::GridTemplateColumns, P::GridTemplateAreas],
         "grid" => GRID.to_vec(),
         "overflow" => vec![P::OverflowX, P::OverflowY],
+        "white-space" => vec![P::WhiteSpaceCollapse, P::TextWrapMode],
+        "text-wrap" => vec![P::TextWrapMode, P::TextWrapStyle],
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
@@ -676,6 +687,14 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 }
             })
             .map(Sv::Len),
+        Syn::BoxSize => input
+            .try_parse(|i| {
+                i.expect_function_matching("calc-size").map_err(|_| ())?;
+                i.parse_nested_block(|i| parse_calc_size(i).map_err(|_| i.new_custom_error::<(), ()>(())))
+                    .map(|c| Sv::CalcSize(Box::new(c)))
+                    .map_err(|_| ())
+            })
+            .or_else(|_| parse_longhand(Syn::Size, input, quirk)),
         Syn::Size => kw(
             input,
             &[
@@ -693,6 +712,17 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "stretch",
             ],
         )
+        .or_else(|_| {
+            input.try_parse(|i| {
+                i.expect_function_matching("fit-content").map_err(|_| ())?;
+                i.parse_nested_block(|i| {
+                    let limit = parse_len_nonneg(i, true).map_err(|_| i.new_custom_error::<(), ()>(()))?;
+                    i.expect_exhausted()?;
+                    Ok(Sv::FitContent(limit))
+                })
+                .map_err(|_: cssparser::ParseError<()>| ())
+            })
+        })
         .or_else(|_| {
             let state = input.state();
             parse_len_nonneg(input, true)
@@ -2133,6 +2163,55 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         }
         "grid-template" | "grid" => parse_grid(name, input, out),
         "overflow" => two(input, P::OverflowX, P::OverflowY, out),
+        "white-space" | "text-wrap" => {
+            // `white-space`: `normal | pre | pre-wrap | pre-line`, or `<'white-space-collapse'> || <'text-wrap-mode'>`.
+            // `text-wrap`: `<'text-wrap-mode'> || <'text-wrap-style'>`. A longhand without a value gets its initial value.
+            let (a, b, initial) = if name == "white-space" {
+                (P::WhiteSpaceCollapse, P::TextWrapMode, ["collapse", "wrap"])
+            } else {
+                (P::TextWrapMode, P::TextWrapStyle, ["wrap", "auto"])
+            };
+            let kwv = |s: &str| Sv::Kw(s.to_string());
+            if name == "white-space" {
+                let old = input.try_parse(|i| {
+                    let ident = i.expect_ident().map_err(|_| ())?.to_ascii_lowercase();
+                    match ident.as_str() {
+                        "normal" => Ok(["collapse", "wrap"]),
+                        "pre" => Ok(["preserve", "nowrap"]),
+                        "pre-wrap" => Ok(["preserve", "wrap"]),
+                        "pre-line" => Ok(["preserve-breaks", "wrap"]),
+                        _ => Err(()),
+                    }
+                });
+                if let Ok([x, y]) = old {
+                    out.push((a, kwv(x)));
+                    out.push((b, kwv(y)));
+                    return Ok(());
+                }
+            }
+            let (mut x, mut y) = (None, None);
+            for _ in 0..2 {
+                if x.is_none() {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(a.syntax(), i, false)) {
+                        x = Some(v);
+                        continue;
+                    }
+                }
+                if y.is_none() {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(b.syntax(), i, false)) {
+                        y = Some(v);
+                        continue;
+                    }
+                }
+                break;
+            }
+            if x.is_none() && y.is_none() {
+                return Err(());
+            }
+            out.push((a, x.unwrap_or(kwv(initial[0]))));
+            out.push((b, y.unwrap_or(kwv(initial[1]))));
+            Ok(())
+        }
         "border-radius" => {
             let lens = |v: [Sv; 4]| v.map(|s| if let Sv::Len(l) = s { l } else { Len::ZERO });
             let one = |i: &mut Parser| parse_len_nonneg(i, true).map(Sv::Len);
@@ -2680,7 +2759,8 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
             (P::Display, "ruby" | "-webkit-box")
-                | (P::WhiteSpace, "break-spaces")
+                // The layout of each value of `text-wrap-style` is the layout of `auto`.
+                | (P::TextWrapStyle, "balance" | "stable" | "pretty")
                 // There is no dictionary for hyphenation.
                 | (P::Hyphens, "auto")
                 // Only a forced break between columns has an effect, and `break-inside` only for columns.

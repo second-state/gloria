@@ -589,3 +589,142 @@ fn supports_is_true_for_transitions_and_animations() {
         "true,true,true,true,true,true"
     );
 }
+
+/// A box with a content of 200 by 100 pixels. The class `open` changes its size.
+fn sized(style: &str, open: &str) -> Harness {
+    page(&format!(
+        "<style>#a{{overflow:hidden;transition:width 1s linear,height 1s linear;{style}}}#a.open{{{open}}}#c{{width:200px;height:100px}}</style>\
+         <div id=w style='width:400px'><div id=a><div id=c></div></div></div>"
+    ))
+}
+
+fn open(h: &mut Harness) {
+    eval(h, "document.getElementById('a').className = 'open'");
+    h.page.pump();
+}
+
+#[test]
+fn interpolate_size_gives_a_transition_between_a_length_and_a_keyword() {
+    // CSS Values 5, section 11: with `allow-keywords`, `auto` is `calc-size(auto, size)`.
+    let mut h = sized("height:20px;interpolate-size:allow-keywords", "height:auto");
+    open(&mut h);
+    assert_eq!(h.rect("a").height, 20.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 60.0);
+    assert_eq!(computed(&mut h, "a", "height"), "60px");
+    step(&mut h, 250.0);
+    assert_eq!(h.rect("a").height, 80.0);
+    step(&mut h, 250.0);
+    assert_eq!(h.rect("a").height, 100.0);
+    assert_eq!(h.page.pump().next_timer, None);
+    // The way back starts from `auto`.
+    eval(&mut h, "document.getElementById('a').className = ''");
+    h.page.pump();
+    assert_eq!(h.rect("a").height, 100.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 60.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 20.0);
+
+    // The width of a block: `auto` is the width of the containing block.
+    let mut h = sized("width:100px;interpolate-size:allow-keywords", "width:auto");
+    open(&mut h);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").width, 250.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").width, 400.0);
+    // The content keywords.
+    for (keyword, middle, end) in [("min-content", 100.0, 200.0), ("max-content", 100.0, 200.0), ("fit-content", 100.0, 200.0)] {
+        let mut h = sized("width:0;interpolate-size:allow-keywords", &format!("width:{keyword}"));
+        open(&mut h);
+        assert_eq!(h.rect("a").width, 0.0, "{keyword}");
+        step(&mut h, 500.0);
+        assert_eq!(h.rect("a").width, middle, "{keyword}");
+        step(&mut h, 500.0);
+        assert_eq!(h.rect("a").width, end, "{keyword}");
+    }
+    // A percentage and a keyword.
+    let mut h = sized("width:50%;interpolate-size:allow-keywords", "width:max-content");
+    open(&mut h);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").width, 200.0);
+}
+
+#[test]
+fn interpolate_size_is_inherited_and_numeric_only_is_the_initial_value() {
+    // Without the property, the two values have no values between them: the height changes at once.
+    let mut h = sized("height:20px", "height:auto");
+    open(&mut h);
+    assert_eq!(h.rect("a").height, 100.0);
+    assert_eq!(h.page.pump().next_timer, None);
+    assert_eq!(computed(&mut h, "a", "interpolate-size"), "numeric-only");
+    // The property is inherited: the usual place for it is the root element.
+    let mut h = page(
+        "<style>:root{interpolate-size:allow-keywords}#a{height:0;overflow:hidden;transition:height 1s linear}#a.open{height:auto}#c{height:100px}</style>\
+         <div id=a><div id=c></div></div>",
+    );
+    assert_eq!(computed(&mut h, "a", "interpolate-size"), "allow-keywords");
+    open(&mut h);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 50.0);
+    // Two keywords have no values between them.
+    let mut h = sized("width:min-content;interpolate-size:allow-keywords", "width:auto");
+    open(&mut h);
+    assert_eq!(h.rect("a").width, 400.0);
+    // `allow-keywords` does not change the other properties: `margin-left: auto` and a length do not interpolate.
+    let mut h = page(
+        "<style>#a{interpolate-size:allow-keywords;width:100px;height:10px;margin-left:0;transition:margin-left 1s linear}#a.open{margin-left:auto}</style>\
+         <div style='width:400px'><div id=a></div></div>",
+    );
+    open(&mut h);
+    assert_eq!(h.rect("a").x, 300.0);
+}
+
+#[test]
+fn calc_size_interpolates_with_a_length_without_interpolate_size() {
+    let mut h = sized("height:0", "height:calc-size(auto, size)");
+    open(&mut h);
+    assert_eq!(h.rect("a").height, 0.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 50.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 100.0);
+    // Two values of `calc-size()` with the same basis.
+    let mut h = sized("height:calc-size(auto, size * 0.5)", "height:calc-size(auto, size + 20px)");
+    open(&mut h);
+    assert_eq!(h.rect("a").height, 50.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 85.0);
+    // Two different bases have no values between them.
+    let mut h = sized("width:calc-size(min-content, size * 0.5)", "width:calc-size(auto, size)");
+    open(&mut h);
+    assert_eq!(h.rect("a").width, 400.0);
+    // A keyword without `allow-keywords` does not interpolate with `calc-size()`.
+    let mut h = sized("height:calc-size(auto, size * 0.5)", "height:auto");
+    open(&mut h);
+    assert_eq!(h.rect("a").height, 100.0);
+}
+
+#[test]
+fn an_animation_reads_interpolate_size() {
+    let mut h = page(
+        "<style>@keyframes grow{from{height:0}to{height:auto}}\
+         #a{overflow:hidden;interpolate-size:allow-keywords;animation:grow 1s linear both}#c{height:100px}</style>\
+         <div id=a><div id=c></div></div>",
+    );
+    h.page.pump();
+    assert_eq!(h.rect("a").height, 0.0);
+    step(&mut h, 500.0);
+    assert_eq!(h.rect("a").height, 50.0);
+    step(&mut h, 600.0);
+    assert_eq!(h.rect("a").height, 100.0);
+    // The events of a transition to a keyword.
+    let mut h = page(&format!(
+        "<style>#a{{height:0;overflow:hidden;interpolate-size:allow-keywords;transition:height 1s linear}}#a.open{{height:auto}}#c{{height:100px}}</style>\
+         <div id=a><div id=c></div></div>{LOG}"
+    ));
+    open(&mut h);
+    step(&mut h, 500.0);
+    step(&mut h, 600.0);
+    assert_eq!(log(&mut h), ["transitionrun height 0 a", "transitionstart height 0 a", "transitionend height 1 a"]);
+}

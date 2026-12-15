@@ -8,9 +8,10 @@ use super::edit;
 use gloria_js::unicode;
 use crate::geom::{Color, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery, TextHost};
-use crate::layout::linebreak::is_wide;
+use crate::layout::linebreak::{plain_breaks, Tailor};
+use crate::linebreak::Break;
 use crate::paint::{BorderStyle, DisplayItem};
-use crate::style::{ComputedStyle, Direction, FontStyle, TextAlign, UnicodeBidi};
+use crate::style::{ComputedStyle, Direction, FontStyle, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
@@ -189,9 +190,14 @@ impl TextLayout {
 
         let mut lines = Vec::new();
         if source.multiline {
+            let how = Wrap {
+                tailor: Tailor::new(style, false),
+                width,
+                anywhere: style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord,
+            };
             let mut start = 0;
             for part in display.split('\n') {
-                wrap(host, font, size, part, start, width, &mut lines);
+                wrap(host, font, size, part, start, &how, &mut lines);
                 start += part.len() + 1;
             }
             for (i, line) in lines.iter_mut().enumerate() {
@@ -360,36 +366,50 @@ impl TextLayout {
     }
 }
 
-/// Breaks one paragraph into lines. A line breaks after white space and before and after a wide character.
-/// A word that is wider than the box breaks between two clusters.
-fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usize, width: f32, lines: &mut Vec<Line>) {
+/// How the lines of a text control break: the properties of CSS Text of its style.
+struct Wrap {
+    tailor: Tailor,
+    /// The width of the box.
+    width: f32,
+    /// A word that is wider than the box breaks between two clusters (`overflow-wrap`).
+    anywhere: bool,
+}
+
+/// True for white space that stays at the end of a line: it does not move a word to the next line.
+fn hangs(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\u{3000}')
+}
+
+/// Breaks one paragraph into lines. A line breaks at a break opportunity of the Unicode Line Breaking Algorithm
+/// (`crate::linebreak`), as a line of the inline layout does. The white space is preserved, and the spaces at the
+/// end of a line stay on that line. A word that is wider than the box breaks between two clusters.
+fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usize, how: &Wrap, lines: &mut Vec<Line>) {
+    let width = how.width;
+    let breaks = plain_breaks(text, &how.tailor);
+    // The byte offset of each place where a line can end, with true for a place where it must end.
+    let mut stops: Vec<(usize, bool)> = text
+        .char_indices()
+        .zip(&breaks)
+        .skip(1)
+        .filter(|(_, b)| **b != Break::No)
+        .map(|((at, _), b)| (at, *b == Break::Mandatory))
+        .collect();
+    stops.push((text.len(), false));
     let mut measure = |start: usize, end: usize| if start < end { host.measure(font, size, &text[start..end]) } else { 0.0 };
     let mut line_start = 0;
     let mut x = 0.0f32;
     let mut pos = 0;
-    while pos < text.len() {
-        // One token: a word (or one wide character) and the white space after it.
-        let mut word_end = pos;
-        for (i, c) in text[pos..].char_indices() {
-            if unicode::is_white_space(c) || (i > 0 && (is_wide(c) || text[pos..pos + i].chars().next_back().is_some_and(is_wide))) {
-                break;
-            }
-            word_end = pos + i + c.len_utf8();
-        }
-        let mut end = word_end;
-        for c in text[word_end..].chars() {
-            if !unicode::is_white_space(c) {
-                break;
-            }
-            end += c.len_utf8();
-        }
+    let mut forced = false;
+    for (end, must) in stops {
+        // One token: the text up to the next opportunity. The white space at its end hangs.
+        let word_end = pos + text[pos..end].trim_end_matches(hangs).len();
         let word = measure(pos, word_end);
-        if x > 0.0 && x + word > width {
+        if forced || (x > 0.0 && x + word > width) {
             lines.push(Line { start: base + line_start, end: base + pos, y: 0.0 });
             line_start = pos;
             x = 0.0;
         }
-        if x == 0.0 && word > width {
+        if x == 0.0 && word > width && how.anywhere {
             let mut at = pos;
             while at < word_end {
                 let next = edit::next_boundary(text, at);
@@ -407,6 +427,7 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
             x += measure(pos, end);
         }
         pos = end;
+        forced = must;
     }
     lines.push(Line { start: base + line_start, end: base + text.len(), y: 0.0 });
 }

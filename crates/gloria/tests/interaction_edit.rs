@@ -437,3 +437,76 @@ fn text_align_moves_the_text_the_caret_and_the_hit_test() {
         assert_eq!(origin(&h), Some(x), "{style}");
     }
 }
+
+/// The lines of the text area with the id `t` and the value `value`: the text items of the display list.
+/// The text area is 10 characters wide (100 pixels); a wide character has the width of two.
+fn area_lines(style: &str, value: &str) -> Vec<String> {
+    let h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4 style='{style}'>{value}</textarea>"));
+    h.texts()
+}
+
+#[test]
+fn a_text_area_breaks_its_lines_with_the_unicode_algorithm() {
+    // A line breaks at a space, and the spaces at the end of a line stay on the line.
+    assert_eq!(area_lines("", "hello world foo"), ["hello ", "world foo"]);
+    assert_eq!(area_lines("", "aaaaaaaaaa   bb"), ["aaaaaaaaaa   ", "bb"]);
+    // A line can break after a hyphen (class HY), and not at a no-break space (class GL).
+    assert_eq!(area_lines("", "aaaa bbbb-cccc"), ["aaaa bbbb-", "cccc"]);
+    assert_eq!(area_lines("", "aaaa\u{00A0}bbbb cc"), ["aaaa\u{00A0}bbbb ", "cc"]);
+    // Punctuation stays with its word: no break before a closing parenthesis or an ideographic comma.
+    assert_eq!(area_lines("", "aaaa (bbbb) c"), ["aaaa ", "(bbbb) c"]);
+    assert_eq!(area_lines("", "你好世界你，好"), ["你好世界", "你，好"]);
+    assert_eq!(area_lines("", "你好世界，你好"), ["你好世界，", "你好"]);
+    // A word that is wider than the box breaks between two clusters (`overflow-wrap: break-word` of the control).
+    assert_eq!(area_lines("", "abcdefghijklmno"), ["abcdefghij", "klmno"]);
+    assert_eq!(area_lines("", "ab abcdefghijklmno"), ["ab ", "abcdefghij", "klmno"]);
+    assert_eq!(area_lines("overflow-wrap:normal", "ab abcdefghijklmno pq"), ["ab ", "abcdefghijklmno ", "pq"]);
+    // The properties of CSS Text change the opportunities, as in the inline layout.
+    assert_eq!(area_lines("word-break:break-all", "aaaa bbbbbbbb"), ["aaaa bbbbb", "bbb"]);
+    assert_eq!(area_lines("word-break:keep-all;overflow-wrap:normal", "你好世界你好 你"), ["你好世界你好 ", "你"]);
+    assert_eq!(area_lines("line-break:anywhere", "aaaa (bbbb) c"), ["aaaa (bbbb", ") c"]);
+    // A line feed starts a new line, and each line breaks on its own.
+    assert_eq!(area_lines("", "aaaa bbbb-cccc\ndd-ee"), ["aaaa bbbb-", "cccc", "dd-ee"]);
+}
+
+#[test]
+fn the_caret_and_the_selection_follow_the_lines_of_the_algorithm() {
+    // The lines are `aaaa bbbb-` and `cccc`.
+    let mut h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4>aaaa bbbb-cccc</textarea>"));
+    h.click(5.0, 5.0);
+    // The place after the hyphen is the start of the second line.
+    h.set_marked("t", "aaaa bbbb-|cccc");
+    assert_eq!(h.caret(), Some(Rect::new(0.0, 20.0, 1.0, 20.0)));
+    h.set_marked("t", "aaaa bbbb|-cccc");
+    assert_eq!(h.caret(), Some(Rect::new(90.0, 0.0, 1.0, 20.0)));
+    // The keys move in the lines.
+    for (start, steps, expected) in [
+        ("aa|aa bbbb-cccc", "Down", "aaaa bbbb-cc|cc"),
+        ("aaaa bbbb-cc|cc", "Up", "aa|aa bbbb-cccc"),
+        ("aaaa bbbb-cc|cc", "Home", "aaaa bbbb-|cccc"),
+        ("aa|aa bbbb-cccc", "End", "aaaa bbbb|-cccc"),
+        ("aaaa bbbb|-cccc", "Right", "aaaa bbbb-|cccc"),
+        ("aaaa bbbb-|cccc", "Shift+Up", "]aaaa bbbb-[cccc"),
+    ] {
+        h.set_marked("t", start);
+        h.steps(steps);
+        assert_eq!(h.marked("t"), expected, "{start:?} then {steps:?}");
+    }
+    // The pointer finds a place in the second line.
+    h.clock.advance(1000.0);
+    h.click(21.0, 30.0);
+    assert_eq!(h.marked("t"), "aaaa bbbb-cc|cc");
+    // The selection has one rectangle for each line, and a short box for the line break after the first line.
+    h.set_marked("t", "aaaa [bbbb-cc]cc");
+    let rects: Vec<Rect> = h
+        .page
+        .display_list()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Rect { rect, color, .. } if (color.r, color.g, color.b) == (0xb3, 0xd4, 0xfc) => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rects, [Rect::new(50.0, 0.0, 50.0, 20.0), Rect::new(100.0, 0.0, 6.0, 20.0), Rect::new(0.0, 20.0, 20.0, 20.0)]);
+}

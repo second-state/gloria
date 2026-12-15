@@ -481,7 +481,7 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 last_block = now;
             }
             if let Some(t) = vm.text(c) {
-                let collapse = vm.flat_parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !matches!(s.white_space, crate::style::WhiteSpace::Pre | crate::style::WhiteSpace::PreWrap));
+                let collapse = vm.flat_parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !s.keeps_spaces());
                 if collapse {
                     let mut last_space = out.is_empty() || out.ends_with(['\n', ' ']);
                     for ch in t.chars() {

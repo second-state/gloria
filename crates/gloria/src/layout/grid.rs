@@ -1428,7 +1428,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 rows = size_rows(Avail::Definite(h.max(min_h.unwrap_or(0.0))));
             }
         }
-        let content_h = definite_h.unwrap_or_else(|| cx.clamp_height(style, total(&rows), cb.height, &dims));
+        let content_h = definite_h.unwrap_or_else(|| cx.auto_height(style, total(&rows), cb.height, &dims));
         (AxisGeom::own(positions(&rows, content_h, row_distribution), row_gap), content_h)
     };
     let (col_pos, row_pos) = (&cols.pos, &rows.pos);

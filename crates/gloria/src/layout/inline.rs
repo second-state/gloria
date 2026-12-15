@@ -69,8 +69,9 @@ enum Unit<'a> {
     /// Text without a break opportunity inside it. `shy`: the word ends with a soft hyphen, and a hyphen shows
     /// if a line ends after the word.
     Word { text: String, width: f32, run: usize, break_before: bool, level: u8, src: (u32, u32), shy: bool },
-    /// White space. `collapsible` space goes away at the two ends of a line.
-    Space { text: String, width: f32, run: usize, collapsible: bool, level: u8, src: (u32, u32) },
+    /// White space. `collapsible` space goes away at the two ends of a line. `solid`: the space is one preserved
+    /// space of `break-spaces`; it takes room on its line, and a line can break after it.
+    Space { text: String, width: f32, run: usize, collapsible: bool, solid: bool, level: u8, src: (u32, u32) },
     /// A forced line break. A `br` element with `clear` moves the next line below the floats. The second part
     /// is the place of the break in the document: the run of the text or of the `br` element, and the byte
     /// offset in the text. The line gets an empty text fragment for it, so that the place has a rectangle.
@@ -110,13 +111,15 @@ const TEXT_PART: usize = 64 * 1024;
 /// The text that shows at the end of a line that ends after a soft hyphen.
 const HYPHEN: &str = "-";
 
-fn space_mode(ws: WhiteSpace) -> SpaceMode {
-    match ws {
-        WhiteSpace::Normal => SpaceMode { collapse: true, keep_newlines: false, wrap: true },
-        WhiteSpace::Nowrap => SpaceMode { collapse: true, keep_newlines: false, wrap: false },
-        WhiteSpace::Pre => SpaceMode { collapse: false, keep_newlines: true, wrap: false },
-        WhiteSpace::PreWrap => SpaceMode { collapse: false, keep_newlines: true, wrap: true },
-        WhiteSpace::PreLine => SpaceMode { collapse: true, keep_newlines: true, wrap: true },
+fn space_mode(style: &ComputedStyle) -> SpaceMode {
+    use WhiteSpaceCollapse as C;
+    let c = style.white_space_collapse;
+    let wrap = style.text_wrap_mode == TextWrapMode::Wrap;
+    SpaceMode {
+        collapse: matches!(c, C::Collapse | C::PreserveBreaks),
+        keep_newlines: matches!(c, C::Preserve | C::PreserveBreaks | C::BreakSpaces),
+        wrap,
+        break_spaces: c == C::BreakSpaces && wrap,
     }
 }
 
@@ -185,7 +188,7 @@ impl<'a> Collector<'a, '_> {
                     let dims = self.cx.dims(&c.style, self.cb.width);
                     let frag = self.cx.layout_shrink(c, self.cb, self.available);
                     let end = self.cx.abs.len();
-                    let wrap = space_mode(c.style.white_space).wrap || self.parent_wraps;
+                    let wrap = space_mode(&c.style).wrap || self.parent_wraps;
                     self.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end), level: 0 });
                     self.finder.atom();
                     self.state = SegState { after_space: false, in_word: false, space_wraps: None };
@@ -196,7 +199,7 @@ impl<'a> Collector<'a, '_> {
 
     fn text(&mut self, c: &'a LayoutBox, text: &str) {
         let style = &c.style;
-        let mode = space_mode(style.white_space);
+        let mode = space_mode(style);
         let tailor = Tailor::new(style, c.cjk);
         let mut run = None;
         let mut rest = text;
@@ -244,7 +247,7 @@ impl<'a> Collector<'a, '_> {
                     SegKind::Word => self.push(Unit::Raw { text: seg.text, run, break_before: seg.break_before, src, first: seg.first }),
                     SegKind::Space => {
                         let width = self.cx.measure(style, &seg.text);
-                        self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, level: 0, src });
+                        self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, solid: mode.break_spaces, level: 0, src });
                     }
                     SegKind::Newline => self.push(Unit::Newline(Clear::None, Some((run, src.0)))),
                 }
@@ -528,9 +531,9 @@ fn resolve_paragraph<'a>(
                     out.push(Unit::Word { text: part, width, run, break_before: break_before && n == 0, level, src: part_src, shy });
                 }
             }
-            Unit::Space { text, width, run, collapsible, src, .. } => {
+            Unit::Space { text, width, run, collapsible, solid, src, .. } => {
                 let level = levels.get(start).copied().unwrap_or(resolved.level);
-                out.push(Unit::Space { text, width, run, collapsible, level, src });
+                out.push(Unit::Space { text, width, run, collapsible, solid, level, src });
             }
             Unit::Atomic { b, frag, dims, break_before, abs, .. } => {
                 out.push(Unit::Atomic { b, frag, dims, break_before, abs, level: levels[start] });
@@ -631,7 +634,7 @@ pub fn layout_inline<'a>(
     origin: Point,
 ) -> Flow {
     let cb = Cb { width: if width.is_finite() { width } else { 0.0 }, height: cb_height };
-    let parent_wraps = space_mode(b.style.white_space).wrap;
+    let parent_wraps = space_mode(&b.style).wrap;
     // The finder of the layout pass keeps its lists from one inline formatting context to the next. A context
     // in an atomic inline of this one makes its own.
     let finder = std::mem::take(&mut cx.finder);
@@ -693,6 +696,8 @@ pub fn layout_inline<'a>(
         let mut retry_lower = false;
         // The run of the last word, if the word ends with a soft hyphen.
         let mut shy_before: Option<usize> = None;
+        // True if the last unit with text was a space of `break-spaces`.
+        let mut after_solid = false;
         let mut j = i;
         while j < units.len() {
             let avail = right - left;
@@ -732,10 +737,33 @@ pub fn layout_inline<'a>(
                 Unit::Abs(_) => {}
                 Unit::Open(k) => w += boxes[*k].start_edge(),
                 Unit::Close(k) => w += boxes[*k].end_edge(),
+                Unit::Space { width: sw, solid: true, .. } => {
+                    // A space of `break-spaces` does not hang at the end of a line: it must fit. The line can
+                    // end after each such space, but not between a word and the first space after it.
+                    let sw = *sw;
+                    if after_solid && has_content {
+                        let mut bj = j;
+                        while bj > i && matches!(units[bj - 1], Unit::Open(_)) {
+                            bj -= 1;
+                        }
+                        last_break = Some(bj);
+                    }
+                    if w + sw > avail + 0.01 && has_content {
+                        if let Some(bj) = last_break {
+                            end = bj;
+                            break;
+                        }
+                    }
+                    w += sw;
+                    has_content = true;
+                    after_solid = true;
+                    shy_before = None;
+                }
                 Unit::Space { width: sw, collapsible, .. } => {
                     if has_content || !*collapsible {
                         w += *sw;
                     }
+                    after_solid = false;
                     shy_before = None;
                 }
                 Unit::Word { .. } | Unit::Atomic { .. } => {
@@ -823,6 +851,7 @@ pub fn layout_inline<'a>(
                     }
                     w += uw;
                     has_content = true;
+                    after_solid = false;
                 }
             }
             j += 1;

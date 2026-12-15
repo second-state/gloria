@@ -519,7 +519,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
 
     let content_h = match inner_h {
         Some(h) => h,
-        None => cx.clamp_height(style, y, cb.height, &dims),
+        None => cx.auto_height(style, y, cb.height, &dims),
     };
     let mut frag = cx.make_box(b, GSize::new(content_w, content_h), &dims, "multicol");
     let (ox, oy) = (dims.content_x(), dims.content_y());

@@ -1,0 +1,55 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x244
+    block <body> 0,0 400x244
+      block <div> 0,0 200x12
+        block <div#a> 0,0 100x12
+          line 0,0 100x12
+            text "aaa bbb ccc" 0,1 55x10
+      block <div> 0,17 200x36
+        block <div#b> 0,17 25x36
+          line 0,17 25x12
+            text "aaa" 0,18 15x10
+          line 0,29 25x12
+            text "bbb" 0,30 15x10
+          line 0,41 25x12
+            text "ccc" 0,42 15x10
+      block <div> 0,58 200x36
+        block <div#c> 0,58 27.5x36
+          line 0,58 27.5x12
+            text "aaa" 0,59 15x10
+          line 0,70 27.5x12
+            text "bbb" 0,71 15x10
+          line 0,82 27.5x12
+            text "ccc" 0,83 15x10
+      block <div> 0,99 200x18
+        block <div#d> 0,99 15x18
+          line 0,99 15x12
+            text "aaa" 0,100 15x10
+          line 0,111 15x12
+            text "bbb" 0,112 15x10
+          line 0,123 15x12
+            text "ccc" 0,124 15x10
+      block <div> 0,122 200x18
+        flex <div#e> 0,122 200x18
+          block <div> 0,122 15x18
+            line 0,122 15x12
+              text "aaa" 0,123 15x10
+      flex <div> 0,145 200x12
+        block <div#f> 0,145 30x12
+          line 0,145 30x12
+            text "aaa" 0,146 15x10
+        block <div> 30,145 5x12
+          line 30,145 5x12
+            text "x" 30,146 5x10
+      flex <div> 0,162 200x12
+        block <div#g> 0,162 50x12
+          line 0,162 50x12
+            text "aaa" 0,163 15x10
+      flex <div> 0,179 200x40
+        block <div#h> 0,179 15x20
+          line 0,179 15x12
+            text "aaa" 0,180 15x10
+      block <div> 0,224 200x20
+        block <div#i> 0,224 100x15
+          line 0,224 100x12
+            text "a" 0,225 5x10

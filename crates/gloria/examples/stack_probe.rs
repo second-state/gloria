@@ -74,6 +74,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("html-deep-inline-block", format!("html:{}x", rep("<span style='display:inline-block'>", 5000))),
         ("css-deep-selector", format!("html:<style>{} i{{color:red}}</style>x", rep("div ", 20000))),
         ("css-deep-not", format!("html:<style>{}a{}{{color:red}}</style>x", rep(":not(", 5000), rep(")", 5000))),
+        ("css-deep-calc-size", format!("html:<div style='width:calc-size(auto, {}size{})'>x", rep("(1px + ", 5000), rep(")", 5000))),
         ("css-deep-calc", format!("html:<div style='width:{}1px{}'>x", rep("calc(", 5000), rep(")", 5000))),
         ("css-deep-blocks", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@media all{", 5000), rep("}", 5000))),
         // ---- More cases of the parser and the compiler ----

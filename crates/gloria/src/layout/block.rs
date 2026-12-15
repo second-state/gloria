@@ -75,6 +75,11 @@ impl<'a> LayoutCx<'a> {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
             (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
             (_, Size::Auto) => available - dims.margin.horizontal() - dims.bp_h(),
+            // `calc-size(auto, ...)`: `size` is the width that `auto` gives.
+            (_, Size::Calc(c)) if c.basis == SizeBasis::Auto && b.control.is_none() => {
+                let fill = (available - dims.margin.horizontal() - dims.bp_h()).max(0.0);
+                c.used(fill, Some(cb.width), dims.bp_h(), style.box_sizing)
+            }
             (_, Size::Lp(_)) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             _ => return self.auto_or_specified_width(b, cb, available, dims),
         };
@@ -112,7 +117,7 @@ impl<'a> LayoutCx<'a> {
         }
         b.children.iter().all(|c| match &c.kind {
             BoxKind::Text(t) => {
-                !matches!(c.style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap)
+                !c.style.keeps_spaces()
                     && t.chars().all(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0C'))
             }
             BoxKind::Marker(_) => false,
@@ -359,7 +364,10 @@ impl<'a> LayoutCx<'a> {
             let flow = self.layout_contents(c, content_w, inner_h, floats, content_origin, collapse_top, collapse_bottom);
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             let grow = if ratio_h.is_some() && style.overflow_y == Overflow::Visible { flow.height } else { 0.0 };
-            let content_h = self.clamp_height(style, inner_h.unwrap_or(flow.height).max(grow), cb.height, &dims);
+            let content_h = match inner_h {
+                Some(h) => self.clamp_height(style, h.max(grow), cb.height, &dims),
+                None => self.auto_height(style, flow.height, cb.height, &dims),
+            };
             if collapse_bottom && content_h <= flow.height {
                 bottom_margin.merge(flow.bottom_margin);
             }
@@ -530,7 +538,7 @@ impl<'a> LayoutCx<'a> {
                 if let (_, Some(ch)) = self.control_size(b) {
                     h = ch;
                 }
-                self.clamp_height(style, h, cb.height, &dims)
+                self.auto_height(style, h, cb.height, &dims)
             }
         };
         self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark)

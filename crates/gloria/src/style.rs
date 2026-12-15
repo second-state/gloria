@@ -2,7 +2,7 @@
 
 pub use crate::css::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackList, TrackSize};
 use crate::css::properties::Sv;
-use crate::css::values::{CssColor, Ctx, Len, LP};
+use crate::css::values::{CalcBasis, CssColor, Ctx, Len, LP};
 use crate::geom::{Color, Edges};
 pub use crate::paint::BorderStyle;
 use std::collections::HashMap;
@@ -55,9 +55,14 @@ keywords!(UnicodeBidi {
     IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
 });
 keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
-keywords!(WhiteSpace {
-    Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
+// The two longhands of `white-space` (CSS Text 4, section 3), and `text-wrap-style`.
+keywords!(WhiteSpaceCollapse {
+    Collapse = "collapse", Preserve = "preserve", PreserveBreaks = "preserve-breaks", PreserveSpaces = "preserve-spaces",
+    BreakSpaces = "break-spaces",
 });
+keywords!(TextWrapMode { Wrap = "wrap", Nowrap = "nowrap" });
+// The layout reads only `auto`: each other value lays out as `auto`.
+keywords!(TextWrapStyle { Auto = "auto", Balance = "balance", Stable = "stable", Pretty = "pretty" });
 // The marker of a list item that the paint draws as a shape. An `@counter-style` rule cannot define these names.
 keywords!(Bullet { Disc = "disc", Circle = "circle", Square = "square" });
 
@@ -380,12 +385,76 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// `fit-content(L)`: the `fit-content` width with the limit `L` in the place of the available width.
+    FitContentFn(LP),
+    /// `calc-size()` with a basis that is not a length. Only `width` and `height` have this value.
+    Calc(CalcSize),
+}
+
+/// The basis of a `calc-size()` value: the keyword that gives the size `size`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeBasis {
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+}
+
+/// `calc-size(basis, size * scale + add)` (CSS Values 5, section 10). The calculation has only this form, so
+/// two values with one basis have values between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalcSize {
+    pub basis: SizeBasis,
+    pub scale: f32,
+    pub add: LP,
+}
+
+impl CalcSize {
+    /// `calc-size(auto, size)`: the size of `auto`.
+    pub const AUTO: CalcSize = CalcSize { basis: SizeBasis::Auto, scale: 1.0, add: LP::ZERO };
+
+    /// The basis as a value of a size property.
+    pub fn keyword(&self) -> Size {
+        match self.basis {
+            SizeBasis::Auto => Size::Auto,
+            SizeBasis::MinContent => Size::MinContent,
+            SizeBasis::MaxContent => Size::MaxContent,
+            SizeBasis::FitContent => Size::FitContent,
+        }
+    }
+
+    /// The content-box size for the content-box size `base` that the basis gives. `size` is the size of the box
+    /// that `box-sizing` names; `bp` is the border and the padding on the axis. A percentage without a base has
+    /// no value: the result is `base`.
+    pub fn used(&self, base: f32, percent_base: Option<f32>, bp: f32, box_sizing: BoxSizing) -> f32 {
+        let Some(add) = self.add.resolve_opt(percent_base) else { return base };
+        let extra = if box_sizing == BoxSizing::BorderBox { bp } else { 0.0 };
+        (self.scale * (base + extra) + add - extra).max(0.0)
+    }
+
+    /// The same value as a simpler value, if there is one: the keyword of the basis for `size`.
+    pub fn simple(self) -> Size {
+        if self.scale == 1.0 && self.add == LP::ZERO {
+            self.keyword()
+        } else {
+            Size::Calc(self)
+        }
+    }
 }
 
 impl Size {
     pub const ZERO: Size = Size::Lp(LP::ZERO);
     pub fn is_auto(&self) -> bool {
         matches!(self, Size::Auto)
+    }
+    /// The calculation for a size that is `auto` or that has `auto` as its basis: `calc-size(auto, size)` for
+    /// `auto`. A box whose size stretches gives the size of the stretch to this calculation.
+    pub fn of_auto(&self) -> Option<CalcSize> {
+        match self {
+            Size::Auto => Some(CalcSize::AUTO),
+            Size::Calc(c) if c.basis == SizeBasis::Auto => Some(*c),
+            _ => None,
+        }
     }
     /// The length in pixels, or `None` for `auto`, for a content keyword, and for a percentage of an unknown base.
     pub fn resolve(&self, base: Option<f32>) -> Option<f32> {
@@ -415,6 +484,25 @@ impl FromSv for Size {
                 _ => None,
             },
             Sv::Len(l) => Some(Size::Lp(l.to_lp(ctx))),
+            Sv::FitContent(l) => Some(Size::FitContentFn(l.to_lp(ctx))),
+            Sv::CalcSize(c) => {
+                let (scale, add) = c.linear(ctx);
+                let basis = match &c.basis {
+                    CalcBasis::Auto => SizeBasis::Auto,
+                    CalcBasis::MinContent => SizeBasis::MinContent,
+                    CalcBasis::MaxContent => SizeBasis::MaxContent,
+                    CalcBasis::FitContent => SizeBasis::FitContent,
+                    // Without a basis, `size` is zero.
+                    CalcBasis::Any => return Some(Size::Lp(add)),
+                    // A basis that is a length gives a length. The limits of a `min()` or a `max()` in the basis
+                    // stay only if the calculation is `size`.
+                    CalcBasis::Len(l) => {
+                        let b = l.to_lp(ctx);
+                        return Some(Size::Lp(if scale == 1.0 && add == LP::ZERO { b } else { LP::new(scale * b.px + add.px, scale * b.percent + add.percent) }));
+                    }
+                };
+                Some(Size::Calc(CalcSize { basis, scale, add }))
+            }
             _ => None,
         }
     }
@@ -854,6 +942,8 @@ pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate
 }
 
 keywords!(Isolation { Auto = "auto", Isolate = "isolate" });
+// `allow-keywords`: `auto` and a content keyword of `width` or `height` interpolate with a length (`crate::animate`).
+keywords!(InterpolateSize { NumericOnly = "numeric-only", AllowKeywords = "allow-keywords" });
 
 impl FromSv for crate::paint::BlendMode {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<crate::paint::BlendMode> {
@@ -1157,6 +1247,7 @@ pub struct ComputedStyle {
     pub backdrop_filter: Rc<[FilterFn<f32>]>,
     pub mix_blend_mode: crate::paint::BlendMode,
     pub isolation: Isolation,
+    pub interpolate_size: InterpolateSize,
     pub transform: Rc<[TransformOp<LP>]>,
     pub transform_origin: [LP; 2],
     /// The property `translate`.
@@ -1206,7 +1297,9 @@ pub struct ComputedStyle {
     /// The inline base direction (CSS Writing Modes 3, section 2.1).
     pub direction: Direction,
     pub text_transform: TextTransform,
-    pub white_space: WhiteSpace,
+    pub white_space_collapse: WhiteSpaceCollapse,
+    pub text_wrap_mode: TextWrapMode,
+    pub text_wrap_style: TextWrapStyle,
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub text_indent: LP,
@@ -1506,6 +1599,7 @@ impl ComputedStyle {
             backdrop_filter: Rc::from(Vec::new()),
             mix_blend_mode: crate::paint::BlendMode::Normal,
             isolation: Isolation::Auto,
+            interpolate_size: InterpolateSize::NumericOnly,
             transform: Rc::from(Vec::new()),
             transform_origin: [LP::percent(0.5); 2],
             translate: [LP::ZERO; 2],
@@ -1543,7 +1637,9 @@ impl ComputedStyle {
             text_align: TextAlign::Start,
             direction: Direction::Ltr,
             text_transform: TextTransform::None,
-            white_space: WhiteSpace::Normal,
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
+            text_wrap_mode: TextWrapMode::Wrap,
+            text_wrap_style: TextWrapStyle::Auto,
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_indent: LP::ZERO,
@@ -1598,7 +1694,10 @@ impl ComputedStyle {
             text_align: parent.text_align,
             direction: parent.direction,
             text_transform: parent.text_transform,
-            white_space: parent.white_space,
+            white_space_collapse: parent.white_space_collapse,
+            text_wrap_mode: parent.text_wrap_mode,
+            text_wrap_style: parent.text_wrap_style,
+            interpolate_size: parent.interpolate_size,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             text_indent: parent.text_indent,
@@ -1653,7 +1752,7 @@ impl ComputedStyle {
             text_decoration_line text_decoration_color decor_lines decor_color
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
             column_rule_width column_rule_style column_rule_color
-            mix_blend_mode isolation transform transform_origin translate rotate scale object_position image_rendering
+            mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function transition_behavior
             animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
             animation_direction animation_fill_mode animation_play_state
@@ -1755,6 +1854,11 @@ impl ComputedStyle {
     /// True if the box is a multi-column container: `column-count` or `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
         self.column_count.is_some() || self.column_width != Size::Auto
+    }
+
+    /// True if `white-space-collapse` keeps the spaces of the text.
+    pub fn keeps_spaces(&self) -> bool {
+        !matches!(self.white_space_collapse, WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks)
     }
 
     pub fn clips_overflow(&self) -> bool {
