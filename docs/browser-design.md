@@ -3146,9 +3146,11 @@ and `text/html` (`js/editing.js`, `js/editing.rs`; tests: `crates/gloria/tests/c
 has these names. Each function gives a promise. Rust makes each decision (`clipboard_allowed`), and it reads the facts
 from `Core`, not from the bindings. A call without permission gives a `NotAllowedError`:
 
-- **The secure context.** The URL of the document and of each document around it has the scheme `https`
-  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent.
-  `http://localhost` is not a secure context here.
+- **The secure context.** The URL of the document and of each document around it is potentially trustworthy
+  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent, and a
+  worker has the value of its owner. One function decides about a URL (`navigate::potentially_trustworthy`; Secure
+  Contexts, section 3.1): the schemes `https` and `wss`, and the hosts `localhost`, `*.localhost`, `127.0.0.0/8`, and
+  `[::1]` with `http` or `ws`.
 - **The origin.** The document has the origin of the page. A frame of another origin and a sandboxed frame without
   `allow-same-origin` get no access, also after a click of the user in the frame. The `allow` attribute that gives a
   frame this permission in other browsers is not implemented.

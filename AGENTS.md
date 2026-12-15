@@ -384,7 +384,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
   Scripts have `navigator.clipboard` in a secure context (`docs/browser-design.md`, section 7, "The clipboard for
   scripts"; tests: `tests/clipboard_api.rs`). A new way for a script to the clipboard asks `clipboard_allowed` of
-  `js/editing.rs`. A new name for secure contexts only goes into an `if ($.secureContext())`, and its operations go into
+  `js/editing.rs`. `navigate::potentially_trustworthy` is the one function that decides if a URL is trustworthy
+  (HTTPS, or this device), and `frames::secure_context` uses it. A new name for secure contexts only goes into an `if ($.secureContext())`, and its operations go into
   the second test of `tests/bindings_hardening.rs`.
   A selection belongs to one document: a new path that reads a selection reads the one of the document of the caller.
   `Selection.modify` and the arrow keys move the focus with `Map::moved`; `left` and `right` are moves on the

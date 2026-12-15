@@ -413,10 +413,15 @@ impl Relation {
     }
 }
 
-/// True if a URL is potentially trustworthy (Secure Contexts): HTTPS, or HTTP to this device.
+/// True if a URL is potentially trustworthy (Secure Contexts, sections 3.1 and 3.2): a scheme with TLS, or a host
+/// that is this device. The URL parser writes each form of an IPv4 address as four numbers, so a domain such as
+/// `127.evil.test` is not an address. This function is the one that decides it: for the secure contexts
+/// (`frames::secure_context`), the Fetch Metadata headers, and the mixed content.
 pub(crate) fn potentially_trustworthy(url: &Url) -> bool {
     let host = url.hostname();
-    url.scheme() == "https" || (url.scheme() == "http" && (host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "[::1]"))
+    let name = host.strip_suffix('.').unwrap_or(&host);
+    let this_device = || name == "localhost" || name.ends_with(".localhost") || host == "[::1]" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback());
+    matches!(url.scheme(), "https" | "wss") || (matches!(url.scheme(), "http" | "ws") && this_device())
 }
 
 /// Adds the Fetch Metadata request headers (<https://w3c.github.io/webappsec-fetch-metadata/>). A header with
