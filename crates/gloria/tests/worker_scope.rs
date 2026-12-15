@@ -53,10 +53,13 @@ const FUNCTIONS: &str = "
     Promise Map WeakRef Intl.DateTimeFormat
     ReadableStream WritableStream TransformStream CompressionStream DecompressionStream TextEncoderStream TextDecoderStream
     ByteLengthQueuingStrategy CountQueuingStrategy ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
+    OffscreenCanvas OffscreenCanvasRenderingContext2D ImageBitmap ImageBitmapRenderingContext createImageBitmap
+    CanvasGradient CanvasPattern Path2D ImageData TextMetrics DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
+    FontFace FontFaceSet FontFaceSetLoadEvent fonts.add fonts.check fonts.load
 ";
 
 /// The globals of the scope of a worker that are objects.
-const OBJECTS: &str = "self globalThis location navigator performance console crypto crypto.subtle navigator.languages";
+const OBJECTS: &str = "self globalThis location navigator performance console crypto crypto.subtle navigator.languages fonts";
 
 /// The names that a worker does not have. The first line has the things of a document. The second line has the
 /// interfaces of workers that are not implemented: the table is in docs/browser-design.md, section 12.
@@ -64,12 +67,12 @@ const ABSENT: &str = "
     window document parent top frames Window Document Node Element HTMLElement Text NodeList DOMParser XMLSerializer Range MutationObserver
     IntersectionObserver ResizeObserver Image localStorage sessionStorage history History Storage alert confirm prompt requestAnimationFrame
     cancelAnimationFrame getComputedStyle matchMedia scrollTo open focus innerWidth screen CSS CSSStyleSheet customElements
-    HTMLCanvasElement CanvasRenderingContext2D Path2D ImageData DOMMatrix DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
+    HTMLCanvasElement CanvasRenderingContext2D DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
     StorageEvent PopStateEvent Navigator Location requestIdleCallback AbstractRange StaticRange
     MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
-    SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches fonts FontFace FontFaceSet FontFaceSetLoadEvent
+    SharedWorker ServiceWorker Worklet WebSocket EventSource indexedDB caches WebGLRenderingContext WebGL2RenderingContext
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
-    createImageBitmap navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
+    navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
     performance.timing performance.navigation SharedWorkerGlobalScope ServiceWorkerGlobalScope FileReaderSync
     ononline_missing
 ";

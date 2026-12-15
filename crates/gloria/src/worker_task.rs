@@ -240,6 +240,18 @@ impl Page {
         true
     }
 
+    /// Tells the bindings of the worker `id` that the state of a face of its font set changed, as `font_events`
+    /// does for a document. Returns false if the task is not at its end.
+    pub(crate) fn worker_fonts(&mut self, id: u32, left: &mut u64) -> bool {
+        if *left == 0 || !self.c.fonts_watched || !std::mem::take(&mut self.c.fonts_changed) {
+            return true;
+        }
+        self.long_start(id, Kind::Net, left, move |vm| {
+            js::hook(vm, "fontsUpdate", &[])?;
+            Ok(Begin::Jobs)
+        })
+    }
+
     /// Runs the timers of the worker `id` that are due, in the order of their times, while the slice has steps.
     /// The timers that are left run in the next `pump`. Returns false if a task is not at its end.
     pub(crate) fn worker_timers(&mut self, id: u32, left: &mut u64) -> bool {
@@ -286,6 +298,11 @@ impl Page {
 
     /// The work after the end of a task.
     fn long_ended(&mut self, id: u32, kind: Kind) {
+        // The task of this worker is at its end: the placeholders get the frames of its canvases.
+        if !self.c.surface_offers.is_empty() {
+            let suspended: Vec<u32> = self.long_workers().into_iter().filter(|w| *w != id).collect();
+            self.c.commit_surfaces(&suspended);
+        }
         if let Kind::Script = kind {
             // The messages wait until the script ran.
             if let Some(r) = self.c.workers.rec(id) {
@@ -372,8 +389,11 @@ impl Page {
                 engine.unroot(held);
             }
         }
+        // A slice is not the end of the task: the frames of the canvases wait (`Core::commit_surfaces`).
+        let waiting = if done { Vec::new() } else { std::mem::take(&mut self.c.surface_offers) };
         // The errors and the requests of the slice go out now.
         self.after_task();
+        self.c.surface_offers.extend(waiting);
         done
     }
 

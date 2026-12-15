@@ -110,7 +110,7 @@
           buffers.add(x);
         }
         // The data goes as text: the receiver makes its own objects from it.
-        const text = JSON.stringify(S.serialize(message, true));
+        const text = JSON.stringify(S.serialize(message, 'message'));
         for (const x of buffers) if (detachedOf.call(x)) fail('DataCloneError', 'A buffer of the transfer list is detached');
         if (!$.xPost(id, text, target)) fail('SyntaxError', `'${target}' is not an origin`);
         for (const x of buffers) transferBuffer.call(x);

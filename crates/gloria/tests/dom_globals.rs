@@ -36,6 +36,9 @@ const FUNCTIONS: &str = "
     MutationObserver IntersectionObserver ResizeObserver MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
     Image Option
     HTMLCanvasElement CanvasRenderingContext2D CanvasGradient CanvasPattern Path2D ImageData TextMetrics
+    OffscreenCanvas OffscreenCanvasRenderingContext2D ImageBitmap ImageBitmapRenderingContext createImageBitmap
+    OffscreenCanvas.prototype.convertToBlob OffscreenCanvas.prototype.transferToImageBitmap
+    document.createElement('canvas').transferControlToOffscreen
     FontFace FontFaceSet FontFaceSetLoadEvent document.fonts.add document.fonts.check document.fonts.load
     DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
     document.createElement('canvas').getContext document.createElement('canvas').toDataURL document.createElement('canvas').toBlob
@@ -117,8 +120,8 @@ const ABSENT: &str = "
     document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
     location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
-    OffscreenCanvas WebGLRenderingContext WebGL2RenderingContext ImageBitmap createImageBitmap ImageBitmapRenderingContext
-    CanvasRenderingContext2D.prototype.drawFocusIfNeeded document.createElement('canvas').transferControlToOffscreen
+    WebGLRenderingContext WebGL2RenderingContext
+    CanvasRenderingContext2D.prototype.drawFocusIfNeeded
     document.createElement('canvas').captureStream
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest

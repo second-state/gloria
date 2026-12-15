@@ -18,8 +18,8 @@
   // ---- Messages ----
 
   expose('postMessage', (message, options) => {
-    const [text, buffers, ends] = pack(message, options);
-    if (!$.workerSend(text, buffers, ends)) fail('QuotaExceededError', 'Too many messages wait for the owner of the worker');
+    const [text, buffers, ends, canvases] = pack(message, options);
+    if (!$.workerSend(text, buffers, ends, canvases)) fail('QuotaExceededError', 'Too many messages wait for the owner of the worker');
   });
   // The page calls this function for each message of the owner: one task for one message. The page dispatches
   // the event itself, so that the task can run in slices (`worker_task.rs`).

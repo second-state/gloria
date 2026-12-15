@@ -1,9 +1,11 @@
 // The parts of the canvas bindings that need no native state: `ImageData`, `TextMetrics`, `DOMMatrix`,
-// `DOMPoint`, and the methods of the 2D context that take a dictionary or give an object.
+// `DOMPoint`, the methods of the 2D context that take a dictionary or give an object, `createImageBitmap`, and
+// `OffscreenCanvas.convertToBlob`. A document and a worker evaluate the file; a worker has no `canvas` element
+// (`S.dom` is false there).
 //
-// The members of the standard that are not here and not in `canvas.rs` are not defined on purpose:
-// `drawFocusIfNeeded`, `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`,
-// `transferControlToOffscreen`, `captureStream`, `OffscreenCanvas`, `ImageBitmap`, and `createImageBitmap`.
+// The members of the standard that are not here, not in `canvas.rs`, and not in `offscreen.rs` are not defined
+// on purpose: `drawFocusIfNeeded`, `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`,
+// `captureStream`, and the `contextlost` and `contextrestored` events.
 //
 // The value of the file is a function. `$` has the internal functions of Rust (`canvas.rs`), `hooks` has the
 // functions that Rust calls, and `S` has the values that the prelude shares.
@@ -461,8 +463,8 @@
     const corners = cornerRadii(radii);
     if (corners !== null) $.pathRoundRect(this, x, y, w, h, ...corners);
   };
-  const C2D = P('CanvasRenderingContext2D');
-  mix(C2D, {
+  // The two interfaces of the 2D context have the same members. A worker has only the second one.
+  const contextMembers = {
     roundRect,
     setTransform(a, b, c, d, e, f) {
       if (arguments.length <= 1) {
@@ -512,7 +514,9 @@
       if (h < 0) { y += h; h = -h; }
       $.c2dPutImageData(this, bufferOf.call(data), offsetOf.call(data), width, height, dx, dy, x, y, w, h);
     },
-  });
+  };
+  if (S.dom) mix(P('CanvasRenderingContext2D'), contextMembers);
+  mix(P('OffscreenCanvasRenderingContext2D'), contextMembers);
   mix(P('Path2D'), {
     roundRect,
     addPath(path, transform) {
@@ -532,10 +536,99 @@
       return { __proto__: null, next() { const r = { __proto__: null, done, value }; done = true; return r; } };
     },
   });
-  // The size of the bitmap: the attributes as non-negative integers.
+  // ---- ImageBitmap and OffscreenCanvas ----
+
+  // The members of `ImageBitmapOptions` of a script, in the order of Web IDL.
+  const bitmapOptions = (options) => {
+    const word = (name, words, dflt) => {
+      const v = member(options, name);
+      if (v === undefined) return dflt;
+      const text = str(v);
+      if (!words.includes(text)) throw new TypeError(`'${text}' is not a value of ${name}`);
+      return text;
+    };
+    // `[EnforceRange] unsigned long`.
+    const size = (name) => {
+      const v = member(options, name);
+      if (v === undefined) return undefined;
+      const n = Math.trunc(num(v));
+      if (!(n >= 0 && n <= 4294967295)) throw new TypeError(`The value of ${name} is not in the range of its type`);
+      return n;
+    };
+    // The engine has the color space sRGB only, and a bitmap keeps its pixels without premultiplied alpha: the
+    // two options change nothing that a script can read.
+    word('colorSpaceConversion', ['none', 'default'], 'default');
+    const orientation = word('imageOrientation', ['from-image', 'flipY', 'none'], 'from-image');
+    word('premultiplyAlpha', ['none', 'premultiply', 'default'], 'default');
+    const height = size('resizeHeight');
+    const quality = word('resizeQuality', ['pixelated', 'low', 'medium', 'high'], 'low');
+    const width = size('resizeWidth');
+    return { flip: orientation === 'flipY', width, height, pixelated: quality === 'pixelated' };
+  };
+  // `createImageBitmap(image, options)` and `createImageBitmap(image, sx, sy, sw, sh, options)`. Each error is
+  // a rejected promise. The image file of a Blob decodes in a later task.
+  expose('createImageBitmap', function (image) {
+    const count = arguments.length, a = arguments[1], b = arguments[2], c = arguments[3], d = arguments[4], e = arguments[5];
+    try {
+      if (count < 1) throw new TypeError('createImageBitmap needs an image');
+      if (count === 3 || count === 4) throw new TypeError('createImageBitmap needs 1, 2, 5, or 6 arguments');
+      // `long`: the four numbers of the rectangle.
+      const rect = count >= 5 ? [num(a) | 0, num(b) | 0, num(c) | 0, num(d) | 0] : null;
+      const o = bitmapOptions(count >= 5 ? e : a);
+      if (rect !== null && (rect[2] === 0 || rect[3] === 0)) throw new RangeError('The rectangle of createImageBitmap has no width or no height');
+      if (o.width === 0 || o.height === 0) fail('InvalidStateError', 'A resize value of createImageBitmap is zero');
+      const cut = [rect === null ? 0 : 1, ...(rect || [0, 0, 0, 0]), o.flip ? 1 : 0, o.width || 0, o.height || 0, o.pixelated ? 1 : 0];
+      const data = imageParts(image);
+      if (data !== null) return Promise.resolve($.bitmapFromData(bufferOf.call(data[0]), offsetOf.call(data[0]), data[1], data[2], ...cut));
+      const blob = S.blobs.parts(image);
+      if (blob === null) return Promise.resolve($.bitmapCreate(image, ...cut));
+      return new Promise((resolve, reject) => {
+        setTimer(false, () => {
+          try {
+            resolve($.bitmapDecode(S.blobBuffer(blob[0]), ...cut));
+          } catch (error) {
+            reject(error);
+          }
+        }, 0, []);
+      });
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  });
+  mix(P('OffscreenCanvas'), {
+    // The engine encodes PNG only, and it does not use the quality.
+    convertToBlob(options) {
+      try {
+        if (!$.isOffscreen(this)) throw new TypeError('Illegal invocation');
+        const quality = member(options, 'quality');
+        if (quality !== undefined) num(quality);
+        const type = member(options, 'type');
+        if (type !== undefined) str(type);
+        // A canvas that is detached or not origin-clean throws here.
+        const png = $.canvasPng(this);
+        if (png === null) fail('IndexSizeError', 'The OffscreenCanvas has no pixels');
+        return new Promise((resolve, reject) => {
+          setTimer(false, () => {
+            try {
+              resolve(new win.Blob(one(png), { __proto__: null, type: 'image/png' }));
+            } catch {
+              reject(new win.DOMException('The page has no memory for the Blob object', 'EncodingError'));
+            }
+          }, 0, []);
+        });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    },
+  });
+  if (!S.dom) return;
+
+  // ---- The canvas element ----
+
+  // The size of the bitmap: the attributes as non-negative integers. A placeholder does not take a new size.
   const dimension = (name, index, dflt) => ({
     get() { return $.canvasSize(this)[index]; },
-    set(v) { const n = num(v) >>> 0; $.setAttr(this, name, String(n > 0x7fffffff ? dflt : n)); },
+    set(v) { const n = num(v) >>> 0; $.canvasFixed(this); $.setAttr(this, name, String(n > 0x7fffffff ? dflt : n)); },
     enumerable: true, configurable: true,
   });
   Object.defineProperty(P('HTMLCanvasElement'), 'width', dimension('width', 0, 300));

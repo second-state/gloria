@@ -269,6 +269,30 @@ onmessage = async (e) => {
     say('url ' + url.searchParams.get('a') + ' ' + new TextDecoder().decode(new TextEncoder().encode('t')) + ' ' + crypto.getRandomValues(new Uint8Array(4)).length + ' ' + (performance.now() >= 0));
     const headers = new Headers(L(L('X-A', '1')));
     say('headers ' + headers.get('x-a') + ' ' + btoa('a'));
+    // The canvas of a worker.
+    const oc = new OffscreenCanvas(4, 4);
+    const og = oc.getContext('2d', D({ alpha: true }));
+    og.fillStyle = '#f00';
+    og.fillRect(0, 0, 4, 4);
+    og.setLineDash(L(1, 2));
+    og.stroke(new Path2D('M0 0L4 4'));
+    const obm = await createImageBitmap(oc, 0, 0, 2, 2, D({ resizeWidth: 4, resizeQuality: 'pixelated', imageOrientation: 'flipY' }));
+    const obm2 = await createImageBitmap(await oc.convertToBlob(D({ type: 'image/png' })));
+    const obm3 = await createImageBitmap(new ImageData(2, 2));
+    og.drawImage(obm, 0, 0);
+    og.fillStyle = og.createPattern(obm2, 'repeat');
+    const ocl = structuredClone(D({ b: obm }), D({ transfer: L(obm) })).b;
+    const oleaves = new OffscreenCanvas(3, 2);
+    const omoved = structuredClone(oleaves, D({ transfer: L(oleaves) }));
+    const orr = new OffscreenCanvas(2, 2).getContext('bitmaprenderer');
+    orr.transferFromImageBitmap(oc.transferToImageBitmap());
+    obm3.close();
+    say('canvas ' + og.getImageData(0, 0, 1, 1).data[3] + ' ' + obm.width + ' ' + ocl.width + ' ' + obm2.height + ' ' + omoved.width + ' ' + orr.canvas.width + ' ' + obm3.width);
+    const wff = new FontFace('Ops', new Uint8Array(L(0, 1, 0, 0)), D({ weight: 'bold' }));
+    fonts.add(wff);
+    fonts.onloadingdone = () => {};
+    say('fonts ' + wff.status + ' ' + fonts.size + ' ' + fonts.has(wff) + ' ' + fonts.check('20px Ops', 'a') + ' ' + (await fonts.ready).size);
+    fonts.clear();
     console.log('line', { a: 1 });
   } catch (error) {
     say('ERROR ' + error + ' ' + error.stack);
@@ -911,6 +935,34 @@ try {
   cx.stroke(path);
   say('canvas ' + cx.getImageData(0, 0, 1, 1).data[0] + ' ' + canvas.toDataURL().length + ' ' + cx.getLineDash().length);
   canvas.toBlob(P((b) => say('canvas blob ' + b.type)));
+  // OffscreenCanvas and ImageBitmap.
+  const oc = own(new OffscreenCanvas(4, 4));
+  const og = own(oc.getContext('2d', D({ alpha: true })));
+  og.fillStyle = '#f00';
+  og.fillRect(0, 0, 4, 4);
+  og.stroke(path);
+  og.drawImage(canvas, 0, 0);
+  cx.drawImage(oc, 0, 0);
+  oc.convertToBlob(D({ type: 'image/png' })).then(P((b) => createImageBitmap(own(b)))).then(P((b) => say('offscreen blob ' + b.width)));
+  createImageBitmap(oc, 0, 0, 2, 2, D({ resizeWidth: 4, resizeQuality: 'pixelated', imageOrientation: 'flipY' })).then(P((b) => {
+    own(b);
+    cx.drawImage(b, 0, 0);
+    cx.createPattern(b, 'repeat');
+    const copy = structuredClone(D({ b })).b;
+    const moved = structuredClone(b, D({ transfer: L(b) }));
+    const renderer = own(own(document.createElement('canvas')).getContext('bitmaprenderer'));
+    renderer.transferFromImageBitmap(moved);
+    copy.close();
+    say('bitmap ' + b.width + ' ' + copy.width + ' ' + moved.width + ' ' + renderer.canvas.width);
+  }));
+  createImageBitmap(own(new ImageData(2, 2))).then(P((b) => say('bitmap data ' + b.width)));
+  createImageBitmap(canvas).then(P((b) => say('bitmap canvas ' + b.height)));
+  const placeholder = own(document.createElement('canvas'));
+  const controlled = own(placeholder.transferControlToOffscreen());
+  const movedCanvas = structuredClone(controlled, D({ transfer: L(controlled) }));
+  movedCanvas.width = 5;
+  movedCanvas.getContext('2d').fillRect(0, 0, 1, 1);
+  say('offscreen ' + og.getImageData(0, 0, 1, 1).data[0] + ' ' + oc.transferToImageBitmap().width + ' ' + controlled.width + ' ' + movedCanvas.width + ' ' + placeholder.width);
   // Fonts.
   const ff = own(new FontFace('Ops', new Uint8Array(L(0, 1, 0, 0)), D({ weight: 'bold', unicodeRange: 'U+0-7F' })));
   const ffu = own(new FontFace('OpsUrl', 'url(data:font/ttf;base64,AAEAAKq7)', D({ style: 'italic' })));

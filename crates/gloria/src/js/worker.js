@@ -88,9 +88,9 @@
       });
     }
     postMessage(message, options) {
-      const [text, buffers, ends] = pack(message, options);
+      const [text, buffers, ends, canvases] = pack(message, options);
       // A worker that ended takes each message and does nothing with it: the page closes the ports.
-      if (!$.workerPost(this.#id, text, buffers, ends)) full();
+      if (!$.workerPost(this.#id, text, buffers, ends, canvases)) full();
     }
     terminate() {
       if (this.#id === 0) return;

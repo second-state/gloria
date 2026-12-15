@@ -232,8 +232,8 @@ fn the_members_that_are_not_implemented_are_not_defined() {
     let mut h = page();
     let absent = "['drawFocusIfNeeded', 'fontKerning', 'fontStretch', 'fontVariantCaps', 'textRendering', 'scrollPathIntoView', 'getContextAttributes2']";
     assert_eq!(eval(&mut h, &format!("return {absent}.filter((n) => n in x)")), "[]");
-    assert_eq!(eval(&mut h, "return ['transferControlToOffscreen', 'captureStream', 'mozGetAsFile'].filter((n) => n in c)"), "[]");
-    assert_eq!(eval(&mut h, "return ['OffscreenCanvas', 'ImageBitmap', 'createImageBitmap', 'ImageBitmapRenderingContext', 'WebGLRenderingContext', 'WebGL2RenderingContext', 'OffscreenCanvasRenderingContext2D'].filter((n) => n in globalThis)"), "[]");
+    assert_eq!(eval(&mut h, "return ['captureStream', 'mozGetAsFile'].filter((n) => n in c)"), "[]");
+    assert_eq!(eval(&mut h, "return ['WebGLRenderingContext', 'WebGL2RenderingContext'].filter((n) => n in globalThis)"), "[]");
     // Each member of the standard that is implemented is a property of its prototype.
     let members = "['canvas', 'getContextAttributes', 'save', 'restore', 'reset', 'isContextLost', 'scale', 'rotate', 'translate', 'transform', 'getTransform', 'setTransform', 'resetTransform', 'globalAlpha', 'globalCompositeOperation', 'imageSmoothingEnabled', 'imageSmoothingQuality', 'strokeStyle', 'fillStyle', 'createLinearGradient', 'createRadialGradient', 'createConicGradient', 'createPattern', 'shadowOffsetX', 'shadowOffsetY', 'shadowBlur', 'shadowColor', 'filter', 'clearRect', 'fillRect', 'strokeRect', 'beginPath', 'fill', 'stroke', 'clip', 'isPointInPath', 'isPointInStroke', 'fillText', 'strokeText', 'measureText', 'drawImage', 'createImageData', 'getImageData', 'putImageData', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit', 'setLineDash', 'getLineDash', 'lineDashOffset', 'font', 'textAlign', 'textBaseline', 'direction', 'letterSpacing', 'wordSpacing', 'closePath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'bezierCurveTo', 'arcTo', 'rect', 'roundRect', 'arc', 'ellipse']";
     assert_eq!(eval(&mut h, &format!("return {members}.filter((n) => !(n in CanvasRenderingContext2D.prototype))")), "[]");

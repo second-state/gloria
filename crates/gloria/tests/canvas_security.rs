@@ -213,3 +213,116 @@ fn a_document_with_an_opaque_origin_reads_no_image_of_a_url() {
     assert_eq!(eval_frame(&mut h, 0, "return [image('i').naturalWidth, drawn(image('i'))].join(' ')"), "4 SecurityError,SecurityError,SecurityError");
     assert_eq!(eval_frame(&mut h, 0, "return drawn(image('d')) === CLEAN"), "true");
 }
+
+/// The tools of the tests of `ImageBitmap` and `OffscreenCanvas`.
+const BITMAP_TOOLS: &str = "<script>
+globalThis.out = undefined;
+function keep(promise, f = (x) => x) { out = 'waits'; promise.then((v) => { out = f(v); }, (e) => { out = 'rejects ' + e.name; }); }
+function names(list) { return list.map((f) => { try { f(); return 'ok'; } catch (e) { return e.name; } }).join(); }
+// What a script learns from a canvas with any context, or from an OffscreenCanvas.
+function reads(c) {
+  return names([() => { if (drawn(c) !== CLEAN) throw new DOMException('', 'SecurityError'); }, () => c.toDataURL(), () => c.toBlob(() => {})]);
+}
+</script>";
+
+#[test]
+fn a_bitmap_of_a_tainted_source_taints_and_does_not_go_into_a_message() {
+    let mut h = page(&format!("{BITMAP_TOOLS}<img id=i src='{B}/red.png'><img id=own src='/red.png'><iframe src='{B}/frame'></iframe>"), &[(&format!("{B}/red.png"), red()), (&format!("{A}/red.png"), red()), (&format!("{B}/frame"), ScriptedResponse::html("<!doctype html>")), (&format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", b"onmessage = (e) => postMessage('the worker got ' + e.data);"))]);
+    // The bitmap of an image of the same origin is clean.
+    eval(&mut h, "keep(createImageBitmap(image('own')), (b) => [drawn(b) === CLEAN, structuredClone(b).width].join()); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "true,4");
+    // Each way from a tainted source to a bitmap: the image, a part of it, a resize, a canvas, a pattern, a bitmap.
+    eval(&mut h, "const t = make(); t.getContext('2d').drawImage(image('i'), 0, 0); const o = new OffscreenCanvas(4, 4); o.getContext('2d').fillStyle = o.getContext('2d').createPattern(image('i'), 'repeat'); o.getContext('2d').fillRect(0, 0, 4, 4);
+      keep(Promise.all([createImageBitmap(image('i')), createImageBitmap(image('i'), 1, 1, 2, 2), createImageBitmap(image('i'), { resizeWidth: 1, resizeHeight: 1, imageOrientation: 'flipY' }), createImageBitmap(t), createImageBitmap(o)])
+        .then((list) => createImageBitmap(list[0]).then((again) => { globalThis.list = list.concat(again, o.transferToImageBitmap()); return globalThis.list.length; }))); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "7");
+    assert_eq!(eval(&mut h, "return list.map((b) => drawn(b) === BLOCKED).join()"), "true,true,true,true,true,true,true");
+    assert_eq!(eval(&mut h, "return list.map((b) => { const c = make(), y = c.getContext('2d'); y.fillStyle = y.createPattern(b, 'repeat'); y.fillRect(0, 0, 4, 4); return read(c).join() === BLOCKED; }).join()"), "true,true,true,true,true,true,true");
+    // The size is the only thing that a script reads.
+    assert_eq!(eval(&mut h, "return [list[0].width, list[0].height].join()"), "4,4");
+    // No message takes the bitmap: a clone, a transfer, a window, a port, a channel, a worker, a window of another
+    // origin, and the state of a history entry.
+    assert_eq!(
+        eval(&mut h, "const b = list[0]; const ch = new MessageChannel(); globalThis.w = new Worker('/w.js'); w.onmessage = (e) => { out = e.data; }; out = 'no message';
+          return names([() => structuredClone(b), () => structuredClone({ deep: [b] }), () => structuredClone(b, { transfer: [b] }), () => structuredClone(1, { transfer: [b] }), () => postMessage(b, '*'), () => postMessage(b, '*', [b]),
+            () => ch.port1.postMessage(b), () => ch.port1.postMessage(b, [b]), () => new BroadcastChannel('x').postMessage(b), () => w.postMessage(b), () => w.postMessage(b, [b]), () => w.postMessage({ deep: new Map([[1, b]]) }),
+            () => frames[0].postMessage(b, '*'), () => frames[0].postMessage(b, '*', [b]), () => history.pushState(b, ''), () => history.replaceState({ b }, '')])"),
+        ["DataCloneError"; 16].join(",")
+    );
+    settle(&mut h);
+    // The failed transfers did not close the bitmap, and the worker got nothing.
+    assert_eq!(eval(&mut h, "return [list[0].width, out].join()"), "4,no message");
+}
+
+#[test]
+fn a_tainted_bitmap_taints_the_canvas_of_a_bitmap_renderer() {
+    let mut h = page(&format!("{BITMAP_TOOLS}<img id=i src='{B}/red.png'><canvas id=c width=4 height=4></canvas>"), &[(&format!("{B}/red.png"), red())]);
+    eval(&mut h, "keep(Promise.all([createImageBitmap(image('i')), createImageBitmap(image('i')), createImageBitmap(image('i'))]), (list) => { globalThis.list = list; return list.length; }); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "3");
+    // A canvas element.
+    assert_eq!(eval(&mut h, "globalThis.c = image('c'); globalThis.r = c.getContext('bitmaprenderer'); const before = reads(c); r.transferFromImageBitmap(list[0]); return [before, reads(c)].join(' ')"), "SecurityError,ok,ok SecurityError,SecurityError,SecurityError");
+    eval(&mut h, "keep(createImageBitmap(c), (b) => drawn(b) === BLOCKED); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "true");
+    // The canvas without the bitmap is clean again: it has no pixel of the image.
+    assert_eq!(eval(&mut h, "r.transferFromImageBitmap(null); return [drawn(c), c.toDataURL().slice(0, 14)].join(' ')"), "0,0,0,0,data:image/png,blob data:image/png");
+    // An OffscreenCanvas with a bitmap renderer, and the bitmap that it gives back.
+    eval(&mut h, "const o = new OffscreenCanvas(4, 4); o.getContext('bitmaprenderer').transferFromImageBitmap(list[1]); const first = drawn(o) === BLOCKED;
+      keep(o.convertToBlob().then(() => 'a file', (e) => [first, e.name, drawn(o.transferToImageBitmap()) === BLOCKED].join())); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "true,SecurityError,true");
+    // An OffscreenCanvas with a 2D context.
+    eval(&mut h, "const o = new OffscreenCanvas(4, 4); const g = o.getContext('2d'); g.drawImage(list[2], 0, 0);
+      keep(o.convertToBlob().then(() => 'a file', (e) => [e.name, names([() => g.getImageData(0, 0, 1, 1)]), drawn(o) === BLOCKED].join())); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "SecurityError,SecurityError,true");
+}
+
+#[test]
+fn a_placeholder_has_the_flag_of_the_frame_of_its_offscreen_canvas() {
+    let mut h = page(&format!("{BITMAP_TOOLS}<img id=i src='{B}/red.png'><canvas id=c width=4 height=4></canvas><canvas id=d width=4 height=4></canvas>"), &[(&format!("{B}/red.png"), red())]);
+    eval(&mut h, "globalThis.c = image('c'); globalThis.o = c.transferControlToOffscreen(); o.getContext('2d').drawImage(image('i'), 0, 0); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return reads(c)"), "SecurityError,SecurityError,SecurityError");
+    eval(&mut h, "keep(createImageBitmap(c), (b) => drawn(b) === BLOCKED); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "true");
+    // The flag does not come back with a clear: the standard has no way back for a 2D context.
+    eval(&mut h, "o.getContext('2d').clearRect(0, 0, 4, 4); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return reads(c)"), "SecurityError,SecurityError,SecurityError");
+    // A placeholder whose canvas shows a tainted bitmap.
+    eval(&mut h, "globalThis.d = image('d'); const o2 = d.transferControlToOffscreen(); keep(createImageBitmap(image('i')), (b) => { o2.getContext('bitmaprenderer').transferFromImageBitmap(b); return 1; }); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return reads(d)"), "SecurityError,SecurityError,SecurityError");
+}
+
+#[test]
+fn a_worker_gets_no_pixel_of_another_origin() {
+    let worker = "onmessage = async (e) => { try { postMessage(await (0, eval)(e.data)); } catch (x) { postMessage('throws ' + (x && x.name)); } };";
+    let mut h = page(
+        &format!("{BITMAP_TOOLS}<img id=i src='{B}/red.png'><canvas id=c width=4 height=4></canvas>"),
+        &[(&format!("{B}/red.png"), red()), (&format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", worker.as_bytes()))],
+    );
+    eval(&mut h, "globalThis.w = new Worker('/w.js'); w.onmessage = (e) => { out = e.data; }; return 0");
+    settle(&mut h);
+    // The worker asks for the file itself. A response without CORS is opaque: it has no image.
+    h.net.respond("GET", &format!("{B}/red.png"), red());
+    eval(&mut h, &format!("w.postMessage(`fetch('{B}/red.png', {{ mode: 'no-cors' }}).then((r) => r.blob()).then((b) => createImageBitmap(b)).then((b) => {{ const g = new OffscreenCanvas(4, 4).getContext('2d'); g.drawImage(b, 0, 0); return Array.from(g.getImageData(0, 0, 1, 1).data).join(); }})`); return 0"));
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "throws InvalidStateError");
+    h.net.respond("GET", &format!("{B}/red.png"), red());
+    eval(&mut h, &format!("out = 'no answer'; w.postMessage(`fetch('{B}/red.png').then((r) => r.blob()).then((b) => createImageBitmap(b)).then((b) => b.width)`); return 0"));
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return out"), "throws TypeError");
+    // The page gives the worker a canvas of the page, and then draws nothing more on it: a canvas with a context
+    // does not move, so no tainted bitmap goes with a canvas.
+    assert_eq!(eval(&mut h, "const o = new OffscreenCanvas(4, 4); o.getContext('2d').drawImage(image('i'), 0, 0); return names([() => w.postMessage(o, [o]), () => w.postMessage(o), () => structuredClone(o, { transfer: [o] })])"), "InvalidStateError,DataCloneError,InvalidStateError");
+    // The worker draws on the placeholder of the page: the frame is clean, and the page reads it.
+    eval(&mut h, "const o = image('c').transferControlToOffscreen(); w.postMessage(`onmessage = (e) => { const g = e.data.getContext('2d'); g.fillStyle = '#f00'; g.fillRect(0, 0, 4, 4); postMessage('drawn'); }; 0`); w.postMessage(o, [o]); return 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return [out, drawn(image('c')) === CLEAN].join()"), "drawn,true");
+}

@@ -33,7 +33,7 @@ fn channel_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = id_arg(vm, arg(args, 0))?;
     // A message that is larger than one queue goes to no channel, and the page copies none of its bytes.
     let mut room = MAX_QUEUE_BYTES;
-    let Some(message) = super::worker::message(vm, arg(args, 1), arg(args, 2), Value::UNDEFINED, &mut room)? else {
+    let Some(message) = super::worker::message(vm, arg(args, 1), arg(args, 2), Value::UNDEFINED, Value::UNDEFINED, &mut room)? else {
         return Ok(Value::bool(core(vm).is_none()));
     };
     let foreign = super::worker::foreign(vm);
