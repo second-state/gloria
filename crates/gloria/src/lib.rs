@@ -13,6 +13,7 @@ pub mod canvas;
 pub mod css;
 pub mod deflate;
 pub mod dom;
+pub mod filter;
 pub mod font;
 pub mod forms;
 pub mod frames;

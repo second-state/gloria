@@ -493,7 +493,7 @@ impl Shape {
 
     /// The box of the points of the shape in the coordinates of the bitmap. `None`: the shape has no point, or
     /// a point is not finite.
-    fn bounds(&self) -> Option<[f32; 4]> {
+    pub(crate) fn bounds(&self) -> Option<[f32; 4]> {
         let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         for &(x, y) in self.polygons.iter().flatten() {
             let (x, y) = self.tf.apply(x, y);
@@ -526,6 +526,9 @@ pub struct Target<'a> {
     pub op: Op,
     /// `globalAlpha`.
     pub alpha: f32,
+    /// The place of the pixel (0, 0) of `px` in the coordinates of the shape and of the source: a buffer for a
+    /// part of the bitmap. The shadow of `draw` needs (0, 0).
+    pub origin: (i64, i64),
 }
 
 impl Target<'_> {
@@ -653,11 +656,13 @@ fn draw_shadow(t: &mut Target, shape: &Shape, src: &Source, shadow: &Shadow, wor
 /// draw can do; it is zero after a draw that stopped at this limit. The draw counts its work in `work`, and it
 /// stops when the task has no work left.
 pub fn draw(t: &mut Target, shape: &Shape, src: &Source, shadow: Option<&Shadow>, work: &mut Work, lines: &mut u64) -> bool {
+    debug_assert!(shadow.is_none() || t.origin == (0, 0));
     let shadow_ok = match shadow {
         Some(shadow) => draw_shadow(t, shape, src, shadow, work, lines),
         None => true,
     };
-    let mut edges = shape.edges(0.0, 0.0);
+    let (ox, oy) = (t.origin.0 as f32, t.origin.1 as f32);
+    let mut edges = shape.edges(-ox, -oy);
     let (w, h, alpha) = (t.w, t.h, t.alpha);
     let cost = src.pixel_work(t.op);
     if t.op.unbounded() {
@@ -671,7 +676,7 @@ pub fn draw(t: &mut Target, shape: &Shape, src: &Source, shadow: Option<&Shadow>
         for y in 0..h {
             for x in 0..w {
                 let k = cover[y * w + x];
-                let s = if k > 0.0 { scale(src.at(x as f32 + 0.5, y as f32 + 0.5), k * alpha) } else { [0.0; 4] };
+                let s = if k > 0.0 { scale(src.at(x as f32 + 0.5 + ox, y as f32 + 0.5 + oy), k * alpha) } else { [0.0; 4] };
                 t.put(y * w + x, s);
             }
         }
@@ -681,7 +686,7 @@ pub fn draw(t: &mut Target, shape: &Shape, src: &Source, shadow: Option<&Shadow>
         for (i, &k) in cov.iter().enumerate() {
             if k > 0.0 {
                 let x = x0 + i;
-                t.put(y * w + x, scale(src.at(x as f32 + 0.5, y as f32 + 0.5), k * alpha));
+                t.put(y * w + x, scale(src.at(x as f32 + 0.5 + ox, y as f32 + 0.5 + oy), k * alpha));
             }
         }
     });

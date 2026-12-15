@@ -727,6 +727,32 @@ fn size(s: Size) -> String {
     }
 }
 
+/// The computed value of a filter list as text.
+fn filters_text(list: &[crate::style::FilterFn<f32>], s: &ComputedStyle) -> String {
+    use crate::style::FilterFn as F;
+    if list.is_empty() {
+        return "none".to_string();
+    }
+    let num = |v: f32| ((v * 1000.0).round() / 1000.0).to_string();
+    let parts: Vec<String> = list
+        .iter()
+        .map(|f| match f {
+            F::Blur(v) => format!("blur({})", px(*v)),
+            F::Brightness(a) => format!("brightness({})", num(*a)),
+            F::Contrast(a) => format!("contrast({})", num(*a)),
+            F::Grayscale(a) => format!("grayscale({})", num(*a)),
+            F::HueRotate(a) => format!("hue-rotate({}deg)", num(*a)),
+            F::Invert(a) => format!("invert({})", num(*a)),
+            F::Opacity(a) => format!("opacity({})", num(*a)),
+            F::Saturate(a) => format!("saturate({})", num(*a)),
+            F::Sepia(a) => format!("sepia({})", num(*a)),
+            F::DropShadow(x, y, b, c) => format!("drop-shadow({} {} {} {})", color(c, s), px(*x), px(*y), px(*b)),
+            F::Url(u) => format!("url(\"{}\")", u.replace('\\', "\\\\").replace('"', "\\\"")),
+        })
+        .collect();
+    parts.join(" ")
+}
+
 /// The computed value of a property as text. The used value is given for `width` and `height` when the element has a box.
 fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<String> {
     let kw = |v: &dyn std::fmt::Debug| Some(kebab(&format!("{v:?}")));
@@ -781,6 +807,10 @@ fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<S
             LineHeight::Px(p) => px(p),
         },
         "opacity" => s.opacity.to_string(),
+        "filter" => filters_text(&s.filter, s),
+        "backdrop-filter" => filters_text(&s.backdrop_filter, s),
+        "mix-blend-mode" => s.mix_blend_mode.name().to_string(),
+        "isolation" => return kw(&s.isolation),
         "z-index" => s.z_index.map_or("auto".to_string(), |z| z.to_string()),
         "flex-grow" => s.flex_grow.to_string(),
         "flex-shrink" => s.flex_shrink.to_string(),

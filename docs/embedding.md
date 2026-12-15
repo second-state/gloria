@@ -257,6 +257,7 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 | `PushClipPolygon { points, even_odd }` … `PopClip` | The same, and the clip is a polygon. The points are in page coordinates. The fill rule is `evenodd` if `even_odd` is true, and `nonzero` if not. |
 | `PushBlur { radius, bounds }` … `PopBlur` | Draw the items between the two into a separate layer. Blur the layer with a Gaussian function with a standard deviation of `radius / 2`. Then draw the layer. `bounds` contains the items before the blur. The engine uses this for `text-shadow`. A host that cannot blur can draw the items without a layer. |
 | `PushOpacity { opacity, bounds }` … `PopOpacity` | Draw the items between the two into a separate layer. Then blend the layer with the opacity. `bounds` contains all the items: a host can make the layer of this size. |
+| `PushEffect { bounds, opacity, filters, blend, backdrop }` … `PopEffect` | The group of `filter`, `backdrop-filter`, and `mix-blend-mode`. 1. Start a new transparent layer. 2. If `backdrop` is not `None`: copy the layer below, apply `backdrop.filters` to the copy (a blur reads the copy mirrored at its edges), and draw the copy into the new layer inside `backdrop.rect` with `backdrop.radii`. 3. Draw the items between the two into the new layer. 4. Apply `filters` to the layer in order. 5. Multiply the layer by `opacity`. 6. Composite the layer into the layer below with the blend mode `blend`, through the clips that were open at the push. A `Filter` has its lengths in CSS pixels: the argument `linear` of `apply` gives the scale of the open transforms and of the device pixel ratio. `gloria::filter::apply` does step 4 in software, and `gloria::filter::color_matrix` gives the matrix of a color function. A host that cannot draw the effects draws the items without a layer. |
 
 - The push items and the pop items are balanced.
 - The enum is `#[non_exhaustive]`. A host must ignore an item that it does not know.
@@ -1080,7 +1081,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `Entropy` | Expected to stay. |
 | `Clipboard`, `Dialogs` | Expected to stay. `Dialogs` can get an asynchronous form. |
 | `set_engine_setup`, `gloria_js::LocaleData`, `TimeZoneData`, `Clock` | Expected to change: the data traits follow the engine. |
-| `DisplayItem`, `DisplayList` | The variants stay. New variants will come (filters, glyph runs). `#[non_exhaustive]`. |
+| `DisplayItem`, `DisplayList` | The variants stay. New variants will come (glyph runs). `#[non_exhaustive]`. |
 | Coordinates of the display list in the viewport | Expected to change if scroll layers come (browser-design.md, section 13). |
 | `Page::new`, `navigate`, `load_html`, `pump`, `Pump`, `handle_event`, `display_list`, `image` | Expected to stay. `Pump` can get fields. |
 | `take_dirty` | Expected to change: it will give a smaller region. |

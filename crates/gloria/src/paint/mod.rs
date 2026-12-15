@@ -69,6 +69,99 @@ pub enum Sampling {
     Nearest,
 }
 
+/// One filter function of a group (Filter Effects 1, section 5). The functions operate in the sRGB color space.
+/// `gloria::filter` has the exact formula of each function and a software implementation (`filter::apply`).
+///
+/// The builder clamps each amount to its range, so the values are finite and not negative. The lengths are in
+/// CSS pixels of the coordinates of the item: a transform scales a blur and moves a shadow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Filter {
+    /// A Gaussian blur with this standard deviation.
+    Blur(f32),
+    /// Multiplies R, G, and B by the amount.
+    Brightness(f32),
+    /// `C' = amount * C + (0.5 - 0.5 * amount)` for R, G, and B.
+    Contrast(f32),
+    /// The amount is from 0 to 1.
+    Grayscale(f32),
+    /// The angle in degrees.
+    HueRotate(f32),
+    /// The amount is from 0 to 1. `C' = amount + C * (1 - 2 * amount)` for R, G, and B.
+    Invert(f32),
+    /// The amount is from 0 to 1. Multiplies the alpha by the amount.
+    Opacity(f32),
+    Saturate(f32),
+    /// The amount is from 0 to 1.
+    Sepia(f32),
+    /// A copy of the alpha of the group, blurred with the standard deviation `std_dev`, moved by `offset`, and
+    /// filled with `color`. The group is drawn over the shadow.
+    DropShadow { offset: Point, std_dev: f32, color: Color },
+}
+
+/// A blend mode of Compositing and Blending Level 1, section 10 (`mix-blend-mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BlendMode {
+    /// Source over: no blend.
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+const BLEND_NAMES: [(&str, BlendMode); 16] = [
+    ("normal", BlendMode::Normal),
+    ("multiply", BlendMode::Multiply),
+    ("screen", BlendMode::Screen),
+    ("overlay", BlendMode::Overlay),
+    ("darken", BlendMode::Darken),
+    ("lighten", BlendMode::Lighten),
+    ("color-dodge", BlendMode::ColorDodge),
+    ("color-burn", BlendMode::ColorBurn),
+    ("hard-light", BlendMode::HardLight),
+    ("soft-light", BlendMode::SoftLight),
+    ("difference", BlendMode::Difference),
+    ("exclusion", BlendMode::Exclusion),
+    ("hue", BlendMode::Hue),
+    ("saturation", BlendMode::Saturation),
+    ("color", BlendMode::Color),
+    ("luminosity", BlendMode::Luminosity),
+];
+
+impl BlendMode {
+    /// The blend mode of a CSS keyword. The keywords are in lower case.
+    pub fn from_kw(s: &str) -> Option<BlendMode> {
+        BLEND_NAMES.iter().find(|b| b.0 == s).map(|b| b.1)
+    }
+
+    /// The CSS keyword.
+    pub fn name(self) -> &'static str {
+        BLEND_NAMES.iter().find(|b| b.1 == self).map_or("normal", |b| b.0)
+    }
+}
+
+/// The backdrop of a group (`backdrop-filter`, Filter Effects 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Backdrop {
+    /// The border box of the element, in the coordinates of the item.
+    pub rect: Rect,
+    pub radii: Radii,
+    /// Not empty.
+    pub filters: Vec<Filter>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DisplayItem {
@@ -162,6 +255,29 @@ pub enum DisplayItem {
         bounds: Rect,
     },
     PopBlur,
+    /// Starts a group with effects: `filter`, `backdrop-filter`, `mix-blend-mode`, and the isolation of a stacking
+    /// context. The host does these steps:
+    ///
+    /// 1. It starts a new transparent layer.
+    /// 2. If `backdrop` is not `None`: it copies the pixels of the layer below (the pixels that the items before
+    ///    the push drew into the nearest open group, or into the page), applies the filters of the backdrop to the
+    ///    copy, and draws the copy into the new layer inside the rounded rectangle of the backdrop.
+    /// 3. It draws the items up to the matching `PopEffect` into the new layer.
+    /// 4. It applies `filters` to the layer, in order.
+    /// 5. It multiplies the layer by `opacity`.
+    /// 6. It composites the layer into the layer below with `blend`, through the clips that are open at the push.
+    ///
+    /// `bounds` contains the items before the filters. A group can have no filters, an opacity of 1, and the blend
+    /// mode `Normal`: it isolates the blend modes of the items in it. A host that does not know this item draws
+    /// the items without the effects.
+    PushEffect {
+        bounds: Rect,
+        opacity: f32,
+        filters: Vec<Filter>,
+        blend: BlendMode,
+        backdrop: Option<Box<Backdrop>>,
+    },
+    PopEffect,
 }
 
 /// The paint commands of one page.

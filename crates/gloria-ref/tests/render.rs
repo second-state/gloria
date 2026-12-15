@@ -2,7 +2,7 @@
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
 use gloria::host::{FontId, FontQuery, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
-use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId, Sampling};
+use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling};
 use gloria_ref::{CosmicText, FileNetwork, render, save_png};
 use tiny_skia::Pixmap;
 
@@ -853,4 +853,41 @@ fn a_polygon_clip_shows_only_the_inside_of_the_polygon() {
     let p = draw(items, 100.0, 100.0, 1.0);
     assert_eq!((px(&p, 50, 60), px(&p, 50, 95), px(&p, 20, 90)), ((255, 0, 0), (255, 0, 0), (255, 0, 0)));
     assert_eq!((px(&p, 10, 30), px(&p, 90, 30), px(&p, 2, 2)), (WHITE, WHITE, (0, 0, 255)));
+}
+
+fn effect(bounds: Rect, opacity: f32, filters: Vec<Filter>, blend: BlendMode, backdrop: Option<Backdrop>) -> DisplayItem {
+    DisplayItem::PushEffect { bounds, opacity, filters, blend, backdrop: backdrop.map(Box::new) }
+}
+
+#[test]
+fn an_effect_group_filters_and_blends_its_items() {
+    // The filter applies to the group; the clip that was open at the push applies to the result.
+    let shadow = Filter::DropShadow { offset: Point::new(25.0, 0.0), std_dev: 0.0, color: BLUE };
+    let items = vec![
+        DisplayItem::PushClip { rect: Rect::new(0.0, 0.0, 35.0, 40.0), radii: Radii::ZERO },
+        effect(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, vec![Filter::Grayscale(1.0), shadow], BlendMode::Normal, None),
+        rect(0.0, 0.0, 10.0, 10.0, RED),
+        DisplayItem::PopEffect,
+        DisplayItem::PopClip,
+    ];
+    for scale in [1u32, 2] {
+        let p = draw(items.clone(), 60.0, 20.0, scale as f32);
+        assert!(near(px(&p, 5 * scale, 5 * scale), (54, 54, 54)), "{:?}", px(&p, 5 * scale, 5 * scale));
+        assert_eq!(px(&p, 15 * scale, 5 * scale), WHITE);
+        assert_eq!(px(&p, 26 * scale, 5 * scale), (0, 0, 255));
+        assert_eq!(px(&p, 34 * scale, 5 * scale), (0, 0, 255));
+        assert_eq!(px(&p, 35 * scale, 5 * scale), WHITE, "the clip cuts the shadow of the group");
+    }
+    // The opacity and the blend mode apply when the group goes on the layer below: cyan multiplied with yellow is
+    // green, and one half of green over yellow is (128, 255, 0).
+    let p = draw(vec![rect(0.0, 0.0, 20.0, 20.0, Color::rgb(255, 255, 0)), effect(Rect::new(0.0, 0.0, 20.0, 20.0), 0.5, vec![], BlendMode::Multiply, None), rect(0.0, 0.0, 20.0, 20.0, Color::rgb(0, 255, 255)), DisplayItem::PopEffect], 20.0, 20.0, 1.0);
+    assert!(near(px(&p, 10, 10), (128, 255, 0)), "{:?}", px(&p, 10, 10));
+    // The backdrop filter reads the layer below inside its rectangle, before the items of the group.
+    let backdrop = Backdrop { rect: Rect::new(10.0, 0.0, 10.0, 20.0), radii: Radii::ZERO, filters: vec![Filter::Invert(1.0)] };
+    let p = draw(vec![rect(0.0, 0.0, 40.0, 20.0, RED), effect(Rect::new(10.0, 0.0, 10.0, 20.0), 1.0, vec![], BlendMode::Normal, Some(backdrop)), DisplayItem::PopEffect], 40.0, 20.0, 1.0);
+    assert_eq!((px(&p, 5, 5), px(&p, 15, 5), px(&p, 25, 5)), ((255, 0, 0), (0, 255, 255), (255, 0, 0)));
+    // An old host that does not know the item draws the items of the group: a group with no filters, no blend
+    // mode, and an opacity of 1 changes nothing.
+    let p = draw(vec![effect(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, vec![], BlendMode::Normal, None), rect(0.0, 0.0, 10.0, 10.0, RED), DisplayItem::PopEffect], 10.0, 10.0, 1.0);
+    assert_eq!(px(&p, 5, 5), (255, 0, 0));
 }

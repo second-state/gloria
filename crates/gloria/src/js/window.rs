@@ -195,6 +195,24 @@ pub(crate) fn scrolled(vm: &Vm, n: NodeId) -> Point {
     sum
 }
 
+/// True if the element has `position: fixed` and the viewport is its containing block: no ancestor except the
+/// root element has a filter. Such a box does not move with the scroll of the viewport. The walk counts as steps.
+fn fixed_to_viewport(vm: &mut Vm, el: NodeId) -> JsResult<bool> {
+    if !vm.style(el).is_some_and(|s| s.position == crate::style::Position::Fixed) {
+        return Ok(false);
+    }
+    super::node::count_ancestors(vm, el)?;
+    let root = vm.root_element();
+    let mut cur = vm.flat_parent_element(el);
+    while let Some(n) = cur {
+        if Some(n) != root && vm.style(n).is_some_and(|s| s.has_filter()) {
+            return Ok(false);
+        }
+        cur = vm.flat_parent_element(n);
+    }
+    Ok(true)
+}
+
 /// `$.rect(el)`: the border box of the first box of an element in viewport coordinates, its offset from the
 /// page, and 1 if the element has a box: `[x, y, width, height, pageX, pageY, box]`. An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -207,7 +225,7 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let v = match vm.layout_rect(el) {
         Some(r) => {
             let s = scrolled(vm, el);
-            let fixed = vm.style(el).is_some_and(|s| s.position == crate::style::Position::Fixed);
+            let fixed = fixed_to_viewport(vm, el)?;
             let (sx, sy) = if fixed { (0.0, 0.0) } else { (scroll.x, scroll.y) };
             // A box with `position: sticky`, or a box in one, moves with the scroll offsets.
             let (r, page) = (r.translate(sticky.x, sticky.y), r);
