@@ -1020,7 +1020,11 @@ decoder as a PNG file.
 
 The page loads only the source that the element shows. The natural size of the image is its size in pixels divided
 by the density: an image of 200 pixels with the descriptor `2x` is 100 CSS pixels wide. `naturalWidth`,
-`naturalHeight`, and `currentSrc` give the same values to scripts. A change of the viewport, of the device pixel
+`naturalHeight`, and `currentSrc` give the same values to scripts. `img.width` and `img.height` give the size of
+the content box of a rendered image (HTML Standard, section 4.8.4.4). For an image that is not rendered, they give
+the `width` and `height` attributes, else the natural size, else 0: the standard does not name the attributes, but
+Chrome and Firefox read them (tests: `tests/dom_img_size.rs`). `width` and `height` of an `input type=image`
+follow the same rules (section 4.10.5.1.20); an `input` of another type gives 0, as in Chrome and Firefox. A change of the viewport, of the device pixel
 ratio, or of one of the attributes selects again; if the new source is not loaded, the page loads it and the element
 gets a `load` or an `error` event. `input type=image` and the images of CSS have only one URL.
 
@@ -3305,6 +3309,9 @@ Implemented:
   `elements`, `validity`).
 - Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
   `scrollIntoView`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
+  An element that is not connected, or that is in a document that the page does not show, has no box: its
+  rectangle is zero, and it has no offset parent (`DomTree::layout_rect`; a layout empties the layout slots of
+  its document only; tests: `crates/gloria/tests/dom_geometry_no_box.rs`).
 - `window`: timers, `requestAnimationFrame`, `queueMicrotask`, `console`, `alert`, `confirm`, `prompt`, `location`,
   `history` (`length`, `go`, `back`, `forward`), `navigator`, `performance.now`, `atob`, `btoa`, `structuredClone`.
 - `document.write` while the parser runs a script (the script sees the new nodes; section 4), `document.currentScript`,
@@ -3615,11 +3622,18 @@ Implemented:
   sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). A change of the
   state of the `type` attribute runs the steps of section 4.10.5 (`forms::type_changed`): the value modes `value`,
   `default`, `default/on`, and `filename`, the dirty value flag, and the cursor of a control that becomes a text
-  control (tests: `crates/gloria/tests/dom_input_type_change.rs`). A radio button that is checked after a change
+  control (tests: `crates/gloria/tests/dom_input_type_change.rs`). The `value` setter of a text control sets the
+  dirty value flag also for the same value; a different value puts the text entry cursor at the end of the text
+  (tests: `crates/gloria/tests/dom_value_setter.rs`). A radio button that is checked after a change
   of its checkedness, its `checked` attribute (while it is not dirty), its name, its `form` attribute, its type, or
   its tree unchecks the other buttons of its group (`dom::radio_changed`, `forms::uncheck_group`; tests:
-  `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. A change of
-  the form owner by a change of the `id` of a form does not run the rule. A form reset sets the dirty value flag and
+  `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. An element
+  that gets or loses an id, or that comes into the document or goes out of it with an id, can give a button with a
+  `form` attribute another form owner: the rule runs for the checked buttons whose `form` attribute names the id
+  (`dom::radios_after_id`; the table of the `form` attributes gives them, so the change does not walk the
+  document). The `form` attribute applies only to a control that is connected, and it names a form of the document
+  of the control; a control that is not connected has its nearest `form` ancestor as its form owner
+  (`forms::form_owner`; tests: `crates/gloria/tests/dom_form_owner.rs`). A form reset sets the dirty value flag and
   the dirty checkedness flag of each `input` to false, and the value and the checkedness come from the attributes
   (`DomTree::reset_control_value`); of two buttons of one group with the `checked` attribute, the last in tree order
   stays checked. The text that the

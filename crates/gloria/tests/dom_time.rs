@@ -92,6 +92,23 @@ fn the_form_associated_custom_elements_keep_the_insertions_linear() {
 }
 
 #[test]
+fn a_checked_radio_button_with_a_form_attribute_keeps_the_changes_of_ids_linear() {
+    // A new id, and an element with an id that comes or goes, check only the controls whose `form` attribute names
+    // the id. The document has checked radio buttons, and one of them has a `form` attribute.
+    let radios = "b.innerHTML = '<form id=f><input type=radio name=g checked></form><input type=radio name=g form=f checked><input type=radio name=h checked>'";
+    linear(3000, radios, "for (var i = 0; i < N; i++) { var e = document.createElement('div'); b.appendChild(e); e.id = 'x' + i; }");
+    linear(3000, radios, "var t = document.createElement('div'); for (var i = 0; i < N; i++) { var e = t.cloneNode(false); e.id = 'x' + i; b.appendChild(e); }");
+    linear(3000, &format!("{radios}; {FILL}"), "while (b.lastChild) b.removeChild(b.lastChild)");
+    // Each change of the id `f` gives the button a new form owner. The new elements go between the form and the
+    // button and after the button: the rule must not compare the tree positions of the buttons of the group.
+    linear(
+        3000,
+        radios,
+        "var f = document.getElementById('f'), r = f.nextSibling; for (var i = 0; i < N; i++) { f.id = i % 2 ? 'f' : 'o'; b.insertBefore(document.createElement('div'), r); b.appendChild(document.createElement('div')); }",
+    );
+}
+
+#[test]
 fn a_form_with_many_controls_keeps_the_insertions_linear() {
     // Each read of a property of a form (`f.appendChild`) looks for a control with that name or id.
     let form = "var f = b.appendChild(document.createElement('form'))";
@@ -278,10 +295,11 @@ fn a_named_property_of_a_form_follows_the_tree() {
              var outside = document.createElement('div');
              var roots = [document.body, outside];
              var all = (root) => [root].concat(Array.from(root.querySelectorAll('*')));
-             // The reference: a walk of the tree of the form in tree order, with the form owner of each element.
+             // The reference: a walk of the tree of the form in tree order, with the form owner of each element. The
+             // `form` attribute applies only to a connected element.
              var owner = (e) => {
                  var id = e.getAttribute('form');
-                 if (id !== null) { var t = document.getElementById(id); return t && t.tagName === 'FORM' ? t : null; }
+                 if (id !== null && e.isConnected) { var t = document.getElementById(id); return t && t.tagName === 'FORM' ? t : null; }
                  for (var p = e.parentElement; p; p = p.parentElement) if (p.tagName === 'FORM') return p;
                  return null;
              };

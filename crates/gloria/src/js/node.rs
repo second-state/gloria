@@ -1714,7 +1714,13 @@ fn internal_set_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             if vm.is_html(el, "input") {
                 v = crate::forms::sanitize(vm, el, &v);
             }
+            let old = vm.control_value(el);
             vm.set_control_value(el, &v);
+            // A new value puts the text entry cursor at the end of the text, and no text is selected (HTML Standard,
+            // sections 4.10.5.4 and 4.10.11). The same value keeps the selection.
+            if v != old && crate::input::text_control_kind(vm, el).is_some() {
+                vm.set_selection(el, v.len(), v.len());
+            }
         }
         "checked" => {
             let on = vm.to_boolean(arg(args, 2));

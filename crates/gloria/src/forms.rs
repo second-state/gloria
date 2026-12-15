@@ -94,15 +94,41 @@ pub fn is_disabled(dom: &Dom, n: NodeId) -> bool {
 
 /// The first element of the document with the id. The function reads the table of the ids: the form owner of each
 /// form-associated custom element with a `form` attribute is checked for each change of the tree.
-fn element_by_id(dom: &Dom, id: &str) -> Option<NodeId> {
-    dom.element_by_id(dom.document(), id)
+/// How the `form` attribute of the elements of the tree of `n` applies (HTML Standard, "reset the form owner").
+#[derive(Clone, Copy)]
+enum FormAttr {
+    /// The tree is not connected: the attribute has no effect.
+    Ignored,
+    /// The tree is a shadow tree: the attribute names no form of the document, so the element has no form owner.
+    NoForm,
+    /// The attribute names a form of this document.
+    In(NodeId),
 }
 
-/// The form owner of a control: the form that the `form` attribute names, or the nearest `form` ancestor.
+fn form_attr(dom: &Dom, n: NodeId) -> FormAttr {
+    if crate::dom::in_doc(dom, n) {
+        FormAttr::In(dom.document_of(n))
+    } else if dom.in_document(n) {
+        FormAttr::NoForm
+    } else {
+        FormAttr::Ignored
+    }
+}
+
+/// The form that the `form` attribute value `id` names in `document`.
+fn named_form(dom: &Dom, document: NodeId, id: &str) -> Option<NodeId> {
+    dom.element_by_id(document, id).filter(|f| dom.is_html(*f, "form"))
+}
+
+/// The form owner of a control: the form that the `form` attribute names if the control is connected, or the
+/// nearest `form` ancestor.
 pub fn form_owner(dom: &Dom, n: NodeId) -> Option<NodeId> {
     if let Some(id) = dom.attr(n, "form") {
-        // The attribute names a form of the tree of the control: a control in a shadow tree has no form of the document.
-        return element_by_id(dom, id).filter(|f| dom.is_html(*f, "form") && dom.containing_shadow_root(n).is_none());
+        match form_attr(dom, n) {
+            FormAttr::In(document) => return named_form(dom, document, id),
+            FormAttr::NoForm => return None,
+            FormAttr::Ignored => {}
+        }
     }
     let mut cur = dom.parent_element(n);
     while let Some(p) = cur {
@@ -119,22 +145,24 @@ pub fn form_owner(dom: &Dom, n: NodeId) -> Option<NodeId> {
 /// the depth of the tree for each element.
 pub fn owned_by(dom: &Dom, top: NodeId, owner: Option<NodeId>) -> Vec<NodeId> {
     let mut out = Vec::new();
+    let attr = form_attr(dom, top);
     // The elements that the `form` attribute values name.
     let mut named: Vec<(&str, Option<NodeId>)> = Vec::new();
     // A node, and the nearest `form` element above it.
     let mut work: Vec<(NodeId, Option<NodeId>)> = vec![(top, None)];
     while let Some((n, form)) = work.pop() {
         if n != top && dom.is_element(n) {
-            let own = match dom.attr(n, "form") {
-                Some(id) => match named.iter().find(|(k, _)| *k == id) {
+            let own = match (dom.attr(n, "form"), attr) {
+                (None, _) | (Some(_), FormAttr::Ignored) => form,
+                (Some(_), FormAttr::NoForm) => None,
+                (Some(id), FormAttr::In(document)) => match named.iter().find(|(k, _)| *k == id) {
                     Some((_, f)) => *f,
                     None => {
-                        let f = element_by_id(dom, id).filter(|f| dom.is_html(*f, "form"));
+                        let f = named_form(dom, document, id);
                         named.push((id, f));
                         f
                     }
                 },
-                None => form,
             };
             if own == owner {
                 out.push(n);
@@ -170,32 +198,40 @@ pub fn form_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
 /// The radio button group of a radio button: the radio buttons in the same tree with the same name and the same
 /// form owner, in tree order. A radio button without a name is alone in its group.
 pub fn radio_group(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let (mut group, sorted) = group_members(dom, n);
+    if !sorted {
+        group.sort_by(|a, b| match () {
+            _ if a == b => std::cmp::Ordering::Equal,
+            _ if crate::js::node::precedes(dom, *a, *b) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
+        });
+    }
+    group
+}
+
+/// The buttons of the radio button group of `n`, and true if they are in tree order. The order of the buttons of a
+/// group in a document is not known: a comparison of tree positions can walk a long list of siblings.
+fn group_members(dom: &Dom, n: NodeId) -> (Vec<NodeId>, bool) {
     let name = dom.attr(n, "name").unwrap_or("");
     if name.is_empty() {
-        return vec![n];
+        return (vec![n], true);
     }
     let owner = form_owner(dom, n);
     let same = |r: NodeId| is_radio(dom, r) && dom.attr(r, "name") == Some(name);
     if crate::dom::in_doc(dom, n) {
         // The table of the names of the document gives the candidates: the search does not walk the document.
         let doc = dom.document_of(n);
-        let mut group: Vec<NodeId> =
-            crate::dom::indexed(dom, doc, Table::Name, name).filter(|r| crate::dom::in_doc(dom, *r) && same(*r) && form_owner(dom, *r) == owner).collect();
-        group.sort_by(|a, b| match () {
-            _ if a == b => std::cmp::Ordering::Equal,
-            _ if crate::js::node::precedes(dom, *a, *b) => std::cmp::Ordering::Less,
-            _ => std::cmp::Ordering::Greater,
-        });
-        group
+        let group = crate::dom::indexed(dom, doc, Table::Name, name).filter(|r| crate::dom::in_doc(dom, *r) && same(*r) && form_owner(dom, *r) == owner).collect();
+        (group, false)
     } else {
-        owned_by(dom, dom.root_of(n), owner).into_iter().filter(|r| same(*r)).collect()
+        (owned_by(dom, dom.root_of(n), owner).into_iter().filter(|r| same(*r)).collect(), true)
     }
 }
 
 /// Unchecks the other buttons of the radio button group of `n`. Their dirty checkedness flags do not change
-/// (HTML Standard, section 4.10.5.1.18).
+/// (HTML Standard, section 4.10.5.1.18). The order of the buttons has no effect, so the function does not sort them.
 pub(crate) fn uncheck_group(dom: &mut Dom, n: NodeId) {
-    for other in radio_group(dom, n) {
+    for other in group_members(dom, n).0 {
         if other != n && dom.checked(other) {
             dom.set_state(other, ElementState::CHECKED, false);
         }
