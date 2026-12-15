@@ -202,6 +202,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and the table in `docs/browser-design.md`, section 12, current when you add a global.
   The page decodes the legacy encodings (GBK, Big5, Shift_JIS, and the others) with `encoding_rs`; a form in such a
   document sends its entries in that encoding (`navigate::decode_bytes`, `net/encoding.rs`).
+  `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with `encoding_rs`; the state
+  of a decoder is host data (`js/net.rs`; tests: `tests/net_text_decoder.rs`).
   A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.

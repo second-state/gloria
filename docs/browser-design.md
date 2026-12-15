@@ -1910,7 +1910,9 @@ pub enum PageEvent {
   (`navigate::decode_subresource`); the page does not read the `charset` of its response or `@charset`.
   `document.characterSet` gives the encoding. A form in a document with a legacy encoding sends
   `application/x-www-form-urlencoded` entries in that encoding; `multipart/form-data` and `text/plain` stay UTF-8.
-  `TextDecoder` has only UTF-8, UTF-16, and windows-1252. The query of a link is always UTF-8.
+  `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with the stream decoders of
+  `encoding_rs` (`text_decoder_run` in `js/net.rs`; tests: `tests/net_text_decoder.rs`). The decoder is host data
+  of the engine: it keeps at most the bytes of one character. The query of a link is always UTF-8.
 
 ### Scripts
 
@@ -3206,7 +3208,6 @@ Implemented:
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
 - The selection of text outside of a text control.
-- `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
 - Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
 - For web fonts: font collections in WOFF 2, `local()`, `document.fonts`, `FontFace`, the
   descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
@@ -3428,8 +3429,7 @@ Not implemented:
   byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; the cookies of the response of a `keepalive` request whose document went away;
   the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
   policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
-  progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
-  (`gbk`, `shift_jis`, and the others give a RangeError).
+  progress events between the first byte and the last byte.
 - The names in the column "absent on purpose" of the table below, and `contenteditable`.
 - `document.write` after the end of the parse, or in a script that the parser did not start (a timer, a listener,
   an `async` script): the call does nothing. The standard replaces the document in that case (`document.open`).

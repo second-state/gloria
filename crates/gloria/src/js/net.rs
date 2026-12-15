@@ -444,18 +444,72 @@ fn utf8_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     new_buffer(vm, text.as_bytes())
 }
 
-/// `$.encodingName(label)`: the name of the encoding of a label in lower case, or `null` if the page has no
+/// The encoding of a label for `TextDecoder` (Encoding Standard, "get an encoding"). `replacement` has no
+/// decoder for a script.
+fn decoder_encoding(label: &str) -> Option<&'static encoding_rs::Encoding> {
+    encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::REPLACEMENT)
+}
+
+/// `$.encodingName(label)`: the name of the encoding of a label in lower case, or `null` if `TextDecoder` has no
 /// decoder for it.
 fn encoding_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let label = string(vm, arg(args, 0))?;
-    Ok(match encoding::encoding_for_label(&label) {
-        Some(EncodingLookup::Supported(e)) => vm.str(&e.name().to_ascii_lowercase()),
-        _ => Value::NULL,
+    Ok(match decoder_encoding(&label) {
+        Some(e) => vm.str(&e.name().to_ascii_lowercase()),
+        None => Value::NULL,
     })
 }
 
+/// The state of a `TextDecoder`: a host object that only `net.js` holds. The decoder of `encoding_rs` keeps at
+/// most the bytes of one character and the state of the byte order mark, so its size has a fixed limit.
+struct TextState {
+    encoding: &'static encoding_rs::Encoding,
+    /// The decoder of the stream. `None` before the first bytes and after the end of a stream.
+    decoder: Option<encoding_rs::Decoder>,
+}
+
+impl gloria_js::heap::HostObject for TextState {
+    fn trace(&self, _: &mut gloria_js::heap::Tracer) {}
+}
+
+/// `$.textDecoder(label)`: the state of a new `TextDecoder`, or `null` for a label without a decoder.
+fn text_decoder(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let label = string(vm, arg(args, 0))?;
+    let Some(encoding) = decoder_encoding(&label) else { return Ok(Value::NULL) };
+    let proto = vm.realm.object_proto;
+    Ok(Value::obj(vm.new_host_object(proto, Box::new(TextState { encoding, decoder: None }))))
+}
+
+/// `$.textDecoderRun(state, buffer, stream, fatal, ignoreBOM)`: the text of the next bytes of a stream
+/// (Encoding Standard, `TextDecoder.decode`). Without `stream`, the bytes are the last bytes, and the next call
+/// starts a new stream. With `fatal`, bytes that are not valid give `null`, and the next call starts a new stream.
+fn text_decoder_run(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let bytes = buffer_bytes(vm, arg(args, 1));
+    vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
+    let (stream, fatal, keep_bom) = (vm.to_boolean(arg(args, 2)), vm.to_boolean(arg(args, 3)), vm.to_boolean(arg(args, 4)));
+    let Some(encoding) = vm.host_data::<TextState>(arg(args, 0)).map(|s| s.encoding) else { return vm.type_err("Illegal invocation") };
+    // One byte gives at most one UTF-16 code unit, and the decoder holds less than one character.
+    vm.check_str_len(bytes.len() + 4)?;
+    let state = vm.host_data_mut::<TextState>(arg(args, 0)).expect("the value is a state");
+    let decoder = state.decoder.get_or_insert_with(|| if keep_bom { encoding.new_decoder_without_bom_handling() } else { encoding.new_decoder_with_bom_removal() });
+    let mut text = String::new();
+    let mut valid = true;
+    if fatal {
+        text.reserve(decoder.max_utf8_buffer_length_without_replacement(bytes.len()).unwrap_or(0));
+        let (result, _) = decoder.decode_to_string_without_replacement(&bytes, &mut text, !stream);
+        valid = result == encoding_rs::DecoderResult::InputEmpty;
+    } else {
+        text.reserve(decoder.max_utf8_buffer_length(bytes.len()).unwrap_or(0));
+        let _ = decoder.decode_to_string(&bytes, &mut text, !stream);
+    }
+    if !stream || !valid {
+        state.decoder = None;
+    }
+    Ok(if valid { vm.str(&text) } else { Value::NULL })
+}
+
 /// `$.decoderName(label)`: as `$.encodingName`, and also the encodings that have a data table. `$.textDecode`
-/// decodes them. `TextDecoder` does not use them: it has no stream decoder for them.
+/// decodes them.
 fn decoder_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let label = string(vm, arg(args, 0))?;
     Ok(match encoding::encoding_for_label(&label) {
@@ -926,6 +980,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("utf8Encode", 1, utf8_encode),
         ("encodingName", 1, encoding_name),
         ("decoderName", 1, decoder_name),
+        ("textDecoder", 1, text_decoder),
+        ("textDecoderRun", 5, text_decoder_run),
         ("textDecode", 4, text_decode),
         ("http", 3, http_rule),
         ("mime", 1, mime),

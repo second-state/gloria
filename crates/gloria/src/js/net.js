@@ -412,16 +412,16 @@
     #name;
     #fatal;
     #ignoreBOM;
-    // The bytes of a character that is not complete, and true after the start of the stream.
-    #rest = new U8(0);
-    #started = false;
+    // The decoder of Rust. It keeps the bytes of a character that is not complete.
+    #state;
     constructor(label, options) {
       label = label === undefined ? 'utf-8' : str(label);
       const fatal = Boolean(member(options, 'fatal'));
       const ignoreBOM = Boolean(member(options, 'ignoreBOM'));
-      const name = $.encodingName(label);
-      if (name === null) throw new RangeError(`The encoding '${label}' is not supported`);
-      this.#name = name;
+      const state = $.textDecoder(label);
+      if (state === null) throw new RangeError(`The encoding '${label}' is not supported`);
+      this.#state = state;
+      this.#name = $.encodingName(label);
       this.#fatal = fatal;
       this.#ignoreBOM = ignoreBOM;
     }
@@ -432,31 +432,11 @@
       // Web IDL converts the two arguments before the steps copy the bytes.
       if (input !== undefined && !isBuffer(input) && !ArrayBuffer.isView(input)) throw new TypeError('The input is not a buffer or a view');
       const stream = Boolean(member(options, 'stream'));
-      let bytes = input === undefined ? new U8(0) : copyBytes(input);
-      if (this.#rest.length) bytes = concat([this.#rest, bytes]);
-      this.#rest = new U8(0);
-      if (stream) {
-        const keep = TextDecoder.#incomplete(this.#name, bytes);
-        if (keep) { this.#rest = bytes.slice(bytes.length - keep); bytes = bytes.subarray(0, bytes.length - keep); }
-      }
-      // The byte order mark is only at the start of the stream.
-      const text = $.textDecode(exact(bytes), this.#name, this.#fatal, this.#ignoreBOM || this.#started);
-      this.#started = stream && (this.#started || bytes.length > 0);
+      const state = this.#state;
+      const bytes = input === undefined ? new ArrayBuffer(0) : S.copyBuffer(input);
+      const text = $.textDecoderRun(state, bytes, stream, this.#fatal, this.#ignoreBOM);
       if (text === null) throw new TypeError('The bytes are not valid for the encoding');
       return text;
-    }
-    // The number of bytes at the end that are the start of a character.
-    static #incomplete(name, bytes) {
-      const n = bytes.length;
-      if (name === 'utf-16le' || name === 'utf-16be') return n % 2;
-      if (name !== 'utf-8') return 0;
-      for (let back = 1; back <= 3 && back <= n; back++) {
-        const b = bytes[n - back];
-        if ((b & 0xC0) === 0x80) continue;
-        const need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
-        return need > back ? back : 0;
-      }
-      return 0;
     }
   }
   tag(TextDecoder, 'TextDecoder');
