@@ -61,8 +61,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `intl402`: 3409 of 3421 tests pass. The 12 tests that fail need a Chinese or Dangi year that is not in the table. Git ignores `test262-results/`; the committed numbers are in the two summaries in `docs/`.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
   `with`, direct `eval`, mapped arguments objects, modules, `import()`, `using`, `await using`,
-  auto-accessors. Decorators: the syntax and the calls are done; a decorator that returns a replacement,
-  `context.access`, and `context.addInitializer` give `Unsupported` (Test262 has only syntax tests for decorators).
+  auto-accessors, decorators with decorator metadata (Test262 has only syntax tests for decorators).
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
@@ -86,9 +85,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   import maps with `imports` and `scopes`; `import` and `import.meta.resolve` use one function (`ModuleFiles::resolve`
   in `page.rs`; tests: `crates/gloria/tests/dom_modules.rs`).
 - Done for modules: `import defer`, `import.defer()`, `import source`, `import.source()`, `type: "json"`, `type: "text"`, `type: "bytes"`.
-- Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
-  decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
-  `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
+- Auto-accessors (`accessor x`) are done. Decorators are done for each kind of element and for classes: replacements,
+  `context.access`, `context.addInitializer`, `context.metadata`, and `Symbol.metadata` (`builtins/decorators.rs`;
+  `docs/js-engine-design.md`, section 5, "Decorators"; tests: `crates/gloria-js/tests/decorators.rs`). The source of
+  the order is the spec text of ecma262 pull request 2417; the order of the initializers of a field is the order of
+  TypeScript and Babel.
 - A run of the engine can suspend and continue (`crates/gloria-js/src/slice.rs`; `docs/js-engine-design.md`,
   section 5b; tests: `tests/slice.rs`): `Vm::set_slice_budget`, `call_sliced`, `run_jobs_sliced`, `resume`,
   `cancel_suspended`. Only the outermost run suspends, and only while no native function is in it. An async
