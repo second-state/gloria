@@ -715,7 +715,7 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
-`hyphens: auto`, the values of `text-wrap-style` that are not `auto` (`balance`, `stable`, `pretty`),
+`hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
 a gradient in `list-style-image`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
@@ -1165,8 +1165,19 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
     Thus they are not overflow. Spaces that do not have their full width are a text fragment of their own, and a
     caret or a selection in them is at the end of the line (`TextLeaf::scaled` in `editing/geom.rs`).
   - Not done: U+3000 and the other space separators do not hang in the inline layout. U+3000 hangs in a `textarea`.
-- `text-wrap-style` computes, but each value lays out as `auto`: the lines of `balance` and `pretty` are the
-  lines of `wrap`. `CSS.supports` is false for the other values.
+- `text-wrap-style: balance` (CSS Text 4, section 5.2; `balanced_width` in `layout/inline.rs`; tests:
+  `tests/text_balance.rs`, `tests/pages/text-balance.html`): the lines of a paragraph have about the same width.
+  A forced line break ends a paragraph, and each paragraph is balanced alone.
+  - The layout finds the smallest width with which the paragraph has the number of lines that it has in the full
+    width, and it breaks the lines in that width. The box and the alignment keep the full width.
+  - The limit is 10 lines: a paragraph with more lines has the lines of `auto`. The specification permits this.
+  - The search is a bisection with at most 24 tries and a precision of half a pixel. Each try reads the parts of the
+    paragraph one time (`count_lines`), and it stops at the eleventh line. `gloria::work::items_done` counts the
+    parts. `count_lines` breaks the lines as the loop of `layout_inline` does: a change of that loop changes both.
+  - The lines are the lines of `auto` also if a float is next to the paragraph, below its first line, or in it, and
+    if a word is wider than the line. The min-content and the max-content widths do not read the property. The
+    lines of a text control are not balanced.
+- `text-wrap-style: pretty` and `stable` compute, but they lay out as `auto`, and `CSS.supports` is false for them.
 - Break opportunities come from the Unicode Line Breaking Algorithm: `crate::linebreak` is UAX 14 of Unicode 17.0.0
   with the rules LB2 to LB31. The tailorable rules have their default behavior: the rules for numbers (LB25), for
   the clusters of the Brahmic scripts (LB28a), for emoji and regional indicators (LB30a, LB30b), and for quotation
@@ -1213,7 +1224,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
 - Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
-  `word-break: auto-phrase`, and the layout of `text-wrap-style: balance` and `pretty` (they are `auto`).
+  `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
 - A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
   each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
   `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line and hang.

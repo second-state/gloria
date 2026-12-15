@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- `text-wrap-style: balance` (CSS Text 4): the lines have about the same width, and their number is the number of `auto`. -->
+<style>
+  body { margin: 0; font-size: 20px; line-height: 20px; }
+  p { margin: 0 0 5px; width: 200px; text-wrap: balance; }
+</style>
+<p style="text-wrap: wrap">aaaa bbbb cccc dddd eeee</p>
+<p>aaaa bbbb cccc dddd eeee</p>
+<p style="text-align: center">aaaa bbbb cccc dddd eeee</p>
+<!-- The paragraph after a forced line break is balanced alone. -->
+<p>aaaa bbbb cccc dddd eeee<br>aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii</p>
+<!-- An inline box with a border, and an atomic inline. -->
+<p>aaaa <b style="border: solid; border-width: 0 5px">bbbb cccc dddd</b> eeee</p>
+<p>aaaa <i style="display: inline-block; width: 60px; height: 10px"></i> cccc dddd</p>
+<!-- Lines next to a float: the lines of `auto`. -->
+<div style="float: left; width: 100px; height: 30px"></div>
+<p style="width: 300px">aaaa bbbb cccc dddd eeee</p>

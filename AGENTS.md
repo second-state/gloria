@@ -454,7 +454,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   inline formatting context to `layout::linebreak::Finder` in one piece, so a break opportunity follows the text
   across the boundaries of inline boxes; `split_words` of `inline.rs` then makes the words. `word-break`,
   `line-break`, and `hyphens` change the class of a character before the algorithm runs (`Tailor`): a new
-  tailoring goes there, not into the rules of `linebreak`. A new kind of item of the inline content that is not
+  tailoring goes there, not into the rules of `linebreak`. `count_lines` (for `text-wrap-style: balance`) breaks
+  the lines as the loop of `layout_inline` does: a change of that loop changes both. A new kind of item of the inline content that is not
   text must tell the finder what it is (`Finder::boundary`, `Finder::atom`). The finder adds its bytes to the meter
   (`FINDER_BYTES_PER_CHAR`). A text control breaks its lines with the same algorithm and the same tailoring
   (`plain_breaks`, `input/text.rs`). The tests

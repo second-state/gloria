@@ -2763,7 +2763,7 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
             (p, k.as_str()),
             (P::Display, "ruby" | "-webkit-box")
                 // The layout of each value of `text-wrap-style` is the layout of `auto`.
-                | (P::TextWrapStyle, "balance" | "stable" | "pretty")
+                | (P::TextWrapStyle, "stable" | "pretty")
                 // There is no dictionary for hyphenation.
                 | (P::Hyphens, "auto")
                 // Only a forced break between columns has an effect, and `break-inside` only for columns.

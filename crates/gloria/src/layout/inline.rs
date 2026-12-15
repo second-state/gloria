@@ -625,6 +625,111 @@ enum LeafKind<'a> {
     Mark { run: usize, at: u32 },
 }
 
+/// The largest number of lines of a paragraph that `text-wrap-style: balance` balances (CSS Text 4, section 5.2,
+/// permits `auto` above ten lines).
+const BALANCE_LINES: usize = 10;
+
+/// The largest number of widths that `balanced_width` tries.
+const BALANCE_TRIES: usize = 24;
+
+/// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. It breaks
+/// the lines as the loop of `layout_inline` does: change the two together. `None`: more than `BALANCE_LINES`
+/// lines, a float, a part without a break opportunity that is wider than the line, or an inline box whose end is
+/// after `full`, the end of the line box.
+fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], indent: f32, avail: f32, full: f32) -> Option<usize> {
+    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indent);
+    let mut last_break: Option<usize> = None;
+    let (mut has_content, mut after_solid) = (false, false);
+    let mut shy_before: Option<usize> = None;
+    let mut read = 0;
+    let count = loop {
+        let Some(unit) = units.get(j) else { break Some(lines) };
+        read += 1;
+        // The place of a line break before this unit: the inline boxes that open here go to the next line.
+        let place = || (start..j).rev().find(|k| !matches!(units[*k], Unit::Open(_))).map_or(start, |k| k + 1);
+        let width = match unit {
+            Unit::Newline(..) => break Some(lines),
+            Unit::Float(_) => break None,
+            Unit::Done | Unit::Raw { .. } | Unit::Abs(_) => 0.0,
+            Unit::Open(k) => boxes[*k].start_edge(),
+            Unit::Close(k) => {
+                let edge = boxes[*k].end_edge();
+                if edge > 0.0 && w + edge > full + 0.01 {
+                    break None;
+                }
+                edge
+            }
+            Unit::Space { width, solid: true, .. } => {
+                if after_solid && has_content {
+                    last_break = Some(place());
+                }
+                (has_content, after_solid, shy_before) = (true, true, None);
+                *width
+            }
+            Unit::Space { width, collapsible, .. } => {
+                (after_solid, shy_before) = (false, None);
+                if has_content || !*collapsible { *width } else { 0.0 }
+            }
+            Unit::Word { .. } | Unit::Atomic { .. } => {
+                let (width, break_before, shy) = match unit {
+                    Unit::Word { width, break_before, shy, run, .. } => (*width, *break_before, shy.then_some(*run)),
+                    Unit::Atomic { frag, dims, break_before, .. } => {
+                        (frag.as_ref().map_or(0.0, |f| f.rect.width) + dims.margin.horizontal(), *break_before, None)
+                    }
+                    _ => unreachable!(),
+                };
+                let hyphen_fits = match shy_before {
+                    Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, HYPHEN) <= avail + 0.01,
+                    _ => true,
+                };
+                if break_before && has_content && hyphen_fits {
+                    last_break = Some(place());
+                }
+                if w + width > avail + 0.01 && (!has_content || last_break.is_none()) {
+                    break None;
+                }
+                (has_content, after_solid, shy_before) = (true, false, shy);
+                width
+            }
+        };
+        let text = matches!(unit, Unit::Word { .. } | Unit::Atomic { .. } | Unit::Space { solid: true, .. });
+        match last_break {
+            Some(at) if text && w + width > avail + 0.01 => {
+                lines += 1;
+                if lines > BALANCE_LINES {
+                    break None;
+                }
+                (start, j, w, last_break) = (at, at, 0.0, None);
+                (has_content, after_solid, shy_before) = (false, false, None);
+            }
+            _ => {
+                w += width;
+                j += 1;
+            }
+        }
+    };
+    crate::work::items(read);
+    count
+}
+
+/// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
+/// of lines that it has in the width `avail`. `None`: the paragraph has the lines of `auto`.
+fn balanced_width(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], indent: f32, avail: f32) -> Option<f32> {
+    let lines = count_lines(cx, units, runs, boxes, indent, avail, avail).filter(|n| *n > 1)?;
+    let (mut low, mut high) = (0.0, avail);
+    for _ in 0..BALANCE_TRIES {
+        if high - low <= 0.5 || super::meter::over() {
+            break;
+        }
+        let middle = (low + high) / 2.0;
+        match count_lines(cx, units, runs, boxes, indent, middle, avail) {
+            Some(n) if n == lines => high = middle,
+            _ => low = middle,
+        }
+    }
+    Some(high)
+}
+
 /// Lays out the inline-level children of a block container in lines.
 pub fn layout_inline<'a>(
     cx: &mut LayoutCx<'a>,
@@ -674,6 +779,10 @@ pub fn layout_inline<'a>(
     let mut i = 0usize;
     let mut open: Vec<usize> = Vec::new();
     let mut first_line = true;
+    let balance = style.text_wrap_style == TextWrapStyle::Balance && !measuring;
+    // The largest width of the lines of the paragraph, and true if the next line starts a paragraph.
+    let mut limit = f32::INFINITY;
+    let mut new_para = true;
 
     // The loop stops if the pass is above its limit: the page does not use the result.
     while i < units.len() && !super::meter::over() {
@@ -687,6 +796,12 @@ pub fn layout_inline<'a>(
         };
         let (mut left, mut right) = band(floats, y);
         let indent = if first_line { style.text_indent.resolve(cb.width) } else { 0.0 };
+        if balance && std::mem::take(&mut new_para) {
+            // The lines next to a float can have different widths: they are not balanced.
+            let alone = floats.next_bottom(origin.y + y).is_none();
+            let width = if alone { balanced_width(cx, &units[i..], &runs, &boxes, indent, right - left) } else { None };
+            limit = width.unwrap_or(f32::INFINITY);
+        }
         let mut w = indent;
         let mut end = units.len();
         let mut last_break: Option<usize> = None;
@@ -701,7 +816,7 @@ pub fn layout_inline<'a>(
         let mut after_solid = false;
         let mut j = i;
         while j < units.len() {
-            let avail = right - left;
+            let avail = (right - left).min(limit);
             match &units[j] {
                 Unit::Newline(clear, _) => {
                     line_clear = *clear;
@@ -892,6 +1007,7 @@ pub fn layout_inline<'a>(
         i = end;
         if forced {
             para += 1;
+            new_para = true;
         }
         if let Some(line) = line {
             flow.max_line_width = flow.max_line_width.max(line.content_width + indent);

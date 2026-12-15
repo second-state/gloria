@@ -424,7 +424,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("grid-auto-columns", "subgrid"),
         ("display", "ruby"),
         ("display", "-webkit-box"),
-        ("text-wrap", "balance"),
+        ("text-wrap", "pretty"),
         ("hyphens", "auto"),
         ("line-break", "tight"),
         ("flex-basis", "content"),
