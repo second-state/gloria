@@ -674,7 +674,7 @@ A control with `inputmode="none"` gives `None`: the page has its own keyboard. `
 give `None`.
 
 Other functions for a host that has its own editing UI: `Page::focused`, `focus_element(node, ring)`,
-`focus_next(backward)`, `insert_text`, `select_all`, `copy`, `cut`, `paste`,
+`focus_next(backward)`, `insert_text`, `select_all`, `copy`, `cut`, `paste`, `undo`, `redo`,
 `set_text_selection(node, anchor, focus)` (byte offsets).
 
 ### 4.5 The pickers for dates and colors

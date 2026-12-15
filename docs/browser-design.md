@@ -1851,6 +1851,7 @@ impl Page {
     pub fn insert_text(&mut self, text: &str);
     pub fn select_all(&mut self) -> bool; pub fn copy(&mut self) -> bool;   // false: no text control has the focus
     pub fn cut(&mut self) -> bool; pub fn paste(&mut self) -> bool;
+    pub fn undo(&mut self) -> bool; pub fn redo(&mut self) -> bool;         // false: the history has no edit
     pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
     pub fn validation_message(&self) -> Option<(NodeId, &str)>;
     pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool;   // the value of a picker of the host
@@ -3594,7 +3595,7 @@ Notes on the table:
 
 ### Interaction, forms, and navigation
 
-The tests: `crates/gloria/tests/interaction_*.rs` (59 tests with `FixedText`, `ScriptedNetwork`, and `ManualClock`), the unit
+The tests: `crates/gloria/tests/interaction_*.rs` (85 tests with `FixedText`, `ScriptedNetwork`, and `ManualClock`), the unit
 tests of `input/edit.rs`, and the script test in `crates/gloria-ref/tests/pages.rs`.
 
 Implemented:
@@ -3606,6 +3607,19 @@ Implemented:
   the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
   copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
   one-line field, vertical scroll in a text area, a caret that blinks, and Enter as implicit submission.
+  - `text-align` moves each line that is narrower than the content box to the center or to the right edge
+    (`input::text::Line::x`). One pixel at the right edge stays free for the caret. A line that is wider than the
+    box starts at the left edge, so the control scrolls. `justify` is `start`. The placeholder has the same place.
+  - Undo and redo (`input/history.rs`; tests: `crates/gloria/tests/interaction_undo.rs`). Each text control has a
+    history of its states: the value and the selection before each edit. Ctrl+Z or Meta+Z takes back an edit, and
+    Ctrl+Y, Ctrl+Shift+Z, or Meta+Shift+Z does it again. A host with its own menu calls `Page::undo` and
+    `Page::redo`. The `input` event has the `inputType` `historyUndo` or `historyRedo`.
+    Characters that the user types one after the other are one entry, and so are deletions one after the other;
+    a move of the caret ends the entry. A new edit removes the entries for redo.
+    The history is for the edits of the user: when a script or a reset changes the value, the history of the
+    control is empty again, because its entries do not agree with the value.
+    The limits: 100 entries and 1 MiB of text for one control (the oldest entries go away first), and the
+    histories of 16 controls for one page.
 - The slider of `input type=range` (`input/slider.rs`; tests: `crates/gloria/tests/interaction_range.rs`). The page
   paints a track and a thumb into the content box, so the size, the margin, and the border of the author apply.
   - A press of the primary button puts the thumb below the pointer and starts a drag. The drag follows the pointer
@@ -3619,6 +3633,9 @@ Implemented:
   - Not implemented: a vertical slider, a slider from right to left, and the ticks of a `datalist`.
 - Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
   `details` and `summary` (see below), `disabled` on a control and on a `fieldset`.
+  The drop-down list has a row with the `label` of each `optgroup` before the first option of the group, in a bold
+  font. The row is not an option: the pointer and the arrows do not select it. The options of a group start
+  12 pixels to the right. An `optgroup` without options has no row.
 - The date and time types (`date`, `month`, `week`, `time`, `datetime-local`) are text fields
   (`input/picker.rs`; tests: `crates/gloria/tests/interaction_pickers.rs`).
   - The user types the value in the format of the standard (`2024-02-29`, `13:45`). While the text is not a value
@@ -3709,7 +3726,7 @@ Implemented:
 
 Not implemented:
 
-- Undo. `text-align` in a text control. Labels of `optgroup` in the drop-down list. The suggestions of a `datalist`.
+- The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
 - A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
   empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
