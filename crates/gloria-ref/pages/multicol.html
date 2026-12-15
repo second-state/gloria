@@ -34,6 +34,11 @@
 
   /* A list: the usual use. */
   ul { columns: 3; column-gap: 28px; margin: 0; padding-left: 20px; }
+
+  /* `direction: rtl`: the first column is at the right, and the numbers go from right to left. */
+  #rtl { direction: rtl; columns: 4; column-gap: 20px; column-rule: 4px solid #2463eb; background: white; }
+  #rtl div { height: 24px; padding: 4px 8px; break-inside: avoid; color: white; font-weight: bold; }
+  #rtl h3 { column-span: all; margin: 6px 0; padding: 4px 8px; background: #1f2933; color: white; font-size: 15px; }
 </style>
 </head>
 <body>
@@ -72,5 +77,14 @@
 <ul>
   <li>one</li><li>two</li><li>three</li><li>four</li><li>five</li><li>six</li><li>seven</li><li>eight</li>
 </ul>
+
+<h2>Columns from right to left</h2>
+<div id="rtl">
+  <div style="background:#e4572e">1</div><div style="background:#17bebb">2</div><div style="background:#0a7f3f">3</div>
+  <div style="background:#2463eb">4</div><div style="background:#e4572e">5</div><div style="background:#17bebb">6</div>
+  <div style="background:#0a7f3f">7</div><div style="background:#2463eb">8</div>
+  <h3>A heading over all columns</h3>
+  <div style="background:#7b8794">9</div><div style="background:#7b8794">10</div><div style="background:#7b8794">11</div>
+</div>
 </body>
 </html>
