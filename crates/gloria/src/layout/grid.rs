@@ -1436,12 +1436,18 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let mut frag = cx.make_box(b, GSize::new(content_w, content_h), &dims, "grid");
     let (ox, oy) = (dims.content_x(), dims.content_y());
 
-    // The positioned children. A child with a grid position has its grid area as its containing block.
+    // The positioned children. A child with a grid position has its grid area as its containing block, if the
+    // grid is its containing block.
+    let container = cx.abs_container(b);
     for c in b.children.iter().filter(|c| c.is_out_of_flow()) {
         let cs = &c.style;
         let lines = [(&cs.grid_column_start, &cs.grid_column_end), (&cs.grid_row_start, &cs.grid_row_end)];
         let no_position = lines.iter().all(|(s, e)| **s == GridLine::Auto && **e == GridLine::Auto);
-        if no_position || !style.is_positioned() || cs.position == Position::Fixed || cx.is_measuring() {
+        let contained = match container {
+            Some(fixed) => fixed || cs.position != Position::Fixed,
+            None => false,
+        };
+        if no_position || !contained || cx.is_measuring() {
             cx.push_abs(c, Point::new(ox, oy));
             continue;
         }
@@ -1476,8 +1482,13 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     }
 
     let mut first_baseline: Option<((usize, usize), f32)> = None;
+    // The column lines of a grid from right to left go from the right edge of the content box.
+    let rtl = style.direction == Direction::Rtl;
     for mut item in std::mem::take(&mut grid.items) {
-        let (ax, aw) = area(col_pos, item.span[COL]);
+        let (mut ax, aw) = area(col_pos, item.span[COL]);
+        if rtl {
+            ax = content_w - ax - aw;
+        }
         let (ay, ah) = area(row_pos, item.span[ROW]);
         if item.sub[COL] || item.sub[ROW] {
             give_tracks(cx, &grid, &item, &cols, Some(&rows));
@@ -1496,13 +1507,18 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 _ => margin_start,
             },
         };
-        let x = place(
-            aw - f.rect.width - m.horizontal(),
-            cs.margin_left.is_auto(),
-            cs.margin_right.is_auto(),
-            m.left,
-            justify_of(style, item.b),
-        );
+        let x = if rtl {
+            let from_right = place(
+                aw - f.rect.width - m.horizontal(),
+                cs.margin_right.is_auto(),
+                cs.margin_left.is_auto(),
+                m.right,
+                justify_of(style, item.b),
+            );
+            aw - f.rect.width - from_right
+        } else {
+            place(aw - f.rect.width - m.horizontal(), cs.margin_left.is_auto(), cs.margin_right.is_auto(), m.left, justify_of(style, item.b))
+        };
         let y = item.shim
             + place(
                 ah - f.rect.height - m.vertical(),

@@ -618,3 +618,38 @@ fn worker_page_counts_in_a_worker_and_updates_the_page() {
     assert_eq!(log_lines(&mut page), ["result: 6057 below 60000"]);
     assert!(page.dump_layout().contains("There are 6057 prime numbers below 60000."));
 }
+
+#[test]
+fn filters_page() {
+    let (_, p) = render("filters.html");
+    let near = |a: (u8, u8, u8), b: (u8, u8, u8)| a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2 && a.2.abs_diff(b.2) <= 2;
+    let check = |x: u32, y: u32, want: (u8, u8, u8), what: &str| assert!(near(pixel(&p, x, y), want), "{what}: {:?}", pixel(&p, x, y));
+    // `grayscale(1)` of red is the luminance of red, 0.2126.
+    check(60, 60, (54, 54, 54), "grayscale");
+    // The blur spreads the black box outside of its edges, and the center stays dark.
+    let (edge, center) = (pixel(&p, 155, 60).0, pixel(&p, 180, 60).0);
+    assert!(edge > 40 && edge < 230 && center < 40, "blur: {edge} {center}");
+    check(130, 60, (255, 255, 255), "the end of the blur");
+    // Cyan multiplied with yellow is green; cyan multiplied with white is cyan.
+    check(320, 70, (0, 255, 0), "multiply");
+    check(370, 120, (0, 255, 255), "multiply with white");
+    // The drop shadow is below and right of the box.
+    check(455, 75, (0, 255, 0), "drop-shadow");
+    check(420, 40, (0, 0, 255), "the box of the drop shadow");
+    // The backdrop filter inverts the red below the box, inside its rounded corners.
+    check(90, 190, (0, 255, 255), "backdrop-filter");
+    check(61, 171, (255, 0, 0), "a corner of the backdrop");
+    check(40, 190, (255, 0, 0), "outside of the backdrop");
+    // `isolation: isolate`: the child blends with its parent only, not with the red box below the group.
+    check(320, 190, (0, 255, 0), "the child blends with the parent");
+    check(350, 230, (0, 255, 255), "the child does not blend with the page");
+    check(390, 230, (255, 0, 0), "the red box");
+    // The functions apply in their order: red, inverted, is cyan, whose luminance is 0.7874.
+    check(430, 180, (201, 201, 201), "invert then grayscale");
+    // At two device pixels for each CSS pixel, the lengths of the filters scale.
+    let (_, p2) = render_at("filters.html", 2.0);
+    assert!(near(pixel(&p2, 120, 120), (54, 54, 54)), "grayscale at 2x");
+    assert!(near(pixel(&p2, 910, 150), (0, 255, 0)), "drop-shadow at 2x: {:?}", pixel(&p2, 910, 150));
+    let edge = pixel(&p2, 310, 120).0;
+    assert!(edge > 40 && edge < 230, "blur at 2x: {edge}");
+}

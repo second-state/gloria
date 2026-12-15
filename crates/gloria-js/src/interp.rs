@@ -135,6 +135,7 @@ pub struct Realm {
     pub sym_replace: SymId,
     pub sym_search: SymId,
     pub sym_split: SymId,
+    pub sym_metadata: SymId,
 }
 
 impl Realm {
@@ -193,6 +194,7 @@ impl Realm {
                 self.sym_replace,
                 self.sym_search,
                 self.sym_split,
+                self.sym_metadata,
             ]
             .map(Value::sym),
         );
@@ -3055,9 +3057,25 @@ impl Vm {
                             cl.fields = f;
                         }
                     }
-                    Instr::ApplyDecorators { elements, class, class_decorators } => {
+                    Instr::ApplyDecorators { elements, class, class_decorators, derived } => {
                         let (e, c, d) = (reg!(elements), reg!(class), reg!(class_decorators));
-                        tri!(crate::builtins::decorators::apply(self, e, c, d));
+                        let (statics, inits, c) = tri!(crate::builtins::decorators::apply(self, e, c, d, derived));
+                        reg!(elements) = statics;
+                        reg!(class_decorators) = inits;
+                        reg!(class) = c;
+                    }
+                    Instr::RunInitializers { list, this } => {
+                        let (l, t) = (reg!(list), reg!(this));
+                        tri!(crate::builtins::decorators::run_initializers(self, l, t));
+                    }
+                    Instr::FieldInitializers { slot, this, value, done } => {
+                        let (s, t) = (reg!(slot), reg!(this));
+                        if done {
+                            tri!(crate::builtins::decorators::field_done(self, s, t));
+                        } else {
+                            let v = reg!(value);
+                            reg!(value) = tri!(crate::builtins::decorators::field_value(self, s, t, v));
+                        }
                     }
                     Instr::InitFields { this_reg } => {
                         let this = reg!(this_reg);
@@ -3434,9 +3452,12 @@ impl Vm {
     }
 
     fn init_fields(&mut self, this: Value, fields: Value) -> JsResult<()> {
+        use crate::builtins::decorators;
         let list = self.array_elems(fields);
         let Some(o) = this.as_obj() else { return Ok(()) };
         let mut name_key = None;
+        // The slot of the decorators of the next field (`builtins::decorators`).
+        let mut slot = None;
         for pair in list.chunks(3) {
             let kind = pair[0].as_int().unwrap_or(0);
             // The flag 8: the value is an anonymous function that gets the name of the key.
@@ -3446,26 +3467,43 @@ impl Vm {
                 name_key = Some(pair[1]);
                 continue;
             }
+            if kind == decorators::FIELD_SLOT {
+                slot = Some(pair[1]);
+                continue;
+            }
+            if kind == decorators::METHOD_INITIALIZERS {
+                decorators::run_initializers(self, pair[1], this)?;
+                continue;
+            }
             if kind >= 2 {
                 self.define_private(this, pair[1], pair[2], (kind - 1) as u8)?;
                 continue;
             }
-            let v = if pair[2].is_undefined() { Value::UNDEFINED } else { self.call(pair[2], this, &[])? };
+            let mut v = if pair[2].is_undefined() { Value::UNDEFINED } else { self.call(pair[2], this, &[])? };
             if kind == 1 {
                 if let Some(k) = name_key.take() {
                     let k = self.to_key(k)?;
                     self.set_function_name(v, k, "")?;
                 }
+                if let Some(s) = slot {
+                    v = decorators::field_value(self, s, this, v)?;
+                }
                 self.define_private(this, pair[1], v, 0)?;
-                continue;
+            } else {
+                let key = self.to_key(pair[1])?;
+                if late_name {
+                    self.set_function_name(v, key, "")?;
+                }
+                if let Some(s) = slot {
+                    v = decorators::field_value(self, s, this, v)?;
+                }
+                let d = PropDesc { value: Some(v), writable: Some(true), enumerable: Some(true), configurable: Some(true), ..Default::default() };
+                if !self.define_own(o, key, &d)? {
+                    return self.type_err("Cannot define class field");
+                }
             }
-            let key = self.to_key(pair[1])?;
-            if late_name {
-                self.set_function_name(v, key, "")?;
-            }
-            let d = PropDesc { value: Some(v), writable: Some(true), enumerable: Some(true), configurable: Some(true), ..Default::default() };
-            if !self.define_own(o, key, &d)? {
-                return self.type_err("Cannot define class field");
+            if let Some(s) = slot.take() {
+                decorators::field_done(self, s, this)?;
             }
         }
         Ok(())
@@ -3473,17 +3511,17 @@ impl Vm {
 
     // ---- Private names ----
 
-    fn private_find(&self, obj: Value, key: Value) -> Option<(ObjId, usize)> {
+    pub(crate) fn private_find(&self, obj: Value, key: Value) -> Option<(ObjId, usize)> {
         let (o, k) = (obj.as_obj()?, key.as_sym()?);
         let i = self.heap.obj(o).private.iter().position(|(s, _)| *s == k)?;
         Some((o, i))
     }
 
-    fn private_name(&self, key: Value) -> String {
+    pub(crate) fn private_name(&self, key: Value) -> String {
         key.as_sym().and_then(|s| self.heap.symbol(s).description.clone()).map(|d| String::from_utf16_lossy(&d)).unwrap_or_default()
     }
 
-    fn get_private(&mut self, obj: Value, key: Value) -> JsResult<Value> {
+    pub(crate) fn get_private(&mut self, obj: Value, key: Value) -> JsResult<Value> {
         let Some((o, i)) = self.private_find(obj, key) else {
             let n = self.private_name(key);
             return self.type_err(&format!("Cannot read private member {n} from an object whose class did not declare it"));
@@ -3500,7 +3538,7 @@ impl Vm {
         }
     }
 
-    fn set_private(&mut self, obj: Value, key: Value, v: Value) -> JsResult<()> {
+    pub(crate) fn set_private(&mut self, obj: Value, key: Value, v: Value) -> JsResult<()> {
         let Some((o, i)) = self.private_find(obj, key) else {
             let n = self.private_name(key);
             return self.type_err(&format!("Cannot write private member {n} to an object whose class did not declare it"));

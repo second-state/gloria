@@ -1,7 +1,8 @@
 //! The rasterizer: it draws a display list into a tiny-skia pixmap.
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
-use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId, Sampling};
+use gloria::filter::Edge;
+use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling};
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
@@ -29,6 +30,7 @@ pub fn render<'a>(
         layers: vec![base],
         opacities: Vec::new(),
         blurs: Vec::new(),
+        effects: Vec::new(),
         clips: Vec::new(),
         transforms: vec![Transform::from_scale(scale, scale)],
         images,
@@ -53,12 +55,25 @@ struct Renderer<'r, 'a> {
     opacities: Vec<f32>,
     /// The radius and the bounds of each open blur group.
     blurs: Vec<(f32, Rect)>,
+    /// The state of each open group with effects.
+    effects: Vec<Effect>,
     /// One mask for each open clip. Each mask is the intersection of all open clips.
     clips: Vec<Mask>,
     /// The last one maps CSS pixels to device pixels.
     transforms: Vec<Transform>,
     images: &'r dyn Fn(ImageId) -> Option<&'a Image>,
     text: &'r mut CosmicText,
+}
+
+/// An open group of a `PushEffect` item.
+struct Effect {
+    opacity: f32,
+    filters: Vec<Filter>,
+    blend: BlendMode,
+    /// The transform at the push: the lengths of the filters are in its coordinates.
+    transform: Transform,
+    /// The clips that are open at the push. They apply to the result of the group, not to its items.
+    clips: Vec<Mask>,
 }
 
 const TOP: usize = 0;
@@ -86,7 +101,7 @@ impl Renderer<'_, '_> {
             DisplayItem::Shadow { rect, radii, offset, blur, spread, color, inset } => {
                 self.shadow(*rect, radii, *offset, *blur, *spread, *color, *inset)
             }
-            DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width: _ } => {
+            DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width: _, rtl } => {
                 let run = TextRun {
                     origin: *origin,
                     text,
@@ -95,6 +110,7 @@ impl Renderer<'_, '_> {
                     color: *color,
                     letter_spacing: *letter_spacing,
                     word_spacing: *word_spacing,
+                    rtl: *rtl,
                 };
                 let transform = self.transform();
                 let layer = self.layers.last_mut().expect("a layer");
@@ -140,6 +156,18 @@ impl Renderer<'_, '_> {
                 self.blurs.push((*radius, *bounds));
             }
             DisplayItem::PopBlur => self.pop_blur(),
+            DisplayItem::PushEffect { bounds: _, opacity, filters, blend, backdrop } => {
+                let (width, height) = self.size();
+                let mut layer = Pixmap::new(width, height).expect("the size of the base layer is valid");
+                if let Some(backdrop) = backdrop {
+                    self.backdrop(&mut layer, backdrop);
+                }
+                self.layers.push(layer);
+                let clips = std::mem::take(&mut self.clips);
+                let opacity = if opacity.is_nan() { 1.0 } else { opacity.clamp(0.0, 1.0) };
+                self.effects.push(Effect { opacity, filters: filters.clone(), blend: *blend, transform: self.transform(), clips });
+            }
+            DisplayItem::PopEffect => self.pop_effect(),
             _ => {}
         }
     }
@@ -212,6 +240,37 @@ impl Renderer<'_, '_> {
         }
         let below = self.layers.last_mut().expect("a layer");
         below.draw_pixmap(0, 0, group.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+
+    /// Draws the backdrop of a group into its new layer: the pixels of the layer below inside the box, with the
+    /// filters of the backdrop. A blur mirrors the pixels at the edge of the box (Filter Effects 2, section 2).
+    fn backdrop(&self, layer: &mut Pixmap, backdrop: &Backdrop) {
+        let transform = self.transform();
+        let below = self.layers.last().expect("a layer");
+        let Some((x0, y0, x1, y1)) = device_box(&backdrop.rect, transform, 0.0, below.width(), below.height()) else { return };
+        let Some(mut part) = copy_part(below, x0, y0, x1, y1) else { return };
+        let linear = [transform.sx, transform.ky, transform.kx, transform.sy];
+        let (w, h) = (part.width() as usize, part.height() as usize);
+        gloria::filter::apply(&backdrop.filters, part.data_mut(), w, h, true, linear, Edge::Mirror);
+        let shape = path_of(|p| push_rounded(p, &backdrop.rect, &backdrop.radii));
+        let Some(shape) = shape else { return };
+        let Some(mut mask) = Mask::new(layer.width(), layer.height()) else { return };
+        mask.fill_path(&shape, FillRule::Winding, true, transform);
+        layer.draw_pixmap(x0 as i32, y0 as i32, part.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
+    }
+
+    /// Applies the filters of the top layer and composites it into the layer below with its opacity and its
+    /// blend mode, through the clips that were open at the push.
+    fn pop_effect(&mut self) {
+        let (Some(effect), true) = (self.effects.pop(), self.layers.len() >= 2) else { return };
+        let mut group = self.layers.pop().expect("a group layer");
+        self.clips = effect.clips;
+        if !effect.filters.is_empty() {
+            filter_layer(&mut group, &effect.filters, effect.transform);
+        }
+        let paint = PixmapPaint { opacity: effect.opacity, blend_mode: skia_blend(effect.blend), ..PixmapPaint::default() };
+        let below = self.layers.last_mut().expect("a layer");
+        below.draw_pixmap(0, 0, group.as_ref(), &paint, Transform::identity(), self.clips.last());
     }
 
     fn fill(&mut self, path: Option<Path>, paint: &Paint, rule: FillRule) {
@@ -618,6 +677,86 @@ impl Renderer<'_, '_> {
         let shader = Pattern::new(part.as_ref(), SpreadMode::Pad, quality, 1.0, to_rect);
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         self.fill(path_of(|p| push_rounded(p, rect, radii)), &paint, FillRule::Winding);
+    }
+}
+
+/// The box of the pixels of a rectangle after a transform, with a margin, inside a picture of `width` by
+/// `height` pixels: x0, y0, x1, y1. `None` if no pixel is in it.
+fn device_box(rect: &Rect, transform: Transform, margin: f32, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+    let corners = [(rect.x, rect.y), (rect.right(), rect.y), (rect.x, rect.bottom()), (rect.right(), rect.bottom())];
+    let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (x, y) in corners {
+        let mut p = tiny_skia::Point::from_xy(x, y);
+        transform.map_point(&mut p);
+        (lo_x, lo_y, hi_x, hi_y) = (lo_x.min(p.x), lo_y.min(p.y), hi_x.max(p.x), hi_y.max(p.y));
+    }
+    let clamp = |v: f32, max: u32| if v.is_finite() { v.clamp(0.0, max as f32) as u32 } else { 0 };
+    let (x0, y0) = (clamp((lo_x - margin).floor(), width), clamp((lo_y - margin).floor(), height));
+    let (x1, y1) = (clamp((hi_x + margin).ceil(), width), clamp((hi_y + margin).ceil(), height));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// A copy of the pixels x0..x1 by y0..y1 of a picture.
+fn copy_part(from: &Pixmap, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Pixmap> {
+    let mut part = Pixmap::new(x1 - x0, y1 - y0)?;
+    let (stride, row) = (from.width() as usize * 4, (x1 - x0) as usize * 4);
+    for (y, target) in (y0..y1).zip(part.data_mut().chunks_exact_mut(row)) {
+        let start = y as usize * stride + x0 as usize * 4;
+        target.copy_from_slice(&from.data()[start..start + row]);
+    }
+    Some(part)
+}
+
+/// Applies filters to a layer: only to the part with pixels that are not transparent, and the reach of the
+/// filters around it. A filter function does not change a transparent pixel by itself.
+fn filter_layer(layer: &mut Pixmap, filters: &[Filter], transform: Transform) {
+    let (width, height) = (layer.width() as usize, layer.height() as usize);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for (y, row) in layer.data().chunks_exact(width * 4).enumerate() {
+        for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
+            if p[3] != 0 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+    }
+    if x0 >= x1 {
+        return;
+    }
+    let linear = [transform.sx, transform.ky, transform.kx, transform.sy];
+    let reach = gloria::filter::reach(filters, linear) as usize;
+    let (x0, y0) = (x0.saturating_sub(reach) as u32, y0.saturating_sub(reach) as u32);
+    let (x1, y1) = ((x1 + reach).min(width) as u32, (y1 + reach).min(height) as u32);
+    let Some(mut part) = copy_part(layer, x0, y0, x1, y1) else { return };
+    let (w, h) = (part.width() as usize, part.height() as usize);
+    if !gloria::filter::apply(filters, part.data_mut(), w, h, true, linear, Edge::Transparent) {
+        return;
+    }
+    let row = w * 4;
+    for (y, source) in (y0 as usize..y1 as usize).zip(part.data().chunks_exact(row)) {
+        let start = (y * width + x0 as usize) * 4;
+        layer.data_mut()[start..start + row].copy_from_slice(source);
+    }
+}
+
+fn skia_blend(mode: BlendMode) -> tiny_skia::BlendMode {
+    use tiny_skia::BlendMode as B;
+    match mode {
+        BlendMode::Normal => B::SourceOver,
+        BlendMode::Multiply => B::Multiply,
+        BlendMode::Screen => B::Screen,
+        BlendMode::Overlay => B::Overlay,
+        BlendMode::Darken => B::Darken,
+        BlendMode::Lighten => B::Lighten,
+        BlendMode::ColorDodge => B::ColorDodge,
+        BlendMode::ColorBurn => B::ColorBurn,
+        BlendMode::HardLight => B::HardLight,
+        BlendMode::SoftLight => B::SoftLight,
+        BlendMode::Difference => B::Difference,
+        BlendMode::Exclusion => B::Exclusion,
+        BlendMode::Hue => B::Hue,
+        BlendMode::Saturation => B::Saturation,
+        BlendMode::Color => B::Color,
+        BlendMode::Luminosity => B::Luminosity,
     }
 }
 

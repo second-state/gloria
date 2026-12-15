@@ -80,15 +80,15 @@ fn a_value_that_is_not_valid_changes_nothing() {
         ("shadowColor", "['notacolor']", "'#123456'", r##""#123456""##),
         ("font", "['', '20px', 'bold', 'inherit', '10px inherit', 'italic 10px']", "'20px serif'", r#""20px serif""#),
         ("letterSpacing", "['2', 'wide', '10%']", "'3px'", r#""3px""#),
-        ("filter", "['blur(2px)', 'x']", "'none'", r#""none""#),
+        ("filter", "['x', 'blur(-1px)', 'blur(2px) y', 'blur(1px'.padEnd(5000, ' ') + ')']", "'blur(2px)  grayscale(50%)'", r#""blur(2px)  grayscale(50%)""#),
     ];
     for (name, bad, good, text) in cases {
         let got = eval(&mut h, &format!("x.{name} = {good}; for (const v of {bad}) x.{name} = v; return x.{name}"));
         assert_eq!(got, text, "{name}");
     }
-    // A filter is not implemented: the console log says so one time.
+    // A value that does not parse is not a warning.
     let warnings: Vec<String> = h.page.take_log().into_iter().map(|m| m.text).filter(|t| t.contains("filter")).collect();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings.len(), 0, "{warnings:?}");
 }
 
 #[test]

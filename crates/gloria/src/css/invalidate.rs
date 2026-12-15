@@ -49,6 +49,8 @@ pub(crate) struct Features {
     /// The pseudo-classes that read the validity of a form control (`:valid`, `:invalid`, `:in-range`,
     /// `:out-of-range`).
     validity: Reach,
+    /// A selector has `:dir()`: a text or a value can change the directionality of an element with `dir=auto`.
+    dir: bool,
 }
 
 fn key(name: &str) -> String {
@@ -70,6 +72,7 @@ impl Features {
         self.unknown |= other.unknown;
         self.sibling |= other.sibling;
         self.focus_within |= other.focus_within;
+        self.dir |= other.dir;
         for (to, from) in [(&mut self.classes, &other.classes), (&mut self.ids, &other.ids), (&mut self.attrs, &other.attrs)] {
             for (name, reach) in from {
                 raise(to.entry(name.clone()).or_default(), *reach);
@@ -192,6 +195,13 @@ impl Features {
                 raise(&mut self.custom, reach);
             }
             P::State(_) => raise(&mut self.custom, reach),
+            // The directionality comes from the `dir` attribute of the element or of an ancestor, or from the text
+            // of an element with `dir=auto` (`auto_roots`).
+            P::Dir(_) => {
+                self.attr("dir", Reach::Subtree);
+                self.attr("type", reach);
+                self.dir = true;
+            }
             P::ReadOnly | P::ReadWrite => {
                 self.attr("readonly", reach);
                 self.attr("disabled", Reach::Subtree);
@@ -301,6 +311,15 @@ impl Invalidation {
                 self.element(dom, features, p, features.validity);
             }
             cur = dom.parent_element(p);
+        }
+    }
+
+    /// Adds the element whose auto directionality a change of the text or of the value at `n` can change.
+    fn auto_dir(&mut self, dom: &Dom, features: &Features, n: NodeId) {
+        if features.dir {
+            if let Some(e) = crate::direction::auto_ancestor(dom, n) {
+                self.roots.push((e, true));
+            }
         }
     }
 
@@ -468,6 +487,7 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                 if !dom.is_connected(*parent) {
                     continue;
                 }
+                out.auto_dir(dom, features, *parent);
                 let element = dom.is_element(*child);
                 // A child that moved again has a later change.
                 if element && dom.parent(*child) == Some(*parent) {
@@ -478,11 +498,13 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
             Change::Remove { parent, element } => {
                 if dom.is_connected(*parent) {
                     out.children(dom, features, *parent, *element);
+                    out.auto_dir(dom, features, *parent);
                 }
             }
             Change::Text(node) => {
                 if let Some(parent) = dom.parent(*node).filter(|p| dom.is_connected(*p)) {
                     out.children(dom, features, parent, false);
+                    out.auto_dir(dom, features, parent);
                 }
             }
             Change::Value(node) => {
@@ -490,6 +512,7 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     out.layout = true;
                     out.element(dom, features, *node, features.value);
                     out.validity(dom, features, *node);
+                    out.auto_dir(dom, features, *node);
                 }
             }
             Change::Restyle(node) => {

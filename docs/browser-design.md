@@ -382,7 +382,7 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   nested parentheses are read (Media Queries 4, section 3).
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
-  `@-webkit-keyframes`. Other at-rules are skipped.
+  `@-webkit-keyframes`, and `@layer` (the section "Cascade layers"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -403,14 +403,56 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 The order, from low to high:
 
 1. user-agent declarations
-2. author declarations (in order of specificity, then source order)
+2. author declarations (in order of the cascade layer, then of specificity, then of source order)
 3. the `style` attribute
 4. author `!important` declarations, then the `style` attribute `!important`
 5. user-agent `!important` declarations
 
 Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cellpadding`, `cellspacing`, `color`, `hidden`,
 `frameborder` of an `iframe`) are author declarations with specificity 0.
-There is no user style sheet. There are no cascade layers (`@layer` is not implemented).
+There is no user style sheet.
+
+### Cascade layers
+
+`@layer` is done (CSS Cascade 5, section 6.4; tests: `crates/gloria/tests/css_layers.rs`,
+`tests/pages/cascade-layers.html`).
+
+- **The parser.** `css::sheet` reads the block form (`@layer a { }`), the anonymous block (`@layer { }`), the
+  statement (`@layer a, b.c;`), nested blocks, and `@import url(x) layer(name)` and `layer` without a name. A
+  sheet has the name of each of its layers (`Stylesheet::layer_names`) and its layer declarations in the order
+  of the text (`layer_decls`). A style rule and an `@keyframes` rule have the index of their layer. A segment of an
+  anonymous layer is unique: it starts with U+0000, which no identifier has. A CSS-wide keyword in a name makes
+  the rule not valid.
+- **Imports.** The page gives an imported sheet the layer of its `@import` rule (`Stylesheet::import_layers`,
+  `enter_layers`). The names of the sheet are below that layer (`layer_prefix`), and its rules without a layer
+  are in it. The imported sheets share the prefix, so a long name does not grow with the number of imports. The
+  sheet also gets the place of the `@import` rule in the text of the importing sheets (`import_path`).
+- **The order.** `RuleSet::new` sorts the layer declarations of all sheets by their place in the text: an imported
+  sheet comes before the importing sheet in the list of the sheets, but its declarations come after the
+  declarations of the importing sheet before the `@import` rule. It makes a tree of the layers of each origin
+  (`LayerTree`) from the declarations whose `@media` rules match, and it gives each layer a number: the sub-layers
+  of a layer come before the layer, in the order of their first declaration, and the rules without a layer come
+  last. Each rule set has its own
+  tree, so the document and each shadow tree have their own layer order. The adopted sheets come after the sheets
+  of the elements of their tree, so their new layers come last.
+- **The key.** The number of the layer is in the cascade key after the level, the tree rank, and the flag of the
+  `style` attribute, and before the specificity. An `!important` declaration has the bitwise complement of the
+  number: there an earlier layer wins, and a layer wins over the rules without a layer. The cascade compares
+  numbers only. The declarations of the `style` attribute have no layer.
+- **`@keyframes`.** A rule of a later layer wins over a rule of an earlier layer with the same name, and a rule
+  without a layer wins over both. `@font-face` rules do not use the layer order.
+- **`revert` and `revert-layer`** (sections 7.3.4 and 7.3.5). The cascade keeps the key of each declaration. If the
+  last value of a longhand or of a custom property is one of these keywords, `roll_back` takes the last value
+  before it whose key is below the bound of `rollback_bound`: `revert` removes the origin of the declaration (in
+  the author origin also the presentational hints), and `revert-layer` removes the layer of the declaration. If
+  no value remains, the property takes the value of `unset`. In a keyframe, `revert` and `revert-layer` act as
+  `unset`.
+- **Changes.** A change of a sheet makes a new rule set, so the layer order is calculated again with the rules.
+- **The CSSOM.** `js/globals.js` makes a `CSSLayerBlockRule` (`name`, `cssRules`), a `CSSLayerStatementRule`
+  (`nameList`), and a `CSSImportRule` (`layerName`) from the text of a rule. The rules in a block are made at the
+  first read of `cssRules`.
+- **Limits.** Two `style` elements with the same text in one shadow tree have one sheet: their anonymous layers are
+  one layer. `CSS.supports('at-rule(@layer)')` is false: `at-rule()` is not implemented.
 
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
 sheet or a number that a media query reads changes. Each selector is in one list of the rule set: the list of the
@@ -426,8 +468,9 @@ For each element the cascade:
 2. sorts the declarations;
 3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
 4. starts from the inherited properties of the parent and the initial values of the others;
-5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here. `font-size` is applied first,
-   because `em` lengths of other properties need it.
+5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here, and `revert` and
+   `revert-layer` roll back first (the section "Cascade layers"). `font-size` is applied first, because `em`
+   lengths of other properties need it.
 
 ### The style sheets of shadow trees
 
@@ -445,8 +488,8 @@ parse and index their rules one time.
   can apply to it: the list of its own tree, the host list of its shadow tree, the slotted lists of the trees of
   its slots (a slot can be in a slot of an inner tree), and the part lists of the trees around its host
   (`part`, and `exportparts` for the trees further out).
-- **The order.** The cascade key is the level, the tree rank, the `style` attribute, the specificity, and the
-  source order. For normal declarations a rule of an outer tree wins against a rule of an inner tree; for
+- **The order.** The cascade key is the level, the tree rank, the `style` attribute, the cascade layer, the
+  specificity, and the source order. For normal declarations a rule of an outer tree wins against a rule of an inner tree; for
   `!important` declarations the inner tree wins (CSS Scoping). Thus a rule of the document for a host wins
   against `:host`, and a rule of the document for a slotted element wins against `::slotted()`. The cascade
   follows at most 64 levels of slots or parts (`MAX_SCOPES`).
@@ -602,7 +645,8 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `transform`, `transform-origin`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `filter`,
+`backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
@@ -621,10 +665,19 @@ A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage
 arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
 have a percentage, the function compares only their pixel parts.
 
-The logical properties map to the physical properties of a horizontal writing mode from left to right:
+The logical properties map to the physical properties of a horizontal writing mode:
 `margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
 `block-end` (for the border also with `-width`, `-style`, and `-color`), `inline-size`, `block-size` and their `min-`
 and `max-` forms, `overflow-inline`, `overflow-block`, and the four `border-start-start-radius` forms.
+The parser gives the longhands for `direction: ltr`, and the declaration records that its name is of the inline axis
+(`Declaration::logical`). The cascade computes `direction` first; for `rtl` it puts the right longhand in the place of
+the left one (`Prop::mirrored`). The four `border-start-start-radius` forms stay those of `ltr`.
+
+`direction` and `unicode-bidi` (with all six values) are properties. The `dir` attribute, `bdi`, `bdo`, and the
+elements that isolate their content get the rules of the user agent of the HTML Standard, section 15.3.5.
+`:dir()` uses the directionality of the HTML Standard (`crate::direction`): `dir=auto` takes the direction of the
+first strong character of the text, and `bdi` without `dir` is `auto`. A change of text or of a value below an element
+with `dir=auto` restyles that element (`Invalidation::auto_dir`). The tests are `crates/gloria/tests/bidi_style.rs`.
 
 `transform` has the functions of two dimensions: `translate()`, `translateX()`, `translateY()`, `scale()`, `scaleX()`,
 `scaleY()`, `rotate()`, `skew()`, `skewX()`, `skewY()`, and `matrix()`. A function of three dimensions parses only if
@@ -660,13 +713,13 @@ declaration and layout or paint reads the value. The parser accepts some values 
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
 `white-space: break-spaces`, `word-break: keep-all`,
-a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, and the style of a line in
-`text-decoration`. `background-clip: text` does not parse. A property that the engine does not know does not
-parse, so the answer is false (`filter`, `writing-mode`, and so on).
+a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
+`text-decoration`, and a list of `filter` or `backdrop-filter` with `url()`. `background-clip: text` does not parse.
+A property that the engine does not know does not parse, so the answer is false (`writing-mode`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: multi-column, filters, 3D transforms,
-writing modes, `@layer`, `@container`, `::first-line`, `@counter-style`.
+Later rounds: multi-column, 3D transforms,
+writing modes, `@container`, `::first-line`, `@counter-style`.
 
 ### Transitions and animations
 
@@ -678,8 +731,10 @@ is a transition or an animation.
 engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
 `letter-spacing`, `word-spacing`, `text-indent`, the gaps, the flex factors, `box-shadow`, `text-shadow`,
-`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, and
-`visibility`. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
+`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, `filter`,
+`backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
+the same in the same order; the shorter list (also `none`) gets the missing functions with their initial values
+(Filter Effects 1, section 14.1). Other lists, and a list with `url()`, change at the middle. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
 matrices: each matrix is a rotation, a shear, and a scale, and these parts are interpolated. If a translation of
 such a list has a percentage, the value changes at the middle. `auto`, a content keyword, and a length with the
@@ -720,7 +775,7 @@ finds the damage of each property whose value changed, which says which stages m
 
 | Damage | Properties whose value changed | What runs |
 |---|---|---|
-| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
+| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow`, `filter`, `backdrop-filter` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
 | `Layout` | The other properties that are not inherited | Layout and the display list |
 | `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on) and `text-decoration-color` | The cascade for the descendants of the element. Then the display list, if the old and the new style have the same layout (`color`, `visibility`); if not, layout and the display list |
 
@@ -820,7 +875,35 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
   characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
   stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
-- Bidirectional text is not implemented. All text goes from left to right.
+- Bidirectional text: `crate::bidi` is the Unicode Bidirectional Algorithm (UAX 9, Unicode 17.0.0) with all rules
+  (P2 and P3, X1 to X10, W1 to W7, N0 to N2, I1 and I2, L1 and L2). `scripts/gen-bidi-tables.py` writes its tables from
+  the files of `scripts/get-ucd.sh`. `tests/bidi_conformance.rs` runs `BidiTest.txt` and `BidiCharacterTest.txt`
+  of the UCD; all cases pass. The algorithm uses loops and stacks of fixed depth, not recursion.
+- Inline layout runs the algorithm on each paragraph of an inline formatting context. A forced break ends a
+  paragraph. The base level comes from `direction` of the block container, or from the first strong character for
+  `unicode-bidi: plaintext`. An inline box adds the controls of CSS Writing Modes 3, section 2.4.2 (`embed`,
+  `isolate`, `bidi-override`, `isolate-override`, `plaintext`). An atomic inline is U+FFFC.
+  The layout does not run the algorithm if no character of the context is from right to left and no box has
+  `direction: rtl` with a `unicode-bidi` other than `normal`: such a layout is the same as before.
+- A word with two levels becomes two units, and each part is measured. The line breaker works in logical order.
+  For each line, rule L1 sets the level of the trailing white space, and rule L2 puts the leaves of the line in visual
+  order. An inline box gets one fragment for each sequence of its leaves that are next to each other in visual order.
+  The start edge (margin, border, padding) of a box is on the fragment with its first content in logical order, and
+  the end edge on the fragment with its last. The start edge of a box with `direction: rtl` is its right edge.
+- `text-align: start` and `end`, the last line of `justify`, and `text-indent` follow the direction of the paragraph.
+- A text fragment and a text item have one level. `rtl` is true for an odd level: the text is in logical order, and the
+  host draws it from right to left (section 7, "The display list").
+- A text control lays out its value with the same algorithm (`input::text::visual_runs`), and its alignment
+  follows `direction`. The caret moves in logical order: the arrow keys move to the next or the previous character in
+  the string, not to the left or to the right on the screen.
+- A box with `direction: rtl`: the flex row starts at the right; the cross axis of a flex column starts at the right;
+  the first column of a grid and of a table is at the right; `justify-self: start` is the right side of a grid area;
+  a block box whose margins are over-constrained gives the free space to its left margin; the list marker is at the right
+  of the list item. These are not done for `rtl`: the static position of an absolutely positioned box, the
+  over-constrained offsets of an absolutely positioned box, the absolutely positioned children of a grid, the
+  ellipsis of `text-overflow`, the visual order of the text of a list marker, the scroll origin of a scroll
+  container, and the initial containing block (a root with `dir=rtl` makes its content go from right to left, but the
+  page scrolls from the left). The tests are `crates/gloria/tests/bidi_layout.rs` and `crates/gloria-ref/pages/bidi.html`.
 
 ### Flex layout
 
@@ -914,6 +997,11 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
   The static position of a block-level box after the content of a line is below that line; the static position
   of an inline-level box is after the content, on the line.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
+- A box with `filter` or `backdrop-filter` (not `none`) is the containing block of its `absolute` and `fixed`
+  descendants, as a positioned box is (Filter Effects 1, section 6). The root element is not
+  (`LayoutCx::abs_container`). A `fixed` box in such a box scrolls with it, and `getBoundingClientRect` follows
+  the scroll. A list with `url()` makes a containing block too: the value is not `none`. In a grid container with
+  a filter, a child with grid lines has its grid area as its containing block.
   The fragment of a fixed box in a positioned box that the viewport contains is a child of that box, so that it
   paints in the stacking context of that box.
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
@@ -1116,7 +1204,53 @@ uses (`PageText`). The engine does not read a font file: the host gets the bytes
   each face under a private name that no style can select. cosmic-text keeps the bytes of a face that it
   shaped, so `remove_font` does not free them in the reference backend.
 
-`document.fonts` and `FontFace` are not defined. The tests are `crates/gloria/tests/fonts.rs` (with `FixedText::with_web_fonts`)
+**The CSS Font Loading API.** `FontFace`, `FontFaceSet` (`document.fonts`), and `FontFaceSetLoadEvent` are in
+`js/fonts.js` and `js/fonts.rs`. A face of a script is a face of the `FontSet` of its document, as the face of a
+rule is: each face has a number (`font::FaceId`), and the `FontFace` object of a script holds a handle of its face.
+
+- **The source.** A string is a list of `url()` entries with the grammar of `src`; the base URL of the document
+  resolves a relative URL. A string without a `url()` entry is a syntax error: `local()` is never used, as for a
+  rule. An ArrayBuffer, a SharedArrayBuffer, or a view is the data of a font: the constructor gives a copy of the
+  bytes to `TextHost::add_font` at once, and the status is `loaded` or `error` when the constructor returns.
+- **The descriptors.** `css/font_face.rs` checks each value with the grammar of its descriptor
+  (`valid_descriptor`): `style`, `weight`, `stretch`, `unicodeRange`, `featureSettings`, `variationSettings`,
+  `display`, `ascentOverride`, `descentOverride`, and `lineGapOverride`. A value that does not match makes the face
+  fail in the constructor (status `error`, each attribute the empty string, `loaded` rejected with a `SyntaxError`),
+  and a setter throws a `SyntaxError`. The family is the text of the script, as it is. An attribute gives the text
+  that the script gave. The engine reads the family, the weight, the style, the ranges, and `display`; the host gets
+  the family, the weight, the style, and the ranges with the bytes.
+- **The set.** `document.fonts` has the faces of the rules of the document first, in the order of the rules, then
+  the faces that a script added, in the order of `add`. A face of a rule ("CSS-connected") gets its object when a
+  script reads the set; the set reads the faces of the rules after the style is current. `add` of such a face
+  throws `InvalidModificationError`, and `delete` gives false. A face of a script that is in the set takes part in
+  the font matching of its document as the face of a later rule does: `FontSet` gives the host its font in the
+  same list, and a face that waits loads when text uses it. A face that leaves the set leaves the font matching.
+  The iterators of the set are iterators of a copy of its list.
+- **The states.** Rust changes the state of a face; the page calls `hooks.fontsUpdate` at the next `pump` after a
+  change (`Core::fonts_changed`, after the update of style and layout). The hook settles the promises of the
+  faces, updates the lists of the set (CSS Font Loading, section 2.4), and fires the events. The set is `loaded`
+  when no face of the set loads and the document is complete; `ready` is then resolved. The set fires `loading`
+  when it switches to `loading` because a face of the set loads, and then `loadingdone` and `loadingerror` when it
+  switches back. A switch that only waited for the document fires no event.
+- **`check` and `load`.** The font is a value of the `font` property (`css::cascade::canvas_font`); a keyword
+  that each property has, `!important`, and a value that does not parse give a `SyntaxError`. The faces are the
+  faces of the set that the font matching of the layout selects (`FontSet::matching`): for each family before
+  the first generic family, the faces with the best fit, whose ranges have a character of the text. `check` is true
+  if each such face is loaded; `load` loads them.
+- **The memory.** A face of a script has a record in Rust while its object lives: the collector frees the
+  handle, and the next new face removes the records of the freed handles and their fonts from the host. A
+  document has at most 1024 such faces at one time (`MAX_SCRIPT_FACES`). The data of a face counts in the Blob
+  budget ("The memory of messages and of Blob objects", section 9) while the host has its font: the data is
+  binary data of a script that the page keeps outside of the heap, as the bytes of a Blob are. Above the budget
+  or above the number of faces, the constructor throws a `RangeError`. Data larger than one font file
+  (`MAX_FONT_FILE_BYTES`) makes the face fail. A face from a URL has the limits of the files of a document, and
+  its request is the request of a rule (CORS mode, the credentials mode `same-origin`).
+- **Not implemented.** A setter of a face of a rule changes the text that the script reads, not the rule. A change
+  of `unicodeRange` after the host has the font does not reach the host. The set of a document that a script
+  made keeps a list only: it is always `loaded`, and `check` and `load` find no face. `new FontFaceSet()` throws a
+  `TypeError`. The API is not in the global scope of a worker (`self.fonts`, `FontFace`).
+
+The tests are `crates/gloria/tests/fonts.rs` (with `FixedText::with_web_fonts`), `crates/gloria/tests/font_loading.rs`,
 and `crates/gloria-ref/tests/web_fonts.rs`; the page is `crates/gloria-ref/pages/fonts.html`. Its font, "Gloria Blocks",
 is a font of this repository: the test makes its bytes.
 
@@ -1177,7 +1311,8 @@ lengths with units and percentages.
 - `text` and its children. The text interface of the host measures and shapes text for the display list; it gives no
   pixels to the engine. Thus the engine cannot put text into a drawing.
 - `image`, `foreignObject`, `marker`, and a `pattern` as a paint (the fallback color after the `url()` applies).
-- `filter`: the element shows without the filter.
+- The `filter` element, and the `filter` property on an element in an `svg` element: the element shows without the
+  filter. The `filter` property of the `svg` element itself applies (section 6, "Filters and blend modes").
 - Animations (SMIL elements, and CSS animations and transitions of the SVG properties: a property takes its
   final value at once).
 - The CSS `transform` property on an element in an `svg` element. Only the `transform` attribute applies.
@@ -1220,6 +1355,74 @@ a mask, and `CSS.supports` is false for them and for a list of two or more layer
 
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
+
+### Filters and blend modes
+
+`filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done (Filter Effects 1 and 2, Compositing and
+Blending 1). `style::FilterFn` is the computed value of a function, `css::properties::parse_filters` reads a list, and
+`crate::filter` has the pixel operations. The tests are `crates/gloria/tests/filters.rs`, the unit tests of
+`filter.rs`, `an_effect_group_filters_and_blends_its_items` in `crates/gloria-ref/tests/render.rs`, and the page
+`crates/gloria-ref/pages/filters.html` with its test `filters_page` in `crates/gloria-ref/tests/pages.rs`.
+
+**The values.** A list is `none` or one or more of `blur()`, `brightness()`, `contrast()`, `drop-shadow()`,
+`grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`, and `url()`. An amount is a number
+or a percentage; without an argument it is 1 (`blur()` is 0px, `hue-rotate()` is 0deg). A negative amount or a
+negative blur makes the declaration invalid. The computed value clamps `grayscale`, `invert`, `opacity`, and `sepia`
+to 1, gives the amounts as numbers and `hue-rotate` in degrees, and resolves `currentColor` of `drop-shadow`.
+`mix-blend-mode` has the 16 blend modes of Compositing and Blending 1. `plus-lighter` does not parse.
+
+**`url()`.** The parser accepts a reference to an SVG `filter` element, so that the other declarations of a fallback
+stay. The engine draws no SVG filter: a list with `url()` shows the box without the filter, and `CSS.supports` is
+false for it. The value is not `none`, so the box is still a stacking context and a containing block (section 6,
+"Positioned layout"; Filter Effects 1, section 6).
+
+**Stacking contexts.** `filter` and `backdrop-filter` other than `none`, `mix-blend-mode` other than `normal`, and
+`isolation: isolate` make a stacking context (`ComputedStyle::is_stacking_context`).
+
+**The display list.** A stacking context with effects gets one `PushEffect` group (section 7). The group has the
+filters, the backdrop, the blend mode, and the opacity of the box, in the order of the specifications: the filters
+first, then the clip of `clip-path` (it is around the group), then the opacity, then the blend mode. A stacking context
+without effects gets a group only if one of its boxes has a blend mode: a stacking context is an isolated group
+(Compositing and Blending 1, section 3.2), so the blend mode blends only with the items of the stacking context. The
+blur of `drop-shadow()` is a standard deviation of one half of its length, as for `box-shadow`.
+
+**The pixel operations.** `filter::apply` changes an RGBA image with a list of functions. The canvas uses it, and
+the reference backend uses it for the groups. A host can use it, or it can map the functions to the filters of its
+graphics library (`filter::color_matrix` gives the matrix of each color function). The functions operate in sRGB
+(the specification says that `color-interpolation-filters` does not apply to them). Each function clamps its result,
+so a list applies one function after the other. The blur is a Gaussian kernel below a standard deviation of 2
+device pixels, and three box blurs in each direction from 2 pixels (`feGaussianBlur` permits this approximation).
+At the edge of a shape, the result is within 3 % of the Gaussian function (`a_blur_is_near_the_gaussian_function`
+in `filter.rs`). A blur of `filter` reads transparent black outside of the image; a blur of
+`backdrop-filter` reads the pixels of the image mirrored at its edges (`edgeMode="mirror"`, Filter Effects 2).
+
+**The backdrop.** The reference backend copies the layer below the group: the pixels of the nearest open group, or
+of the page. Thus the group of an ancestor with `opacity` below 1, a filter, a backdrop filter, or a blend mode ends
+the backdrop, as the backdrop root of Filter Effects 2 does. The filtered copy shows inside the border box with its
+radii.
+
+**Limits.** These limits are for input that is not trusted:
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| Functions of a list that the display list and the canvas use (`filter::MAX_FILTERS`) | 32 | The functions after the 32nd are dropped |
+| Pixels of an image that `filter::apply` changes (`filter::MAX_PIXELS`) | 8 388 608 | The image stays without the filter; a canvas draws the shape without the filter and writes a warning |
+| Standard deviation of a blur, in device pixels (`filter::MAX_STD_DEV`) | 341.3 (a reach of 1024 pixels) | The blur has this value |
+| Offset of a drop shadow, in device pixels (`filter::MAX_OFFSET`) | 4096 | The offset has this value |
+| Bytes of the text of `ctx.filter` (`canvas::MAX_FILTER_BYTES`) | 4096 | The value is ignored |
+
+The work of `apply` is linear in the number of pixels: the box blur has the same cost for each radius, and the
+kernel below 2 pixels has at most 13 values. The costs of
+a canvas are in the table of "Canvas", "The work of a draw".
+
+**Not implemented.**
+
+- `url()` (SVG filter elements), and `color-interpolation-filters`.
+- `plus-lighter`, `background-blend-mode`, and `mask-border`.
+- The reference backend: `clip-path` and `mask` do not end a backdrop, and a group that only isolates a blend
+  mode ends it (the specification does not end it there). The filter of a group sees only the pixels
+  of the viewport, so a blur at the edge of the viewport does not get the content outside of it.
+- The hit test does not change with a filter (the specification says the same).
 
 ### Canvas
 
@@ -1364,6 +1567,7 @@ The unit of work is about one nanosecond of a release build on the machine of th
 | One pixel of a bitmap for a draw with an operator that changes all pixels | 8 |
 | One value of one pass of the blur of a shadow (6 passes at most) | 4 |
 | One pixel of the mask of a clipping region | 2 |
+| One pixel of the buffer of `filter`: the conversion, and each function | 16, and 12 for a color function, 96 for `blur()`, 32 for `drop-shadow()` (`filter::*_WORK`) |
 | One point of the lines of a path, and of a stroke | 8; 32 for a stroke with dashes |
 | A copy of bytes (a new bitmap, `getImageData`, `putImageData`, the copy of a bitmap that a pattern holds) | 1 for 16 bytes |
 | One byte of the pixels of a PNG file (`toDataURL`, `toBlob`) | 3 |
@@ -1383,6 +1587,17 @@ bytes), so many small draws on a large context without alpha use the budget fast
 The tests are `the_work_of_a_draw_counts_for_the_step_budget_of_a_task` in `crates/gloria/tests/canvas_limits.rs`
 and `the_step_budget_of_a_task_stops_a_script_that_only_draws` in `crates/gloria/tests/canvas_review.rs`.
 
+**The filter.** `filter` takes `none` or a list of the filter functions of CSS (section 6, "Filters and blend
+modes"). A value that does not parse changes nothing, and the getter gives the last text that parsed. A length in
+`em` uses the font of the `canvas` element, and `currentColor` is its color; the lengths do not use the transform.
+A list with `url()` draws as `none`. A fill, a stroke, an image, and a text with a filter go through a buffer
+(HTML, "Drawing model"): the context draws the shape into the buffer, applies the filter, and then draws the buffer
+with the shadow, `globalAlpha`, the operator, and the clipping region. The buffer has the box of the shape and the
+reach of the filter, inside the bitmap and the reach around it. A buffer of more than `filter::MAX_PIXELS` pixels
+is not made: the context draws the shape without the filter and writes a warning. `clearRect` and `putImageData`
+have no filter. The tests are `filters` in `crates/gloria/tests/canvas_draw.rs` and
+`a_filter_with_a_very_large_reach_draws_without_the_filter` in `canvas_limits.rs`.
+
 **The PNG file.** `canvas/png.rs` writes the file of `toDataURL` and `toBlob`. The encoder of `zune-png` stores the
 pixels without compression: a canvas of 300 by 150 pixels then gives a string of 240 000 characters, and the
 scripts of six saved pages that read each character of that string used more steps than the budget of a task.
@@ -1391,7 +1606,6 @@ The writer gives each row the filter `Up`, and it compresses the rows with the c
 
 **Not implemented.**
 
-- `filter`: the value stays `none`; another value is ignored with one warning.
 - `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`, `drawFocusIfNeeded`: not defined.
   `letterSpacing` and `wordSpacing` are implemented. `direction` changes only the meaning of `start` and `end`.
 - The text of a canvas uses the fonts of the host. A web font of the page (`@font-face`) is not used.
@@ -1554,7 +1768,7 @@ pub enum DisplayItem {
     Border { rect: Rect, widths: Edges, colors: [Color; 4], styles: [BorderStyle; 4], radii: Radii },
     Gradient { rect: Rect, radii: Radii, gradient: Gradient },
     Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
-    Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32 },
+    Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32, rtl: bool },
     Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
     Image { rect: Rect, image: ImageId, source: Rect, radii: Radii, sampling: Sampling },   // one tile; repeat makes more items
     PushClip { rect: Rect, radii: Radii },
@@ -1566,10 +1780,15 @@ pub enum DisplayItem {
     PopOpacity,
     PushBlur { radius: f32, bounds: Rect },
     PopBlur,
+    PushEffect { bounds: Rect, opacity: f32, filters: Vec<Filter>, blend: BlendMode, backdrop: Option<Box<Backdrop>> },
+    PopEffect,
 }
 ```
 
 - `origin` of a text item is the left end of the baseline. The text is one run with one font selection and one direction.
+  If `rtl` is true, the text is in logical order, and the host draws each character from right to left, also a Latin
+  letter (`bdo dir=rtl`), and with the mirrored glyph of a bracket (UAX 9, rule L4). The first character is at the
+  right end. The `TextHost` interface has no direction: the width of a run does not depend on its direction.
   The item carries the string, not glyphs: the host shapes the string at paint time with the same font selection that measured it.
   The item also carries the width that layout used.
 - An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
@@ -1608,6 +1827,21 @@ pub enum DisplayItem {
   border box. `inset()`, `circle()`, and `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle
   with radii of half its size. `polygon()` gives a `PushClipPolygon` with the points in page coordinates. `PopClip`
   ends the two kinds of clip. A box with a `clip-path` is a stacking context.
+- A stacking context with `filter`, `backdrop-filter`, or `mix-blend-mode` is a group: `PushEffect`, its items,
+  `PopEffect` (section 6, "Filters and blend modes"). The host does these steps:
+  1. It starts a new transparent layer.
+  2. If `backdrop` is not `None`: it copies the layer below, applies `backdrop.filters` to the copy, and draws the
+     copy into the new layer inside `backdrop.rect` with `backdrop.radii`.
+  3. It draws the items of the group into the new layer.
+  4. It applies `filters` to the layer, in order.
+  5. It multiplies the layer by `opacity`.
+  6. It composites the layer into the layer below with `blend`, through the clips that are open at the push.
+
+  `paint::Filter` has the functions with lengths in CSS pixels: `Blur` has the standard deviation, and
+  `DropShadow` has the offset, the standard deviation, and an sRGB color. `paint::BlendMode` has the 16 blend
+  modes. A group with no filters, an opacity of 1, and `Normal` isolates the blend modes of its items. The box of
+  the group has no `PushOpacity`: the group has the opacity. A host that does not know the item draws the items
+  without the effects. `crate::filter::apply` is the software form of step 4.
 
 ### Backgrounds
 
@@ -2952,9 +3186,9 @@ another origin cannot take the memory that the page needs.
 | The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
 | The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
 | The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
-| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`); the copy of the body of a `keepalive` exchange for the fetch after the document went away, until the request ends (`KeptFetch`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
-| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates. A body: the host gives the first event of the request, or the request ends or is canceled | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
-| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning. A request does not go to the host: `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`); the copy of the body of a `keepalive` exchange for the fetch after the document went away, until the request ends (`KeptFetch`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type; the data of each `FontFace` whose source is binary data, while the host has its font (section 6, "Web fonts") |
+| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates. A body: the host gives the first event of the request, or the request ends or is canceled | The collector frees the Blob object or the `FontFace` object; `revokeObjectURL`; the global scope that made the URL goes away |
+| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning. A request does not go to the host: `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob`, `File`, and `FontFace` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
 | The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
 
 The rule for the bodies of requests: `net_start` reads the size of the body (`Vm::array_buffer_len`), makes all
@@ -3179,7 +3413,7 @@ The order of expected change, from low to high:
 | Part | State |
 |---|---|
 | The `TextHost`, `Network`, `Clock` traits | Expected to stay. `shape` and the `Glyph` type can change when the display list carries glyphs. |
-| `DisplayItem` | New variants will come (filters, glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
+| `DisplayItem` | New variants will come (glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
 | `Page` | Functions will be added. `DomEvent`, `LogEntry`, and `set_engine_setup` are new and can change. |
 | `PageEvent`, `TextInputState` | New variants and fields will come. `PageEvent` is `#[non_exhaustive]`. |
 | The default action functions of `Page` | Their names stay. The DOM event dispatch will call them; a host calls `handle_event`. |
@@ -3204,9 +3438,11 @@ Implemented:
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
   (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
-  `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
+  `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`;
+  bidirectional text with `direction`, `unicode-bidi`, `dir`, `bdi`, `bdo`, and `:dir()` (section 6, "Inline layout").
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
-  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
+  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms,
+  `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` (section 6, "Filters and blend modes").
 - Transitions and animations of CSS (section 5, "Transitions and animations"; the tests are `crates/gloria/tests/animation.rs`
   and the page `gloria-ref/pages/spinner.html`).
 - The page: loading, `pump`, the viewport scroll offset, scroll containers with scroll bars, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
@@ -3215,17 +3451,18 @@ Not implemented. The style system ignores the declaration, or the stage does the
 
 - The selection of text outside of a text control.
 - `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
-- Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
-- For web fonts: font collections in WOFF 2, `local()`, `document.fonts`, `FontFace`, the
-  descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
+- Vertical writing modes. For bidirectional text, the parts of `direction: rtl` that are not done are in section 6,
+  "Inline layout". The line breaker does not have all classes of UAX 14, and it has no hyphenation.
+- For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
+  "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
 - Tab characters in `white-space: pre` are spaces.
 - `subgrid`, multi-column.
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
-- `filter`, `backdrop-filter`, `mix-blend-mode`. They do not parse. `mask-image` works only for a box with a
-  background color and an image file as the mask (section 6, "SVG").
+- The parts of filters in the list of section 6, "Filters and blend modes" (`url()`, for example). `mask-image`
+  works only for a box with a background color and an image file as the mask (section 6, "SVG").
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
@@ -3248,7 +3485,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
-- Canvas, not supported: the list of section 6, "Canvas" (`filter`, WebGL, and `OffscreenCanvas`, for example).
+- Canvas, not supported: the list of section 6, "Canvas" (WebGL and `OffscreenCanvas`, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF,
   an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
@@ -3402,14 +3639,20 @@ Implemented:
   | `ByteLengthQueuingStrategy`, `CountQueuingStrategy` | implemented |
   | `TextEncoderStream`, `TextDecoderStream` | implemented |
   | `CompressionStream`, `DecompressionStream` (section 6, "DEFLATE and the compression streams") | implemented |
-  | `Blob.stream()`, `Response.body`, `Request.body` | implemented: a stream of `Uint8Array` chunks of at most 64 KiB, not a byte stream |
+  | `Blob.stream()`, `Response.body`, `Request.body` | implemented: a byte stream of `Uint8Array` chunks of at most 64 KiB; a BYOB reader can read it |
   | `new Response(stream)` with `text`, `json`, `arrayBuffer`, `bytes`, `blob`, `formData`, and `clone` | implemented |
-  | Readable byte streams: `type: 'bytes'`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest` | not implemented: the constructor throws a `NotSupportedError`, the three classes are not defined, and `getReader({ mode: 'byob' })` throws a TypeError |
+  | Readable byte streams: `type: 'bytes'`, `autoAllocateChunkSize`, `ReadableByteStreamController`, `ReadableStreamBYOBReader` (`read` with `min`), `ReadableStreamBYOBRequest` (`respond`, `respondWithNewView`), `getReader({ mode: 'byob' })`, the tee of a byte stream | implemented (the tests are `tests/byte_streams.rs`) |
   | A `ReadableStream` as the body of a `Request` (`duplex: 'half'`) | not implemented: the constructor throws a TypeError |
   | The body of a `fetch` response in parts while the network sends it | not implemented: `body` gives its first chunk when the network sent all bytes |
   | A stream of another document (of a frame) as the body of a `Response`, or as the destination of `pipeTo` and `pipeThrough` | not implemented: a TypeError (`pipeTo` gives a promise that rejects) |
   | The transfer of a stream with `postMessage`, `structuredClone` of a stream | not implemented: `DataCloneError` |
   | `WebSocketStream`, the stream of a `File` from the disk | not defined |
+
+  A byte stream takes the buffer of each view that it gets (`enqueue`, `read` of a BYOB reader,
+  `respondWithNewView`): the buffer of the script is then detached, as the standard says (TransferArrayBuffer;
+  `transferToFixedLength` of the start). The queue of a byte stream holds ArrayBuffer objects of the heap, so the
+  heap limit counts its bytes ("The heap limit" in section 9); the limit of the compression streams is for their
+  memory of Rust only.
 
   The first write to a transform stream waits for the first read of its readable side: the high water mark of
   that side is 0, as the standard says. A page that awaits a write before it reads thus waits without an end,
@@ -3432,8 +3675,7 @@ Implemented:
 Not implemented:
 
 - In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
-  stream that gives its first chunk when the body is complete); a stream as the body of a request; readable
-  byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; the cookies of the response of a `keepalive` request whose document went away;
+  stream that gives its first chunk when the body is complete); a stream as the body of a request; the HTTP cache (`cache` is stored and not used); `integrity`; the cookies of the response of a `keepalive` request whose document went away;
   the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
   policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
@@ -3549,9 +3791,9 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts") | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
-| Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
+| Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |

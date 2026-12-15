@@ -84,6 +84,8 @@ pub struct TextRun<'a> {
     pub letter_spacing: f32,
     /// The extra advance after each space.
     pub word_spacing: f32,
+    /// The text goes from right to left (`DisplayItem::Text`).
+    pub rtl: bool,
 }
 
 /// A `TextHost` that uses the fonts of the system. cosmic-text does the fallback for each character.
@@ -301,8 +303,36 @@ impl CosmicText {
         FamilyOwned::SansSerif
     }
 
+    /// Shapes a run of text with one direction. Returns the glyphs in visual order and the width of the run.
+    ///
+    /// cosmic-text runs the Unicode Bidirectional Algorithm on the text again. Each character of a run from right
+    /// to left must go from right to left, also a Latin letter in `bdo dir=rtl`, so the function puts the control
+    /// U+202E (RIGHT-TO-LEFT OVERRIDE) before the run. The glyph of the control is not in the result. In a run
+    /// from right to left, the shaper uses the mirrored glyphs of the brackets.
+    fn layout(&mut self, font: FontId, size: f32, text: &str, rtl: bool) -> (Vec<LayoutGlyph>, f32) {
+        const MARK: &str = "\u{202E}";
+        if !rtl || text.is_empty() {
+            return self.layout_line(font, size, text);
+        }
+        let (glyphs, width) = self.layout_line(font, size, &format!("{MARK}{text}"));
+        let mut mark_width = 0.0;
+        let glyphs = glyphs
+            .into_iter()
+            .filter_map(|mut g| {
+                if g.start < MARK.len() {
+                    mark_width += g.w;
+                    return None;
+                }
+                g.start -= MARK.len();
+                g.end -= MARK.len();
+                Some(g)
+            })
+            .collect();
+        (glyphs, width - mark_width)
+    }
+
     /// Shapes the text on one line without wrapping. Returns the glyphs in visual order and the width of the line.
-    fn layout(&mut self, font: FontId, size: f32, text: &str) -> (Vec<LayoutGlyph>, f32) {
+    fn layout_line(&mut self, font: FontId, size: f32, text: &str) -> (Vec<LayoutGlyph>, f32) {
         let Some(selection) = self.selections.get(font.0 as usize) else {
             return (Vec::new(), 0.0);
         };
@@ -376,7 +406,7 @@ impl CosmicText {
         if run.color.a == 0 {
             return;
         }
-        let (glyphs, _) = self.layout(run.font, run.size, run.text);
+        let (glyphs, _) = self.layout(run.font, run.size, run.text, run.rtl);
         let scale = transform.sx;
         let images = transform.kx == 0.0 && transform.ky == 0.0 && scale > 0.0 && (scale - transform.sy).abs() < 1e-4;
         // The device row of the baseline is an integer, thus horizontal stems of all glyphs are on the same rows.
@@ -487,7 +517,8 @@ impl TextHost for CosmicText {
         if let Some(width) = self.widths.get(&key).and_then(|texts| texts.get(text)) {
             return *width;
         }
-        let (_, width) = self.layout(font, size, text);
+        // The width of a run does not depend on its direction.
+        let (_, width) = self.layout(font, size, text, false);
         self.widths.entry(key).or_default().insert(text.to_string(), width);
         width
     }
@@ -527,7 +558,7 @@ impl TextHost for CosmicText {
 
     fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<OutlineCommand>> {
         // The same glyphs and the same places as `draw_text` uses for a transform that is not a translation.
-        let (glyphs, _) = self.layout(font, size, text);
+        let (glyphs, _) = self.layout(font, size, text, false);
         let mut out = Vec::new();
         let mut extra = 0.0f32;
         for (i, glyph) in glyphs.iter().enumerate() {

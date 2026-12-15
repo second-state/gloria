@@ -34,11 +34,13 @@ const FUNCTIONS: &str = "
     MutationObserver IntersectionObserver ResizeObserver MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
     Image Option
     HTMLCanvasElement CanvasRenderingContext2D CanvasGradient CanvasPattern Path2D ImageData TextMetrics
+    FontFace FontFaceSet FontFaceSetLoadEvent document.fonts.add document.fonts.check document.fonts.load
     DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
     document.createElement('canvas').getContext document.createElement('canvas').toDataURL document.createElement('canvas').toBlob
     URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
     ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter
     WritableStreamDefaultController TransformStream TransformStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy
+    ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     TextEncoderStream TextDecoderStream CompressionStream DecompressionStream
     ReadableStream.from ReadableStream.prototype.pipeTo ReadableStream.prototype.pipeThrough ReadableStream.prototype.tee
     Blob.prototype.stream
@@ -53,7 +55,7 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
-    CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
+    CSSStyleSheet CSSRule CSSImportRule CSSLayerBlockRule CSSLayerStatementRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     HTMLOutputElement HTMLMeterElement HTMLProgressElement HTMLLegendElement HTMLObjectElement HTMLEmbedElement HTMLDataListElement
     HTMLTableCaptionElement HTMLTableColElement HTMLDListElement HTMLQuoteElement HTMLModElement HTMLTimeElement HTMLDataElement HTMLMapElement
     HTMLPictureElement HTMLSourceElement HTMLTrackElement HTMLParamElement HTMLMenuElement HTMLDirectoryElement HTMLFontElement HTMLFrameSetElement
@@ -90,12 +92,12 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages document.createElement('iframe').sandbox
+    navigator.languages document.createElement('iframe').sandbox document.fonts document.fonts.ready
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.
 const VALUES: &str = "
-    string:document.compatMode string:document.characterSet string:document.readyState string:document.title string:document.cookie
+    string:document.fonts.status string:document.compatMode string:document.characterSet string:document.readyState string:document.title string:document.cookie
     string:document.referrer string:document.domain string:document.URL string:document.visibilityState string:document.contentType
     string:navigator.userAgent string:navigator.language string:navigator.platform string:navigator.vendor string:navigator.appName
     string:navigator.appVersion string:navigator.product string:location.href string:name string:status string:origin
@@ -107,15 +109,10 @@ const VALUES: &str = "
 ";
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
-/// The classes of a readable byte stream are here: `new ReadableStream({ type: 'bytes' })` throws a
-/// `NotSupportedError` (`tests/streams.rs`).
 /// `element.animate` and the others here have no partial object in their place.
-/// `document.fonts` and `FontFace` are here: the page loads the fonts of `@font-face` rules, but a script
-/// cannot add a font or wait for one. A library that tests for `document.fonts` then uses its own way.
 const ABSENT: &str = "
-    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket EventSource Notification indexedDB caches
-    ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
-    document.body.animate document.body.requestFullscreen document.fonts
+    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket WebSocketStream EventSource Notification indexedDB caches
+    document.body.animate document.body.requestFullscreen
     location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
     OffscreenCanvas WebGLRenderingContext WebGL2RenderingContext ImageBitmap createImageBitmap ImageBitmapRenderingContext
@@ -124,7 +121,7 @@ const ABSENT: &str = "
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
-    FontFace document.createElement('link').sheet
+    document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent CompositionEvent ontouchstart document.ontouchstart
     Audio visualViewport screen.orientation

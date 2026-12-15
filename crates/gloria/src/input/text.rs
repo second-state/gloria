@@ -10,7 +10,7 @@ use crate::geom::{Color, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery, TextHost};
 use crate::layout::linebreak::is_wide;
 use crate::paint::{BorderStyle, DisplayItem};
-use crate::style::{ComputedStyle, FontStyle, TextAlign};
+use crate::style::{ComputedStyle, Direction, FontStyle, TextAlign, UnicodeBidi};
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
@@ -37,9 +37,97 @@ pub struct Line {
     pub end: usize,
     /// The top of the line, relative to the top of the content box without the scroll offset.
     pub y: f32,
-    /// The left edge of the line, relative to the left edge of the content box without the scroll offset.
-    /// It is not zero if `text-align` moves a line that is narrower than the box.
+}
+
+/// A part of a line of text with one direction. A line has its parts in visual order, from left to right.
+/// `start` and `end` are byte offsets in the shown text. `x` is the place of the left end in the line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualRun {
+    pub start: usize,
+    pub end: usize,
+    pub rtl: bool,
     pub x: f32,
+    pub width: f32,
+}
+
+impl VisualRun {
+    /// The horizontal place of an offset in the run.
+    fn place(&self, host: &mut dyn TextHost, font: FontId, size: f32, text: &str, offset: usize) -> f32 {
+        let before = if offset > self.start { host.measure(font, size, &text[self.start..offset]) } else { 0.0 };
+        if self.rtl {
+            self.x + self.width - before
+        } else {
+            self.x + before
+        }
+    }
+}
+
+/// The parts of one line of text with one direction, in visual order (the Unicode Bidirectional Algorithm, rules
+/// P2 to L2, for one line). `base` is the paragraph level, or `None` for the level of the first strong
+/// character. The offsets are `offset` plus byte offsets in `text`, and the places start at 0. Returns the parts
+/// and the paragraph level.
+pub fn visual_runs(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, offset: usize, base: Option<u8>) -> (Vec<VisualRun>, u8) {
+    use crate::bidi::{self, Class};
+    let simple = base != Some(1)
+        && !text.chars().any(|c| c as u32 >= 0x0590 && matches!(bidi::class(c), Class::R | Class::AL | Class::RLE | Class::RLO | Class::RLI));
+    if simple {
+        let width = if text.is_empty() { 0.0 } else { host.measure(font, size, text) };
+        return (vec![VisualRun { start: offset, end: offset + text.len(), rtl: false, x: 0.0, width }], 0);
+    }
+    let classes: Vec<Class> = text.chars().map(bidi::class).collect();
+    let brackets: Vec<bidi::Bracket> = text.chars().map(bidi::bracket).collect();
+    let resolved = bidi::resolve(&classes, &brackets, base);
+    let mut levels = resolved.levels;
+    bidi::line_levels(&classes, &mut levels, resolved.level);
+    // The parts with one level, in logical order.
+    let mut parts: Vec<(usize, usize, u8)> = Vec::new();
+    for ((at, _), level) in text.char_indices().zip(levels) {
+        match parts.last_mut() {
+            Some(p) if p.2 == level => {}
+            _ => {
+                if let Some(p) = parts.last_mut() {
+                    p.1 = at;
+                }
+                parts.push((at, text.len(), level));
+            }
+        }
+    }
+    if parts.is_empty() {
+        parts.push((0, 0, resolved.level));
+    }
+    bidi::reorder(&mut parts, |p| p.2);
+    let mut x = 0.0;
+    let runs = parts
+        .into_iter()
+        .map(|(start, end, level)| {
+            let width = if start < end { host.measure(font, size, &text[start..end]) } else { 0.0 };
+            let run = VisualRun { start: offset + start, end: offset + end, rtl: level % 2 == 1, x, width };
+            x += width;
+            run
+        })
+        .collect();
+    (runs, resolved.level)
+}
+
+/// Adds the display items of one line of text: one item for each part with one direction. `origin` is the left
+/// end of the baseline of the line.
+pub(crate) fn push_line(out: &mut Vec<DisplayItem>, host: &mut dyn TextHost, font: FontId, size: f32, text: &str, origin: Point, color: Color) {
+    for run in visual_runs(host, font, size, text, 0, None).0 {
+        if run.start == run.end {
+            continue;
+        }
+        out.push(DisplayItem::Text {
+            origin: Point::new(origin.x + run.x, origin.y),
+            text: text[run.start..run.end].to_string(),
+            font,
+            size,
+            color,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            width: run.width,
+            rtl: run.rtl,
+        });
+    }
 }
 
 /// The lines of the text of one control.
@@ -49,6 +137,10 @@ pub struct TextLayout {
     /// The offset in the shown text and the offset in the value of each character boundary, in order.
     bounds: Vec<(usize, usize)>,
     pub lines: Vec<Line>,
+    /// The parts of each line with one direction, in visual order. The places include the alignment of the line.
+    pub runs: Vec<Vec<VisualRun>>,
+    /// The base direction of the text is right to left.
+    pub rtl: bool,
     pub font: FontId,
     pub size: f32,
     pub ascent: f32,
@@ -106,22 +198,52 @@ impl TextLayout {
                 line.y = i as f32 * line_height;
             }
         } else {
-            lines.push(Line { start: 0, end: display.len(), y: ((height - line_height) / 2.0).max(0.0), x: 0.0 });
+            lines.push(Line { start: 0, end: display.len(), y: ((height - line_height) / 2.0).max(0.0) });
         }
-        // A line that is narrower than the box moves to the center or to the right edge. One pixel at the right
-        // edge stays free for the caret. A line that is wider starts at the left edge, so the control can scroll.
-        let part = match style.text_align {
-            TextAlign::Center | TextAlign::WebkitCenter => 0.5,
-            TextAlign::Right | TextAlign::End => 1.0,
-            TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.0,
+        // The direction of the control: `unicode-bidi: plaintext` (`dir=auto`) takes it from each line.
+        let base = match style.unicode_bidi {
+            UnicodeBidi::Plaintext => None,
+            _ => Some(u8::from(style.direction == Direction::Rtl)),
         };
-        if part > 0.0 {
-            for line in &mut lines {
-                let free = width - host.measure(font, size, &display[line.start..line.end]);
-                line.x = if part == 1.0 { (free - 1.0).max(0.0) } else { (free * part).max(0.0).floor() };
+        let mut runs = Vec::with_capacity(lines.len());
+        for line in &lines {
+            let (mut parts, level) = visual_runs(host, font, size, &display[line.start..line.end], line.start, base);
+            let line_width: f32 = parts.iter().map(|r| r.width).sum();
+            let free = (width - line_width).max(0.0);
+            let start = if level % 2 == 1 { free } else { 0.0 };
+            let shift = match style.text_align {
+                TextAlign::Left => 0.0,
+                TextAlign::Right => free,
+                TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
+                TextAlign::Start | TextAlign::Justify => start,
+                TextAlign::End => free - start,
+            };
+            for r in &mut parts {
+                r.x += shift;
             }
+            runs.push(parts);
         }
-        TextLayout { display, bounds, lines, font, size, ascent: m.ascent, descent: m.descent, line_height, preedit, multiline: source.multiline }
+        let rtl = base == Some(1);
+        TextLayout { display, bounds, lines, runs, rtl, font, size, ascent: m.ascent, descent: m.descent, line_height, preedit, multiline: source.multiline }
+    }
+
+    /// The part of line `index` that has an offset of the shown text: the part that starts at the offset or has
+    /// it inside, or else the part that ends at it.
+    fn run_at(&self, index: usize, display: usize) -> VisualRun {
+        let runs = &self.runs[index];
+        runs.iter()
+            .find(|r| r.start <= display && display < r.end)
+            .or_else(|| runs.iter().find(|r| r.end == display))
+            .or(runs.first())
+            .copied()
+            .unwrap_or(VisualRun { start: display, end: display, rtl: false, x: 0.0, width: 0.0 })
+    }
+
+    /// The horizontal place of an offset of the shown text in line `index`.
+    fn x_of(&self, host: &mut dyn TextHost, index: usize, display: usize) -> f32 {
+        let line = self.lines[index];
+        let display = display.clamp(line.start, line.end);
+        self.run_at(index, display).place(host, self.font, self.size, &self.display, display)
     }
 
     /// The offset in the shown text of an offset in the value. The composition is after this place.
@@ -152,8 +274,7 @@ impl TextLayout {
     /// The line and the horizontal place of an offset of the shown text.
     pub fn place(&self, host: &mut dyn TextHost, display: usize) -> (usize, f32) {
         let i = self.line_of(display);
-        let line = self.lines[i];
-        (i, line.x + self.measure(host, line.start, display.min(line.end)))
+        (i, self.x_of(host, i, display))
     }
 
     /// The offset in the shown text at a point. The point is relative to the content box without the scroll offset.
@@ -176,27 +297,31 @@ impl TextLayout {
 
     /// The offset in the shown text of the place in one line that is nearest to `x`.
     pub fn display_in_line(&self, host: &mut dyn TextHost, index: usize, x: f32) -> usize {
-        let line = self.lines[index];
-        let x = x - line.x;
-        let stops = edit::boundaries(&self.display[line.start..self.line_end(index)]);
+        // The part of the line at `x`, in visual order.
+        let runs = &self.runs[index];
+        let Some(run) = runs.iter().find(|r| x < r.x + r.width).or(runs.last()).copied() else { return self.lines[index].start };
+        let end = run.end.min(self.line_end(index)).max(run.start);
+        let stops = edit::boundaries(&self.display[run.start..end]);
+        // The distance from the start of the part: from its right end in a part from right to left.
+        let x = if run.rtl { run.x + run.width - x } else { x - run.x };
         // The width of a prefix grows with its length: a binary search finds the last stop that is not after `x`.
         let (mut low, mut high) = (0, stops.len() - 1);
         while low < high {
             let middle = (low + high).div_ceil(2);
-            if self.measure(host, line.start, line.start + stops[middle]) <= x {
+            if self.measure(host, run.start, run.start + stops[middle]) <= x {
                 low = middle;
             } else {
                 high = middle - 1;
             }
         }
         if low + 1 < stops.len() {
-            let before = self.measure(host, line.start, line.start + stops[low]);
-            let after = self.measure(host, line.start, line.start + stops[low + 1]);
+            let before = self.measure(host, run.start, run.start + stops[low]);
+            let after = self.measure(host, run.start, run.start + stops[low + 1]);
             if x - before > after - x {
                 low += 1;
             }
         }
-        line.start + stops[low]
+        run.start + stops[low]
     }
 
     /// The offset in the value at a point.
@@ -230,8 +355,8 @@ impl TextLayout {
     }
 
     /// The width of the longest line.
-    pub fn width(&self, host: &mut dyn TextHost) -> f32 {
-        self.lines.iter().map(|l| l.x + self.measure(host, l.start, l.end)).fold(0.0, f32::max)
+    pub fn width(&self, _host: &mut dyn TextHost) -> f32 {
+        self.runs.iter().flatten().map(|r| r.x + r.width).fold(0.0, f32::max)
     }
 }
 
@@ -260,7 +385,7 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
         }
         let word = measure(pos, word_end);
         if x > 0.0 && x + word > width {
-            lines.push(Line { start: base + line_start, end: base + pos, y: 0.0, x: 0.0 });
+            lines.push(Line { start: base + line_start, end: base + pos, y: 0.0 });
             line_start = pos;
             x = 0.0;
         }
@@ -270,7 +395,7 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
                 let next = edit::next_boundary(text, at);
                 let w = measure(at, next);
                 if x > 0.0 && x + w > width {
-                    lines.push(Line { start: base + line_start, end: base + at, y: 0.0, x: 0.0 });
+                    lines.push(Line { start: base + line_start, end: base + at, y: 0.0 });
                     line_start = at;
                     x = 0.0;
                 }
@@ -283,7 +408,7 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
         }
         pos = end;
     }
-    lines.push(Line { start: base + line_start, end: base + text.len(), y: 0.0, x: 0.0 });
+    lines.push(Line { start: base + line_start, end: base + text.len(), y: 0.0 });
 }
 
 /// What the paint of one text control needs.
@@ -312,22 +437,37 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             if end < line.start || start > line.end || !visible(line) {
                 continue;
             }
-            let x0 = line.x + layout.measure(host, line.start, start.max(line.start));
-            let mut x1 = line.x + layout.measure(host, line.start, end.min(line.end));
+            let color = p.selection_background.unwrap_or(if p.focused { SELECTION } else { SELECTION_INACTIVE });
+            let mut rect = |x0: f32, x1: f32| {
+                if x1 > x0 {
+                    out.push(DisplayItem::Rect {
+                        rect: Rect::new(x0 - p.scroll.x, line.y - p.scroll.y, x1 - x0, layout.line_height),
+                        color,
+                        radii: Radii::ZERO,
+                    });
+                }
+            };
+            for run in layout.runs[i].clone() {
+                let (a, b) = (start.max(run.start), end.min(run.end));
+                if a < b {
+                    let xa = run.place(host, layout.font, layout.size, &layout.display, a);
+                    let xb = run.place(host, layout.font, layout.size, &layout.display, b);
+                    rect(xa.min(xb), xa.max(xb));
+                }
+            }
             // A selection that goes on after the end of the line shows the line break as a short box.
             if end > line.end && i + 1 < layout.lines.len() {
-                x1 += layout.size * 0.3;
-            }
-            if x1 > x0 {
-                out.push(DisplayItem::Rect {
-                    rect: Rect::new(x0 - p.scroll.x, line.y - p.scroll.y, x1 - x0, layout.line_height),
-                    color: p.selection_background.unwrap_or(if p.focused { SELECTION } else { SELECTION_INACTIVE }),
-                    radii: Radii::ZERO,
-                });
+                let x = layout.x_of(host, i, line.end);
+                let w = layout.size * 0.3;
+                if layout.rtl {
+                    rect(x - w, x);
+                } else {
+                    rect(x, x + w);
+                }
             }
         }
     }
-    for line in layout.lines.iter().filter(|l| visible(l)) {
+    for (i, line) in layout.lines.iter().enumerate().filter(|(_, l)| visible(l)) {
         let text = &layout.display[line.start..line.end];
         if text.chars().all(unicode::is_white_space) {
             continue;
@@ -341,34 +481,42 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             Some((s, e, color)) => vec![(line.start, s, p.color), (s, e, color), (e, line.end, p.color)],
             None => vec![(line.start, line.end, p.color)],
         };
-        for (start, end, color) in runs {
-            if layout.display[start..end].chars().all(unicode::is_white_space) {
-                continue;
+        // Each part with one direction, in visual order, in the parts with one color.
+        for run in &layout.runs[i] {
+            for &(start, end, color) in &runs {
+                let (start, end) = (start.max(run.start), end.min(run.end));
+                if start >= end || layout.display[start..end].chars().all(unicode::is_white_space) {
+                    continue;
+                }
+                let xa = run.place(host, layout.font, layout.size, &layout.display, start);
+                let xb = run.place(host, layout.font, layout.size, &layout.display, end);
+                out.push(DisplayItem::Text {
+                    origin: Point::new(xa.min(xb) - p.scroll.x, line.y - p.scroll.y + half_leading + layout.ascent),
+                    text: layout.display[start..end].to_string(),
+                    font: layout.font,
+                    size: layout.size,
+                    color,
+                    letter_spacing: 0.0,
+                    word_spacing: 0.0,
+                    width: layout.measure(host, start, end),
+                    rtl: run.rtl,
+                });
             }
-            let x = line.x + layout.measure(host, line.start, start);
-            out.push(DisplayItem::Text {
-                origin: Point::new(x - p.scroll.x, line.y - p.scroll.y + half_leading + layout.ascent),
-                text: layout.display[start..end].to_string(),
-                font: layout.font,
-                size: layout.size,
-                color,
-                letter_spacing: 0.0,
-                word_spacing: 0.0,
-                width: layout.measure(host, start, end),
-            });
         }
     }
     if let Some((start, end)) = layout.preedit {
         // The composition has a line under it: the text is not in the value yet.
-        for line in &layout.lines {
-            let (s, e) = (start.max(line.start), end.min(line.end));
-            if s >= e {
-                continue;
+        for (i, line) in layout.lines.iter().enumerate() {
+            for run in &layout.runs[i] {
+                let (s, e) = (start.max(run.start), end.min(run.end));
+                if s >= e {
+                    continue;
+                }
+                let xa = run.place(host, layout.font, layout.size, &layout.display, s) - p.scroll.x;
+                let xb = run.place(host, layout.font, layout.size, &layout.display, e) - p.scroll.x;
+                let y = (line.y - p.scroll.y + half_leading + layout.ascent + layout.size * 0.12).round() + 0.5;
+                out.push(DisplayItem::Line { from: Point::new(xa.min(xb), y), to: Point::new(xa.max(xb), y), width: 1.0, color: p.color, style: BorderStyle::Solid });
             }
-            let x0 = line.x + layout.measure(host, line.start, s) - p.scroll.x;
-            let x1 = line.x + layout.measure(host, line.start, e) - p.scroll.x;
-            let y = (line.y - p.scroll.y + half_leading + layout.ascent + layout.size * 0.12).round() + 0.5;
-            out.push(DisplayItem::Line { from: Point::new(x0, y), to: Point::new(x1, y), width: 1.0, color: p.color, style: BorderStyle::Solid });
         }
     }
     if let Some(caret) = p.caret {

@@ -388,9 +388,8 @@ fn text_align_moves_the_text_the_caret_and_the_hit_test() {
     assert_eq!(h.marked("t"), "a[bc]");
     h.up(90.0, 10.0);
 
-    // The text at the right edge leaves one pixel for the caret.
     let mut h = harness(&format!("{PLAIN}<input id=t value=abc style='width:100px;text-align:right'>"));
-    assert_eq!(origin(&h), Some(69.0));
+    assert_eq!(origin(&h), Some(70.0));
     h.clock.advance(1000.0);
     h.down(5.0, 10.0);
     assert_eq!(h.marked("t"), "|abc");
@@ -408,8 +407,14 @@ fn text_align_moves_the_text_the_caret_and_the_hit_test() {
         DisplayItem::Text { origin, .. } => Some(origin.x),
         _ => None,
     }).collect();
-    assert_eq!(places[..2], [69.0, 49.0]);
+    assert_eq!(places[..2], [70.0, 50.0]);
     assert!(places[2..].iter().any(|x| x % 100.0 == 35.0), "{places:?}");
     h.down(2.0, 30.0);
     assert_eq!(h.marked("t"), "abc\n|abcde");
+
+    // `start` and `end` follow the direction of the control.
+    for (style, x) in [("direction:rtl", 70.0), ("direction:rtl;text-align:end", 0.0), ("text-align:end", 70.0), ("direction:rtl;text-align:left", 0.0)] {
+        let h = harness(&format!("{PLAIN}<input id=t value=abc style='width:100px;{style}'>"));
+        assert_eq!(origin(&h), Some(x), "{style}");
+    }
 }

@@ -710,10 +710,30 @@ active calls.
   expression literal. Source text from the host has no record, thus the usual path does no more work.
 - Auto-accessors (`accessor x = 1`): the parser makes a getter and a setter that read and write a private field.
   No source text can contain the name of this field. The compiler evaluates the key one time.
-- Decorators: the parser reads all forms. The compiler evaluates the decorators of the class before the class, and
-  the decorators of an element before its key. `ApplyDecorators` runs after the elements are defined and before the
-  name of the class is initialized. It calls each decorator with the value and a context object, in the order of the
-  proposal (`builtins/decorators.rs`). Section 7 lists the part that is not done.
+- Decorators (proposal-decorators, the spec text of ecma262 pull request 2417; proposal-decorator-metadata):
+  - The parser reads all forms. The compiler evaluates the decorators of the class before the class, and the
+    decorators of an element before its key. A decorator that is a member expression gets its object as `this`, as
+    for a call.
+  - The compiler defines the elements as for a class without decorators. `ApplyDecorators` runs after the elements
+    are defined and before the name of the class is initialized (`builtins/decorators.rs`). It calls the decorators
+    in the order of ClassDefinitionEvaluation: the static methods, getters, setters, and accessors, then the same of
+    the instance, then the static fields, then the instance fields, then the class. Each element in source order,
+    and its decorators from the last to the first.
+  - A replacement goes into the place of the original function: the property of a public element, the private
+    element of the class, or the entry of the field list of an instance private method. A later element with the same
+    key keeps its value, as without decorators. The class that the class decorators give is the value of the class
+    binding, and the `this` of the static fields, the static blocks, and the extra initializers.
+  - The field list has two more kinds of entries. Kind 7, after the private methods: the extra initializers of the
+    instance methods. They run before the fields. Kind 6, before a field or the storage of an accessor: a slot that
+    `apply` fills with the initializers and the extra initializers of the element. The initial value goes to the
+    initializer of the first decorator, then to the next one (TypeScript and Babel do this; the spec text prepends
+    the initializers to the original initializer, and then the original initializer would give the value). The extra
+    initializers run after the field is defined. A static field has its slot in a register (`FieldInitializers`).
+  - The extra initializers of the static methods run after the class binding is initialized and before the static
+    fields; those of the class run after the static fields (`RunInitializers`).
+  - A class with a decorator gets a metadata object. Its prototype is `Symbol.metadata` of the parent class, or null.
+    `apply` defines it on the final class: writable, not enumerable, configurable. `Function.prototype` has no
+    `Symbol.metadata` property (the metadata proposal gives it null; TypeScript and Babel do not).
 - Modules: all top-level bindings of a module are in boxes. The body of a module is a function. It gets the boxes as upvalues.
   An import of a name is an upvalue that points at the box of the module that declares the name. Thus an import is a live binding.
   A module namespace object holds the box of each export.
@@ -1098,8 +1118,6 @@ Not now. This section says what the design keeps ready for it.
   SharedArrayBuffer. The bytes and the waiter list of the buffer are behind a mutex (`builtins/shared.rs`).
   `Atomics.wait` puts the thread to sleep. `Engine::run_jobs` settles the promises of `Atomics.waitAsync`, and
   `Engine::wait_for_event` sleeps until there is one to settle. Only the test host can start an agent (`builtins/agent.rs`).
-- Decorators: a decorator that returns a replacement, and the properties `access` and `addInitializer` of the
-  context object. Each of them stops the script with `Unsupported`. Test262 has only syntax tests for decorators.
 - `Function.prototype.toString` shows `U+FFFD` for a lone surrogate in the source text of `eval` code.
 - Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
 

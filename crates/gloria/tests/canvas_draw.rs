@@ -252,6 +252,40 @@ fn transforms() {
 }
 
 #[test]
+fn filters() {
+    let mut h = page();
+    // A color filter changes each pixel of the shape with the matrix of Filter Effects 1. The luminance of red is
+    // 0.2126.
+    assert_eq!(eval(&mut h, "x.filter = 'grayscale(1)'; x.fillStyle = '#ff0000'; x.fillRect(10, 10, 10, 10); return [px(15, 15), al(9, 15), area()]"), "[[54,54,54,255],0,100]");
+    assert_eq!(eval(&mut h, "x.filter = 'invert(1)'; x.fillStyle = '#ff0000'; x.fillRect(0, 0, 4, 4); return px(1, 1)"), "[0,255,255,255]");
+    assert_eq!(eval(&mut h, "x.filter = 'opacity(0.5)'; x.fillRect(0, 0, 4, 4); return near(px(1, 1), [0, 0, 0, 128], 1)"), "true");
+    // The functions apply in their order.
+    assert_eq!(eval(&mut h, "x.filter = 'invert(1) grayscale(1)'; x.fillStyle = '#ff0000'; x.fillRect(0, 0, 4, 4); return px(1, 1)"), "[201,201,201,255]");
+    // A blur spreads the shape outside of its edges, and the sum of the alpha stays.
+    assert_eq!(eval(&mut h, "x.filter = 'blur(2px)'; x.fillRect(15, 15, 10, 10); return [al(20, 20) > 200, al(13, 20) > 10, al(13, 20) < 128, al(5, 20), near([area()], [100], 3)]"), "[true,true,true,0,true]");
+    // A drop shadow is under the shape; `currentColor` is the color of the `canvas` element.
+    assert_eq!(eval(&mut h, "c.style.color = '#0000ff'; x.filter = 'drop-shadow(10px 0 0 currentColor)'; x.fillStyle = '#ff0000'; x.fillRect(2, 2, 6, 6); c.style.color = ''; return [px(3, 3), px(15, 3), al(19, 3), area()]"), "[[255,0,0,255],[0,0,255,255],0,72]");
+    // The filter is in the state of `save` and `restore`. A value that does not parse changes nothing.
+    assert_eq!(eval(&mut h, "x.filter = 'invert(1)'; x.save(); x.filter = 'none'; x.filter = 'blur(-1px)'; const inner = x.filter; x.restore(); x.fillRect(0, 0, 4, 4); return [inner, x.filter, px(1, 1)]"), r#"["none","invert(1)",[255,255,255,255]]"#);
+    // A list with `url()` draws as `none`: a canvas has no SVG filter.
+    assert_eq!(eval(&mut h, "x.filter = 'url(#f) invert(1)'; x.fillRect(0, 0, 4, 4); return [x.filter, px(1, 1)]"), r#"["url(#f) invert(1)",[0,0,0,255]]"#);
+    // The filter applies to strokes, images, and text. `clearRect` and `putImageData` have no filter.
+    assert_eq!(eval(&mut h, "x.filter = 'invert(1)'; x.lineWidth = 2; x.strokeRect(3, 3, 6, 6); return px(3, 5)"), "[255,255,255,255]");
+    assert_eq!(eval(&mut h, "x.filter = 'invert(1)'; x.drawImage(small(['#00ff00'], 1), 2, 2, 4, 4); return px(3, 3)"), "[255,0,255,255]");
+    assert_eq!(eval(&mut h, "x.filter = 'invert(1)'; x.font = '20px serif'; x.fillText('a', 0, 20); return px(5, 10)"), "[255,255,255,255]");
+    assert_eq!(eval(&mut h, "x.fillRect(0, 0, 40, 40); x.filter = 'blur(4px) invert(1)'; x.clearRect(2, 2, 6, 6); x.putImageData(new ImageData(2, 2), 20, 20); return [px(1, 1), px(3, 3), 1600 - area()]"), "[[0,0,0,255],[0,0,0,0],40]");
+    // The shadow comes from the filtered shape. The global alpha and the clipping region apply after the filter.
+    assert_eq!(eval(&mut h, "x.filter = 'invert(1)'; x.shadowColor = '#ff0000'; x.shadowOffsetX = 20; x.globalAlpha = 0.5; x.fillStyle = '#000000'; x.fillRect(2, 2, 6, 6); return [near(px(3, 3), [255, 255, 255, 128], 1), near(px(23, 3), [255, 0, 0, 128], 1)]"), "[true,true]");
+    assert_eq!(eval(&mut h, "x.rect(0, 0, 20, 40); x.clip(); x.filter = 'blur(3px)'; x.fillRect(10, 10, 20, 20); return [al(19, 20) > 0, al(20, 20), al(25, 20)]"), "[true,0,0]");
+    // A shape outside of the bitmap brings its blur and its shadow into the bitmap.
+    assert_eq!(eval(&mut h, "x.filter = 'drop-shadow(30px 0 0 #ff0000)'; x.fillRect(-20, 0, 10, 10); return [px(15, 5), area()]"), "[[255,0,0,255],100]");
+    assert_eq!(eval(&mut h, "x.filter = 'blur(2px)'; x.fillRect(-10, 0, 10, 10); return [al(0, 5) > 100, al(1, 5) > 0, al(8, 5)]"), "[true,true,0]");
+    // The operator `copy` clears the bitmap outside of the filtered shape.
+    assert_eq!(eval(&mut h, "x.fillRect(0, 0, 40, 40); x.globalCompositeOperation = 'copy'; x.filter = 'invert(1)'; x.fillRect(10, 10, 4, 4); return [px(11, 11), al(30, 30)]"), "[[255,255,255,255],0]");
+    assert!(warnings(&mut h).is_empty());
+}
+
+#[test]
 fn shadows() {
     let mut h = page();
     let on = "x.shadowColor = '#ff0000'; x.shadowOffsetX = 20;";

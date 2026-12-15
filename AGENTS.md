@@ -61,8 +61,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `intl402`: 3409 of 3421 tests pass. The 12 tests that fail need a Chinese or Dangi year that is not in the table. Git ignores `test262-results/`; the committed numbers are in the two summaries in `docs/`.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
   `with`, direct `eval`, mapped arguments objects, modules, `import()`, `using`, `await using`,
-  auto-accessors. Decorators: the syntax and the calls are done; a decorator that returns a replacement,
-  `context.access`, and `context.addInitializer` give `Unsupported` (Test262 has only syntax tests for decorators).
+  auto-accessors, decorators with decorator metadata (Test262 has only syntax tests for decorators).
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
@@ -86,9 +85,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   import maps with `imports` and `scopes`; `import` and `import.meta.resolve` use one function (`ModuleFiles::resolve`
   in `page.rs`; tests: `crates/gloria/tests/dom_modules.rs`).
 - Done for modules: `import defer`, `import.defer()`, `import source`, `import.source()`, `type: "json"`, `type: "text"`, `type: "bytes"`.
-- Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
-  decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
-  `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
+- Auto-accessors (`accessor x`) are done. Decorators are done for each kind of element and for classes: replacements,
+  `context.access`, `context.addInitializer`, `context.metadata`, and `Symbol.metadata` (`builtins/decorators.rs`;
+  `docs/js-engine-design.md`, section 5, "Decorators"; tests: `crates/gloria-js/tests/decorators.rs`). The source of
+  the order is the spec text of ecma262 pull request 2417; the order of the initializers of a field is the order of
+  TypeScript and Babel.
 - A run of the engine can suspend and continue (`crates/gloria-js/src/slice.rs`; `docs/js-engine-design.md`,
   section 5b; tests: `tests/slice.rs`): `Vm::set_slice_budget`, `call_sliced`, `run_jobs_sliced`, `resume`,
   `cancel_suspended`. Only the outermost run suspends, and only while no native function is in it. An async
@@ -271,7 +272,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - A page has four budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
-  that the host did not send), the Blob objects with the `blob:` URLs (`Page::set_blob_limit`, default 256 MiB),
+  that the host did not send), the Blob objects with the `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`, default 256 MiB),
   and the states of the session history (`Page::set_history_limit`, default 32 MiB; `history_memory`). The foreign
   documents and their workers get one half of each.
   A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
@@ -344,12 +345,28 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`CssColor::Expr`) and each use calculates it, so `CssColor` is not `Copy`. The display list has sRGB colors with
   8 bits: `CssColor::resolve` maps a color into the gamut (CSS Color 4, section 13.2). The tests are the unit tests
   of the module and `crates/gloria/tests/css_color.rs`.
+- Bidirectional text is done (`crates/gloria/src/bidi/`, `direction.rs`, `layout/inline.rs`; `docs/browser-design.md`,
+  section 6, "Inline layout", has the rules and what is not done for `direction: rtl`). `bidi` is UAX 9 of Unicode
+  17.0.0; `scripts/gen-bidi-tables.py` writes `bidi/tables.rs`, and `tests/bidi_conformance.rs` runs the two test files
+  of the UCD (it skips them when `scripts/get-ucd.sh` did not run). Inline layout runs the algorithm only when the
+  text has a character from right to left or a box has `direction: rtl`. A text item with `rtl: true` is in logical
+  order; the host draws it from right to left (`docs/embedding.md`). A new per-run structure of the inline layout adds
+  its bytes to the meter (`BIDI_BYTES_PER_CHAR`). The caret of a text control moves in logical order. The tests are
+  `tests/bidi_style.rs`, `tests/bidi_layout.rs`, and `crates/gloria-ref/pages/bidi.html`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
   (`LayoutCx::set_subgrid`). A new use of the tracks of a grid must read `AxisGeom`: `pos` has the areas of the items,
   and `raw` has the tracks for a subgrid. The tests are `tests/pages/grid-subgrid*.html` and
   `crates/gloria-ref/pages/subgrid.html`.
+- Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
+  (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
+  context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the
+  opacity; a stacking context that has a box with a blend mode is a group too (it isolates the blend mode).
+  `crates/gloria/src/filter.rs` has the pixel operations in sRGB; the canvas and the reference backend use them.
+  `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
+  its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
+  and `crates/gloria-ref/pages/filters.html`.
 - Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
   update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
@@ -365,9 +382,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A font belongs to one document: `PageText` puts its id only into the queries of that document. The reference
   backend reads TrueType, OpenType, and WOFF 1 (`crates/gloria-ref/src/woff.rs`). The page decodes WOFF 2 itself
   (`woff2.rs`, with the Brotli decompressor `brotli.rs`; both are code of this repository) and gives the host the
-  font file. `gloria::brotli::decompress` is public: a host can decode `Content-Encoding: br` with it. `local()`,
-  `document.fonts`, and `FontFace` are not implemented. `crates/gloria-ref/pages/blocks.ttf` is a font of this
-  repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file and `crates/gloria/tests/fonts.rs`.
+  font file. `gloria::brotli::decompress` is public: a host can decode `Content-Encoding: br` with it. `local()` is
+  not implemented. The CSS Font Loading API (`FontFace`, `document.fonts`, `FontFaceSetLoadEvent`) is in `js/fonts.js`
+  and `js/fonts.rs`: a face of a script is a face of `font::FontSet` with a number (`FaceId`), and a face that a
+  script adds to `document.fonts` takes part in the font matching as the face of a rule does. Rust calls
+  `hooks.fontsUpdate` at the next `pump` after a change of a face (`Core::fonts_changed`). The data of a face of a
+  script counts in the Blob budget. The API is not in workers. `crates/gloria-ref/pages/blocks.ttf` is a font of this
+  repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file, `crates/gloria/tests/fonts.rs`, and `crates/gloria/tests/font_loading.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
   the first frame of a GIF with its own decoder. AVIF and the ICO format are not decoded: no `zune-*` crate does it.
   WebP has a decoder of this repository (`webp.rs` and `webp/`: lossy, lossless, the alpha plane, and the first
@@ -379,9 +400,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
 - Streams and compression: `js/streams.js` has the Streams Standard (`ReadableStream`, `WritableStream`,
-  `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`). Readable byte
-  streams are not implemented: `type: 'bytes'` throws a `NotSupportedError`. `Blob.stream()` and the `body` of a
-  response are streams of `Uint8Array` chunks, and `new Response(stream)` reads a stream; the body of a `fetch`
+  `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`) and the readable
+  byte streams (`type: 'bytes'`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`,
+  `ReadableStreamBYOBRequest`, `autoAllocateChunkSize`, the tee of a byte stream; tests: `tests/byte_streams.rs`).
+  A byte stream takes the buffer of each view that it gets (TransferArrayBuffer); a binding reads a view of a script
+  with `viewArg` (`S.viewParts`). `Blob.stream()` and the `body` of a response are byte streams of `Uint8Array`
+  chunks, and `new Response(stream)` reads a stream; the body of a `fetch`
   response gives its first chunk when the network sent all bytes. `S.streams` has the functions that `net.js` and
   `compression.js` use. `crates/gloria/src/deflate.rs` is DEFLATE with the containers of zlib and gzip (a
   compressor and a decompressor for data in parts; code of this repository); `CompressionStream`,
@@ -413,8 +437,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").
   The canvases of the documents whose origin is not the origin of the page hold at most one half of the memory
   limit (`budget::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
-  The limits are in the design (`tests/canvas_limits.rs`). `filter`, WebGL, `OffscreenCanvas`, and `ImageBitmap` are
-  not implemented. The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
+  The limits are in the design (`tests/canvas_limits.rs`). WebGL, `OffscreenCanvas`, and `ImageBitmap` are
+  not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
+  "The filter"). The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
   `tests/canvas_review.rs` has the attack tests of an independent review.
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page

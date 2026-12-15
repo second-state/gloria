@@ -31,6 +31,15 @@ br { display: inline; }
 wbr { display: inline; }
 ruby, rt { display: inline; }
 
+[dir]:dir(ltr), bdi:dir(ltr), input[type=tel i]:dir(ltr) { direction: ltr; }
+[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,
+pre, search, xmp { unicode-bidi: isolate; }
+bdi, output, [dir] { unicode-bidi: isolate; }
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+input[dir=auto i]:is([type=search i], [type=tel i], [type=url i], [type=email i]), textarea[dir=auto i],
+pre[dir=auto i] { unicode-bidi: plaintext; }
+
 a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
 a:link:active { color: #ff0000; }
 
@@ -43,13 +52,13 @@ h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; }
 :is(article, aside, nav, section) h1 { font-size: 1.5em; margin: 0.83em 0; }
 :is(article, aside, nav, section) :is(article, aside, nav, section) h1 { font-size: 1.17em; margin: 1em 0; }
 
-dir, menu, ul { list-style-type: disc; margin: 1em 0; padding-left: 40px; }
-ol { list-style-type: decimal; margin: 1em 0; padding-left: 40px; }
+dir, menu, ul { list-style-type: disc; margin: 1em 0; padding-inline-start: 40px; }
+ol { list-style-type: decimal; margin: 1em 0; padding-inline-start: 40px; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) { margin-top: 0; margin-bottom: 0; }
 :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
 li { display: list-item; }
-dd { margin-left: 40px; }
+dd { margin-inline-start: 40px; }
 summary { cursor: pointer; }
 details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }

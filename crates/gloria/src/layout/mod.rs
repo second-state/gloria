@@ -88,6 +88,8 @@ pub struct LayoutCx<'a> {
     /// More than zero while a layout finds the min-content or the max-content width of a box. Then the inline
     /// content does not place its floats: a float adds its width to the width of the content.
     sizing: u32,
+    /// The box of the root element. A filter on it does not make a containing block. The pointer is only an identity.
+    root: *const LayoutBox,
 }
 
 /// The input of `layout_box`: the box, the content-box width, the containing block, the forced height, and
@@ -118,6 +120,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         abs: Vec::new(),
         measuring: 0,
         sizing: 0,
+        root: root as *const LayoutBox,
     };
     let cb = Cb { width: viewport.width, height: Some(viewport.height) };
     let mut floats = FloatCtx::new();
@@ -646,11 +649,19 @@ impl<'a> LayoutCx<'a> {
             BoxKind::Table => table::layout(self, b, content_w, cb),
             _ => self.layout_block_root(b, content_w, cb, forced_height),
         };
-        if b.style.is_positioned() {
+        if let Some(fixed) = self.abs_container(b) {
             let pb = frag.padding_box();
-            self.resolve_abs(mark, &mut frag, pb, false);
+            self.resolve_abs(mark, &mut frag, pb, fixed);
         }
         frag
+    }
+
+    /// The descendants out of flow that a box is the containing block for: `None` for none, `Some(false)` for
+    /// the absolutely positioned boxes (a positioned box), and `Some(true)` also for the fixed boxes (a box with
+    /// a filter that is not the root element).
+    pub(super) fn abs_container(&self, b: &LayoutBox) -> Option<bool> {
+        let fixed = b.style.has_filter() && !std::ptr::eq(b, self.root);
+        (b.style.is_positioned() || fixed).then_some(fixed)
     }
 
     /// Lays out a float, an inline-block, or another box whose width shrinks to fit. Returns the fragment at (0, 0).
@@ -754,7 +765,7 @@ impl<'a> LayoutCx<'a> {
 
     /// Lays out the pending positioned boxes from `mark` on and adds them to `frag`.
     /// `cb_rect` is the containing block, relative to the border box of `frag`.
-    /// A box with `position: fixed` waits for the viewport (`all` is true there).
+    /// A box with `position: fixed` waits for the viewport or for a box with a filter (`all` is true there).
     pub fn resolve_abs(&mut self, mark: usize, frag: &mut Fragment, cb_rect: Rect, all: bool) {
         let pending: Vec<AbsPending<'a>> = self.abs.drain(mark..).collect();
         let mut keep = Vec::new();
@@ -766,7 +777,8 @@ impl<'a> LayoutCx<'a> {
             let inner_mark = self.abs.len();
             let mut child = self.layout_absolute(entry.b, cb_rect, entry.pos);
             if all {
-                // This is the viewport: it is also the containing block of the fixed boxes inside `child`.
+                // This is the viewport or a box with a filter: it is also the containing block of the fixed boxes
+                // inside `child`.
                 // Their fragments are children of `child`, so that they paint in its stacking context.
                 let rect = Rect::new(cb_rect.x - child.rect.x, cb_rect.y - child.rect.y, cb_rect.width, cb_rect.height);
                 self.resolve_abs(inner_mark, &mut child, rect, true);
