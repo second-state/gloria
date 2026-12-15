@@ -1,0 +1,19 @@
+<!doctype html>
+<style>
+  body { margin: 0; font: 20px/20px monospace; }
+  #auto { columns: 2; column-gap: 10px; column-fill: auto; height: 60px; width: 200px; }
+  #auto div { height: 25px; }
+  #over { columns: 2; column-gap: 0; column-fill: auto; height: 40px; width: 200px; margin-top: 10px; }
+  #tall { display: block; width: 30px; height: 100px; }
+  #forced { columns: 3; column-gap: 0; margin-top: 70px; }
+  #forced div { height: 20px; }
+  #inner { columns: 2; column-gap: 0; margin-top: 10px; position: relative; }
+  #inner .cols { columns: 2; column-gap: 4px; }
+  #inner .cols div, #inner > div { height: 30px; }
+  #abs { position: absolute; width: 10px; height: 10px; }
+  #float { float: right; width: 40px; height: 50px; }
+</style>
+<div id=auto><div id=a1></div><div id=a2></div><div id=a3></div><div id=a4></div><div id=a5></div><div id=a6></div></div>
+<div id=over><div id=o1 style="height:20px"></div><svg id=tall></svg><div id=o2 style="height:20px"></div></div>
+<div id=forced><div id=f1></div><div id=f2 style="break-before:column"></div><div id=f3 style="break-after:column"></div><div id=f4></div></div>
+<div id=inner><div id=i1></div><div class=cols id=i2><div id=i3></div><div id=i4></div></div><div id=float></div><div id=i5>xx yy</div><div id=abs></div><div id=i6></div></div>

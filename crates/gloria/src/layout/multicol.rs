@@ -479,7 +479,8 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
             for (j, t) in tops.iter().enumerate() {
                 tallest = tallest.max(match tops.get(j + 1) {
                     Some(next) => strip.extent(*t, *next),
-                    None => end - t,
+                    // A margin after the last box does not make the columns higher than the balanced height.
+                    None => strip.extent(*t, next_row).max((end - t).min(h)),
                 });
             }
             tallest

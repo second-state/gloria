@@ -1,0 +1,21 @@
+<!doctype html>
+<style>
+  body { margin: 0; font: 20px/20px monospace; }
+  #m { columns: 2; column-gap: 20px; column-rule: 2px solid; }
+  #m p { margin: 0 0 10px; }
+  h2 { column-span: all; font: inherit; margin: 10px 30px; padding: 5px; }
+  section { border-left: 6px solid; padding-left: 4px; }
+  #n { columns: 3; column-gap: 0; margin-top: 10px; }
+  #n div { height: 20px; break-inside: avoid; }
+  #n .wide { column-span: all; height: 15px; }
+</style>
+<div id=m>
+  <p id=p1>aaaa bbbb cccc dddd eeee ffff</p>
+  <h2 id=h1>first heading</h2>
+  <section id=s>
+    <p id=p2>gggg hhhh iiii jjjj kkkk llll mmmm nnnn</p>
+    <h2 id=h2>second</h2>
+    <p id=p3>oooo pppp</p>
+  </section>
+</div>
+<div id=n><div class=wide id=w0></div><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div class=wide id=w1></div><div class=wide id=w2></div></div>

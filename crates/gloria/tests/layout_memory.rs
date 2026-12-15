@@ -156,6 +156,14 @@ fn tables_grids_and_flex_containers_are_too_large() {
 }
 
 #[test]
+fn the_parts_of_the_boxes_in_many_columns_are_too_large() {
+    // Each of the 60 blocks has a part in each of the columns after its top, and the container has 1000 columns.
+    too_large("document.body.style.cssText = 'columns:2;column-fill:auto;height:1px'; let g = document.body; for (let i = 0; i < 60; i++) { const c = document.createElement('div'); c.style.paddingTop = '10px'; g.appendChild(c); g = c; }");
+    // The gaps of 1000 columns in each of 20 containers.
+    too_large("let s = ''; for (let i = 0; i < 20; i++) s += '<div style=\"column-width:1px;column-gap:0;width:1000px\"><div style=\"height:2000px\"></div></div>'; document.body.innerHTML = s;");
+}
+
+#[test]
 fn replaced_elements_and_controls_are_too_large() {
     too_large("for (let i = 0; i < 800; i++) document.body.appendChild(document.createElement('img'));");
     too_large("let s = ''; for (let i = 0; i < 800; i++) s += '<svg width=10 height=10><rect width=5 height=5 fill=red></rect></svg>'; document.body.innerHTML = s;");

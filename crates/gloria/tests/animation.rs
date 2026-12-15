@@ -200,6 +200,32 @@ fn hover_starts_a_transition_of_a_color() {
 }
 
 #[test]
+fn the_properties_of_columns_are_interpolated() {
+    let mut h = page(
+        "<style>#m{column-count:1;column-gap:0;column-rule:2px solid rgb(0, 0, 0);transition:all 1s linear}
+        #m.on{column-count:5;column-gap:40px;column-rule:10px solid rgb(200, 100, 0)}
+        #w{column-width:100px;transition:column-width 1s linear}#w.on{column-width:300px}
+        #n{column-count:auto;column-width:50px;transition:column-count 1s linear}#n.on{column-count:4}</style>
+        <div id=m><div style='height:20px'></div></div><div id=w></div><div id=n></div>",
+    );
+    eval(&mut h, "for (const id of ['m', 'w', 'n']) document.getElementById(id).className = 'on'");
+    h.page.pump();
+    step(&mut h, 500.0);
+    // The count is an integer: 3 at the middle.
+    assert_eq!(computed(&mut h, "m", "column-count"), "3");
+    assert_eq!(computed(&mut h, "m", "column-gap"), "20px");
+    assert_eq!(computed(&mut h, "m", "column-rule-width"), "6px");
+    assert_eq!(computed(&mut h, "m", "column-rule-color"), "rgb(100, 50, 0)");
+    assert_eq!(computed(&mut h, "w", "column-width"), "200px");
+    // `auto` has no value between it and a number: the value changes at once.
+    assert_eq!(computed(&mut h, "n", "column-count"), "4");
+    // The layout has the three columns of the middle: 20 pixels of content in parts of 6.67 pixels.
+    assert_eq!(h.page.dump_layout().lines().filter(|l| l.contains("<div> ") && l.ends_with(" 120x6.67")).count(), 3, "{}", h.page.dump_layout());
+    step(&mut h, 500.0);
+    assert_eq!(computed(&mut h, "m", "column-count"), "5");
+}
+
+#[test]
 fn values_without_a_middle_do_not_make_a_transition() {
     let mut h = page(
         "<style>#a{width:auto;height:20px;visibility:visible;text-align:left;transition:all 1s linear}

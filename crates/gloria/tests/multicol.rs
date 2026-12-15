@@ -426,3 +426,33 @@ fn a_change_of_the_count_lays_out_again() {
     h.settle();
     assert_eq!(h.rect("c"), r(0.0, 80.0, 400.0, 40.0));
 }
+
+#[test]
+fn the_hit_test_and_the_scrollable_overflow_have_all_columns() {
+    let mut h = page(
+        "<div id=m style='columns:2;column-gap:20px;column-rule:4px solid;column-fill:auto;height:40px;overflow:auto'>
+           <div id=a class=k style='height:40px'></div><div id=b class=k style='height:40px'></div><div id=c class=k style='height:40px'></div>
+         </div>",
+    );
+    assert_eq!(h.page.hit_test(10.0, 10.0), Some(h.id("a")));
+    assert_eq!(h.page.hit_test(300.0, 10.0), Some(h.id("b")));
+    // The gap and its rule belong to the container.
+    assert_eq!(h.page.hit_test(200.0, 10.0), Some(h.id("m")));
+    // The third column is outside of the content box: the container scrolls to it.
+    assert_eq!(h.rect("c"), r(420.0, 0.0, 190.0, 40.0));
+    h.page.handle_event(gloria::page::InputEvent::Wheel { x: 10.0, y: 10.0, dx: 1000.0, dy: 1000.0 });
+    assert_eq!(eval(&mut h, "const m = document.getElementById('m'); return [m.scrollLeft, m.scrollTop]"), "[210,0]");
+}
+
+#[test]
+fn a_list_and_inline_content_are_in_columns() {
+    let h = page("<ul id=m style='columns:2;column-gap:0;margin:0;padding:0 0 0 40px'><li id=a>one</li><li id=b>two</li><li id=c>three</li><li id=d>four</li></ul>");
+    assert_eq!(h.rect("a"), r(40.0, 0.0, 180.0, 20.0));
+    assert_eq!(h.rect("b"), r(40.0, 20.0, 180.0, 20.0));
+    assert_eq!(h.rect("c"), r(220.0, 0.0, 180.0, 20.0));
+    assert_eq!(dump_lines(&h, "marker").len(), 4);
+    // An inline-block container has the width of its columns.
+    let h = page("<span id=m style='display:inline-block;columns:2;column-gap:10px'><span id=a style='display:block;width:50px;height:20px'></span><span id=b style='display:block;width:50px;height:20px'></span></span>");
+    assert_eq!(h.rect("m"), r(0.0, 0.0, 110.0, 20.0));
+    assert_eq!(h.rect("b"), r(60.0, 0.0, 50.0, 20.0));
+}

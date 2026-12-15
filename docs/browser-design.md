@@ -598,7 +598,8 @@ Round 1 (this round):
 `white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
-`row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
+`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
@@ -639,7 +640,9 @@ pseudo-element only on an element that can use it, and only if a selector of an 
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `inset`, `transition`, `animation`.
+`outline`, `text-decoration`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
+`page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
+and `-webkit-column-break-after` are names of `break-before` and `break-after`.
 
 Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template-rows`, `grid-template-areas`,
 `grid-auto-columns`, `grid-auto-rows`, `grid-auto-flow`, `grid-row-start`, `grid-row-end`, `grid-column-start`,
@@ -657,12 +660,13 @@ declaration and layout or paint reads the value. The parser accepts some values 
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
 `white-space: break-spaces`, `word-break: keep-all`,
-a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, and the style of a line in
-`text-decoration`. `background-clip: text` does not parse. A property that the engine does not know does not
+a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
+`text-decoration`, and the values of `break-before`, `break-after`, and `break-inside` that are not for columns
+(`avoid` between boxes, and the values for pages and regions). `background-clip: text` does not parse. A property that the engine does not know does not
 parse, so the answer is false (`filter`, `writing-mode`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: multi-column, filters, 3D transforms,
+Later rounds: filters, 3D transforms,
 writing modes, `@layer`, `@container`, `::first-line`, `@counter-style`.
 
 ### Transitions and animations
@@ -674,7 +678,8 @@ is a transition or an animation.
 `steps()`, `step-start`, or `step-end`. `linear()` with stops does not parse. The properties with values that the
 engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
-`letter-spacing`, `word-spacing`, `text-indent`, the gaps, the flex factors, `box-shadow`, `text-shadow`,
+`letter-spacing`, `word-spacing`, `text-indent`, the gaps, `column-count` (an integer), `column-width`, the width
+and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
 `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, and
 `visibility`. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
@@ -768,7 +773,8 @@ A box has a `ComputedStyle`, an optional `NodeId`, a kind, and children.
 ### The fragment tree
 
 Layout returns fragments. A fragment has a border box rectangle. The position is relative to the border box of the parent fragment.
-One inline box can make more than one fragment (one for each line).
+One inline box can make more than one fragment (one for each line), and one block box in a multi-column container
+can make one fragment for each column ("Multi-column layout").
 A fragment is one of: box, line, text, replaced content (image, form control), list marker.
 A layout tree dump prints the fragment tree. The tests compare this text.
 
@@ -787,7 +793,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - Margins collapse as in CSS 2.2 section 8.3.1: siblings, parent with first child, parent with last child, and an empty block with itself.
   The top margin of a box is known before the layout of its content: a function reads the styles of the first-child chain.
 - These boxes make a new BFC: the root, floats, absolutely positioned boxes, inline-blocks, table cells, table captions,
-  flex items, and boxes with `overflow` other than `visible`.
+  flex items, boxes with `overflow` other than `visible`, multi-column containers, and boxes with `column-span: all`.
 - Widths follow CSS 2.2 section 10.3. Heights follow section 10.6. `box-sizing`, `min-*`, and `max-*` apply.
 
 ### Floats
@@ -883,6 +889,91 @@ The other limits: the column sizes are not computed again after the row sizes (s
 replaced element does not stretch (`normal` and `stretch` are the same value in `ComputedStyle`); the baseline alignment
 is only for the block axis and for items that span one row; a percentage track or gap in a container of unknown size is `auto` or zero;
 an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.
+
+### Multi-column layout
+
+`layout::multicol` is CSS Multi-column Layout Level 1. A block container with a `column-count` or a `column-width`
+that is not `auto` is a multi-column container. It makes a new block formatting context.
+
+**The columns.** `multicol::columns` is the pseudo-algorithm of section 3: `column-count` gives the number of the
+columns; `column-width` gives the largest number of columns of that width that fit; with the two properties the count
+is the largest number. `column-gap: normal` is 1em. The used count is at most 1000.
+
+**The strip.** The container lays out its content one time, as one block formatting context that has the width of a
+column and no end. The block layout and the inline layout do not know about columns. Then the container finds three
+kinds of places in the fragment tree of the strip (`collect`):
+
+- An atom does not break: a line box, a replaced box, a float, a box with `break-inside: avoid`, a box that clips its
+  overflow, a box with a transform, and each box that is not a block container in normal flow (a flex container, a
+  grid, a table, a multi-column container). The top border and the top padding of a block are one atom with the
+  first line of the block. Atoms that overlap (a float and the lines next to it) are one atom.
+- A slice breaks at each position: the part of a block that has no content (a block with a height and no children,
+  the bottom padding).
+- The other places are the margins between boxes. A column does not start in a margin, so a margin at a break goes away.
+
+**The breaks.** `Strip::fill` puts the breaks for columns of one height: a column ends before the atom that does not
+fit, or in a slice at the height, or in a margin. An atom that is higher than a column stays in its column and its
+end is outside of the column; the next content starts the next column. `break-before: column` and
+`break-after: column` (also `always` and `all`) put a break at the edge of the box.
+
+- `column-fill: balance` (the initial value): `Strip::balance` finds the smallest height with which the content needs
+  no more columns than the count. It tries the height of an equal division, and then at most 16 heights by halves
+  between that height and the height of one column: 17 runs of `fill`, each with at most count + 1 columns. The content
+  has no second layout.
+- A container with a `height` or a `max-height` has columns that are not higher. The content that does not fit makes
+  more columns in the inline direction, outside of the content box.
+- `column-fill: auto` with a height fills each column to the height. Without a height, the content is in the first column.
+- A container makes at most 1000 columns. The content after the last break stays in the last column.
+
+**The parts.** `Cutter::cut` cuts the fragment tree at the breaks. A fragment that is in one column moves to it whole.
+A block that has a break in it becomes one fragment for each of its columns: the first has the role `block`, the
+others the role `block-part`. A part has the border and the padding only at an end of the box
+(`box-decoration-break: slice`). A part that is not the last one ends at the height of the column. The children of
+the fragment of the container are the parts in the order of the columns; the container has no fragment for a column.
+The layout slot of a node has the bounds of all parts of its box, so `getBoundingClientRect` gives the bounds.
+The static position of a positioned box is in the column that has its place in the strip.
+
+**`column-span: all`.** A block-level box in flow with this value divides the columns into rows, if it is in the block
+formatting context of the content of the container (a child, or a descendant through blocks that make no formatting
+context). In the strip, the box only records its place (`LayoutCx::spanners`). The content before the place is a row
+of balanced columns; then the container lays out the box at the width of its content box, with margins that do not
+collapse; then the next row starts. A block around the box has parts in the two rows. `layout_box` takes the list of
+places away for the box that it lays out, so a box in a float, in an inline-block, or in a flex item is not a
+spanning box. A box with this value always makes a block formatting context.
+
+**The rules.** For each gap between two columns that have content, the container has a fragment with the role
+`column-rule`: the rectangle of the gap. The paint puts a border item with one side into the middle of each gap,
+above the background of the container (`Builder::column_rules`). `column-rule-width`, `column-rule-style`, and
+`column-rule-color` are paint properties: a change needs no layout. The display list has no new item.
+
+**Intrinsic widths.** The min-content width of a container is the min-content width of its content (not more than
+`column-width`), and the max-content width is the max-content width of its content (not less than `column-width`);
+with a `column-count`, each is that width for each column, and the gaps.
+
+**The limits for input that is not trusted.** The count and the number of columns have the limit of 1000. The search
+for the balanced height has 17 steps. Each part of a box is a fragment, so the layout meter counts it; the lists of
+the atoms, of the slices, and of the columns count too. `collect` and `cut` recurse for each level of blocks in the
+strip: with a low stack, a block does not break (`stack_probe.rs`, the cases `layout-deep-multicol*`). A container in
+a container has one layout for each layout of its parent (`tests/layout_time.rs`).
+
+The limits of multi-column layout:
+
+- A flex container, a grid, a table, a multi-column container, and a box that clips its overflow do not break
+  between columns. A box with a transform does not break.
+- `orphans` and `widows` do not parse: a break can be after the first line or before the last line of a block.
+  `break-before`, `break-after`, and `break-inside` have an effect only for columns; the values `avoid` of
+  `break-before` and `break-after` and the values for pages parse and do nothing (`CSS.supports` is false for them).
+- The lines keep the width that they have in the strip. A float is next to the lines that are next to it in the
+  strip, also when a break is between them. A box with `position: relative` breaks at its moved position.
+- The radii of a border apply to each part of a box. A background image starts again in each part.
+- A table cell and a list item with an outside marker are not multi-column containers.
+- A margin after the last box of a row does not make balanced columns higher.
+- `column-span` has no effect on a box whose parent is an inline box. The floats before a spanning box do not move
+  the lines after it.
+- A percentage in `column-gap` of a container with an intrinsic width is zero for that width.
+
+The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol-*.html`, and
+`crates/gloria-ref/pages/multicol.html`.
 
 ### Table layout
 
@@ -3192,7 +3283,9 @@ Implemented:
 - Layout: block layout with margin collapsing; floats and `clear`; inline layout with the `white-space` modes, `text-align`
   (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
   flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`);
-  grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`); tables with automatic and fixed layout,
+  grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`);
+  multi-column layout (section 6, "Multi-column layout"; the tests are `tests/multicol.rs`, the three `multicol-*.html`
+  pages, and `gloria-ref/pages/multicol.html`); tables with automatic and fixed layout,
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
   (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
@@ -3214,7 +3307,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
 - Tab characters in `white-space: pre` are spaces.
-- `subgrid`, multi-column.
+- Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
+  grid, and a table do not break between columns; `orphans` and `widows`).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
 - `filter`, `backdrop-filter`, `mix-blend-mode`. They do not parse. `mask-image` works only for a box with a
   background color and an image file as the mask (section 6, "SVG").
