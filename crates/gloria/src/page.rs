@@ -469,8 +469,8 @@ pub(crate) enum ImageState {
 /// A box on the path from the viewport to a point.
 struct Hit {
     node: Option<NodeId>,
-    /// The largest scroll offset of a scroll container.
-    max_scroll: Option<Point>,
+    /// The range of the scroll offset of a scroll container.
+    range: Option<crate::paint::build::ScrollRange>,
 }
 
 pub(crate) struct Timer {
@@ -749,6 +749,8 @@ frame_core! {
     content: Size = Size::default(),
     has_sticky: bool = false,
     scroll: Point = Point::default(),
+    scroll_range: crate::paint::build::ScrollRange = Default::default(),
+    scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
     style_dirty: bool = false,
     layout_dirty: bool = false,
     paint_dirty: bool = false,
@@ -1029,6 +1031,10 @@ pub(crate) struct Core {
     /// True if the fragment tree has a box with `position: sticky`.
     has_sticky: bool,
     pub(crate) scroll: Point,
+    /// The range of the scroll offset of the viewport.
+    pub(crate) scroll_range: crate::paint::build::ScrollRange,
+    /// The range of the scroll offset of each box whose content overflows, for the current fragment tree.
+    scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange>,
     pub(crate) style_dirty: bool,
     pub(crate) layout_dirty: bool,
     pub(crate) paint_dirty: bool,
@@ -1829,13 +1835,29 @@ impl Core {
     /// Sets the size of the content from the scrollable overflow of the fragment tree.
     fn measure_content(&mut self) {
         let size = Size::new(self.viewport.width, self.viewport.height);
-        self.content = match &self.fragment {
-            Some(f) => {
-                let o = f.overflow();
-                Size::new(o.right().max(size.width), o.bottom().max(size.height))
+        self.scroll_range = self.fragment.as_ref().map(|f| crate::paint::build::viewport_range(f, size)).unwrap_or_default();
+        let range = self.scroll_range.size();
+        self.content = Size::new(size.width + range.x, size.height + range.y);
+        self.scroll_areas.clear();
+        if let Some(f) = &self.fragment {
+            Self::collect_scroll_areas(f, &mut self.scroll_areas);
+        }
+    }
+
+    /// The range of the scroll offset that an element has as a scroll container. An element whose content
+    /// does not overflow has an empty range.
+    pub(crate) fn scroll_area(&self, n: NodeId) -> crate::paint::build::ScrollRange {
+        self.scroll_areas.get(&n).copied().unwrap_or_default()
+    }
+
+    /// Puts the scroll offset of each scroll container into its range. The range changes with the layout.
+    fn limit_scrolls(&self, dom: &mut Dom) {
+        for (n, range) in &self.scroll_areas {
+            let old = dom.scroll_offset(*n);
+            if old != Point::default() {
+                dom.set_scroll_offset(*n, range.clamp(old));
             }
-            None => size,
-        };
+        }
     }
 
     /// Makes the styles and the layout current (`update_pass`).
@@ -1965,7 +1987,8 @@ impl Core {
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device() };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
-            let fragment = root.as_ref().map(|root| crate::layout::layout_document(root, self.hosts.text.as_mut(), size));
+            let direction = crate::direction::principal(dom);
+            let fragment = root.as_ref().map(|root| crate::layout::layout_document(root, self.hosts.text.as_mut(), size, direction));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
             drop(root);
             let (bytes, over) = crate::layout::meter::end();
@@ -1984,6 +2007,7 @@ impl Core {
                 self.has_sticky = crate::layout::sticky::any(f);
             }
             self.measure_content();
+            self.limit_scrolls(dom);
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
             self.load_used_fonts();
@@ -2047,6 +2071,24 @@ impl Core {
         self.layout_charge = None;
     }
 
+    /// Records the range of the scroll offset of each box below `f` whose content overflows.
+    fn collect_scroll_areas(f: &Fragment, out: &mut HashMap<NodeId, crate::paint::build::ScrollRange>) {
+        if crate::guard::stack_low() {
+            return;
+        }
+        if let Some(b) = f.as_box() {
+            if let Some(n) = b.node.filter(|_| b.role != "viewport" && !b.inline) {
+                let range = crate::paint::build::overflow_range(f);
+                if range != Default::default() {
+                    out.entry(n).or_insert(range);
+                }
+            }
+        }
+        for c in &f.children {
+            Self::collect_scroll_areas(c, out);
+        }
+    }
+
     /// Records that the layout (`layout` true) or the display list of the document needed more memory than
     /// the layout limit of the page. The host gets one `PageEvent::OutOfMemory` when the state starts.
     pub(crate) fn refuse(&mut self, layout: bool) {
@@ -2063,9 +2105,7 @@ impl Core {
     }
 
     pub(crate) fn scroll_to(&mut self, x: f32, y: f32) {
-        let max_x = (self.content.width - self.viewport.width).max(0.0);
-        let max_y = (self.content.height - self.viewport.height).max(0.0);
-        let to = Point::new(x.clamp(0.0, max_x), y.clamp(0.0, max_y));
+        let to = self.scroll_range.clamp(Point::new(x, y));
         if to != self.scroll {
             self.scroll = to;
             self.paint_dirty = true;
@@ -2117,7 +2157,7 @@ impl Core {
             selection: &Default::default(),
         };
         let path = crate::paint::build::hit_test(root, &input, x, y);
-        path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), max_scroll: crate::paint::build::max_scroll(f) }).collect()
+        path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect()
     }
 
     pub(crate) fn hit_test(&self, dom: &Dom, x: f32, y: f32) -> Option<NodeId> {
@@ -2435,6 +2475,8 @@ impl Page {
             content: Size::default(),
             has_sticky: false,
             scroll: Point::default(),
+            scroll_range: Default::default(),
+            scroll_areas: HashMap::new(),
             style_dirty: false,
             layout_dirty: false,
             paint_dirty: false,
@@ -4129,10 +4171,22 @@ impl Page {
         self.c.viewport
     }
 
+    /// The scroll offset of the viewport. `x` is zero or negative if the principal direction of the document
+    /// is from right to left (see `scroll_range`).
     pub fn scroll_offset(&self) -> Point {
         self.c.scroll
     }
 
+    /// The smallest and the largest scroll offset of the viewport. The scroll origin is the start of the
+    /// content. In a document from left to right the smallest offset is (0, 0). In a document from right to
+    /// left (`direction: rtl` on the `body` element, or on the root element if there is no `body` element)
+    /// the content overflows to the left: the largest `x` is 0, and the smallest `x` is
+    /// `viewport width - content width`, which is zero or negative.
+    pub fn scroll_range(&self) -> (Point, Point) {
+        (self.c.scroll_range.min, self.c.scroll_range.max)
+    }
+
+    /// Moves the viewport. The page puts the offset into `scroll_range`.
     pub fn scroll_to(&mut self, x: f32, y: f32) {
         let before = self.c.scroll;
         self.c.scroll_to(x, y);
@@ -4318,9 +4372,9 @@ impl Page {
         }
         let path = self.c.hit_path(&self.dom, x, y);
         for hit in path.iter().rev() {
-            let (Some(node), Some(max)) = (hit.node, hit.max_scroll) else { continue };
+            let (Some(node), Some(range)) = (hit.node, hit.range) else { continue };
             let old = self.dom.scroll_offset(node);
-            let new = Point::new((old.x + dx).clamp(0.0, max.x), (old.y + dy).clamp(0.0, max.y));
+            let new = range.clamp(Point::new(old.x + dx, old.y + dy));
             if new != old {
                 self.dom.set_scroll_offset(node, new);
                 self.c.paint_dirty = true;

@@ -265,7 +265,7 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
   the form validation with these items. The host draws no controls of its own.
 - The scroll bars of the viewport and of the scroll containers are rectangles in the list. They take no space in
   the layout. A host that draws its own scroll bars calls `Page::set_scrollbars(false)` and draws the bar of the
-  viewport from `scroll_offset`, `content_size`, and `viewport`.
+  viewport from `scroll_offset`, `scroll_range`, and `viewport`.
 
 **The text of a canvas.** `outline` is optional. A script draws text on a `canvas` with `fillText` and
 `strokeText`, and the page draws it into the bitmap of the canvas itself, so it needs the shapes of the glyphs:
@@ -770,7 +770,8 @@ proposal).
 ```rust
 impl Page {
     pub fn scroll_offset(&self) -> Point;         // of the viewport
-    pub fn scroll_to(&mut self, x: f32, y: f32);  // clamped to the content
+    pub fn scroll_range(&self) -> (Point, Point); // the smallest and the largest scroll offset
+    pub fn scroll_to(&mut self, x: f32, y: f32);  // clamped to the scroll range
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
     pub fn content_size(&self) -> Size;           // the scrollable area of the page
     pub fn viewport(&self) -> Viewport;
@@ -784,6 +785,13 @@ impl Page {
 - A touch drag is a sequence of `Wheel` events at the place of the finger, with the negative movement of the
   finger. The host does the inertia: it sends more `Wheel` events after the finger went up.
 - `scroll_to` and `scroll_by` move only the viewport. A scroll of the viewport dispatches `scroll`.
+- The scroll origin is the start of the content, as in CSSOM View. In a document from left to right the range of
+  `x` is from 0 to `content_size().width - viewport().width`. In a document from right to left (`direction: rtl`
+  on the `body` element, or on the root element if there is no `body` element) the content overflows to the left:
+  `scroll_offset().x` is 0 at the start, and it goes down to `viewport().width - content_size().width`, which is
+  negative. `scroll_range` gives the two ends for each document, so a host needs no rule of its own: the place of
+  the thumb of a horizontal scroll bar is `(scroll_offset().x - min.x) / (max.x - min.x)`. A negative `dx` of a
+  wheel event moves to the left in each document. The `y` axis does not change.
 - The scroll offset is in the display list: a scroll makes a new list at the next `pump` (only the paint stage
   runs). There are no scroll layers.
 - The page scrolls itself for: a fragment (`#id`), the focus, `scrollIntoView`, a history entry that comes back.

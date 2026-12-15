@@ -1183,6 +1183,24 @@ The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol
   child gives to that child. A change of a transform runs no layout: the page calculates the rectangles again.
 - `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
 - The page keeps a scroll offset for the viewport and for each scroll container (by `NodeId`). The display list applies the offsets.
+- The scroll origin is the start of the content (CSSOM View, section 4, "scrolling area"). The content of a box
+  from left to right overflows to the right: the offset `x` is from zero to a positive number, and content at the
+  left of the padding box cannot be reached. The content of a box with `direction: rtl` overflows to the left:
+  `x` is from a negative number to zero, and content at the right of the padding box cannot be reached.
+  `paint::build::ScrollRange` is the range of a box (`overflow_range`, `scroll_range`, `viewport_range`). The code
+  that applies an offset subtracts it from the place of the content; it has no case for the direction.
+- The direction of the viewport and of the initial containing block is the principal direction of the document
+  (`direction::principal`): the computed `direction` of the `body` element, or of the root element if there is no
+  `body` element (CSS Writing Modes 4, section 8). The box of the root element keeps its own direction.
+- After each layout the page records the range of each box whose content overflows (`Core::scroll_areas`), and it
+  puts the offset of each scroll container into its range. A write of `scrollLeft`, `scrollTop`, and `scrollTo`
+  makes the layout current and puts the value into the range; an element that is not a scroll container keeps
+  the offset zero. `scrollWidth` and `scrollHeight` are the client size plus the size of the range, also for a
+  box with `overflow: visible`.
+- `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
+  `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
+  `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. The move has no
+  animation (`behavior` is read and not used), and a box with `position: fixed` gets no special case.
 - The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`

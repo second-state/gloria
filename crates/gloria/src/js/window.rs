@@ -157,15 +157,16 @@ fn numbers(vm: &mut Vm, list: &[f32]) -> Value {
     Value::obj(vm.new_array(list.iter().map(|n| Value::num(*n as f64)).collect()))
 }
 
-/// `$.viewport()`: the width, the height, the device pixel ratio, the scroll offset, and the size of the content.
-/// The function makes the layout current.
+/// `$.viewport()`: the width, the height, the device pixel ratio, the scroll offset, the size of the content, and
+/// the smallest scroll offset. The function makes the layout current.
 fn viewport(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     let v = with_core(vm, |vm, c| {
         c.update_layout(vm);
         let s = c.content_size();
-        [c.viewport.width, c.viewport.height, c.viewport.device_pixel_ratio, c.scroll.x, c.scroll.y, s.width, s.height]
+        let min = c.scroll_range.min;
+        [c.viewport.width, c.viewport.height, c.viewport.device_pixel_ratio, c.scroll.x, c.scroll.y, s.width, s.height, min.x, min.y]
     });
-    Ok(numbers(vm, &v.unwrap_or([0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0])))
+    Ok(numbers(vm, &v.unwrap_or([0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])))
 }
 
 /// `$.viewportSize()`: the width, the height, and the device pixel ratio. It does not need the layout.
@@ -236,6 +237,17 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(numbers(vm, &v))
 }
 
+/// The range of the scroll offset of an element, for the current layout. An element that is not a scroll
+/// container has an empty range.
+fn scroll_range_of(vm: &mut Vm, el: NodeId) -> crate::paint::build::ScrollRange {
+    let container = vm.style(el).is_some_and(|s| s.clips_overflow());
+    with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        if container { c.scroll_area(el) } else { Default::default() }
+    })
+    .unwrap_or_default()
+}
+
 /// `$.scroll(el)` and `$.setScroll(el, x, y)`: the scroll offset of a scroll container.
 fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -243,11 +255,101 @@ fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(numbers(vm, &[s.x, s.y]))
 }
 
+/// `$.scrollArea(el)`: the width and the height of the scrollable overflow of an element that is not in its
+/// padding box. `scrollWidth` is `clientWidth` plus the first number.
+fn scroll_area(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let size = with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        c.scroll_area(el).size()
+    })
+    .unwrap_or_default();
+    Ok(numbers(vm, &[size.x, size.y]))
+}
+
+/// One axis of `scrollIntoView`: the new scroll offset. `start` and `size` give the place of the element in the
+/// coordinates of the scroll offset, `view` is the size of the scrollport, and `now` is the current offset.
+/// `how` is 0 for the left or the top edge, 1 for the center, 2 for the right or the bottom edge, and 3 for
+/// the nearest edge.
+fn into_view(how: u8, start: f32, size: f32, view: f32, now: f32) -> f32 {
+    match how {
+        0 => start,
+        1 => start + (size - view) / 2.0,
+        2 => start + size - view,
+        _ => {
+            let (before, after) = (start < now, start + size > now + view);
+            // CSSOM View, "scroll a target into view": an element that is larger than the scrollport and that
+            // fills it does not move.
+            if before == after {
+                now
+            } else if (before && size <= view) || (after && size > view) {
+                start
+            } else {
+                start + size - view
+            }
+        }
+    }
+}
+
+/// `$.scrollIntoView(el, block, inline)`: scrolls each scroll container around the element, and then the
+/// viewport, so that the element shows (CSSOM View, section 6). `block` and `inline` are 0 for `start`, 1 for
+/// `center`, 2 for `end`, and 3 for `nearest`. The start of the inline axis is the right edge in a scroll
+/// container from right to left.
+fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let block = vm.to_number(arg(args, 1))? as u8;
+    let inline = vm.to_number(arg(args, 2))? as u8;
+    with_core(vm, |vm, c| c.update_layout(vm));
+    let Some(target) = vm.layout_rect(el) else { return Ok(Value::UNDEFINED) };
+    super::node::count_ancestors(vm, el)?;
+    // The physical side of the inline axis for the direction of a scrollport.
+    let physical = |how: u8, rtl: bool| match how {
+        0 if rtl => 2,
+        2 if rtl => 0,
+        other => other,
+    };
+    let rtl_of = |vm: &Vm, n: NodeId| vm.style(n).is_some_and(|s| s.direction == crate::style::Direction::Rtl);
+    // The rectangles of the layout have no scroll offsets. Thus the offset of each scroll container that puts
+    // the element at its place does not depend on the offsets of the other scroll containers.
+    let mut cur = vm.flat_parent_element(el);
+    let mut changed = false;
+    while let Some(p) = cur {
+        cur = vm.flat_parent_element(p);
+        let Some((style, rect)) = vm.style(p).cloned().zip(vm.layout_rect(p)) else { continue };
+        if !style.clips_overflow() {
+            continue;
+        }
+        let range = core(vm).map(|c| c.scroll_area(p)).unwrap_or_default();
+        let border = style.border_widths();
+        let port = rect.inset(&border);
+        let now = vm.scroll_offset(p);
+        let x = into_view(physical(inline, rtl_of(vm, p)), target.x - port.x, target.width, port.width, now.x);
+        let y = into_view(block, target.y - port.y, target.height, port.height, now.y);
+        let to = range.clamp(Point::new(x, y));
+        if to != now {
+            vm.set_scroll_offset(p, to);
+            changed = true;
+        }
+    }
+    let rtl = crate::direction::principal(vm) == crate::style::Direction::Rtl;
+    with_core(vm, |_, c| {
+        let (w, h) = (c.viewport.width, c.viewport.height);
+        let x = into_view(physical(inline, rtl), target.x, target.width, w, c.scroll.x);
+        let y = into_view(block, target.y, target.height, h, c.scroll.y);
+        c.scroll_to(x, y);
+        if changed {
+            c.mark_paint();
+        }
+    });
+    Ok(Value::UNDEFINED)
+}
+
 fn set_scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let (x, y) = (vm.to_number(arg(args, 1))? as f32, vm.to_number(arg(args, 2))? as f32);
     if x.is_finite() && y.is_finite() {
-        vm.set_scroll_offset(el, Point::new(x.max(0.0), y.max(0.0)));
+        let range = scroll_range_of(vm, el);
+        vm.set_scroll_offset(el, range.clamp(Point::new(x, y)));
         if let Some(c) = core(vm) {
             c.mark_paint();
         }
@@ -583,6 +685,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("rect", 1, rect),
         ("scroll", 1, scroll),
         ("setScroll", 3, set_scroll),
+        ("scrollArea", 1, scroll_area),
+        ("scrollIntoView", 3, scroll_into_view),
         ("hitTest", 2, hit_test),
         ("matchMedia", 1, match_media),
         ("url", 1, url),

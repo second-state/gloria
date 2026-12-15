@@ -109,8 +109,9 @@ type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, Option<u32>, u8, u32);
 type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
-/// the positioned boxes whose containing block is the viewport.
-pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSize) -> Fragment {
+/// the positioned boxes whose containing block is the viewport. `direction` is the principal direction of the
+/// document (`crate::direction::principal`): the direction of the viewport and of the initial containing block.
+pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSize, direction: Direction) -> Fragment {
     let mut cx = LayoutCx {
         text,
         viewport,
@@ -135,12 +136,14 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
     let mut floats = FloatCtx::new();
     // The top margin of the root box collapses with the margins of its first children, as for other boxes.
     let top = cx.top_margin_chain(root, cb.width).value();
-    let placed = cx.layout_block_level(root, cb, &mut floats, Point::new(0.0, 0.0), 0.0, None);
+    let mut style = ComputedStyle::initial();
+    style.direction = direction;
+    let style = Rc::new(style);
+    let placed = cx.layout_block_level(root, cb, &mut floats, Point::new(0.0, 0.0), 0.0, Some(&style));
     let mut frag = placed.fragment;
     frag.rect.y = top;
     cx.shift_abs(0, 0.0, top);
     let height = (frag.rect.bottom() + placed.bottom_margin.value()).max(floats.bottom() + top).max(viewport.height);
-    let style = Rc::new(ComputedStyle::initial());
     let mut view = Fragment::new_box(
         Rect::new(0.0, 0.0, viewport.width, height),
         BoxFrag {

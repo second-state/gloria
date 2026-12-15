@@ -122,13 +122,18 @@ impl Walk<'_> {
             cb
         } else {
             let content = padding_box.inset(&b.padding);
-            let (mut right, mut bottom) = (content.right(), content.bottom());
+            let (mut left, mut right, mut bottom) = (content.x, content.right(), content.bottom());
             if clips || viewport {
-                // The containing block that a scroll container makes is its scrollable area.
-                right = right.max(pos.x + b.overflow.right() - b.border.right - b.padding.right);
+                // The containing block that a scroll container makes is its scrollable area. The content of a
+                // box from right to left overflows to the left.
+                if b.style.direction == crate::style::Direction::Rtl {
+                    left = left.min(pos.x + b.overflow.x + b.border.left + b.padding.left);
+                } else {
+                    right = right.max(pos.x + b.overflow.right() - b.border.right - b.padding.right);
+                }
                 bottom = bottom.max(pos.y + b.overflow.bottom() - b.border.bottom - b.padding.bottom);
             }
-            Rect::new(content.x - scroll.x, content.y - scroll.y, right - content.x, bottom - content.y)
+            Rect::new(left - scroll.x, content.y - scroll.y, right - left, bottom - content.y)
         };
         for c in &f.children {
             // A fixed box does not scroll with the viewport.

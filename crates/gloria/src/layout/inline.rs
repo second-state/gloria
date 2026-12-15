@@ -933,7 +933,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     // `start` and `end` follow the direction of the paragraph.
     let rtl = para_level % 2 == 1;
     let start_offset = if rtl { free } else { 0.0 };
-    let offset = match style.text_align {
+    // Content that is too long for the line is at the start of the line, and it overflows at the end (CSS
+    // Text 3, section 6.1): to the left in a paragraph from right to left.
+    let over = if rtl && container_width.is_finite() { (avail - content_width).min(0.0) } else { 0.0 };
+    let offset = over + match style.text_align {
         TextAlign::Right => free,
         TextAlign::Left => 0.0,
         TextAlign::Start => start_offset,

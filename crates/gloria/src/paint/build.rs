@@ -144,16 +144,64 @@ fn find_path<'f>(f: &'f Fragment, target: *const Fragment, path: &mut Vec<&'f Fr
     false
 }
 
-/// The largest scroll offset of a scroll container or of the viewport fragment. `None` for other fragments.
-pub fn max_scroll(f: &Fragment) -> Option<Point> {
-    let b = f.as_box()?;
-    if !(b.role == "viewport" || (b.style.clips_overflow() && !b.inline)) {
-        return None;
+/// The range of the scroll offset of a box: `min` is the smallest offset and `max` is the largest.
+///
+/// The scroll origin is the start of the content (CSSOM View, "scrolling area"). The content of a box from
+/// left to right overflows to the right: `min.x` is zero. The content of a box with `direction: rtl` overflows
+/// to the left: `max.x` is zero, and `min.x` is zero or negative.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollRange {
+    pub min: Point,
+    pub max: Point,
+}
+
+impl ScrollRange {
+    pub fn clamp(&self, p: Point) -> Point {
+        Point::new(p.x.clamp(self.min.x, self.max.x), p.y.clamp(self.min.y, self.max.y))
     }
+
+    /// The size of the range.
+    pub fn size(&self) -> Point {
+        Point::new(self.max.x - self.min.x, self.max.y - self.min.y)
+    }
+}
+
+/// The range of the scroll offset that a box fragment has if it is a scroll container: the part of its
+/// scrollable overflow that is not in its padding box, on the end sides.
+pub fn overflow_range(f: &Fragment) -> ScrollRange {
+    let Some(b) = f.as_box() else { return ScrollRange::default() };
     let p = f.padding_box();
+    let o = b.overflow;
     // Content that stays inside the border box does not scroll.
     let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
-    Some(Point::new(over(b.overflow.right(), f.rect.width, p.right()), over(b.overflow.bottom(), f.rect.height, p.bottom())))
+    let mut range = ScrollRange { min: Point::default(), max: Point::new(0.0, over(o.bottom(), f.rect.height, p.bottom())) };
+    if b.style.direction == crate::style::Direction::Rtl {
+        range.min.x = if o.x < 0.0 { o.x - p.x } else { 0.0 };
+    } else {
+        range.max.x = over(o.right(), f.rect.width, p.right());
+    }
+    range
+}
+
+/// The range of the scroll offset of the viewport, from the fragment of the viewport. The direction of the
+/// fragment is the principal direction of the document.
+pub fn viewport_range(f: &Fragment, view: GSize) -> ScrollRange {
+    let Some(b) = f.as_box() else { return ScrollRange::default() };
+    let o = b.overflow;
+    let mut range = ScrollRange { min: Point::default(), max: Point::new(0.0, (o.bottom() - view.height).max(0.0)) };
+    if b.style.direction == crate::style::Direction::Rtl {
+        range.min.x = o.x.min(0.0);
+    } else {
+        range.max.x = (o.right() - view.width).max(0.0);
+    }
+    range
+}
+
+/// The range of the scroll offset of a scroll container. `None` for other fragments and for the viewport
+/// fragment: the page keeps the range of the viewport.
+pub fn scroll_range(f: &Fragment) -> Option<ScrollRange> {
+    let b = f.as_box()?;
+    (b.role != "viewport" && b.style.clips_overflow() && !b.inline).then(|| overflow_range(f))
 }
 
 /// True if a point is in a rectangle with round corners.
@@ -677,17 +725,15 @@ impl<'a> Builder<'a> {
         if !self.input.scrollbars || self.hit.is_some() || b.inline {
             return;
         }
-        let Some(max) = max_scroll(f) else { return };
         let dom = self.input.dom;
         // The elements that give the properties of the scroll bars. For the viewport: the root element and `body`.
-        let (owners, client, max): (Vec<NodeId>, Rect, Point) = if b.role == "viewport" {
+        let (owners, client, range): (Vec<NodeId>, Rect, ScrollRange) = if b.role == "viewport" {
             let root = dom.root_element();
             let body = root.and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body")));
             let view = self.input.viewport;
-            let o = b.overflow;
-            let max = Point::new((o.right() - view.width).max(0.0), (o.bottom() - view.height).max(0.0));
-            (root.into_iter().chain(body).collect(), Rect::new(0.0, 0.0, view.width, view.height), max)
+            (root.into_iter().chain(body).collect(), Rect::new(0.0, 0.0, view.width, view.height), viewport_range(f, view))
         } else {
+            let Some(range) = scroll_range(f) else { return };
             // The viewport shows the `overflow` of the root element, or of `body` if the root has `visible`.
             let root = dom.root_element();
             let root_visible = root.and_then(|r| dom.style(r)).is_some_and(|s| !s.clips_overflow());
@@ -696,8 +742,10 @@ impl<'a> Builder<'a> {
                 return;
             }
             let p = f.padding_box();
-            (b.node.into_iter().collect(), p.translate(pos.x, pos.y), max)
+            (b.node.into_iter().collect(), p.translate(pos.x, pos.y), range)
         };
+        // The place of the thumb is the distance from the smallest offset.
+        let max = range.size();
         if client.is_empty() {
             return;
         }
@@ -727,6 +775,7 @@ impl<'a> Builder<'a> {
             (overflow_x, overflow_y) = (auto(overflow_x), auto(overflow_y));
         }
         let scroll = self.scroll_of(f);
+        let scroll = Point::new(scroll.x - range.min.x, scroll.y - range.min.y);
         let shows = |o: Overflow, max: f32, hide: bool| !hide && (o == Overflow::Scroll || (o == Overflow::Auto && max > 0.5));
         let show_x = shows(overflow_x, max.x, hide_x);
         let show_y = shows(overflow_y, max.y, hide_y);
@@ -1237,11 +1286,12 @@ impl<'a> Builder<'a> {
                 // The image moves with the content of a scroll container.
                 BgAttachment::Local => {
                     let scroll = self.scroll_of(f);
-                    let max = max_scroll(f).unwrap_or_default();
+                    let range = scroll_range(f).unwrap_or_default();
                     if *style.background_clip.get(i) == BgBox::BorderBox {
                         (clip, clip_radii) = (padding_box, padding_radii);
                     }
-                    Rect::new(origin.x - scroll.x, origin.y - scroll.y, origin.width + max.x, origin.height + max.y)
+                    let max = range.size();
+                    Rect::new(origin.x + range.min.x - scroll.x, origin.y - scroll.y, origin.width + max.x, origin.height + max.y)
                 }
             };
             if !area.is_empty() && !clip.is_empty() {
