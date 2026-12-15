@@ -1041,6 +1041,29 @@ try {
   say('clipboard2 ' + dt.types.length + ' ' + dt.types[0]);
   dt.clearData();
   say('clipboard3 ' + dt.types.length + ' ' + new ClipboardEvent('paste').clipboardData);
+  const ed = own(document.createElement('div'));
+  document.body.appendChild(ed);
+  ed.contentEditable = 'true';
+  ed.appendChild(document.createTextNode('abcd'));
+  let edits = '';
+  ed.addEventListener('input', P((e) => { edits += e.inputType + e.getTargetRanges().length + (e.data === null ? '' : e.data) + ','; }));
+  getSelection().collapse(ed.firstChild, 2);
+  const ran = [document.execCommand('insertText', false, 'x y'), document.execCommand('insertHTML', false, '<i>h</i>'), document.execCommand('delete'), document.execCommand('forwardDelete'),
+    document.execCommand('insertParagraph'), document.execCommand('insertLineBreak'), document.execCommand('undo'), document.execCommand('redo'), document.execCommand('copy'), document.execCommand('nothing')];
+  getSelection().setBaseAndExtent(ed.firstChild, 0, ed.firstChild, 2);
+  document.execCommand('bold');
+  document.execCommand('italic');
+  document.execCommand('underline');
+  let ranText = '';
+  for (let i = 0; i < ran.length; i++) ranText += ran[i] ? 1 : 0;
+  say('edit ' + ranText + ' ' + ed.isContentEditable + ' ' + ed.contentEditable + ' ' + ed.tabIndex + ' ' + ed.innerHTML + ' ' + edits + ' ' + document.queryCommandSupported('bold') + ' ' +
+    document.queryCommandEnabled('bold') + ' ' + document.queryCommandState('bold') + ' ' + document.queryCommandValue('italic') + ' ' + document.queryCommandIndeterm('bold') + ' ' + document.designMode);
+  document.execCommand('selectAll');
+  document.designMode = 'on';
+  ed.contentEditable = 'inherit';
+  say('edit2 ' + getSelection().toString().length + ' ' + document.designMode + ' ' + ed.isContentEditable + ' ' + ed.contentEditable);
+  document.designMode = 'off';
+  ed.remove();
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -1082,7 +1105,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
-        "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
+        "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
+        "edit2 6 on true inherit", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);

@@ -203,6 +203,7 @@ pub(crate) fn delete_range(vm: &mut Vm, host: NodeId, start: Pos, end: Pos) -> J
         last = before(vm, end.node).unwrap_or(end);
     }
     for n in whole_nodes(vm, first, last) {
+        vm.tick(16)?;
         remove_node(vm, n)?;
     }
     // The rest of the block of the end goes to the end of the block of the start.
@@ -579,6 +580,7 @@ pub(crate) fn set_format(vm: &mut Vm, host: NodeId, start: Pos, end: Pos, format
     let parts = text_parts(vm, start, end);
     let mut done: Vec<NodeId> = Vec::new();
     for (node, from, to) in parts {
+        vm.tick(64)?;
         // The part of the text node becomes a node of its own.
         let text = vm.text(node).unwrap_or("").to_string();
         let mut middle = node;

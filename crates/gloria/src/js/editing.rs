@@ -364,6 +364,8 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
                 d.edits.pending.retain(|(f, _)| f != format);
                 d.edits.pending.push((*format, on));
                 d.edits.pending_epoch = d.selection_epoch;
+                // The text with the new format is a new entry of the history.
+                d.edits.end_group();
                 return Ok(None);
             }
             Some(commands::set_format(vm, host, t.start, t.end, *format, on)?)
