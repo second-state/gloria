@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<title>calc-size() of width and height</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.w{width:200px;margin-bottom:5px}
+.f{display:flex;width:200px;margin-bottom:5px}
+</style>
+<!-- A block: `auto` is the width of the containing block, and a content keyword is the width of the content. -->
+<div class=w><div id=a style="width:calc-size(auto, size * 0.5)">aaa bbb ccc</div></div>
+<div class=w><div id=b style="width:calc-size(min-content, size + 10px)">aaa bbb ccc</div></div>
+<div class=w><div id=c style="width:calc-size(max-content, size / 2)">aaa bbb ccc</div></div>
+<!-- The height is a part of the height of the content. -->
+<div class=w><div id=d style="width:15px;height:calc-size(auto, size * 0.5);overflow:hidden">aaa bbb ccc</div></div>
+<div class=w><div id=e style="height:calc-size(auto, size + 6px);display:flex"><div>aaa</div></div></div>
+<!-- Flex items: the main size in a row and in a column, and the stretch of the cross size. -->
+<div class=f><div id=f style="width:calc-size(auto, size * 2)">aaa</div><div>x</div></div>
+<div class=f style="flex-direction:column"><div id=g style="width:calc-size(auto, size * 0.25)">aaa</div></div>
+<div class=f style="height:40px"><div id=h style="height:calc-size(auto, size * 0.5)">aaa</div></div>
+<!-- An absolutely positioned box with two offsets. -->
+<div class=w style="position:relative;height:20px"><div id=i style="position:absolute;left:0;right:0;top:0;bottom:0;width:calc-size(auto, size * 0.5);height:calc-size(auto, size - 5px)">a</div></div>

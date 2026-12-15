@@ -101,6 +101,80 @@ pub enum Calc {
     Min(Vec<Calc>),
     Max(Vec<Calc>),
     Clamp(Box<Calc>, Box<Calc>, Box<Calc>),
+    /// The keyword `size` in the calculation of `calc-size()`. The parser makes it only there.
+    Size,
+}
+
+thread_local! {
+    /// True while the parser reads the calculation of `calc-size()`: the keyword `size` is a value there.
+    static SIZE_ALLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The length in pixels of the keyword `size` for `Calc::eval`.
+    static SIZE_VALUE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// The basis of `calc-size()` (CSS Values 5, section 10).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CalcBasis {
+    Any,
+    Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Len(Len),
+}
+
+/// A specified `calc-size()`: the basis, and the calculation with the keyword `size`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalcSizeSv {
+    pub basis: CalcBasis,
+    calc: Calc,
+}
+
+impl CalcSizeSv {
+    /// The calculation as `size * scale + add`. The parser accepts only a calculation of this form.
+    pub fn linear(&self, ctx: &Ctx) -> (f32, LP) {
+        let at = |size: f32| {
+            SIZE_VALUE.with(|v| v.set(size));
+            let lp = match self.calc.eval(ctx) {
+                CalcValue::Len(lp) => lp,
+                CalcValue::Num(n) => LP::px(n),
+            };
+            SIZE_VALUE.with(|v| v.set(0.0));
+            lp
+        };
+        let add = at(0.0);
+        (at(1.0).px - add.px, add)
+    }
+}
+
+/// Parses the arguments of `calc-size()`: `<basis>, <calculation>`. The basis is `any`, `auto`, a content
+/// keyword, or a length. The calculation must be a length of the form `size * a + b`: `size` is not in `min()`,
+/// `max()`, or `clamp()`, not in a divisor, and not in the two factors of a product.
+pub fn parse_calc_size(input: &mut Parser) -> PR<CalcSizeSv> {
+    let basis = match input.try_parse(|i| i.expect_ident().map(|s| s.to_ascii_lowercase())) {
+        Ok(ident) => match ident.as_str() {
+            "any" => CalcBasis::Any,
+            "auto" => CalcBasis::Auto,
+            "min-content" => CalcBasis::MinContent,
+            "max-content" => CalcBasis::MaxContent,
+            "fit-content" => CalcBasis::FitContent,
+            _ => return Err(()),
+        },
+        Err(_) => CalcBasis::Len(parse_len(input, true, false)?),
+    };
+    input.expect_comma().map_err(|_| ())?;
+    SIZE_ALLOWED.with(|a| a.set(true));
+    let calc = parse_sum(input);
+    SIZE_ALLOWED.with(|a| a.set(false));
+    let calc = calc?;
+    input.expect_exhausted().map_err(|_| ())?;
+    calc.size_use().ok_or(())?;
+    // The type of the result is a length.
+    let unit = Ctx { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0 };
+    if !matches!(calc.eval(&unit), CalcValue::Len(_)) {
+        return Err(());
+    }
+    Ok(CalcSizeSv { basis, calc })
 }
 
 /// The value of a `calc()` node: a number, or a length with a percentage.
@@ -154,7 +228,43 @@ impl Calc {
             }
             Calc::Min(v) | Calc::Max(v) => v.iter().any(Calc::has_percent),
             Calc::Clamp(a, b, c) => a.has_percent() || b.has_percent() || c.has_percent(),
+            Calc::Size => false,
         }
+    }
+
+    /// True if the tree has the keyword `size`. `None`: the tree is not of the form `size * a + b`.
+    fn size_use(&self) -> Option<bool> {
+        if crate::guard::stack_low() {
+            return None;
+        }
+        Some(match self {
+            Calc::Size => true,
+            Calc::Len(_) | Calc::Num(_) => false,
+            Calc::Add(a, b) | Calc::Sub(a, b) => {
+                let (a, b) = (a.size_use()?, b.size_use()?);
+                a || b
+            }
+            Calc::Mul(a, b) => match (a.size_use()?, b.size_use()?) {
+                (true, true) => return None,
+                (a, b) => a || b,
+            },
+            Calc::Div(a, b) => match (a.size_use()?, b.size_use()?) {
+                (_, true) => return None,
+                (a, _) => a,
+            },
+            Calc::Min(v) | Calc::Max(v) => {
+                for c in v {
+                    if c.size_use()? {
+                        return None;
+                    }
+                }
+                false
+            }
+            Calc::Clamp(a, b, c) => match (a.size_use()?, b.size_use()?, c.size_use()?) {
+                (false, false, false) => false,
+                _ => return None,
+            },
+        })
     }
 
     fn eval(&self, ctx: &Ctx) -> CalcValue {
@@ -166,6 +276,7 @@ impl Calc {
         match self {
             Calc::Len(l) => L(l.to_lp(ctx)),
             Calc::Num(n) => N(*n),
+            Calc::Size => L(LP::px(SIZE_VALUE.with(|v| v.get()))),
             Calc::Add(a, b) => match (a.eval(ctx), b.eval(ctx)) {
                 (N(a), N(b)) => N(a + b),
                 (a, b) => {
@@ -404,6 +515,7 @@ fn parse_calc_value(input: &mut Parser) -> PR<Calc> {
             value, ref unit, ..
         } => dimension(value, unit).map(Calc::Len).ok_or(()),
         Token::Percentage { unit_value, .. } => Ok(Calc::Len(Len::Pct(unit_value))),
+        Token::Ident(ref name) if name.eq_ignore_ascii_case("size") && SIZE_ALLOWED.with(|a| a.get()) => Ok(Calc::Size),
         Token::ParenthesisBlock => input
             .parse_nested_block(|i| parse_sum(i).map_err(|_| i.new_custom_error::<(), ()>(())))
             .map_err(|_| ()),

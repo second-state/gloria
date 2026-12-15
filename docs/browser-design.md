@@ -642,7 +642,7 @@ Round 1 (this round):
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
-`white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
+`white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
@@ -821,8 +821,36 @@ the same in the same order; the shorter list (also `none`) gets the missing func
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
 matrices: each matrix is a rotation, a shear, and a scale, and these parts are interpolated. If a translation of
 such a list has a percentage, the value changes at the middle. `auto`, a content keyword, and a length with the
-limits of `min()` or `max()` have no values between them and another value. `visibility` is `visible` for the full
-time when one end is `visible`.
+limits of `min()` or `max()` have no values between them and another value ("The sizes with a keyword" has the
+exception). `visibility` is `visible` for the full time when one end is `visible`.
+
+**The sizes with a keyword** (CSS Values 5, sections 10 and 11; `style::CalcSize`; tests:
+`crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`, `tests/pages/calc-size.html`).
+`width` and `height` take `calc-size(<basis>, <calculation>)`. The basis is `auto`, `min-content`, `max-content`,
+`fit-content`, `any`, or a length; the calculation is a length with the keyword `size`, which is the size that the
+basis gives. The computed value is `calc-size(basis, size * a + b)` with a number `a` and a length `b`
+(`Size::Calc`); with the basis `any` or a length it is a length. Thus a length (`a` is zero) and a `calc-size()`
+have values between them, and two `calc-size()` values with the same basis too. Two different bases have none.
+
+- The layout finds the size of the basis as for the keyword, then it calculates. `size` is the size of the box
+  that `box-sizing` names. A result below zero is zero. `min-width`, `max-width`, `min-height`, and `max-height`
+  apply after the calculation.
+- On the block axis each basis is `auto`: `size` is the height of the content (`LayoutCx::auto_height`).
+- `calc-size(auto, ...)` on a box whose `auto` size is the size of a stretch has that size as `size`: the width of
+  a block in normal flow, the width and the height of an absolutely positioned box with two offsets, the width of
+  an item of a column flex container, and the height of an item in the one line of a row flex container with a
+  definite height. In each other place `auto` is the size of the content: a grid item with `calc-size()` does not
+  stretch, and a flex item in a line that has its size from the items does not stretch.
+- `interpolate-size: allow-keywords` (inherited; initial value `numeric-only`): for `width` and `height`, the
+  effects read `auto`, `min-content`, `max-content`, and `fit-content` as `calc-size(<keyword>, size)`
+  (`animate::keyword_size`). A transition or an animation between a length and such a keyword then has values
+  between its ends: `calc-size(auto, size * (1 - p) + L * p)`. The property changes no layout.
+- The limits: the calculation must have the form `size * a + b`. `size` in `min()`, `max()`, `clamp()`, or a
+  divisor, a product of two `size`, and `calc-size()` as a basis do not parse. A basis that is a length with the
+  limits of `min()` or `max()` keeps them only if the calculation is `size`. `calc-size()` is not a value of
+  `min-width`, `max-width`, `min-height`, `max-height`, and `flex-basis`, and `interpolate-size` does not change
+  these properties. A replaced element, a table, and a table cell read `calc-size()` as `auto`.
+  `composite: add` of the Web Animations API does not add two `calc-size()` values.
 
 **Transitions.** The cascade gives the style of an element to `Animator::restyle` if the style has a transition
 with a time or the name of an animation, or if the element has an effect. `restyle` compares each property of

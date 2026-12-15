@@ -143,6 +143,38 @@ fn value_of(p: Prop, s: &Rc<ComputedStyle>) -> Value {
     get(p, s).unwrap_or_else(|| Value::Discrete(Whole { prop: p, style: s.clone() }))
 }
 
+/// `interpolate-size: allow-keywords` (CSS Values 5, section 11): `auto` and a content keyword of `width` or
+/// `height` are `calc-size(<keyword>, size)`, which has values between it and a length.
+fn keyword_size(p: Prop, s: &ComputedStyle, v: Value) -> Value {
+    if s.interpolate_size != InterpolateSize::AllowKeywords || !matches!(p, Prop::Width | Prop::Height) {
+        return v;
+    }
+    let basis = match v {
+        Value::Size(Size::Auto) => SizeBasis::Auto,
+        Value::Size(Size::MinContent) => SizeBasis::MinContent,
+        Value::Size(Size::MaxContent) => SizeBasis::MaxContent,
+        Value::Size(Size::FitContent) => SizeBasis::FitContent,
+        other => return other,
+    };
+    Value::Size(Size::Calc(CalcSize { basis, ..CalcSize::AUTO }))
+}
+
+/// The value between two sizes of which one or two are `calc-size()`. A length is `calc-size(any, <length>)`. Two
+/// values with different bases have no values between them.
+fn calc_size_mix(a: &Size, b: &Size, t: f32) -> Option<Size> {
+    let parts = |s: &Size| match s {
+        Size::Lp(l) => Some((None, 0.0, *l)),
+        Size::Calc(c) => Some((Some(c.basis), c.scale, c.add)),
+        _ => None,
+    };
+    let ((basis_a, scale_a, add_a), (basis_b, scale_b, add_b)) = (parts(a)?, parts(b)?);
+    let basis = match (basis_a, basis_b) {
+        (Some(x), Some(y)) if x != y => return None,
+        (x, y) => x.or(y)?,
+    };
+    Some(Size::Calc(CalcSize { basis, scale: lerp(scale_a, scale_b, t), add: lp_mix(&add_a, &add_b, t)? }))
+}
+
 /// A field of `ComputedStyle` that has a `Value`.
 trait Animate: Sized {
     /// The value of the field. `style` gives `currentColor`.
@@ -242,10 +274,11 @@ macro_rules! animatable {
 
         /// The value of a property in a style, or `None` for a property that is not in `ANIMATABLE`.
         pub(crate) fn get(p: Prop, s: &ComputedStyle) -> Option<Value> {
-            match p {
-                $(Prop::$prop => Some(s.$field.value(s)),)*
-                _ => None,
-            }
+            let v = match p {
+                $(Prop::$prop => s.$field.value(s),)*
+                _ => return None,
+            };
+            Some(keyword_size(p, s, v))
         }
 
         fn set_field(p: Prop, s: &mut ComputedStyle, v: &Value) {
@@ -347,6 +380,8 @@ fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
             Value::Num(n) => Value::Num(n.max(0.0)),
             Value::Lp(l) => Value::Lp(lp(*l)),
             Value::Size(Size::Lp(l)) => Value::Size(Size::Lp(lp(*l))),
+            // The end of a transition to a keyword is the keyword.
+            Value::Size(Size::Calc(c)) => Value::Size(c.simple()),
             Value::Lp2(pair) => Value::Lp2(pair.map(lp)),
             other => other.clone(),
         };
@@ -383,6 +418,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
         (Value::Num(x), Value::Num(y)) => Value::Num(lerp(*x, *y, t)),
         (Value::Lp(x), Value::Lp(y)) => Value::Lp(lp_mix(x, y, t)?),
         (Value::Size(Size::Lp(x)), Value::Size(Size::Lp(y))) => Value::Size(Size::Lp(lp_mix(x, y, t)?)),
+        (Value::Size(x), Value::Size(y)) => Value::Size(calc_size_mix(x, y, t)?),
         (Value::Color(x), Value::Color(y)) => Value::Color(color_mix(*x, *y, t)),
         (Value::Lp2(x), Value::Lp2(y)) => Value::Lp2([lp_mix(&x[0], &y[0], t)?, lp_mix(&x[1], &y[1], t)?]),
         (Value::Num2(x), Value::Num2(y)) => Value::Num2([lerp(x[0], y[0], t), lerp(x[1], y[1], t)]),

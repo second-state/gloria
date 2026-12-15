@@ -167,3 +167,104 @@ fn a_keyword_on_the_block_axis_is_the_initial_value() {
     // An item with a keyword for its height does not stretch: its height is not `auto`.
     assert_eq!(height(&format!("<div class=flex style='height:100px'><div id=m style='height:min-content'>{TEXT}</div></div>")), 20.0);
 }
+
+#[test]
+fn calc_size_gives_a_width_from_the_width_of_its_basis() {
+    // CSS Values 5, section 10: `size` is the width that the basis gives. The body is 400 pixels wide.
+    assert_eq!(item("", "width:calc-size(auto, size)"), 400.0);
+    assert_eq!(item("", "width:calc-size(auto, size * 0.5)"), 200.0);
+    assert_eq!(item("", "width:calc-size(auto, size - 100px)"), 300.0);
+    assert_eq!(item("", "width:calc-size(auto, 70px)"), 70.0);
+    assert_eq!(item("", "width:calc-size(min-content, size + 10px)"), 40.0);
+    assert_eq!(item("", "width:calc-size(min-content, 2 * (size + 10px))"), 80.0);
+    assert_eq!(item("", "width:calc-size(max-content, size / 2)"), 55.0);
+    assert_eq!(item("", "width:calc-size(fit-content, size)"), 110.0);
+    assert_eq!(item("", "width:calc-size(any, 50px)"), 50.0);
+    assert_eq!(item("", "width:calc-size(100px, size * 2)"), 200.0);
+    assert_eq!(item("", "width:calc-size(50%, size / 2 + 10px)"), 110.0);
+    assert_eq!(width(&format!("<div style='width:200px'><div id=m style='width:calc-size(min-content, size + 10%)'>{TEXT}</div></div>")), 50.0);
+    // A result below zero is zero.
+    assert_eq!(item("", "width:calc-size(min-content, size - 100px)"), 0.0);
+    // `size` is the width of the box that `box-sizing` names.
+    assert_eq!(item("", "width:calc-size(min-content, size * 2);padding:0 5px"), 70.0);
+    assert_eq!(item("", "width:calc-size(min-content, size * 2);padding:0 5px;box-sizing:border-box"), 80.0);
+}
+
+#[test]
+fn calc_size_gives_a_height_from_the_height_of_the_content() {
+    let h = |style: &str| height(&format!("<div id=m style='width:30px;{style}'>{TEXT}</div>"));
+    assert_eq!(h("height:calc-size(auto, size)"), 60.0);
+    assert_eq!(h("height:calc-size(auto, size * 0.5)"), 30.0);
+    assert_eq!(h("height:calc-size(auto, size + 10px)"), 70.0);
+    assert_eq!(h("height:calc-size(auto, 0px)"), 0.0);
+    // A content keyword is `auto` on the block axis.
+    assert_eq!(h("height:calc-size(min-content, size / 2)"), 30.0);
+    assert_eq!(h("height:calc-size(auto, size * 0.5);padding:10px 0"), 50.0);
+    assert_eq!(h("height:calc-size(auto, size * 0.5);padding:10px 0;box-sizing:border-box"), 40.0);
+    assert_eq!(h("height:calc-size(auto, size * 0.5);max-height:20px"), 20.0);
+    // The other kinds of container.
+    let kinds = ["display:flex", "display:grid", "display:flow-root", "columns:1", "display:flex;flex-direction:column"];
+    for kind in kinds {
+        let got = height(&format!("<div id=m style='width:30px;{kind};height:calc-size(auto, size * 0.5)'><div>{TEXT}</div></div>"));
+        assert_eq!(got, 30.0, "{kind}");
+    }
+}
+
+#[test]
+fn calc_size_works_for_the_items_of_the_containers() {
+    assert_eq!(item("flex", "width:calc-size(auto, size * 0.5)"), 55.0);
+    assert_eq!(item("flex", "width:calc-size(min-content, size * 2)"), 60.0);
+    // A grid item with `calc-size()` does not stretch: `auto` is the `fit-content` width in its area.
+    assert_eq!(item("grid", "width:calc-size(auto, size * 0.5)"), 55.0);
+    assert_eq!(item("grid", "width:calc-size(max-content, size * 0.5)"), 55.0);
+    // An item that stretches has the width or the height of the stretch as its `auto` size.
+    assert_eq!(item("col", "width:calc-size(auto, size * 0.5)"), 150.0);
+    assert_eq!(height(&format!("<div class=flex style='height:100px'><div id=m style='height:calc-size(auto, size * 0.5)'>{TEXT}</div></div>")), 50.0);
+    assert_eq!(height(&format!("<div class=grid style='height:100px'><div id=m style='height:calc-size(auto, size * 0.5)'>{TEXT}</div></div>")), 10.0);
+    // In a container without a definite height, the line has its height from the item: the item does not stretch.
+    assert_eq!(height(&format!("<div class=flex><div id=m style='width:30px;height:calc-size(auto, size * 0.5)'>{TEXT}</div></div>")), 30.0);
+    // The main size of an item in a column. The automatic minimum is the height of the content.
+    let col = |style: &str| height(&format!("<div class=col><div id=m style='width:30px;{style}'>{TEXT}</div></div>"));
+    assert_eq!(col("height:calc-size(auto, size * 0.5);min-height:0"), 30.0);
+    assert_eq!(col("height:calc-size(auto, size * 0.5)"), 60.0);
+    assert_eq!(col("height:calc-size(auto, size * 2)"), 120.0);
+    // Boxes out of flow.
+    assert_eq!(item("", "position:absolute;width:calc-size(auto, size * 0.5)"), 55.0);
+    assert_eq!(item("", "position:absolute;left:0;right:0;width:calc-size(auto, size * 0.5)"), 200.0);
+    assert_eq!(height(&format!("<div id=m style='position:absolute;top:0;bottom:0;height:calc-size(auto, size * 0.5)'>{TEXT}</div>")), 150.0);
+    assert_eq!(item("", "float:left;width:calc-size(auto, size * 0.5)"), 55.0);
+    assert_eq!(item("", "display:inline-block;width:calc-size(min-content, size * 2)"), 60.0);
+    // The contribution to a container.
+    let inside = |style: &str| width(&format!("<div id=m style='float:left'><div style='{style}'>{TEXT}</div></div>"));
+    assert_eq!(inside("width:calc-size(min-content, size * 2)"), 60.0);
+    assert_eq!(inside("width:calc-size(auto, size + 10px)"), 120.0);
+}
+
+#[test]
+fn calc_size_parses_only_the_forms_that_are_implemented() {
+    for bad in [
+        "calc-size(auto)",
+        "calc-size(auto, size * size)",
+        "calc-size(auto, 10px / size)",
+        "calc-size(auto, 5)",
+        "calc-size(auto, size, size)",
+        "calc-size(none, size)",
+        "calc(size + 1px)",
+        // The limits of the implementation: `size` in `min()`, `max()`, or `clamp()`, and `calc-size()` as a basis.
+        "calc-size(auto, min(size, 10px))",
+        "calc-size(calc-size(auto, size), size)",
+    ] {
+        assert_eq!(item("", &format!("width:200px;width:{bad}")), 200.0, "{bad}");
+    }
+    let mut p = page(
+        "<div id=m style='display:none;width:calc-size(auto, size);height:calc-size(min-content, size * 0.5 + 1em)'></div>\
+         <div id=n style='display:none;width:calc-size(any, 5em);height:calc-size(auto, size - 10%)'></div>",
+    );
+    let read = "var s = getComputedStyle(document.getElementById('m')), t = getComputedStyle(document.getElementById('n')); \
+                [s.width, s.height, t.width, t.height].join('|')";
+    assert_eq!(p.eval(read).unwrap(), "calc-size(auto, size)|calc-size(min-content, size * 0.5 + 20px)|100px|calc-size(auto, size - 10%)");
+    let supports = "[CSS.supports('width', 'calc-size(auto, size)'), CSS.supports('height', 'calc-size(min-content, size + 1px)'), \
+                    CSS.supports('min-height', 'calc-size(auto, size)'), CSS.supports('flex-basis', 'calc-size(auto, size)'), \
+                    CSS.supports('interpolate-size', 'allow-keywords'), CSS.supports('interpolate-size', 'numeric-only')].join()";
+    assert_eq!(p.eval(supports).unwrap(), "true,true,false,false,true,true");
+}

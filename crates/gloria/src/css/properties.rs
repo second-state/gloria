@@ -14,6 +14,8 @@ pub enum Sv {
     Num(f32),
     /// `fit-content(<length-percentage>)` of a size property.
     FitContent(Len),
+    /// `calc-size()` of `width` and `height`.
+    CalcSize(Box<CalcSizeSv>),
     Color(CssColor),
     Families(Vec<String>),
     Image(BgImage),
@@ -146,6 +148,8 @@ pub enum Syn {
     Lp,
     LpNN,
     Size,
+    /// The syntax of `Size`, and `calc-size()`: `width` and `height`.
+    BoxSize,
     Margin,
     Color,
     Num,
@@ -276,8 +280,8 @@ properties! {
     Right, "right", right, false, Syn::Margin;
     Bottom, "bottom", bottom, false, Syn::Margin;
     Left, "left", left, false, Syn::Margin;
-    Width, "width", width, false, Syn::Size;
-    Height, "height", height, false, Syn::Size;
+    Width, "width", width, false, Syn::BoxSize;
+    Height, "height", height, false, Syn::BoxSize;
     MinWidth, "min-width", min_width, false, Syn::Size;
     MinHeight, "min-height", min_height, false, Syn::Size;
     MaxWidth, "max-width", max_width, false, Syn::Size;
@@ -373,6 +377,7 @@ properties! {
     BackdropFilter, "backdrop-filter", backdrop_filter, false, Syn::Filter;
     MixBlendMode, "mix-blend-mode", mix_blend_mode, false, Syn::Kw(|s| crate::paint::BlendMode::from_kw(s).is_some());
     Isolation, "isolation", isolation, false, kw!(Isolation);
+    InterpolateSize, "interpolate-size", interpolate_size, true, kw!(InterpolateSize);
     Transform, "transform", transform, false, Syn::Transform;
     TransformOrigin, "transform-origin", transform_origin, false, Syn::Origin;
     Translate, "translate", translate, false, Syn::Translate;
@@ -682,6 +687,14 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 }
             })
             .map(Sv::Len),
+        Syn::BoxSize => input
+            .try_parse(|i| {
+                i.expect_function_matching("calc-size").map_err(|_| ())?;
+                i.parse_nested_block(|i| parse_calc_size(i).map_err(|_| i.new_custom_error::<(), ()>(())))
+                    .map(|c| Sv::CalcSize(Box::new(c)))
+                    .map_err(|_| ())
+            })
+            .or_else(|_| parse_longhand(Syn::Size, input, quirk)),
         Syn::Size => kw(
             input,
             &[

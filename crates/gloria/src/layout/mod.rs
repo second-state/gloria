@@ -351,6 +351,16 @@ impl<'a> LayoutCx<'a> {
         w.max(0.0)
     }
 
+    /// The content-box height of a box without a definite height, from the height `content` of its content:
+    /// `calc-size()` gives the height from `content`, and `min-height` and `max-height` apply.
+    pub fn auto_height(&self, style: &ComputedStyle, content: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
+        let h = match style.height {
+            Size::Calc(c) => c.used(content, cb_height, dims.bp_v(), style.box_sizing),
+            _ => content,
+        };
+        self.clamp_height(style, h, cb_height, dims)
+    }
+
     /// Applies `min-height` and `max-height` to a content-box height.
     pub fn clamp_height(&self, style: &ComputedStyle, h: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
         let mut h = h;
@@ -590,6 +600,17 @@ impl<'a> LayoutCx<'a> {
                 let w = imin.max(limit(lp).unwrap_or(0.0)).min(imax);
                 (w, w)
             }
+            // `calc-size()`: the calculation for the contributions of its basis.
+            Size::Calc(c) if !c.add.has_percent() => {
+                let (imin, imax) = self.intrinsic(b);
+                let (lo, hi) = match c.basis {
+                    SizeBasis::MinContent => (imin, imin),
+                    SizeBasis::MaxContent => (imax, imax),
+                    SizeBasis::Auto | SizeBasis::FitContent => (imin, imax),
+                };
+                let used = |v: f32| c.used(v, None, dims.bp_h(), style.box_sizing);
+                (used(lo).min(used(hi)), used(hi).max(used(lo)))
+            }
             _ => match self.ratio_width(style, None, &dims) {
                 Some(w) if !matches!(b.kind, BoxKind::Replaced(_)) => (w, w),
                 _ => self.intrinsic(b),
@@ -606,7 +627,7 @@ impl<'a> LayoutCx<'a> {
                 let m = imin.max(l).min(imax);
                 (m, m)
             }),
-            Size::Auto | Size::FitContent => None,
+            Size::Auto | Size::FitContent | Size::Calc(_) => None,
         };
         if let Some((a, z)) = bound(self, style.max_width) {
             min = min.min(a);
@@ -630,7 +651,12 @@ impl<'a> LayoutCx<'a> {
     /// a positioned box, a table cell content. `available` is the width that the margin box can have.
     pub fn auto_or_specified_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
-        let w = match style.width {
+        // `calc-size()`: the width of its basis first, then the calculation.
+        let calc = match style.width {
+            Size::Calc(c) => Some(c),
+            _ => None,
+        };
+        let w = match calc.map_or(style.width, |c| c.keyword()) {
             Size::Lp(_) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             Size::Auto | Size::FitContent => match self.control_size(b).0.or_else(|| self.ratio_width(style, cb.height, dims)) {
                 Some(w) => w,
@@ -638,6 +664,7 @@ impl<'a> LayoutCx<'a> {
             },
             kw => self.keyword_width(b, kw, available, cb.width, dims),
         };
+        let w = calc.map_or(w, |c| c.used(w, Some(cb.width), dims.bp_h(), style.box_sizing));
         self.clamp_width(b, w, cb.width, dims)
     }
 
@@ -754,6 +781,16 @@ impl<'a> LayoutCx<'a> {
                 let w = match style.width {
                     Size::Lp(lp) if !lp.has_percent() => self.definite_width(style, cb.width, &dims),
                     Size::MinContent => Some(self.intrinsic(b).0),
+                    Size::Calc(c) if !c.add.has_percent() => {
+                        let base = match c.basis {
+                            SizeBasis::MinContent => self.intrinsic(b).0,
+                            _ => match self.control_size(b).0 {
+                                Some(w) => w,
+                                None => self.intrinsic(b).1,
+                            },
+                        };
+                        Some(c.used(base, None, dims.bp_h(), style.box_sizing))
+                    }
                     Size::FitContentFn(lp) if !lp.has_percent() => Some(self.keyword_width(b, style.width, available, cb.width, &dims)),
                     _ => None,
                 };
@@ -893,10 +930,11 @@ impl<'a> LayoutCx<'a> {
         // The width.
         let width = match &b.kind {
             BoxKind::Replaced(r) => self.replaced_size(b, r, cb, &dims).width,
-            _ => match (style.width, left, right) {
-                (Size::Auto, Some(l), Some(r)) if self.control_size(b).0.is_none() && b.kind != BoxKind::Table => {
+            _ => match (style.width.of_auto(), left, right) {
+                (Some(calc), Some(l), Some(r)) if self.control_size(b).0.is_none() && b.kind != BoxKind::Table => {
                     let w = cb.width - l - r - margin_h - dims.bp_h();
-                    self.clamp_width(b, w.max(0.0), cb.width, &dims)
+                    let w = calc.used(w.max(0.0), Some(cb.width), dims.bp_h(), style.box_sizing);
+                    self.clamp_width(b, w, cb.width, &dims)
                 }
                 _ => {
                     let available = cb.width - left.unwrap_or(0.0) - right.unwrap_or(0.0);
@@ -905,10 +943,11 @@ impl<'a> LayoutCx<'a> {
             },
         };
         // The height, if the offsets give it.
-        let forced_h = match (style.height, top, bottom) {
-            (Size::Auto, Some(t), Some(bt)) if !matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Table) => {
+        let forced_h = match (style.height.of_auto(), top, bottom) {
+            (Some(calc), Some(t), Some(bt)) if !matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Table) => {
                 let h = cb_rect.height - t - bt - dims.margin.vertical() - dims.bp_v();
-                Some(self.clamp_height(style, h.max(0.0), cb.height, &dims))
+                let h = calc.used(h.max(0.0), cb.height, dims.bp_v(), style.box_sizing);
+                Some(self.clamp_height(style, h, cb.height, &dims))
             }
             _ => None,
         };

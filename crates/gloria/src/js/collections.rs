@@ -724,6 +724,18 @@ fn size(s: Size) -> String {
         Size::Lp(lp) => format!("calc({}% + {})", lp.percent * 100.0, px(lp.px)),
         Size::Auto => "auto".to_string(),
         Size::FitContentFn(lp) => format!("fit-content({})", size(Size::Lp(lp))),
+        Size::Calc(c) => {
+            let mut text = format!("calc-size({}, size", size(c.keyword()));
+            if c.scale != 1.0 {
+                text.push_str(&format!(" * {}", c.scale));
+            }
+            for (v, unit) in [(c.add.percent * 100.0, "%"), (c.add.px, "px")] {
+                if v != 0.0 {
+                    text.push_str(&format!(" {} {}{unit}", if v < 0.0 { '-' } else { '+' }, v.abs()));
+                }
+            }
+            text + ")"
+        }
         other => kebab(&format!("{other:?}")),
     }
 }
@@ -916,6 +928,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "backdrop-filter" => filters_text(&s.backdrop_filter, s),
         "mix-blend-mode" => s.mix_blend_mode.name().to_string(),
         "isolation" => return kw(&s.isolation),
+        "interpolate-size" => return kw(&s.interpolate_size),
         "z-index" => s.z_index.map_or("auto".to_string(), |z| z.to_string()),
         "flex-grow" => s.flex_grow.to_string(),
         "flex-shrink" => s.flex_shrink.to_string(),
