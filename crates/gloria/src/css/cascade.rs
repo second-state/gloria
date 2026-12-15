@@ -3,7 +3,7 @@
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
 use super::select::{Impl, Matcher};
-use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, Stylesheet};
+use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Stylesheet};
 use super::values::{CssColor, Ctx};
 use crate::animate::{Animator, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
@@ -586,24 +586,28 @@ impl RuleSet {
         // The alternatives of `:is()`, if each of them has a key. An alternative can be a complex selector: its
         // rightmost compound selector matches the element.
         let alternatives = || -> Option<Vec<IndexKey>> { lists?.slice().iter().map(|s| s.iter().fold(None, better_key)).collect() };
-        let keys = match key {
-            Some(key) => vec![key],
-            None => alternatives().unwrap_or_default(),
-        };
-        if keys.is_empty() {
-            self.other.push(index);
-        }
-        for key in keys {
+        let mut put = |key: IndexKey| {
             let (map, name) = match key {
                 IndexKey::Id(i) => (&mut self.ids, i),
                 IndexKey::Class(c) => (&mut self.classes, c),
                 IndexKey::Name(n) => (&mut self.names, n),
                 IndexKey::Attr(a) => (&mut self.attrs, a),
             };
-            let list = map.entry(index_key(name).into_owned()).or_default();
-            if list.last() != Some(&index) {
-                list.push(index);
+            let name = index_key(name);
+            match map.get_mut(&*name) {
+                Some(list) if list.last() == Some(&index) => {}
+                Some(list) => list.push(index),
+                None => {
+                    map.insert(name.into_owned(), vec![index]);
+                }
             }
+        };
+        match key {
+            Some(key) => put(key),
+            None => match alternatives().filter(|keys| !keys.is_empty()) {
+                Some(keys) => keys.into_iter().for_each(put),
+                None => self.other.push(index),
+            },
         }
     }
 
@@ -643,7 +647,31 @@ impl RuleSet {
 
     /// True if the rule set comes from these style sheets (the same objects) and this device.
     pub(crate) fn is_for(&self, sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> bool {
-        self.device == device && self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
+        self.device == device && self.has_sheets(sheets)
+    }
+
+    fn has_sheets(&self, sheets: &[(Origin, Rc<Stylesheet>)]) -> bool {
+        self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
+    }
+
+    /// Gives the rule set a new device, if the set comes from these style sheets and each media query has the same
+    /// answer for the two devices: the rules and the index are the same then. Returns false if the caller must make
+    /// a new rule set.
+    pub(crate) fn set_device(&mut self, sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> bool {
+        let old = self.device;
+        let same = |media: &[Rc<MediaList>]| media.iter().all(|m| m.matches(&old) == m.matches(&device));
+        let same_rules = |s: &Stylesheet| {
+            s.rules.iter().all(|r| same(&r.media))
+                && s.keyframes.iter().all(|k| same(&k.media))
+                && s.font_faces.iter().all(|f| same(&f.media))
+                && s.counter_styles.iter().all(|c| same(&c.media))
+                && s.layer_decls.iter().all(|d| same(&d.media))
+        };
+        let keep = self.has_sheets(sheets) && sheets.iter().all(|(_, s)| same_rules(s));
+        if keep {
+            self.device = device;
+        }
+        keep
     }
 
     fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, animator: Option<&'a mut Animator>, partial: Option<Partial>) -> Cx<'a> {

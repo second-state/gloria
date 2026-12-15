@@ -134,7 +134,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   nothing, and the host gets `PageEvent::OutOfMemory`. The foreign documents get one half. A new structure
   that a pass makes for each element, box, word, or display item must add its bytes to the meter (`meter::add`;
   `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
-  is true. A new list or string of `ComputedStyle` must be in `ComputedStyle::list_bytes`. `gloria-ref` has
+  is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there. `gloria-ref` has
   `--layout-limit MIB`; the record of `--events` has the line `layout`.
 - `GLORIA_GC_STRESS=1` makes each safepoint collect. Test262, `intl402`, and `cargo test` pass with it
   (`tests/engine.rs` needs minutes; use `--release`).
@@ -555,6 +555,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
   `tree::patch_styles`). Layout is full when it runs, and the dirty region is the full viewport.
   A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
+  A new property that most elements do not set goes into a group of the style (`InheritedStyle`, `RareStyle`,
+  `RarerStyle` in `style.rs`; `docs/browser-design.md`, section 5, "The groups of a style"), not into `ComputedStyle`:
+  each element, text box, and anonymous box makes a style, and the test `a_style_is_small` has a limit for the size.
   A new place that changes the tree calls `note` in `dom.rs` with a `Change`; `touch` asks for all styles.
   `Page::check_incremental` compares the state of the page with an update from nothing, and
   `crates/gloria/tests/incremental.rs` calls it after random changes. The times are in `docs/performance.md`

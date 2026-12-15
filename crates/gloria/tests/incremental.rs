@@ -592,3 +592,28 @@ fn canvases() {
         h.mutate_with("canvases", round as u64 + 700, 60, CANVAS_MUTATE, &OPS);
     }
 }
+
+/// A new size of the viewport keeps the rules and their index while no media query has a new answer. Each kind of
+/// rule that a media query can contain follows the size, and so do the lengths of the viewport units.
+#[test]
+fn the_rules_follow_the_viewport() {
+    const HTML: &str = "<!DOCTYPE html><style>body { margin: 0 } #v { width: 50vw } #m { width: 10px } #k { width: 1px }
+        @layer a, b; @layer b { #l { width: 5px } } @layer a { #l { width: 6px } }
+        @media (min-width: 500px) {
+            #m { width: 20px } #m { height: 3px }
+            @keyframes w { from, to { width: 30px } }
+        }
+        @media (max-height: 250px) { @layer c { #l { width: 7px } } }
+        #k { animation: w 100s infinite }
+        </style><div id=v></div><div id=m></div><div id=k></div><div id=l></div>";
+    let mut h = common::harness(HTML);
+    for (width, height) in [(400.0, 300.0), (401.0, 300.0), (499.0, 300.0), (500.0, 300.0), (640.0, 200.0), (640.0, 300.0), (450.0, 200.0), (400.0, 300.0)] {
+        h.page.set_viewport(gloria::page::Viewport { width, height, device_pixel_ratio: 1.0 });
+        h.settle();
+        let wide = width >= 500.0;
+        let seen = ["v", "m", "k", "l"].map(|id| h.rect(id).width);
+        let want = [width / 2.0, if wide { 20.0 } else { 10.0 }, if wide { 30.0 } else { 1.0 }, if height <= 250.0 { 7.0 } else { 5.0 }];
+        assert_eq!(seen, want, "{width} x {height}");
+        h.page.check_incremental().unwrap_or_else(|e| panic!("{width} x {height}: {e}"));
+    }
+}
