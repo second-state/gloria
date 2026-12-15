@@ -650,7 +650,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -2605,7 +2605,69 @@ test follows stacking contexts, `z-index`, positioned boxes, and floats exactly 
 - If only the viewport has the point, the result is the root element.
 
 `Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
-scroll containers that are ancestors of the result in the fragment tree.
+scroll containers that are ancestors of the result in the fragment tree. A box with `overflow: hidden` or
+`overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll a box with
+`overflow: hidden`. The viewport has the `overflow` of the root element, or of the body if the root element has
+`visible`.
+
+### Touch
+
+`InputEvent::Touch` is one finger that changed. `crates/gloria/src/input/touch.rs` has the fingers and the gesture,
+`input/pointer.rs` has the capture and the events of the borders, and `js/touch.js` has `Touch`, `TouchList`, and
+`TouchEvent`. The tests are `crates/gloria/tests/touch.rs`.
+
+A finger belongs to the document that it touched, also when it moves out of the frame. `touches` has only the
+fingers of that document: a document of another origin does not see that the user touches the page at another place.
+The page keeps the numbers of a finger (`TouchState`). The document keeps its nodes (`DocumentData::pointers`), so
+a navigation cannot leave a handle of an old heap.
+
+| Step of the user | Events at the element |
+|---|---|
+| A finger comes | `pointerover`, `pointerenter`, `pointerdown`, `touchstart` |
+| It moves more than 10 px | `gotpointercapture` (before the first event after `pointerdown`), `pointermove`, `touchmove` |
+| The page starts to scroll | `pointercancel`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchcancel`; then only `scroll` |
+| It leaves | `pointerup`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchend` |
+| It was a tap | `mouseover`, `mouseenter`, `mousemove`, `mousedown`, `mouseup`, `click` (with `pointerType` `touch`) |
+
+- **The tap.** One finger that moves 10 px or less. The page does not give moves below this distance to the
+  document, as Chrome does. The page gives the tap to itself as the events of a pointer, so the focus, the caret, a
+  control, and the list of a `select` do what they do for a click. It looks for the element again, because a listener
+  can have changed the tree. A canceled `touchstart` or `touchend` stops the tap. A canceled `pointerdown` stops
+  only the mouse events. There is no time limit, no long press, and no double tap. The hover state stays at the
+  element until the next tap or the next scroll, as on a phone.
+- **The scroll.** After the first `touchmove` that no listener canceled, the page decides. It scrolls if there is
+  one finger, `touchstart` was not canceled, `touch-action` permits the direction, and something at the place has a
+  range on the axis. The scroll has one axis (the axis of the larger distance), it starts after the 10 px, and it
+  keeps its scroll container until the finger leaves. The order of the search is: the open list of a `select`, the
+  text of a text control, the scroll containers from the innermost one, the viewport, and then the documents around
+  the frame. The first one that can move in the direction is the result. If none can move, the first one with a
+  range is the result: a finger at the end of a list scrolls nothing. If nothing has a range, the events go on.
+- A second finger before the scroll ends the tap and the scroll: the events of all fingers go to the document.
+- A drag along a slider moves its thumb. A drag across it scrolls.
+- The inertia is the work of the host: it knows the speed of the finger and the frame rate of the display. It reads
+  `Page::touch_scrolls` before the `End` and sends `Wheel` events after it.
+- Chrome goes on with `touchmove` events that a listener cannot cancel while it scrolls. Gloria sends `touchcancel`
+  at the start of the scroll, as older browsers did: a page then has one end for each touch.
+- **`touch-action`** has `auto`, `none`, `manipulation`, `pan-x`, `pan-y`, the four directions, and `pinch-zoom` (it
+  parses; there is no zoom). The used value is the intersection of the values from the target to the nearest scroll
+  container.
+- **Passive listeners.** A listener of `touchstart`, `touchmove`, `wheel`, or `mousewheel` of the window, the document,
+  the root element, or the body is passive if its options do not say `passive` (DOM Standard, "default passive
+  value"). An event handler (`window.ontouchmove`) is passive there too, and its result `false` does nothing.
+- **The capture.** The element under the finger captures the pointer before `pointerdown`. `setPointerCapture`,
+  `releasePointerCapture`, and `hasPointerCapture` work for a finger and for the mouse while a button is down. A
+  number of a pointer of another document gives `NotFoundError`. The capture of the mouse ends at the edge of the
+  frame that has the element.
+- **The borders.** `pointerover`, `pointerenter`, `pointerout`, `pointerleave`, and the same events of the mouse
+  come before the move that made them. The enter events go to at most 256 elements, and the page skips them if
+  nothing listens.
+- **The touch screen of the device.** `Page::set_touch_points` gives `navigator.maxTouchPoints` and the media features
+  `pointer`, `any-pointer` (`coarse`), `hover`, and `any-hover` (`none`). A document has `TouchEvent`, `Touch`, `TouchList`,
+  and the handlers `ontouchstart`, `ontouchmove`, `ontouchend`, and `ontouchcancel` only if the number was not 0 when the
+  page made it: pages use `'ontouchstart' in window` to find a phone. Without the setting, a finger gives the
+  pointer events and the mouse events and no touch events.
+- Not implemented: `getCoalescedEvents`, `getPredictedEvents`, the size and the pressure of a finger,
+  `overscroll-behavior`, and pinch zoom.
 
 ### The selection of a document
 
@@ -3043,6 +3105,8 @@ impl Page {
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
     pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
     pub fn set_reduced_motion(&mut self, reduce: bool);          // the answer of `(prefers-reduced-motion: reduce)`
+    pub fn set_touch_points(&mut self, points: u32);             // the fingers that the touch screen sees; 0 at the start
+    pub fn touch_scrolls(&self) -> bool;                         // a finger scrolls now
     pub fn content_size(&self) -> Size;
     pub fn title(&self) -> &str;
     pub fn url(&self) -> &str;
@@ -3061,14 +3125,15 @@ pub enum InputEvent {
     PointerLeave,
     PointerCancel,                                               // a press that does not end in a click
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    Touch { id: u32, x: f32, y: f32, phase: TouchPhase },        // one finger: Start, Move, End, Cancel
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
     Text(String),                                                // committed text from the keyboard or the input method
 }
 ```
 
-- Touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`. Multi-touch is not in this round.
-  A touch that becomes a scroll gesture sends `PointerCancel` and then `Wheel` events.
+- A finger is `InputEvent::Touch` (section 7, "Touch"). A host that sends a finger as `PointerDown` and `PointerUp`
+  still works.
 - `set_viewport` keeps the text control with the focus in view: a host makes the viewport smaller for its on-screen keyboard.
 - [embedding.md](embedding.md) is the guide for the author of a host: the contract of each host interface, the loop, and an example program.
 - `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
@@ -3290,10 +3355,11 @@ impl Page {
 
   | Input | DOM events | Default action |
   |---|---|---|
-  | pointer move | `pointermove`, `mousemove` | the hover state, the selection drag |
+  | pointer move | the events of the borders, `pointermove`, then the same for the mouse: `mousemove` | the hover state, the selection drag |
   | pointer down | `pointerdown`, `mousedown` | the focus (`blur`, `focusout`, `focus`, `focusin`), the selection, the list of a `select` |
   | pointer up | `pointerup`, `mouseup`, then `click` | `Page::activate` after `click`: a link, a button, a label, `details` |
   | wheel | `wheel` | the scroll |
+  | touch | section 7, "Touch" | the tap, the scroll |
   | key down | `keydown` | `default_key_action`: Tab, the keys of a control, implicit submission, the scroll |
   | key up | `keyup` | none |
   | text | `beforeinput` | the text goes into the control; then `input` |
@@ -4703,8 +4769,9 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
+  `--touch` states a touch screen before the load.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
 - The command loads the page with a `file:` URL through `FileNetwork`. `FileNetwork` ignores the method and the query of a
   request, so a form of a local page can submit to a local file.
@@ -5125,7 +5192,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |

@@ -416,6 +416,51 @@ pub struct DocumentData {
     pub(crate) edits: crate::editing::commands::EditState,
     /// `document.designMode` is `on`.
     pub(crate) design_mode: bool,
+    /// The mouse and the fingers over the document (`input/pointer.rs`). Their nodes are roots.
+    pub(crate) pointers: Vec<PointerState>,
+    /// The elements that the mouse events say the mouse is over.
+    pub(crate) mouse_over: Over,
+    /// The element that a finger scrolls (`input/touch.rs`). It is a root.
+    pub(crate) touch_scroller: Option<NodeId>,
+    /// The nodes that the page holds while it dispatches the events of one input event. They are roots.
+    pub(crate) held: Vec<NodeId>,
+}
+
+/// The element that a pointer is over, and the elements that got the enter event: the element and its ancestors
+/// in the flat tree, from the root.
+#[derive(Default)]
+pub(crate) struct Over {
+    pub target: Option<NodeId>,
+    pub entered: Vec<NodeId>,
+}
+
+/// The state of a pointer over a document.
+#[derive(Default)]
+pub(crate) struct PointerState {
+    /// The number that the events have (`pointerId`).
+    pub id: u32,
+    /// The finger is on the screen, or the button of the mouse is down.
+    pub down: bool,
+    /// The element that the finger touched: the target of its touch events.
+    pub target: Option<NodeId>,
+    /// The element that a script or the touch asked to capture the pointer, and the element that captures it now.
+    /// The second one follows the first one before the next event (`Page::process_capture`).
+    pub pending: Option<NodeId>,
+    pub capture: Option<NodeId>,
+    pub over: Over,
+}
+
+impl DocumentData {
+    /// The nodes of the state of the pointers.
+    fn pointer_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let of = |o: &'_ Over| o.target.into_iter().chain(o.entered.iter().copied()).collect::<Vec<_>>();
+        self.pointers
+            .iter()
+            .flat_map(move |p| [p.target, p.pending, p.capture].into_iter().flatten().chain(of(&p.over)))
+            .chain(of(&self.mouse_over))
+            .chain(self.touch_scroller)
+            .chain(self.held.iter().copied())
+    }
 }
 
 /// One end of the selection of a document. The form of each end follows the changes of the tree as a boundary
@@ -749,6 +794,9 @@ impl HostObject for Node {
                         tracer.mark(after.value());
                     }
                 }
+                for n in d.pointer_nodes() {
+                    tracer.mark(n.value());
+                }
                 for n in d.edits.nodes() {
                     tracer.mark(n.value());
                 }
@@ -824,6 +872,8 @@ pub struct DomState {
     has_checked: bool,
     /// The prototype of a node when the VM has no bindings.
     node_proto: ObjId,
+    /// The number of `Page::set_touch_points`. The bindings read it before the page gives the VM its state.
+    pub(crate) touch_points: u32,
     /// The bindings: the prototypes of the interfaces. `None` in a VM that runs no scripts.
     pub(crate) js: Option<Box<crate::js::Js>>,
     /// The state of the page that the native functions of the bindings use.
@@ -857,6 +907,10 @@ impl DocumentData {
             selection_watch: false,
             edits: Default::default(),
             design_mode: false,
+            pointers: Vec::new(),
+            mouse_over: Over::default(),
+            touch_scroller: None,
+            held: Vec::new(),
         }
     }
 }
@@ -868,7 +922,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, node_proto, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, node_proto, touch_points: 0, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;

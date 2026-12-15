@@ -10,7 +10,7 @@ use gloria::geom::Rect;
 use gloria::host::{Clock, FixedText, ManualClock, ScriptedNetwork, ScriptedResponse};
 use gloria::navigate::PageEvent;
 use gloria::net::cookie::CookieJar;
-use gloria::page::{Dialogs, Hosts, InputEvent, Key, Modifiers, Page, PointerButton, Viewport};
+use gloria::page::{Dialogs, Hosts, InputEvent, Key, Modifiers, Page, TouchPhase, Viewport};
 use gloria::paint::{DisplayItem, DisplayList};
 use gloria_ref::OsEntropy;
 
@@ -136,11 +136,10 @@ fn middle_of(page: &Page, name: &str) -> (f32, f32) {
 }
 
 // [input]
-fn touch(page: &mut Page, clock: &ManualClock, (x, y): (f32, f32)) {
-    // Two touches with less than 500 ms between them are a double click. The clock of this program is manual.
-    clock.advance(1000.0);
-    page.handle_event(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
-    page.handle_event(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+fn tap(page: &mut Page, (x, y): (f32, f32)) {
+    // The number names the finger until it leaves the screen. The page makes the `click`.
+    page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::Start });
+    page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::End });
     settle(page);
 }
 
@@ -171,6 +170,8 @@ fn main() {
     let mut page = Page::new(hosts, Viewport { width: 320.0, height: 240.0, device_pixel_ratio: 1.0 });
     // The locale data and the time zone data of the engine. Without them `Intl` has only the root locale.
     page.set_engine_setup(gloria_ref::engine_setup());
+    // The device has a touch screen that sees five fingers. A host without a touch screen does not call this.
+    page.set_touch_points(5);
     page.set_dialogs(Box::new(PrintDialogs));
     // The cookies that the host saved in its last run.
     page.set_cookies(CookieJar::deserialize(""));
@@ -181,7 +182,7 @@ fn main() {
     println!("title: {}", page.title());
 
     let place = middle_of(&page, "user");
-    touch(&mut page, &clock, place);
+    tap(&mut page, place);
     type_text(&mut page, "li@example.com");
     press(&mut page, Key::Tab);
     type_text(&mut page, "secret12");

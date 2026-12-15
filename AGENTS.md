@@ -345,6 +345,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- Touch input is done: `InputEvent::Touch`, the Touch Events, the capture of a pointer, `touch-action`, the tap, and
+  the scroll of a drag (`crates/gloria/src/input/touch.rs`, `input/pointer.rs`, `js/touch.js`, `js/pointer.rs`;
+  `docs/browser-design.md`, section 7, "Touch"; tests: `crates/gloria/tests/touch.rs`). A tap goes through
+  `handle_local` as the events of a pointer (`TouchState::tap`), so a new default action of a press needs no code for
+  touch. The fingers are the state of the page, and their nodes are in `dom::DocumentData::pointers`: do not keep a
+  `NodeId` in `TouchState`. A pointer event goes through `Page::fire_pointer` (the capture and the events of the
+  borders), and a mouse event goes through `Page::fire_mouse`. A document sees only its own fingers. A new way for the
+  user to scroll reads `Page::user_range` or `Page::viewport_scroll_range` (`overflow: hidden` does not scroll).
+  `Page::set_touch_points` decides if a document has `TouchEvent` and `ontouchstart`. The inertia is the work of the host.
+  `gloria-ref --touch --do "swipe 200,600 200,200; tap 50,50; shot a.png"` operates a page with a finger.
 - The selection of a document by the user is done (`crates/gloria/src/editing/`, `input/select.rs`;
   `docs/browser-design.md`, section 7, "The selection of a document"; tests: `crates/gloria/tests/selection_user.rs`).
   The state is in Rust (`DomTree::doc_selection`, `set_doc_selection`); the `Selection` object of `js/documents.js`

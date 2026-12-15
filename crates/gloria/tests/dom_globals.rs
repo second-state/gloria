@@ -22,6 +22,7 @@ const FUNCTIONS: &str = "
     MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent
     TransitionEvent AnimationEvent ClipboardEvent DataTransfer
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
+    document.body.setPointerCapture document.body.releasePointerCapture document.body.hasPointerCapture
     document.body.animate document.body.getAnimations document.getAnimations Animation.prototype.commitStyles KeyframeEffect.prototype.setKeyframes
     EventTarget AbortController AbortSignal DOMException
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
@@ -128,7 +129,7 @@ const ABSENT: &str = "
     jQuery $ chrome opera safari
     document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
-    TouchEvent ontouchstart document.ontouchstart
+    TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
     Audio visualViewport screen.orientation
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
     crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey
@@ -190,6 +191,16 @@ fn the_feature_tests_of_pages_get_true_answers() {
         out,
         r#"[false,true,true,false,true,true,false,true,true,true,true,true,"undefined",true,null,true,true,true,true,true,"CSS1Compat","UTF-8",true,false,true,false,"\\31 a\\.b\\ c",false,false]"#
     );
+}
+
+/// The names that a document has only on a device with a touch screen (`Page::set_touch_points`).
+#[test]
+fn a_touch_screen_gives_the_names_of_the_touch_events() {
+    let mut h = common::empty();
+    h.page.set_touch_points(2);
+    h.page.load_html("<!doctype html><body>", &format!("{ORIGIN}/"));
+    let out = eval(&mut h, "return [typeof TouchEvent, typeof Touch, typeof TouchList, ontouchstart, document.ontouchmove, document.body.ontouchend, document.body.ontouchcancel, navigator.maxTouchPoints, document.createEvent('TouchEvent') instanceof TouchEvent];");
+    assert_eq!(out, r#"["function","function","function",null,null,null,null,2,true]"#);
 }
 
 #[test]

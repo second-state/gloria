@@ -12,6 +12,7 @@
 //! of a frame. A frame whose navigation fails a check shows nothing: the page unloads its document and tells the
 //! host (`PageEvent::FrameBlocked`).
 
+use crate::input::pointer::MOUSE;
 use crate::dom::{self, Dom, DomTree, NodeId, ReadyState};
 use crate::geom::Point;
 use crate::html::DocumentParser;
@@ -1185,7 +1186,7 @@ impl Page {
 
     /// The child frame of the current frame at a point of the viewport, with its `iframe` element and the point
     /// in the viewport of the child frame.
-    fn frame_at(&self, x: f32, y: f32) -> Option<(u32, NodeId, Point)> {
+    pub(crate) fn frame_at(&self, x: f32, y: f32) -> Option<(u32, NodeId, Point)> {
         let me = self.frame;
         if self.input.popup.is_some() || !self.c.frames.iter().any(|f| f.parent == me && f.realm.is_some()) {
             return None;
@@ -1219,6 +1220,12 @@ impl Page {
             self.c.activated = self.c.hosts.clock.now();
         }
         match event {
+            InputEvent::Touch { id, x, y, phase } => {
+                self.touch(id, x, y, phase);
+                true
+            }
+            // The element that captured the mouse gets the events, also over a child frame.
+            InputEvent::PointerMove { .. } | InputEvent::PointerUp { .. } if self.touch.tap.is_none() && self.captured(MOUSE).is_some() => self.handle_local(event),
             InputEvent::PointerMove { x, y } | InputEvent::PointerDown { x, y, .. } | InputEvent::PointerUp { x, y, .. } | InputEvent::Wheel { x, y, .. } => {
                 let Some((id, element, at)) = self.frame_at(x, y) else {
                     // The pointer is not in a child frame: no element of a child frame has the pointer.
@@ -1238,6 +1245,7 @@ impl Page {
                 let inner = match event.clone() {
                     InputEvent::PointerMove { .. } => {
                         self.set_hover(Some(element));
+                        self.mouse_moves_over(Some(element), x, y);
                         InputEvent::PointerMove { x: at.x, y: at.y }
                     }
                     InputEvent::PointerDown { button, .. } => {

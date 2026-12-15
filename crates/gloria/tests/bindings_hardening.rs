@@ -10,6 +10,7 @@ mod common;
 
 use common::{empty, Harness};
 use gloria::host::ScriptedResponse;
+use gloria::page::{InputEvent, TouchPhase};
 
 const A: &str = "http://a.test";
 
@@ -1241,6 +1242,19 @@ try {
   say('edit2 ' + getSelection().toString().length + ' ' + document.designMode + ' ' + ed.isContentEditable + ' ' + ed.contentEditable);
   document.designMode = 'off';
   ed.remove();
+  // The touch events of a script and of the host, and the capture of a pointer.
+  const pad = own(document.createElement('div'));
+  document.body.prepend(pad);
+  pad.style.height = '40px';
+  const touch = new Touch(D({ identifier: 3, target: pad, clientX: 4 }));
+  pad.addEventListener('touchmove', P((e) => say('touch ' + e.touches.length + e.targetTouches.length + ' ' + e.touches[0].clientX + ' ' + e.touches.item(0).target.tagName + ' ' + [...e.changedTouches].length + ' ' + e.shiftKey)), D({ once: true }));
+  pad.dispatchEvent(new TouchEvent('touchmove', D({ touches: L(touch), changedTouches: L(touch), shiftKey: true, bubbles: true })));
+  try { pad.setPointerCapture(77); } catch (e) { say('capture ' + e.name + ' ' + pad.hasPointerCapture(77)); }
+  const finger = own(document.createElement('div'));
+  const fingerRoot = finger.attachShadow(D({ mode: 'open' }));
+  fingerRoot.innerHTML = '<p style="margin:0;height:40px"></p>';
+  pad.append(finger);
+  for (const k of ['touchstart', 'touchend', 'gotpointercapture', 'mouseenter', 'click']) pad.addEventListener(k, P((e) => say('finger ' + k + ' ' + (e.touches ? e.touches.length + ' ' + e.changedTouches[0].target.tagName + ' ' + e.changedTouches[0].pageX : e.pointerType))));
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -1249,11 +1263,16 @@ try {
 /// Runs the operations as a script file of the page, after the file of the sweep if `sweep` is true.
 fn operations(sweep: bool) -> (String, String) {
     let mut h = empty();
+    h.page.set_touch_points(5);
     let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
     h.net.respond("GET", &format!("{A}/sweep.js"), ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
     h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", OPERATIONS.as_bytes()));
     serve(&mut h, "<script src=/sweep.js></script><script src=/operations.js></script>");
     settle(&mut h);
+    settle(&mut h);
+    for phase in [TouchPhase::Start, TouchPhase::End] {
+        h.page.handle_event(InputEvent::Touch { id: 1, x: 12.0, y: 12.0, phase });
+    }
     settle(&mut h);
     let hits = eval(&mut h, "hits");
     let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
@@ -1283,7 +1302,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
-        "edit2 6 on true inherit", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
+        "edit2 6 on true inherit", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch",
+        "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
         "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }

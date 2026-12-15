@@ -12,6 +12,8 @@
 //! load for `scripts/acceptance.py`: one line for each fact, with a tab between the fields.
 //! `--heap-limit MIB` sets the heap limit of the page and of each worker, in MiB (`Page::set_heap_limit`).
 //! `--layout-limit MIB` sets the layout limit of the page, in MiB (`Page::set_layout_limit`).
+//! `--touch` states a touch screen with 5 fingers (`Page::set_touch_points`): the page has `ontouchstart`, and the
+//! media feature `pointer` is `coarse`. The steps `tap`, `swipe`, and `touch` work with it and without it.
 //! `--cache` gives the page an HTTP cache in memory (`Page::set_http_cache`). Without it, each load is a request.
 //!
 //! `cargo run -p gloria-ref -- --replay acceptance-pages/NAME --settle 3000 --events --out page.png`
@@ -24,7 +26,7 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--cache] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--cache] [--touch] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -37,6 +39,7 @@ fn main() -> ExitCode {
     let mut fonts: Vec<String> = Vec::new();
     let mut replay = None;
     let mut cache = false;
+    let mut touch = false;
     let (mut settle_ms, mut time_limit, mut events) = (0.0f32, 0.0f32, false);
     let mut heap_limit = None;
     let mut layout_limit = None;
@@ -81,6 +84,7 @@ fn main() -> ExitCode {
             "--replay" => replay = args.next(),
             "--events" => events = true,
             "--cache" => cache = true,
+            "--touch" => touch = true,
             "--out" => out = args.next(),
             "--do" => steps = args.next(),
             "--log" => log = true,
@@ -141,6 +145,9 @@ fn main() -> ExitCode {
     }
     if let Some(bytes) = layout_limit {
         page.set_layout_limit(bytes);
+    }
+    if touch {
+        page.set_touch_points(5);
     }
     if cache {
         page.set_http_cache(Some(gloria::net::cache::HttpCache::new()));

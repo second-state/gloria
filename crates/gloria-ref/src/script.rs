@@ -4,6 +4,9 @@
 //!
 //! - `click X,Y`, `dblclick X,Y`, `down X,Y`, `up X,Y`, `move X,Y`: the primary button of the pointer.
 //! - `drag X,Y X,Y`: a press at the first place, a move, and a release at the second place.
+//! - `tap X,Y`: a finger touches the screen and leaves it at one place.
+//! - `swipe X,Y X,Y`: a finger moves from the first place to the second place in five steps.
+//! - `touch ID start|move|end|cancel X,Y`: one event of a finger, for more than one finger.
 //! - `type TEXT`: committed text. The text is the rest of the step, so it cannot contain `;`.
 //! - `compose TEXT`: the text that an input method composes. `compose` without text ends the composition.
 //! - `key NAME`: a key with its modifiers, for example `Tab`, `Shift+Tab`, `Ctrl+a`, `Enter`.
@@ -17,7 +20,7 @@ use std::path::Path;
 
 use gloria::host::ManualClock;
 use gloria::input::parse_key;
-use gloria::page::{InputEvent, Page, PointerButton};
+use gloria::page::{InputEvent, Page, PointerButton, TouchPhase};
 
 use crate::{render_page, save_png, SharedText};
 
@@ -89,6 +92,36 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 press(page, from);
                 page.handle_event(InputEvent::PointerMove { x, y });
                 release(page, (x, y));
+            }
+            "tap" => {
+                let (x, y) = point(words.next(), step)?;
+                for phase in [TouchPhase::Start, TouchPhase::End] {
+                    page.handle_event(InputEvent::Touch { id: 0, x, y, phase });
+                    settle(page);
+                }
+            }
+            "swipe" => {
+                let (x, y) = point(words.next(), step)?;
+                let (to_x, to_y) = point(words.next(), step)?;
+                page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::Start });
+                for i in 1..=5 {
+                    let part = i as f32 / 5.0;
+                    page.handle_event(InputEvent::Touch { id: 0, x: x + (to_x - x) * part, y: y + (to_y - y) * part, phase: TouchPhase::Move });
+                    settle(page);
+                }
+                page.handle_event(InputEvent::Touch { id: 0, x: to_x, y: to_y, phase: TouchPhase::End });
+            }
+            "touch" => {
+                let id = words.next().and_then(|w| w.parse().ok()).ok_or_else(|| format!("`{step}` needs the number of a finger"))?;
+                let phase = match words.next() {
+                    Some("start") => TouchPhase::Start,
+                    Some("move") => TouchPhase::Move,
+                    Some("end") => TouchPhase::End,
+                    Some("cancel") => TouchPhase::Cancel,
+                    _ => return Err(format!("`{step}` needs start, move, end, or cancel")),
+                };
+                let (x, y) = point(words.next(), step)?;
+                page.handle_event(InputEvent::Touch { id, x, y, phase });
             }
             "type" => page.handle_event(InputEvent::Text(rest.to_string())),
             "compose" if rest.is_empty() => page.handle_event(InputEvent::CompositionEnd),

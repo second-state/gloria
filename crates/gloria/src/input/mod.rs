@@ -10,6 +10,8 @@
 //! - `history`: the history of the edits of a text control, for undo and redo.
 //! - `select`: the selection of the document by the user, and its paint.
 //! - `picker`: the date fields, and the request for a picker of the host.
+//! - `pointer`: the capture of a pointer, and the events of the borders of the elements.
+//! - `touch`: the fingers of a touch screen: their events, the tap, and the scroll of a drag.
 //! - `slider`: the slider of a range control and the swatch of a color control.
 //! - `controls`: the activation of check boxes, buttons, `select`, and `details`, and the overlay of the page.
 
@@ -21,9 +23,11 @@ mod editing;
 pub(crate) mod focus;
 mod history;
 mod picker;
+pub(crate) mod pointer;
 mod rich;
 pub(crate) mod select;
 mod slider;
+pub(crate) mod touch;
 
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
 pub use picker::PickerKind;

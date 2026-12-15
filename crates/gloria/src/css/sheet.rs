@@ -23,6 +23,8 @@ pub struct Device {
     pub device_pixel_ratio: f32,
     /// True if the user asked for less motion: `(prefers-reduced-motion: reduce)` matches.
     pub reduced_motion: bool,
+    /// The device has a touch screen (`Page::set_touch_points`).
+    pub touch: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +36,8 @@ enum Feature {
     Orientation(bool),
     /// `prefers-reduced-motion`: true for the value `reduce`.
     ReducedMotion(bool),
+    /// The answer is true for a device with a touch screen (`true`), or for a device without one (`false`).
+    Touch(bool),
     /// A feature with a fixed answer.
     Const(bool),
     /// All of the features: a list with `and`, or a range with two limits (`400px < width <= 700px`).
@@ -136,6 +140,7 @@ impl Feature {
             Feature::Resolution(c, v) => c.eval(d.device_pixel_ratio, *v),
             Feature::Orientation(portrait) => (d.height >= d.width) == *portrait,
             Feature::ReducedMotion(reduce) => d.reduced_motion == *reduce,
+            Feature::Touch(touch) => d.touch == *touch,
             Feature::Const(b) => *b,
             Feature::All(list) => list.iter().all(|f| f.eval(d)),
             Feature::Any(list) => list.iter().any(|f| f.eval(d)),
@@ -289,6 +294,9 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
         if name == "prefers-reduced-motion" {
             return Ok(Feature::ReducedMotion(true));
         }
+        if matches!(name.as_str(), "hover" | "any-hover") {
+            return Ok(Feature::Touch(false));
+        }
         // A feature without a value is true if its value is not zero or `none`.
         return Ok(Feature::Const(
             matches!(
@@ -296,9 +304,7 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
                 "width"
                     | "height"
                     | "color"
-                    | "hover"
                     | "pointer"
-                    | "any-hover"
                     | "any-pointer"
                     | "grid"
                     | "resolution"
@@ -325,8 +331,10 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
                 ("prefers-reduced-motion", "reduce") => Feature::ReducedMotion(true),
                 ("prefers-reduced-motion", "no-preference") => Feature::ReducedMotion(false),
                 ("prefers-contrast", w) => Feature::Const(w == "no-preference"),
-                ("hover" | "any-hover", w) => Feature::Const(w == "hover"),
-                ("pointer" | "any-pointer", w) => Feature::Const(w == "fine"),
+                // A touch screen is the only pointer of a device that has one (`Page::set_touch_points`).
+                ("hover" | "any-hover", "hover") | ("pointer" | "any-pointer", "fine") => Feature::Touch(false),
+                ("hover" | "any-hover", "none") | ("pointer" | "any-pointer", "coarse") => Feature::Touch(true),
+                ("hover" | "any-hover" | "pointer" | "any-pointer", _) => Feature::Const(false),
                 ("display-mode", w) => Feature::Const(w == "browser"),
                 ("scripting", w) => Feature::Const(w == "none"),
                 _ => Feature::Const(false),

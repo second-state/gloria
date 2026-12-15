@@ -30,3 +30,5 @@ Use one name for one concept. Read this page before you write documents or code.
 | logical space | The coordinates in which the layout of a formatting context works: x is the inline axis and y is the block axis of its writing mode (`writing::Mode`). For `horizontal-tb` it is the physical space. | logical coordinates, flow space, abstract space |
 | orthogonal flow | The content of a box whose writing mode is not the writing mode of the formatting context around it. The box is `BoxKind::Orthogonal` around the box of the content. | island, rotated box |
 | upright, sideways | The two forms of a character in a vertical line: it stands, or it is turned 90 degrees with its line (`writing::TextFlow`). | rotated text, vertical glyph (for the form) |
+| finger | One touch of the screen from its start to its end. The host gives it a number (`InputEvent::Touch`), and the page gives it a pointer. | touch point (`navigator.maxTouchPoints` is an exception), contact |
+| tap | A finger that leaves the screen near the place where it came. It makes a `click`. | press, click |

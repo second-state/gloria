@@ -365,22 +365,38 @@ fn target_of(vm: &mut Vm, this: Value) -> JsResult<Value> {
 struct Options {
     capture: bool,
     once: bool,
-    passive: bool,
+    /// `None`: the options do not say it (`default_passive`).
+    passive: Option<bool>,
     signal: Value,
 }
 
 fn options(vm: &mut Vm, v: Value) -> JsResult<Options> {
-    let mut o = Options { capture: false, once: false, passive: false, signal: Value::UNDEFINED };
+    let mut o = Options { capture: false, once: false, passive: None, signal: Value::UNDEFINED };
     if v.is_object() {
         o.capture = flag(vm, v, "capture")?;
         o.once = flag(vm, v, "once")?;
-        o.passive = flag(vm, v, "passive")?;
+        let options = v.as_obj().expect("an object");
+        let key = vm.key("passive");
+        let passive = vm.get(options, key, v)?;
+        o.passive = (!passive.is_undefined()).then(|| vm.to_boolean(passive));
         let key = vm.key("signal");
-        o.signal = vm.get(v.as_obj().expect("an object"), key, v)?;
+        o.signal = vm.get(options, key, v)?;
     } else {
         o.capture = vm.to_boolean(v);
     }
     Ok(o)
+}
+
+/// The default of `passive` (DOM Standard, "default passive value"): a listener of the window, of the document,
+/// of the root element, or of the body for an event that can scroll does not stop the scroll.
+fn default_passive(vm: &Vm, target: Value, kind: &str) -> bool {
+    if !matches!(kind, "touchstart" | "touchmove" | "wheel" | "mousewheel") {
+        return false;
+    }
+    match NodeId::from_value(vm, target) {
+        Some(n) => n == vm.document() || vm.root_element().is_some_and(|root| n == root || vm.children(root).find(|c| vm.is_html(*c, "body")) == Some(n)),
+        None => target.as_obj() == Some(vm.realm.global),
+    }
 }
 
 fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -401,6 +417,7 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
             return Ok(Value::UNDEFINED);
         }
     }
+    let passive = o.passive.unwrap_or_else(|| default_passive(vm, target, &kind));
     let data = dom::js_data_mut(vm, target).expect("an event target");
     if data.listeners.iter().any(|l| !l.handler && *l.kind == *kind && l.capture == o.capture && l.callback == callback) {
         return Ok(Value::UNDEFINED);
@@ -410,7 +427,7 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         callback,
         capture: o.capture,
         once: o.once,
-        passive: o.passive,
+        passive,
         handler: false,
         removed: Rc::new(Cell::new(false)),
     });
@@ -470,12 +487,13 @@ fn handler(vm: &mut Vm, target: Value, kind: &str) -> JsResult<Value> {
 }
 
 fn set_handler(vm: &mut Vm, target: Value, kind: &str, f: Value, first: bool) {
+    let passive = default_passive(vm, target, kind);
     let Some(data) = dom::js_data_mut(vm, target) else { return };
     if let Some(l) = data.listeners.iter_mut().find(|l| l.handler && &*l.kind == kind) {
         l.callback = f;
         return;
     }
-    let l = Listener { kind: Rc::from(kind), callback: f, capture: false, once: false, passive: false, handler: true, removed: Rc::new(Cell::new(false)) };
+    let l = Listener { kind: Rc::from(kind), callback: f, capture: false, once: false, passive, handler: true, removed: Rc::new(Cell::new(false)) };
     if first {
         data.listeners.insert(0, l);
     } else {
@@ -496,6 +514,21 @@ fn internal_set_handler(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let f = if arg(args, 2).is_object() { arg(args, 2) } else { Value::NULL };
     set_handler(vm, target, &kind, f, false);
     Ok(Value::UNDEFINED)
+}
+
+/// True if a listener can get an event of this type that goes to `n`: a listener of the node, of one of the
+/// nodes around it in the flat tree, of the document, or of the window.
+pub(crate) fn hears(vm: &Vm, n: NodeId, kind: &str) -> bool {
+    let has = |target: Value| dom::js_data(vm, target).is_some_and(|d| d.listeners.iter().any(|l| &*l.kind == kind)) || handler_source(vm, target, kind).is_some();
+    let mut cur = Some(n);
+    while let Some(n) = cur {
+        // An event in a shadow tree goes through the root of the tree.
+        if has(n.value()) || vm.parent(n).is_some_and(|r| vm.is_shadow_root_node(r) && has(r.value())) {
+            return true;
+        }
+        cur = vm.flat_parent_element(n);
+    }
+    has(vm.document().value()) || has(Value::obj(vm.realm.global))
 }
 
 // ---- Dispatch ----
@@ -592,7 +625,7 @@ impl ListenerCall {
     fn result(&self, vm: &mut Vm, event: Value, result: Value) {
         if self.cancel == Some(result) {
             with_event(vm, event, |e| {
-                if e.cancelable {
+                if e.cancelable && !e.passive {
                     e.canceled = true;
                 }
             });
@@ -996,6 +1029,8 @@ pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str,
     // The events of the user interface go out of a shadow tree (UI Events, `composed`).
     let composed = matches!(interface, "UIEvent" | "MouseEvent" | "WheelEvent" | "PointerEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "CompositionEvent" | "TouchEvent")
         || (interface == "Event" && kind == "input");
+    // An enter event and a leave event go to one element each.
+    let composed = composed && !matches!(kind, "pointerenter" | "pointerleave" | "mouseenter" | "mouseleave");
     with_event(vm, event, |e| {
         e.trusted = true;
         e.composed |= composed;

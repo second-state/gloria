@@ -17,6 +17,8 @@ use crate::input::InputState;
 use crate::js;
 use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
+use crate::input::pointer::{Border, MOUSE};
+use crate::input::touch::TouchState;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::cache::{CacheMode, CacheUse, HttpCache, Start};
 use crate::net::url::{Url, MAX_URL_LEN};
@@ -139,6 +141,11 @@ pub enum InputEvent {
     /// dispatches no `click`.
     PointerCancel,
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    /// One finger on a touch screen. The host sends one event for each finger that changed. `id` names the finger
+    /// from its `Start` to its `End` or `Cancel`; the host selects the number, and it can use it again later.
+    /// The page makes the pointer events, the touch events (`Page::set_touch_points`), and the scroll of a drag.
+    /// For a tap it makes the mouse events and the `click`. The host sends no pointer event for a finger.
+    Touch { id: u32, x: f32, y: f32, phase: TouchPhase },
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
     /// Committed text from the keyboard or the input method. A key that makes a character sends this event:
@@ -149,6 +156,16 @@ pub enum InputEvent {
     Composition { text: String, cursor: usize },
     /// The input method ended the composition. The text of the composition goes away.
     CompositionEnd,
+}
+
+/// The phase of a finger (`InputEvent::Touch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Start,
+    Move,
+    End,
+    /// The system took the touch. It does not end in a tap.
+    Cancel,
 }
 
 /// One field of the init dictionary of a DOM event.
@@ -1054,6 +1071,8 @@ pub(crate) struct Core {
     pub(crate) animator: crate::animate::Animator,
     /// True if the user asked for less motion (`Page::set_reduced_motion`).
     pub(crate) reduced_motion: bool,
+    /// The number of `Page::set_touch_points`. `DomState::touch_points` is the copy for the bindings.
+    pub(crate) touch_points: u32,
     /// True if the display list has the scroll bars.
     pub(crate) scrollbars: bool,
     // Scripts.
@@ -1811,6 +1830,7 @@ impl Core {
             height: self.viewport.height,
             device_pixel_ratio: self.viewport.device_pixel_ratio,
             reduced_motion: self.reduced_motion,
+            touch: self.touch_points > 0,
         }
     }
 
@@ -2425,6 +2445,8 @@ pub struct Page {
     pub(crate) tab_out: Option<bool>,
     /// The state of user interaction: the caret, the selection drag, the list of a `select` (see `crate::input`).
     pub(crate) input: InputState,
+    /// The fingers on the touch screen. It is the state of the page, not of one frame.
+    pub(crate) touch: TouchState,
     /// The session history, the cookies, and the navigation that waits for its response (see `crate::navigate`).
     pub(crate) nav: NavState,
     /// The events for the host that `take_events` returns.
@@ -2526,6 +2548,7 @@ impl Page {
             control_items: HashMap::new(),
             animator: Default::default(),
             reduced_motion: false,
+            touch_points: 0,
             scrollbars: true,
             log: Vec::new(),
             log_bytes: 0,
@@ -2605,6 +2628,7 @@ impl Page {
             frame_lists: HashMap::new(),
             tab_out: None,
             input: InputState::new(),
+            touch: TouchState::new(),
             nav: NavState::new(),
             events: Vec::new(),
         }
@@ -3941,6 +3965,21 @@ impl Page {
         }
     }
 
+    /// States the largest number of fingers that the touch screen of the device sees. 0 (the start value) means
+    /// that the device has no touch screen.
+    ///
+    /// `navigator.maxTouchPoints` has this number. With a touch screen, the media features `pointer` and
+    /// `any-pointer` are `coarse`, and `hover` and `any-hover` are `none`. The interfaces `TouchEvent`, `Touch`,
+    /// and `TouchList` and the handlers `ontouchstart` and the others are in a document only if the number was
+    /// not 0 when the page made the document. Thus call this function before the first navigation.
+    pub fn set_touch_points(&mut self, points: u32) {
+        if self.c.touch_points != points {
+            self.c.touch_points = points;
+            self.c.style_dirty = true;
+            dom::state_mut(&mut self.dom).touch_points = points;
+        }
+    }
+
     /// Tells the page if the device has a network. A change dispatches `online` or `offline` at the window.
     /// The value is `navigator.onLine`. The page does not stop requests while the value is false.
     pub fn set_online(&mut self, online: bool) {
@@ -4411,21 +4450,72 @@ impl Page {
         if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
             return true;
         }
-        let path = self.c.hit_path(&self.dom, x, y);
-        for hit in path.iter().rev() {
-            let (Some(node), Some(range)) = (hit.node, hit.range) else { continue };
-            let old = self.dom.scroll_offset(node);
-            let new = range.clamp(Point::new(old.x + dx, old.y + dy));
-            if new != old {
-                self.dom.set_scroll_offset(node, new);
-                self.c.paint_dirty = true;
-                self.dispatch_event(node, DomEvent::new("scroll", false, false));
+        for (node, range) in self.scroll_boxes(x, y) {
+            if self.scroll_box(node, range, dx, dy) {
                 return true;
             }
         }
         let old = self.c.scroll;
-        self.scroll_by(dx, dy);
+        let to = self.viewport_scroll_range().clamp(Point::new(old.x + dx, old.y + dy));
+        self.scroll_to(to.x, to.y);
         self.c.scroll != old
+    }
+
+    /// The scroll containers at a point of the viewport, the innermost one first, each with the range that the
+    /// user can scroll.
+    pub(crate) fn scroll_boxes(&self, x: f32, y: f32) -> Vec<(NodeId, crate::paint::build::ScrollRange)> {
+        let path = self.c.hit_path(&self.dom, x, y);
+        path.iter().rev().filter_map(|hit| Some((hit.node?, hit.range?))).map(|(n, range)| (n, self.user_range(n, range))).collect()
+    }
+
+    /// Scrolls one scroll container in its range. Returns true if its offset changed.
+    pub(crate) fn scroll_box(&mut self, node: NodeId, range: crate::paint::build::ScrollRange, dx: f32, dy: f32) -> bool {
+        let old = self.dom.scroll_offset(node);
+        let new = range.clamp(Point::new(old.x + dx, old.y + dy));
+        if new == old {
+            return false;
+        }
+        self.dom.set_scroll_offset(node, new);
+        self.c.paint_dirty = true;
+        self.dispatch_event(node, DomEvent::new("scroll", false, false));
+        true
+    }
+
+    /// The mouse is over an element of this document: dispatches the pointer events and the mouse events of the
+    /// borders. For a tap, the pointer events came before.
+    pub(crate) fn mouse_moves_over(&mut self, to: Option<NodeId>, x: f32, y: f32) {
+        self.dom.document_data_mut().held.clear();
+        let at = Point::new(x, y);
+        match self.touch.tap {
+            None => self.move_over(Border::Pointer(MOUSE), to, at, false),
+            Some(tap) if !tap.mouse => return,
+            Some(_) => {}
+        }
+        self.move_over(Border::Mouse, to, at, false);
+    }
+
+    /// Dispatches a pointer event and the mouse event that follows it, at the element `hit` or at the element
+    /// that captured the mouse. For a tap, the pointer events came before: only the mouse event follows, if no
+    /// listener canceled `pointerdown`. Returns false if a listener canceled the mouse event.
+    fn fire_mouse(&mut self, hit: Option<NodeId>, name: &str, at: Point, button: PointerButton, pressed: bool) -> bool {
+        let captured = self.captured(MOUSE);
+        match self.touch.tap {
+            None => {
+                self.fire_pointer(MOUSE, &format!("pointer{name}"), hit, at, button, pressed);
+                if name == "up" {
+                    self.release_pointer(MOUSE, at);
+                }
+            }
+            Some(tap) if !tap.mouse => return true,
+            Some(_) => {}
+        }
+        // The capture that `pointerdown` asked for starts before the next pointer event.
+        let target = captured.filter(|n| self.dom.is_connected(*n)).or(hit);
+        self.move_over(Border::Mouse, target, at, pressed);
+        match target {
+            Some(t) => self.dispatch_event(t, DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed)),
+            None => true,
+        }
     }
 
     /// The element that gets the events of the keyboard: the element with the focus, or the body.
@@ -4450,34 +4540,34 @@ impl Page {
     /// Handles an input event in the current frame. Returns false for a wheel event that scrolled nothing.
     pub(crate) fn handle_local(&mut self, event: InputEvent) -> bool {
         let mut used = true;
+        self.dom.document_data_mut().held.clear();
         match event {
             InputEvent::PointerMove { x, y } => {
-                if let Some(t) = self.element_at(x, y) {
-                    let pressed = self.dom.document_data().active.is_some();
-                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointermove", x, y, PointerButton::Primary, pressed));
-                    self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousemove", x, y, PointerButton::Primary, pressed));
-                    self.update_layout();
-                }
+                let hit = self.element_at(x, y);
+                let pressed = self.dom.document_data().active.is_some();
+                self.fire_mouse(hit, "move", Point::new(x, y), PointerButton::Primary, pressed);
+                self.update_layout();
                 // ==== default action ====
                 self.pointer_move_default(x, y);
             }
-            InputEvent::PointerLeave => self.set_hover(None),
+            InputEvent::PointerLeave => {
+                self.mouse_moves_over(None, 0.0, 0.0);
+                self.set_hover(None);
+            }
             InputEvent::PointerCancel => {
                 if let Some(t) = self.dom.document_data().active {
-                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointercancel", 0.0, 0.0, PointerButton::Primary, false));
+                    self.fire_pointer(MOUSE, "pointercancel", Some(t), Point::default(), PointerButton::Primary, false);
+                    self.release_pointer(MOUSE, Point::default());
                 }
                 self.pointer_cancel_default();
             }
             InputEvent::PointerDown { x, y, button } => {
-                let go = match self.element_at(x, y) {
-                    Some(t) => {
-                        self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerdown", x, y, button, true));
-                        let go = self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousedown", x, y, button, true));
-                        self.update_layout();
-                        go
-                    }
-                    None => true,
-                };
+                let hit = self.element_at(x, y);
+                if self.touch.tap.is_none() {
+                    self.pointer_state(MOUSE).down = true;
+                }
+                let go = self.fire_mouse(hit, "down", Point::new(x, y), button, true);
+                self.update_layout();
                 // ==== default action ====
                 if go {
                     self.pointer_down_default(x, y, button);
@@ -4491,16 +4581,19 @@ impl Page {
                 }
             }
             InputEvent::PointerUp { x, y, button } => {
-                if let Some(t) = self.element_at(x, y) {
-                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerup", x, y, button, false));
-                    self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mouseup", x, y, button, false));
-                    self.update_layout();
-                }
+                let captured = self.captured(MOUSE).filter(|_| self.touch.tap.is_none());
+                self.hold(&captured.into_iter().collect::<Vec<_>>());
+                let hit = self.element_at(x, y);
+                self.fire_mouse(hit, "up", Point::new(x, y), button, false);
+                self.update_layout();
                 // ==== default action ====
                 // The result is the element that the pointer clicked. The activation behavior runs after the
                 // `click` event, if no listener canceled it (`after_task`).
                 if let Some(target) = self.pointer_up_default(x, y, button) {
-                    self.dispatch_event(target, DomEvent::pointer("PointerEvent", "click", x, y, button, false));
+                    // The element that captured the mouse gets the `click` too.
+                    let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
+                    let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);
+                    self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false));
                 }
             }
             InputEvent::Wheel { x, y, dx, dy } => {
@@ -4567,6 +4660,8 @@ impl Page {
             }
             InputEvent::Composition { text, cursor } => self.compose(&text, cursor),
             InputEvent::CompositionEnd => self.finish_composition(None),
+            // `Page::touch` gives a tap to this function as the events of a pointer.
+            InputEvent::Touch { .. } => {}
         }
         used
     }
@@ -4687,6 +4782,7 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
+    dom::state_mut(vm).touch_points = core.touch_points;
     if let Err(error) = js::install(vm) {
         panic!("the bindings failed: {error}");
     }

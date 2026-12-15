@@ -1,0 +1,540 @@
+//! Touch input (`InputEvent::Touch`): the pointer events and the touch events of each finger, the tap, and the
+//! scroll of a drag. The rules are in docs/browser-design.md, section 7, "Touch".
+//!
+//! A finger belongs to the document that it touched, also when it moves out of the frame. The state that has
+//! nodes is in the data of that document (`dom::PointerState`), so it goes away with the document. The state
+//! here has only numbers.
+
+use super::pointer::{Border, Pointer};
+use crate::dom::{DomTree, ElementState, NodeId};
+use crate::geom::Point;
+use crate::js;
+use crate::page::{InputEvent, Page, PointerButton, TouchPhase};
+use crate::style::{Display, Overflow, TouchAction};
+use gloria_js::Value;
+
+/// The largest distance in pixels between the start of a tap and its end. A larger move is a drag.
+const SLOP: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug)]
+struct Finger {
+    /// The number that the host gave.
+    id: u32,
+    /// `Touch.identifier`: the smallest number that no other finger has.
+    slot: u32,
+    pointer: Pointer,
+    /// The frame and the document that the finger touched (`Core::doc_id`).
+    frame: u32,
+    doc: u64,
+    /// The place of the viewport of the frame in the viewport of the page at the start.
+    origin: Point,
+    /// The places in the viewport of the page.
+    start: Point,
+    at: Point,
+    /// The document gets the events of the finger. False after the start of a scroll, and for a finger on the
+    /// open list of a `select`.
+    live: bool,
+    /// A listener canceled `pointerdown`: the tap has no mouse events.
+    no_mouse: bool,
+    /// A listener canceled `touchstart`: the finger does not tap and does not scroll.
+    no_default: bool,
+}
+
+/// What the fingers on the screen do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gesture {
+    /// One finger that did not move: its end is a tap.
+    Tap,
+    /// One finger that moved. The page scrolls if no listener cancels the `touchmove` event.
+    Undecided,
+    /// The events belong to the page. No scroll and no tap follows.
+    Page,
+    /// The finger moves the thumb of a slider.
+    Slider(u32),
+    /// The finger scrolls.
+    Scroll { finger: u32, horizontal: bool, scroller: Scroller },
+}
+
+/// What a finger scrolls: a thing of a document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scroller {
+    frame: u32,
+    doc: u64,
+    kind: ScrollerKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ScrollerKind {
+    /// The open list of a `select`, and a point in it.
+    Popup(Point),
+    /// The text of a text control, or a scroll container: `DocumentData::touch_scroller`.
+    Text,
+    Element,
+    Viewport,
+}
+
+/// A tap that the page gives to itself as the events of a pointer. The pointer events came before.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tap {
+    pub pointer: Pointer,
+    pub mouse: bool,
+}
+
+pub(crate) struct TouchState {
+    next_pointer: u32,
+    fingers: Vec<Finger>,
+    gesture: Gesture,
+    pub tap: Option<Tap>,
+}
+
+impl TouchState {
+    pub fn new() -> TouchState {
+        // The mouse is the pointer 1.
+        TouchState { next_pointer: 2, fingers: Vec::new(), gesture: Gesture::Tap, tap: None }
+    }
+}
+
+fn minus(a: Point, b: Point) -> Point {
+    Point::new(a.x - b.x, a.y - b.y)
+}
+
+impl Page {
+    /// True while a finger scrolls the page or a scroll container. A host that gives a scroll its inertia reads
+    /// this before it sends the `End` of the finger, and it sends `Wheel` events after the `End`: the page
+    /// scrolls only as far as the finger moves.
+    pub fn touch_scrolls(&self) -> bool {
+        matches!(self.touch.gesture, Gesture::Scroll { .. })
+    }
+
+    /// Handles one finger. The current frame is the frame of the page.
+    pub(crate) fn touch(&mut self, id: u32, x: f32, y: f32, phase: TouchPhase) {
+        let at = Point::new(x, y);
+        let known = self.touch.fingers.iter().any(|f| f.id == id);
+        match phase {
+            TouchPhase::Start => {
+                // The host did not send the end of the last touch with this number.
+                if known {
+                    self.touch_end(id, None);
+                }
+                self.touch_start(id, at);
+            }
+            _ if !known => {}
+            TouchPhase::Move => self.touch_move(id, at),
+            TouchPhase::End => self.touch_end(id, Some(at)),
+            TouchPhase::Cancel => self.touch_end(id, None),
+        }
+    }
+
+    fn finger(&mut self, id: u32) -> Option<&mut Finger> {
+        self.touch.fingers.iter_mut().find(|f| f.id == id)
+    }
+
+    /// Runs a function in the document that a finger touched. `None`: the frame shows another document now.
+    fn in_document<T>(&mut self, frame: u32, doc: u64, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        if self.shown_document(frame).map(|d| d.0) != Some(doc) {
+            return None;
+        }
+        self.in_frame(frame, |page| {
+            page.dom.document_data_mut().held.clear();
+            f(page)
+        })
+    }
+
+    /// The innermost frame at a point of the viewport of the current frame, the element there, and the point in
+    /// the viewport of that frame.
+    fn touch_hit(&mut self, at: Point) -> (u32, Option<NodeId>, Point) {
+        self.update_layout();
+        if let Some((child, _, inner)) = self.frame_at(at.x, at.y) {
+            if !crate::guard::stack_low() {
+                if let Some(hit) = self.in_frame(child, |page| page.touch_hit(inner)) {
+                    return hit;
+                }
+            }
+        }
+        (self.frame, self.element_at(at.x, at.y), at)
+    }
+
+    fn touch_start(&mut self, id: u32, at: Point) {
+        let first = self.touch.fingers.is_empty();
+        if first {
+            self.touch.gesture = Gesture::Tap;
+        } else if matches!(self.touch.gesture, Gesture::Tap | Gesture::Undecided) {
+            self.touch.gesture = Gesture::Page;
+        }
+        let (frame, target, local) = self.touch_hit(at);
+        let Some((doc, _)) = self.shown_document(frame) else { return };
+        let slot = (0..).find(|s| self.touch.fingers.iter().all(|f| f.slot != *s)).unwrap_or_default();
+        let pointer = Pointer { id: self.touch.next_pointer, touch: true, primary: first };
+        self.touch.next_pointer = self.touch.next_pointer.checked_add(1).unwrap_or(2);
+        // The open list of a `select` gets the finger, not the document below it.
+        let popup = self.in_frame(frame, |page| page.input.popup.is_some()).unwrap_or(false);
+        let live = !popup && !self.touch_scrolls();
+        let finger = Finger { id, slot, pointer, frame, doc, origin: minus(at, local), start: at, at, live: live && target.is_some(), no_mouse: false, no_default: false };
+        self.touch.fingers.push(finger);
+        let Some(target) = target.filter(|_| live) else { return };
+        let result = self.in_document(frame, doc, |page| {
+            page.hold(&[target]);
+            page.move_over(Border::Pointer(pointer), Some(target), local, false);
+            // The element under the finger captures the pointer before the first listener runs.
+            let connected = page.dom.is_connected(target);
+            let s = page.pointer_state(pointer);
+            s.down = true;
+            s.target = Some(target);
+            s.pending = connected.then_some(target);
+            if first {
+                let old = page.dom.document_data().active;
+                page.set_chain(old, ElementState::ACTIVE, false);
+                let to = connected.then_some(target);
+                page.set_chain(to, ElementState::ACTIVE, true);
+                page.dom.document_data_mut().active = to;
+            }
+            let mouse = page.dispatch_event(target, pointer.event("pointerdown", local, PointerButton::Primary, true));
+            (mouse, page.fire_touch("touchstart", &finger))
+        });
+        if let (Some((mouse, go)), Some(f)) = (result, self.finger(id)) {
+            f.no_mouse = !mouse;
+            f.no_default = !go;
+        }
+    }
+
+    fn touch_move(&mut self, id: u32, at: Point) {
+        let Some(f) = self.finger(id) else { return };
+        if f.at == at {
+            return;
+        }
+        let before = std::mem::replace(&mut f.at, at);
+        let finger = *f;
+        if let Gesture::Scroll { finger, horizontal, scroller } = self.touch.gesture {
+            if finger == id {
+                self.finger_scrolls(scroller, horizontal, minus(before, at));
+            }
+            return;
+        }
+        let d = minus(finger.start, at);
+        if self.touch.gesture == Gesture::Tap {
+            if d.x.hypot(d.y) > SLOP {
+                self.touch.gesture = Gesture::Undecided;
+            } else if !finger.no_default {
+                // A small move is a part of the tap: the document does not get it.
+                return;
+            }
+        }
+        let local = minus(at, finger.origin);
+        let pointer = finger.pointer;
+        let go = !finger.live
+            || self
+                .in_document(finger.frame, finger.doc, |page| {
+                    page.update_layout();
+                    let hit = page.element_at(local.x, local.y);
+                    page.fire_pointer(pointer, "pointermove", hit, local, PointerButton::Primary, true);
+                    page.fire_touch("touchmove", &finger)
+                })
+                .unwrap_or(false);
+        match self.touch.gesture {
+            Gesture::Slider(slider) if slider == id => {
+                self.in_document(finger.frame, finger.doc, |page| page.slider_pointer_move(local.x));
+            }
+            Gesture::Undecided if finger.no_default => self.touch.gesture = Gesture::Page,
+            Gesture::Undecided if go => self.decide(finger, d),
+            _ => {}
+        }
+    }
+
+    /// Decides what a finger that moved out of its slop does. `d` is the distance from the place now to the
+    /// start: the direction in which the page scrolls.
+    fn decide(&mut self, f: Finger, d: Point) {
+        self.touch.gesture = Gesture::Page;
+        let local = minus(f.start, f.origin);
+        let to = minus(f.at, f.origin);
+        let horizontal = d.x.abs() > d.y.abs();
+        let wanted = match (horizontal, d.x > 0.0, d.y > 0.0) {
+            (true, true, _) => TouchAction::RIGHT,
+            (true, false, _) => TouchAction::LEFT,
+            (false, _, true) => TouchAction::DOWN,
+            (false, _, false) => TouchAction::UP,
+        };
+        // The scroll has one axis: the axis of the larger distance.
+        let d = if horizontal { Point::new(d.x, 0.0) } else { Point::new(0.0, d.y) };
+        if f.live {
+            let allowed = self.in_document(f.frame, f.doc, |page| {
+                page.update_layout();
+                let target = page.pointer_state(f.pointer).target;
+                // The drag along a slider moves its thumb.
+                if let Some(n) = target.filter(|n| horizontal && page.dom.is_connected(*n)) {
+                    if page.slider_pointer_down(n, to.x) {
+                        page.touch.gesture = Gesture::Slider(f.id);
+                        return false;
+                    }
+                }
+                target.is_some_and(|n| page.touch_allowed(n, wanted))
+            });
+            if allowed != Some(true) {
+                return;
+            }
+        }
+        // The innermost thing that can move in the direction. If nothing can move, the innermost thing that has
+        // a range on the axis: the finger is at the end of the range.
+        let (mut frame, mut place) = (f.frame, local);
+        let mut found = None;
+        loop {
+            match self.in_frame(frame, |page| page.scroller_at(place, d)).flatten() {
+                Some((scroller, true)) => {
+                    found = Some(scroller);
+                    break;
+                }
+                Some((scroller, false)) => found = found.or(Some(scroller)),
+                None => {}
+            }
+            let Some((parent, element)) = self.c.frames.iter().find(|x| x.id == frame).map(|x| (x.parent, x.element)) else { break };
+            let Some(content) = self.in_frame(parent, |page| page.box_of(element)).flatten().map(|b| b.content()) else { break };
+            (frame, place) = (parent, Point::new(place.x + content.x, place.y + content.y));
+        }
+        let Some((scroller, node)) = found else { return };
+        // The document holds the node while the listeners below run.
+        self.in_document(scroller.frame, scroller.doc, |page| page.dom.document_data_mut().touch_scroller = node);
+        if f.live {
+            // The page takes the touch: the document gets no more events for it.
+            self.in_document(f.frame, f.doc, |page| page.cancel_finger(&f));
+            if let Some(f) = self.finger(f.id) {
+                f.live = false;
+            }
+        }
+        self.touch.gesture = Gesture::Scroll { finger: f.id, horizontal, scroller };
+        // The slop does not scroll.
+        let rest = |v: f32| v.signum() * (v.abs() - SLOP).max(0.0);
+        self.finger_scrolls(scroller, horizontal, Point::new(rest(d.x), rest(d.y)));
+    }
+
+    /// True if `touch-action` of an element and of the elements around it, up to the nearest scroll container,
+    /// permits a scroll in the direction (Pointer Events, section 9.3).
+    fn touch_allowed(&self, n: NodeId, direction: u8) -> bool {
+        let dom = &self.dom;
+        let mut cur = Some(n);
+        while let Some(n) = cur {
+            if let Some(s) = dom.style(n) {
+                // The property does not apply to the inline box of text.
+                let applies = s.display != Display::Inline || dom.element(n).is_some_and(|e| matches!(&*e.name.local, "img" | "svg" | "canvas" | "iframe" | "video" | "input" | "button" | "select" | "textarea"));
+                if applies && s.touch_action.0 & direction == 0 {
+                    return false;
+                }
+                if s.clips_overflow() {
+                    return true;
+                }
+            }
+            cur = dom.flat_parent_element(n);
+        }
+        true
+    }
+
+    /// The thing at a point of the current frame that a scroll by `d` moves, with its node, and true if it can
+    /// move. `None`: nothing at the point has a range on the axis.
+    fn scroller_at(&mut self, at: Point, d: Point) -> Option<((Scroller, Option<NodeId>), bool)> {
+        let of = |page: &Page, kind, node| (Scroller { frame: page.frame, doc: page.c.doc_id, kind }, node);
+        if self.input.popup.is_some() {
+            return Some((of(self, ScrollerKind::Popup(at), None), true));
+        }
+        let mut end = None;
+        let far = Point::new(d.x * 1e6, d.y * 1e6);
+        if let Some(n) = self.element_at(at.x, at.y) {
+            let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
+            let text = of(self, ScrollerKind::Text, Some(n));
+            if self.text_scrolled(n, far.x, far.y).is_some_and(|p| p != old) {
+                return Some((text, true));
+            }
+            if self.text_scrolled(n, -far.x, -far.y).is_some_and(|p| p != old) {
+                end = Some(text);
+            }
+        }
+        let axis = |range: &crate::paint::build::ScrollRange| if d.x != 0.0 { range.size().x > 0.0 } else { range.size().y > 0.0 };
+        for (n, range) in self.scroll_boxes(at.x, at.y) {
+            let old = self.dom.scroll_offset(n);
+            let found = of(self, ScrollerKind::Element, Some(n));
+            if range.clamp(Point::new(old.x + d.x, old.y + d.y)) != old {
+                return Some((found, true));
+            }
+            if axis(&range) {
+                end = end.or(Some(found));
+            }
+        }
+        let range = self.viewport_scroll_range();
+        let old = self.c.scroll;
+        let view = of(self, ScrollerKind::Viewport, None);
+        if range.clamp(Point::new(old.x + d.x, old.y + d.y)) != old {
+            return Some((view, true));
+        }
+        end.or(axis(&range).then_some(view)).map(|found| (found, false))
+    }
+
+    fn finger_scrolls(&mut self, scroller: Scroller, horizontal: bool, d: Point) {
+        let (dx, dy) = if horizontal { (d.x, 0.0) } else { (0.0, d.y) };
+        self.in_document(scroller.frame, scroller.doc, |page| {
+            page.update_layout();
+            let node = page.dom.document_data().touch_scroller.filter(|n| page.dom.is_connected(*n));
+            match (scroller.kind, node) {
+                (ScrollerKind::Popup(at), _) => {
+                    page.popup_wheel(at.x, at.y, dy);
+                }
+                (ScrollerKind::Viewport, _) => page.scroll_by(dx, dy),
+                (ScrollerKind::Text, Some(n)) => {
+                    page.scroll_text(n, dx, dy);
+                }
+                (ScrollerKind::Element, Some(n)) => {
+                    let range = page.user_range(n, page.c.scroll_area(n));
+                    page.scroll_box(n, range, dx, dy);
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// Dispatches the events of a finger that the page or the system took. The current frame has its document.
+    fn cancel_finger(&mut self, f: &Finger) {
+        let at = minus(f.at, f.origin);
+        let target = self.pointer_state(f.pointer).target.filter(|n| self.dom.is_connected(*n));
+        self.fire_pointer(f.pointer, "pointercancel", target, at, PointerButton::Primary, false);
+        self.pointer_cancel_default();
+        self.finger_leaves(f, at);
+        self.fire_touch("touchcancel", f);
+        self.dom.document_data_mut().pointers.retain(|p| p.id != f.pointer.id);
+    }
+
+    fn finger_leaves(&mut self, f: &Finger, at: Point) {
+        self.release_pointer(f.pointer, at);
+        self.move_over(Border::Pointer(f.pointer), None, at, false);
+    }
+
+    /// The end of a finger. `at` is `None` if the system took the touch.
+    fn touch_end(&mut self, id: u32, at: Option<Point>) {
+        if let Some(at) = at {
+            self.touch_move(id, at);
+        }
+        let Some(i) = self.touch.fingers.iter().position(|f| f.id == id) else { return };
+        let f = self.touch.fingers.remove(i);
+        let mut tap = self.touch.gesture == Gesture::Tap && at.is_some() && self.shown_document(f.frame).map(|d| d.0) == Some(f.doc);
+        if at.is_some() && f.live {
+            self.activate_frames(f.frame);
+        }
+        let slider = self.touch.gesture == Gesture::Slider(id);
+        let go = self.in_document(f.frame, f.doc, |page| {
+            let mut go = true;
+            if f.live && at.is_none() {
+                page.cancel_finger(&f);
+            } else if f.live {
+                page.update_layout();
+                let local = minus(f.at, f.origin);
+                let hit = page.element_at(local.x, local.y);
+                page.fire_pointer(f.pointer, "pointerup", hit, local, PointerButton::Primary, false);
+                page.finger_leaves(&f, local);
+                let pressed = page.dom.document_data_mut().active.take();
+                page.set_chain(pressed, ElementState::ACTIVE, false);
+                go = page.fire_touch("touchend", &f);
+                page.dom.document_data_mut().pointers.retain(|p| p.id != f.pointer.id);
+            }
+            if slider {
+                page.slider_release();
+            }
+            go
+        });
+        if self.touch_scrolls() || slider {
+            // The other fingers do nothing until they leave the screen.
+            let scrolls = matches!(self.touch.gesture, Gesture::Scroll { finger, .. } if finger == id);
+            if scrolls || slider {
+                self.touch.gesture = Gesture::Page;
+            }
+        }
+        tap &= go == Some(true) && !f.no_default;
+        if tap {
+            self.tap(&f);
+        }
+    }
+
+    /// The finger is an action of the user in its document and in each document around it.
+    fn activate_frames(&mut self, frame: u32) {
+        let now = self.c.hosts.clock.now();
+        let mut cur = Some(frame);
+        while let Some(id) = cur {
+            self.in_frame(id, |page| page.c.activated = now);
+            cur = self.c.frames.iter().find(|f| f.id == id).map(|f| f.parent);
+        }
+    }
+
+    /// The default action of a tap: the mouse events and the `click` at the place of the tap. A touch listener
+    /// can change the tree, so the page looks for the element again.
+    fn tap(&mut self, f: &Finger) {
+        // Two fast taps are not a double click: the second one does not select a word.
+        self.in_frame(f.frame, |page| page.input.last_down = None);
+        self.touch.tap = Some(Tap { pointer: f.pointer, mouse: !f.no_mouse });
+        let Point { x, y } = f.start;
+        let button = PointerButton::Primary;
+        for event in [InputEvent::PointerMove { x, y }, InputEvent::PointerDown { x, y, button }, InputEvent::PointerUp { x, y, button }] {
+            self.route_event(event);
+        }
+        self.touch.tap = None;
+    }
+
+    /// Dispatches a touch event at the element that the finger touched. Returns true if no listener canceled
+    /// it. The current frame has the document of the finger. The lists have only the fingers of this document.
+    fn fire_touch(&mut self, kind: &'static str, f: &Finger) -> bool {
+        let ended = matches!(kind, "touchend" | "touchcancel");
+        let mut fingers: Vec<Finger> = self.touch.fingers.iter().filter(|o| o.live && o.frame == f.frame && o.doc == f.doc && !(ended && o.id == f.id)).copied().collect();
+        if ended {
+            fingers.push(*f);
+        }
+        let count = fingers.len() - usize::from(ended);
+        let pointers = &self.dom.document_data().pointers;
+        let target_of = |f: &Finger| pointers.iter().find(|p| p.id == f.pointer.id).and_then(|p| p.target);
+        let fingers: Vec<(u32, u32, NodeId, Point)> = fingers.iter().filter_map(|f| Some((f.id, f.slot, target_of(f)?, minus(f.at, f.origin)))).collect();
+        let Some(changed) = fingers.iter().position(|o| o.0 == f.id) else { return true };
+        let target = fingers[changed].2;
+        let scroll = self.c.scroll;
+        self.task(move |vm| {
+            let number = |v: f32| Value::num(v as f64);
+            let values = fingers.iter().flat_map(|(_, slot, n, at)| [Value::num(*slot as f64), n.value(), number(at.x), number(at.y)]).collect();
+            let list = Value::obj(vm.new_array(values));
+            let kind = vm.str(kind);
+            let args = [kind, list, Value::num(count as f64), Value::num(changed as f64), number(scroll.x), number(scroll.y)];
+            // A document without the interfaces of touch gets no touch events (`Page::set_touch_points`).
+            match js::optional_hook(vm, "makeTouchEvent", &args)? {
+                Some(event) => js::events::fire_made(vm, target.value(), event, true),
+                None => Ok(true),
+            }
+        })
+        .unwrap_or(true)
+    }
+}
+
+impl Page {
+    /// The part of the range of a scroll container that the user can scroll: `overflow: hidden` and
+    /// `overflow: clip` let only a script scroll.
+    pub(crate) fn user_range(&self, n: NodeId, range: crate::paint::build::ScrollRange) -> crate::paint::build::ScrollRange {
+        match self.dom.style(n) {
+            Some(s) => limit(range, self.dom.scroll_offset(n), s.overflow_x, s.overflow_y),
+            None => range,
+        }
+    }
+
+    /// The same for the viewport: it has `overflow` of the root element, or of the body if the root element has
+    /// `visible` (CSS Overflow 3, section 3.3).
+    pub(crate) fn viewport_scroll_range(&self) -> crate::paint::build::ScrollRange {
+        let dom = &self.dom;
+        let Some(root) = dom.root_element() else { return self.c.scroll_range };
+        let body = dom.children(root).find(|c| dom.is_html(*c, "body"));
+        let style = dom.style(root).filter(|s| s.clips_overflow()).or_else(|| body.and_then(|b| dom.style(b)));
+        match style {
+            Some(s) => limit(self.c.scroll_range, self.c.scroll, s.overflow_x, s.overflow_y),
+            None => self.c.scroll_range,
+        }
+    }
+}
+
+/// On an axis that the user cannot scroll, the range is the offset that the script selected.
+fn limit(mut range: crate::paint::build::ScrollRange, now: Point, x: Overflow, y: Overflow) -> crate::paint::build::ScrollRange {
+    let fixed = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Clip);
+    if fixed(x) {
+        (range.min.x, range.max.x) = (now.x, now.x);
+    }
+    if fixed(y) {
+        (range.min.y, range.max.y) = (now.y, now.y);
+    }
+    range
+}
