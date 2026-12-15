@@ -640,7 +640,7 @@ Round 1 (this round):
 `display`, `position`, `top`, `right`, `bottom`, `left`, `float`, `clear`, `box-sizing`, `width`, `height`, `min-width`,
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
-`background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
+`background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
@@ -695,7 +695,7 @@ hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
-`border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
+`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
 `outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`.
@@ -2758,6 +2758,26 @@ part before the block and the part after it have a background each.
 Each tile is one `Image` or `Gradient` item. A `PushClip` with the clip box surrounds the tiles if a tile goes
 outside of the box or the box has round corners. One gradient tile that covers the clip box is one item with the
 shape of the box, and no clip. One layer makes 4096 tiles at most.
+
+### Border images
+
+`border-image` has no display item of its own. `paint/border_image.rs` calculates the pieces: a part of the image and
+its place on the page. `Builder::paint_border_image` makes one `Image` or `Gradient` item for each piece, in the place
+of the `Border` item. Without an image that can show (`none`, a load that failed or is not at its end), the box has the
+border of its style. The tests are the unit tests of the module and `crates/gloria/tests/border_image.rs`.
+
+- The area is the border box and the outset. A number of the width and of the outset is a multiple of the used width of
+  the border. Thus a box with `border-style: none` shows an image only if `border-image-width` has a length, a
+  percentage, or `auto`.
+- A gradient, and an SVG file that has only a ratio, get their size from the area. The engine draws an SVG file one
+  time, in the size that gives the corners their size, and each piece shows a part of that drawing.
+- A piece of a gradient whose size is not the size of its region is in a `PushTransform` item.
+- An edge has 1000 tiles at most, and the middle has 64 by 64. With more tiles, the tiles get larger.
+- The fragments of an inline box show parts of one border image (`fragment::Slice`).
+- The page loads the image as it loads a background image (`ComputedStyle::image_urls`): the same `Referer`, Fetch
+  Metadata, and cache.
+- Limits: the image does not follow `border-radius` (the standard says so) and does not animate. The collapsed borders
+  of a table show it too. `-webkit-border-image` is the same property, so the middle needs `fill`.
 - A text control with a `::selection` style draws the selected text as a separate text item with the color of that style,
   and the rectangle of the selection has the background color of that style. A placeholder has the color and the font of
   `::placeholder`.
@@ -4955,7 +4975,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
   They do not parse (section 5).
-- `border-image`, `background-clip: text`, `background-blend-mode`. They do not parse.
+- `background-clip: text`, `background-blend-mode`. They do not parse.
 - A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.

@@ -2,6 +2,7 @@
 //!
 //! The host reads the list and draws it. All coordinates are CSS pixels. The host multiplies by the device pixel ratio.
 
+mod border_image;
 pub mod build;
 
 use crate::geom::{Color, Edges, Point, Radii, Rect};

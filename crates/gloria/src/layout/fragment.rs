@@ -90,8 +90,8 @@ pub enum BoxContent {
     BorderGap(Rect),
 }
 
-/// The place of a fragment of an inline box in the full box, for a box with a background image and with more than
-/// one fragment. The background is the background of the box on one line, cut into the fragments
+/// The place of a fragment of an inline box in the full box, for a box with a background image or a border image
+/// and with more than one fragment. The image is the image of the box on one line, cut into the fragments
 /// (`box-decoration-break: slice`, CSS Fragmentation 3, section 5.4.1).
 #[derive(Clone, Debug)]
 pub struct Slice {

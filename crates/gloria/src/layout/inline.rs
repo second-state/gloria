@@ -1154,7 +1154,7 @@ fn slice_backgrounds(flow: &mut Flow, boxes: &[IBox]) {
         .iter()
         .filter(|ib| {
             let s = &ib.b.style;
-            s.background_image.0.iter().chain(s.mask_image.0.iter()).any(|i| !matches!(i, BgImage::None))
+            s.background_image.0.iter().chain(s.mask_image.0.iter()).chain([&s.border_image_source]).any(|i| !matches!(i, BgImage::None))
         })
         .map(|ib| (ib.b.order, (ib, 0.0, 0, 0.0)))
         .collect();

@@ -1224,32 +1224,37 @@ impl<'a> Builder<'a> {
                 inset: true,
             });
         }
-        if !b.border.is_zero() {
+        let image = self.border_image(b, rect);
+        if !b.border.is_zero() || image.is_some() {
             let gap = match b.content {
                 BoxContent::BorderGap(gap) => Some(gap.translate(pos.x, pos.y)),
                 _ => None,
             };
             if let Some(gap) = gap {
-                self.items.push(clip_around(rect, gap));
+                let around = image.as_ref().map_or(rect, |i| i.area.union(&rect));
+                self.items.push(clip_around(around, gap));
             }
             let c = |v: &CssColor| v.resolve(style.color);
-            self.items.push(DisplayItem::Border {
-                rect,
-                widths: b.border,
-                colors: [
-                    c(&style.border_top_color),
-                    c(&style.border_right_color),
-                    c(&style.border_bottom_color),
-                    c(&style.border_left_color),
-                ],
-                styles: [
-                    if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
-                    if b.border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
-                    if b.border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
-                    if b.border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
-                ],
-                radii,
-            });
+            match image {
+                Some(image) => self.paint_border_image(b, image, rect),
+                None => self.items.push(DisplayItem::Border {
+                    rect,
+                    widths: b.border,
+                    colors: [
+                        c(&style.border_top_color),
+                        c(&style.border_right_color),
+                        c(&style.border_bottom_color),
+                        c(&style.border_left_color),
+                    ],
+                    styles: [
+                        if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
+                        if b.border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
+                        if b.border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
+                        if b.border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
+                    ],
+                    radii,
+                }),
+            }
             if gap.is_some() {
                 self.items.push(DisplayItem::PopClip);
             }
@@ -1670,6 +1675,124 @@ impl<'a> Builder<'a> {
             self.pop_clip();
         }
     }
+
+    /// The border image of a box, or `None` if the box has no image that can show. `rect` is the border box.
+    fn border_image<'s>(&self, b: &'s BoxFrag, rect: Rect) -> Option<BorderImage<'s>> {
+        let style = &b.style;
+        let source = match &style.border_image_source {
+            BgImage::None => return None,
+            BgImage::Url(url) => Tile::Image((self.input.background)(url).filter(|i| i.width > 0 && i.height > 0)?),
+            BgImage::Gradient(g) => Tile::Gradient(g),
+        };
+        // The fragments of an inline box show parts of the image of the full box.
+        let (whole, border) = match &b.slice {
+            None => (rect, b.border),
+            Some(s) => (rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)), s.border),
+        };
+        let border = [border.top, border.right, border.bottom, border.left];
+        let outset = |i: usize| match style.border_image_outset[i] {
+            BorderImageEdge::Number(n) => n * border[i],
+            BorderImageEdge::Lp(l) => l.px,
+            BorderImageEdge::Auto => 0.0,
+        };
+        let outset = [outset(0), outset(1), outset(2), outset(3)];
+        let area = whole.inset(&Edges::new(-outset[0], -outset[1], -outset[2], -outset[3]));
+        let size = match source {
+            Tile::Image(i) if i.ratio_only => {
+                let scale = (area.width / i.width as f32).min(area.height / i.height as f32);
+                (i.width as f32 * scale, i.height as f32 * scale)
+            }
+            Tile::Image(i) => (i.width as f32, i.height as f32),
+            Tile::Gradient(_) => (area.width, area.height),
+        };
+        let side = |i: usize, horizontal: f32, vertical: f32| if i % 2 == 1 { horizontal } else { vertical };
+        let slice = |i: usize| match style.border_image_slice.edges[i] {
+            BorderImageEdge::Number(n) => n,
+            BorderImageEdge::Lp(l) => l.resolve(side(i, size.0, size.1)),
+            BorderImageEdge::Auto => 0.0,
+        };
+        let slices = [slice(0), slice(1), slice(2), slice(3)];
+        let width = |i: usize| match style.border_image_width[i] {
+            BorderImageEdge::Number(n) => n * border[i],
+            BorderImageEdge::Lp(l) => l.resolve(side(i, area.width, area.height)),
+            // The natural size of the slice. A gradient has no natural size.
+            BorderImageEdge::Auto if matches!(source, Tile::Image(_)) => slices[i].min(side(i, size.0, size.1)),
+            BorderImageEdge::Auto => border[i],
+        };
+        let widths = [width(0), width(1), width(2), width(3)];
+        Some(BorderImage { source, area, size, slices, widths, outset })
+    }
+
+    /// Paints a border image. `rect` is the border box of the fragment.
+    fn paint_border_image(&mut self, b: &BoxFrag, image: BorderImage, rect: Rect) {
+        let style = &b.style;
+        let BorderImage { source, area, size: (iw, ih), slices, widths, outset } = image;
+        let pieces = super::border_image::pieces(area, (iw, ih), slices, widths, style.border_image_slice.fill, style.border_image_repeat);
+        if pieces.is_empty() {
+            return;
+        }
+        if let Some(s) = &b.slice {
+            // The fragment shows its part, and the area outside of the box only at a side that is not cut.
+            let out = |cut: f32, outset: f32| if cut > 0.0 { 0.0 } else { -outset };
+            let o = &s.outside;
+            let clip = rect.inset(&Edges::new(out(o.top, outset[0]), out(o.right, outset[1]), out(o.bottom, outset[2]), out(o.left, outset[3])));
+            self.push_clip(clip, Radii::ZERO);
+        }
+        match source {
+            Tile::Image(info) => {
+                // The engine draws an SVG file one time, in the size that gives the corners their size.
+                let scale = |from: [usize; 2]| from.map(|i| if slices[i] > 0.0 { widths[i] / slices[i] } else { 0.0 }).into_iter().fold(0.0, f32::max);
+                let or_one = |v: f32| if v > 0.0 && v.is_finite() { v } else { 1.0 };
+                let (sx, sy) = (or_one(scale([1, 3])), or_one(scale([0, 2])));
+                let (id, w, h) = match (self.input.svg)(crate::svg::inline::Source::File(info.id), iw * sx, ih * sy) {
+                    None => (Some(info.id), iw, ih),
+                    Some(Some((id, w, h))) => (Some(id), w as f32, h as f32),
+                    Some(None) => (None, iw, ih),
+                };
+                let sampling = style.image_rendering.sampling();
+                for p in id.iter().flat_map(|id| pieces.iter().map(move |p| (*id, p))) {
+                    let (image, piece) = p;
+                    let r = piece.source;
+                    let source = Rect::new(r.x * w / iw, r.y * h / ih, r.width * w / iw, r.height * h / ih);
+                    self.items.push(DisplayItem::Image { rect: piece.dest, image, source, radii: Radii::ZERO, sampling });
+                }
+            }
+            Tile::Gradient(g) => {
+                for piece in &pieces {
+                    if self.full() {
+                        break;
+                    }
+                    let (from, to) = (piece.source, piece.dest);
+                    let (sx, sy) = (to.width / from.width, to.height / from.height);
+                    // A part with the size of its region needs no transform.
+                    if (sx - 1.0).abs() < 1e-4 && (sy - 1.0).abs() < 1e-4 {
+                        let gradient = resolve_gradient(g, style, Rect::new(to.x - from.x, to.y - from.y, iw, ih));
+                        self.items.push(DisplayItem::Gradient { rect: to, radii: Radii::ZERO, gradient });
+                        continue;
+                    }
+                    let gradient = resolve_gradient(g, style, Rect::new(0.0, 0.0, iw, ih));
+                    self.items.push(DisplayItem::PushTransform { matrix: [sx, 0.0, 0.0, sy, to.x - from.x * sx, to.y - from.y * sy] });
+                    self.items.push(DisplayItem::Gradient { rect: from, radii: Radii::ZERO, gradient });
+                    self.items.push(DisplayItem::PopTransform);
+                }
+            }
+        }
+        if b.slice.is_some() {
+            self.pop_clip();
+        }
+    }
+}
+
+/// A border image with its used sizes. The four values are for the top, right, bottom, and left side.
+struct BorderImage<'s> {
+    source: Tile<'s>,
+    /// The border image area: the border box and the outset.
+    area: Rect,
+    size: (f32, f32),
+    /// The distances of the lines from the sides of the image.
+    slices: [f32; 4],
+    widths: [f32; 4],
+    outset: [f32; 4],
 }
 
 /// True if the point is in the polygon.

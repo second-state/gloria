@@ -775,6 +775,25 @@ fn lp_text(l: crate::css::values::LP) -> String {
     size(Size::Lp(l))
 }
 
+/// The values of a property of the border image for the four sides, in the shortest form.
+fn border_edges(edges: &[crate::style::BorderImageEdge; 4]) -> String {
+    use crate::style::BorderImageEdge as E;
+    let [top, right, bottom, left] = edges;
+    let count = match () {
+        _ if right != left => 4,
+        _ if top != bottom => 3,
+        _ if top != right => 2,
+        _ => 1,
+    };
+    let text = |e: &E| match e {
+        E::Auto => "auto".to_string(),
+        E::Number(n) => number_text(*n),
+        E::Lp(l) if l.px == 0.0 && l.percent != 0.0 => number_text(l.percent * 100.0) + "%",
+        E::Lp(l) => lp_text(*l),
+    };
+    edges[..count].iter().map(text).collect::<Vec<_>>().join(" ")
+}
+
 /// The computed value of a list of shadows as text. A text shadow has no spread.
 fn shadows_text(list: &[crate::style::Shadow], spread: bool, s: &ComputedStyle) -> String {
     if list.is_empty() {
@@ -924,6 +943,19 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "column-rule-style" => return kw(&s.column_rule_style),
         "break-inside" => return kw(&s.break_inside),
         "border-top-style" => return kw(&s.border_top_style),
+        "border-image-source" => match &s.border_image_source {
+            crate::style::BgImage::None => "none".to_string(),
+            crate::style::BgImage::Url(u) => format!("url(\"{}\")", u.replace('\\', "\\\\").replace('"', "\\\"")),
+            crate::style::BgImage::Gradient(_) => return None,
+        },
+        "border-image-slice" if s.border_image_slice.fill => border_edges(&s.border_image_slice.edges) + " fill",
+        "border-image-slice" => border_edges(&s.border_image_slice.edges),
+        "border-image-width" => border_edges(&s.border_image_width),
+        "border-image-outset" => border_edges(&s.border_image_outset),
+        "border-image-repeat" => {
+            let (x, y) = s.border_image_repeat;
+            if x == y { kebab(&format!("{x:?}")) } else { format!("{} {}", kebab(&format!("{x:?}")), kebab(&format!("{y:?}"))) }
+        }
         "border-right-style" => return kw(&s.border_right_style),
         "border-bottom-style" => return kw(&s.border_bottom_style),
         "border-left-style" => return kw(&s.border_left_style),

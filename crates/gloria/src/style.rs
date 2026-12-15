@@ -257,6 +257,7 @@ keywords!(BreakBetween {
 });
 keywords!(BreakInside { Auto = "auto", Avoid = "avoid" | "avoid-column", Other = "avoid-page" | "avoid-region" });
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
+keywords!(BorderRepeat { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" });
 keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
@@ -830,6 +831,55 @@ impl FromSv for BgImage {
     }
 }
 
+/// A value of `border-image-slice`, `border-image-width`, or `border-image-outset` for one side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BorderImageEdge {
+    Auto,
+    /// Pixels of the image for a slice, and a multiple of the width of the border for the others.
+    Number(f32),
+    Lp(LP),
+}
+
+/// The values for the top, right, bottom, and left side.
+impl FromSv for [BorderImageEdge; 4] {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[BorderImageEdge; 4]> {
+        let Sv::List(list) = sv else { return None };
+        let mut out = [BorderImageEdge::Auto; 4];
+        for (edge, v) in out.iter_mut().zip(list) {
+            *edge = match v {
+                Sv::Num(n) => BorderImageEdge::Number(*n),
+                Sv::Len(l) => BorderImageEdge::Lp(l.to_lp(ctx)),
+                _ => BorderImageEdge::Auto,
+            };
+        }
+        Some(out)
+    }
+}
+
+/// `border-image-slice`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderSlice {
+    pub edges: [BorderImageEdge; 4],
+    pub fill: bool,
+}
+
+impl FromSv for BorderSlice {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<BorderSlice> {
+        let fill = matches!(sv, Sv::List(list) if list.len() > 4);
+        Some(BorderSlice { edges: FromSv::from_sv(sv, ctx)?, fill })
+    }
+}
+
+/// The modes of the horizontal sides and of the vertical sides.
+impl FromSv for (BorderRepeat, BorderRepeat) {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<(BorderRepeat, BorderRepeat)> {
+        match sv {
+            Sv::List(list) => Some((BorderRepeat::from_sv(list.first()?, ctx)?, BorderRepeat::from_sv(list.get(1)?, ctx)?)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BgSize {
     Cover,
@@ -1296,6 +1346,11 @@ pub struct ComputedStyle {
     pub background_origin: Layers<BgBox>,
     pub background_clip: Layers<BgBox>,
     pub background_attachment: Layers<BgAttachment>,
+    pub border_image_source: BgImage,
+    pub border_image_slice: BorderSlice,
+    pub border_image_width: [BorderImageEdge; 4],
+    pub border_image_outset: [BorderImageEdge; 4],
+    pub border_image_repeat: (BorderRepeat, BorderRepeat),
     /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
     pub mask_image: Layers<BgImage>,
     pub mask_position: Layers<[LP; 2]>,
@@ -1607,6 +1662,7 @@ impl ComputedStyle {
             + layers_bytes(&self.animation_play_state)
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
+            + image_bytes(&self.border_image_source)
             + quotes
             + svg(&self.fill)
             + svg(&self.stroke)
@@ -1677,6 +1733,11 @@ impl ComputedStyle {
             background_origin: Layers::one(BgBox::PaddingBox),
             background_clip: Layers::one(BgBox::BorderBox),
             background_attachment: Layers::one(BgAttachment::Scroll),
+            border_image_source: BgImage::None,
+            border_image_slice: BorderSlice { edges: [BorderImageEdge::Lp(LP::percent(1.0)); 4], fill: false },
+            border_image_width: [BorderImageEdge::Number(1.0); 4],
+            border_image_outset: [BorderImageEdge::Number(0.0); 4],
+            border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
             mask_image: Layers::one(BgImage::None),
             mask_position: Layers::one([LP::ZERO; 2]),
             mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
@@ -1917,6 +1978,7 @@ impl ComputedStyle {
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color
             accent_color appearance
+            border_image_slice border_image_width border_image_outset border_image_repeat
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
@@ -1930,6 +1992,11 @@ impl ComputedStyle {
         // a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for the boxes.
         if self.filter.is_empty() == new.filter.is_empty() {
             s.filter = new.filter.clone();
+        }
+        // The fragments of an inline box with an image have their place in the full box (`Slice`).
+        let image = |s: &ComputedStyle| s.display == Display::Inline && s.border_image_source != BgImage::None;
+        if image(self) == image(new) {
+            s.border_image_source = new.border_image_source.clone();
         }
         if self.backdrop_filter.is_empty() == new.backdrop_filter.is_empty() {
             s.backdrop_filter = new.backdrop_filter.clone();
@@ -1964,10 +2031,10 @@ impl ComputedStyle {
         s
     }
 
-    /// Calls `f` with the URL of each image that the style shows: the background, the list marker, and the
-    /// images of `content`.
+    /// Calls `f` with the URL of each image that the style shows: the background, the border, the list marker, and
+    /// the images of `content`.
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
-        for image in self.background_image.0.iter().chain([&self.list_style_image]) {
+        for image in self.background_image.0.iter().chain([&self.list_style_image, &self.border_image_source]) {
             if let BgImage::Url(u) = image {
                 f(u);
             }

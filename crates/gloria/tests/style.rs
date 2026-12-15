@@ -448,8 +448,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("background", "red, url(a.png)"),
         ("background-position", "left 10px right 5px"),
         ("background-position", "left right"),
-        ("border-image", "url(a.png) 30 round"),
-        ("border-image-source", "url(a.png)"),
         ("backdrop-filter", "url(#f) blur(2px)"),
         ("text-shadow", "1px"),
         ("text-shadow", "inset 1px 1px"),

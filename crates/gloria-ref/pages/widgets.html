@@ -17,3 +17,17 @@
   <fieldset dir=rtl style="flex:1;border:8px double #ef6c00"><legend>rtl</legend>content</fieldset>
   <fieldset style="writing-mode:vertical-rl;border:2px solid teal"><legend>vrl</legend>text</fieldset>
 </div>
+<h2>border-image</h2>
+<style>.bi{width:64px;height:40px;border:12px solid;flex:none}</style>
+<div class=row>
+  <div class=bi style="border-image:linear-gradient(135deg,#e91e63,#3f51b5) 1"></div>
+  <div class=bi style="border-image:repeating-linear-gradient(45deg,#ffb300 0 6px,#212121 6px 12px) 12 fill"></div>
+  <div class=bi style="border-image:url(#) 1;border-color:#9e9e9e"></div>
+</div>
+<style id=tiles>.t{border-image-source:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'><path d='M0 0h10v10H0zM20 0h10v10H20zM0 20h10v10H0zM20 20h10v10H20z' fill='%23c62828'/><path d='M15 0l5 5-5 5-5-5zM15 20l5 5-5 5-5-5zM5 10l5 5-5 5-5-5zM25 10l5 5-5 5-5-5z' fill='%231565c0'/><circle cx='15' cy='15' r='4' fill='%232e7d32'/></svg>");border-image-slice:10}</style>
+<div class=row>
+  <div class="bi t" style="border-image-repeat:stretch"></div>
+  <div class="bi t" style="border-image-repeat:repeat"></div>
+  <div class="bi t" style="border-image-repeat:round;border-image-slice:10 fill"></div>
+  <div class="bi t" style="border-image-repeat:space;border-image-outset:4px;border-image-width:1.5"></div>
+</div>
