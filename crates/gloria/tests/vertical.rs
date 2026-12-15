@@ -501,3 +501,23 @@ fn a_resize_observer_gives_the_sizes_of_the_axes_of_the_writing_mode() {
     p.pump();
     assert_eq!(js(&mut p, "seen"), "70,30,30");
 }
+
+#[test]
+fn the_content_keywords_and_calc_size_follow_the_writing_mode() {
+    // In a vertical block, `height` is the inline size and `width` is the block size.
+    let v = "writing-mode:vertical-rl;float:left";
+    let mut p = page(&format!(
+        "<div id=a style='{v};height:max-content'>{JA}</div>\
+         <div id=b style='{v};height:min-content'>{JA}</div>\
+         <div id=c style='{v};height:calc-size(max-content, size * 2)'>{JA}</div>\
+         <div id=d style='{v};height:60px;width:calc-size(auto, size + 10px)'>{JA}</div>"
+    ));
+    let size = |p: &mut Page, id: &str| {
+        let r = rect(p, id);
+        (r.2, r.3)
+    };
+    assert_eq!(size(&mut p, "a"), (20.0, 60.0));
+    assert_eq!(size(&mut p, "b"), (60.0, 20.0));
+    assert_eq!(size(&mut p, "c"), (20.0, 120.0));
+    assert_eq!(size(&mut p, "d"), (30.0, 60.0));
+}
