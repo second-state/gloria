@@ -130,8 +130,11 @@ keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
 keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
 keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(CaptionSide { Top = "top", Bottom = "bottom" });
-keywords!(WordBreak { Normal = "normal" | "keep-all", BreakAll = "break-all", BreakWord = "break-word" });
-keywords!(OverflowWrap { Normal = "normal", Anywhere = "anywhere" | "break-word" });
+keywords!(WordBreak { Normal = "normal", KeepAll = "keep-all", BreakAll = "break-all", BreakWord = "break-word" });
+keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" });
+keywords!(LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" });
+// There is no dictionary for hyphenation: `auto` is `manual`.
+keywords!(Hyphens { None = "none", Manual = "manual" | "auto" });
 keywords!(ImageRendering {
     Auto = "auto", Smooth = "smooth", HighQuality = "high-quality", Pixelated = "pixelated",
     CrispEdges = "crisp-edges" | "-webkit-optimize-contrast" | "-moz-crisp-edges",
@@ -1204,6 +1207,8 @@ pub struct ComputedStyle {
     pub caption_side: CaptionSide,
     pub word_break: WordBreak,
     pub overflow_wrap: OverflowWrap,
+    pub line_break: LineBreak,
+    pub hyphens: Hyphens,
     pub pointer_events: PointerEvents,
     /// `user-select`. The used value is `crate::editing::user_select`.
     pub user_select: UserSelect,
@@ -1529,6 +1534,8 @@ impl ComputedStyle {
             caption_side: CaptionSide::Top,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
+            line_break: LineBreak::Auto,
+            hyphens: Hyphens::Manual,
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
             fill: SvgValue::default(),
@@ -1582,6 +1589,8 @@ impl ComputedStyle {
             caption_side: parent.caption_side,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
+            line_break: parent.line_break,
+            hyphens: parent.hyphens,
             pointer_events: parent.pointer_events,
             user_select: UserSelect::Auto,
             fill: parent.fill.clone(),

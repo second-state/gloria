@@ -208,10 +208,9 @@ fn next_base(entries: &[Entry], from: usize, after: Class) -> Option<(usize, See
     Some((i, s))
 }
 
-/// The break opportunity before each character of a text (rules LB2 to LB31). The first value is `No` (rule
-/// LB2). The end of the text is a mandatory break (rule LB3), which is not in the list.
+/// Adds the break opportunity before each character of a text to `out` (rules LB2 to LB31). The first value is
+/// `No` (rule LB2). The end of the text is a mandatory break (rule LB3), which is not in the list.
 pub fn find_breaks(entries: &[Entry], out: &mut Vec<Break>) {
-    out.clear();
     out.reserve(entries.len());
     // The character before the position, the one before it, and the last one that is not a space. A character
     // with its combining marks is one character (rule LB9).

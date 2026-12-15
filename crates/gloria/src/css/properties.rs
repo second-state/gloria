@@ -415,6 +415,8 @@ properties! {
     CaptionSide, "caption-side", caption_side, true, kw!(CaptionSide);
     WordBreak, "word-break", word_break, true, kw!(WordBreak);
     OverflowWrap, "overflow-wrap", overflow_wrap, true, kw!(OverflowWrap);
+    LineBreak, "line-break", line_break, true, kw!(LineBreak);
+    Hyphens, "hyphens", hyphens, true, kw!(Hyphens);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
     UserSelect, "user-select", user_select, false, kw!(UserSelect);
     Fill, "fill", fill, true, Syn::Svg("fill");
@@ -571,6 +573,8 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
 pub fn canonical_name(name: &str) -> &str {
     let name = match name {
         "word-wrap" => "overflow-wrap",
+        "-webkit-hyphens" | "-moz-hyphens" | "-ms-hyphens" => "hyphens",
+        "-webkit-line-break" => "line-break",
         "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => "user-select",
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
@@ -2659,7 +2663,8 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
             (p, k.as_str()),
             (P::Display, "ruby" | "-webkit-box")
                 | (P::WhiteSpace, "break-spaces")
-                | (P::WordBreak, "keep-all")
+                // There is no dictionary for hyphenation.
+                | (P::Hyphens, "auto")
                 // Only a forced break between columns has an effect, and `break-inside` only for columns.
                 | (
                     P::BreakBefore | P::BreakAfter,

@@ -3,7 +3,7 @@
 use super::block::Flow;
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
-use super::linebreak::{segments, SegKind, SegState, SpaceMode};
+use super::linebreak::{cluster_start, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR};
 use super::tree::{BoxKind, LayoutBox};
 use super::{Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
@@ -20,8 +20,14 @@ struct Run {
     node: Option<NodeId>,
     font: FontId,
     metrics: FontMetrics,
-    /// A long word can break between two characters.
+    /// The lines of the text can wrap.
+    wrap: bool,
+    /// A soft hyphen shows a hyphen at the end of a line.
+    hyphens: bool,
+    /// A long word can break between two characters (`overflow-wrap`).
     break_anywhere: bool,
+    /// The min-content width of the text reads the breaks of `break_anywhere` (`overflow-wrap: anywhere`).
+    anywhere_min: bool,
 }
 
 /// One inline box.
@@ -57,7 +63,12 @@ impl IBox<'_> {
 /// A part of the inline content. `level` is the embedding level of the Unicode Bidirectional Algorithm
 /// (`resolve_bidi`): a word or a space has one level.
 enum Unit<'a> {
-    Word { text: String, width: f32, run: usize, break_before: bool, level: u8, src: (u32, u32) },
+    /// Text without white space, before `split_words` makes words of it. `first` is the index of its first
+    /// character in the finder of the collector.
+    Raw { text: String, run: usize, break_before: bool, src: (u32, u32), first: u32 },
+    /// Text without a break opportunity inside it. `shy`: the word ends with a soft hyphen, and a hyphen shows
+    /// if a line ends after the word.
+    Word { text: String, width: f32, run: usize, break_before: bool, level: u8, src: (u32, u32), shy: bool },
     /// White space. `collapsible` space goes away at the two ends of a line.
     Space { text: String, width: f32, run: usize, collapsible: bool, level: u8, src: (u32, u32) },
     /// A forced line break. A `br` element with `clear` moves the next line below the floats. The second part
@@ -79,6 +90,8 @@ struct Collector<'a, 'c> {
     runs: Vec<Run>,
     boxes: Vec<IBox<'a>>,
     state: SegState,
+    /// The characters of the content, for the break opportunities.
+    finder: Finder,
     cb: Cb,
     /// The width that an atomic inline can have. It is infinite for the max-content width of the container:
     /// an inline-block then has its own max-content width.
@@ -94,6 +107,9 @@ struct Collector<'a, 'c> {
 /// reads if the layout pass is above its limit.
 const TEXT_PART: usize = 64 * 1024;
 
+/// The text that shows at the end of a line that ends after a soft hyphen.
+const HYPHEN: &str = "-";
+
 fn space_mode(ws: WhiteSpace) -> SpaceMode {
     match ws {
         WhiteSpace::Normal => SpaceMode { collapse: true, keep_newlines: false, wrap: true },
@@ -108,7 +124,7 @@ impl<'a> Collector<'a, '_> {
     /// Adds a unit, and counts its bytes in the layout pass.
     fn push(&mut self, unit: Unit<'a>) {
         let text = match &unit {
-            Unit::Word { text, .. } | Unit::Space { text, .. } => text.capacity().max(super::meter::BLOCK),
+            Unit::Raw { text, .. } | Unit::Word { text, .. } | Unit::Space { text, .. } => text.capacity().max(super::meter::BLOCK),
             _ => 0,
         };
         // The list has room for two times its units after it grows, and it has its old place and its new
@@ -134,14 +150,18 @@ impl<'a> Collector<'a, '_> {
                             node: c.node,
                             font: self.cx.font(&c.style),
                             metrics: self.cx.metrics(&c.style),
+                            wrap: false,
+                            hyphens: false,
                             break_anywhere: false,
+                            anywhere_min: false,
                         });
                         super::meter::add(std::mem::size_of::<Run>());
                         self.bytes += std::mem::size_of::<Run>();
                         (self.runs.len() - 1, 0)
                     });
                     self.push(Unit::Newline(c.style.clear, mark));
-                    self.state = SegState { after_space: true, last_char: None, space_wraps: None };
+                    self.finder.boundary();
+                    self.state = SegState { after_space: true, in_word: false, space_wraps: None };
                 }
                 BoxKind::Marker(_) => {}
                 _ if c.is_out_of_flow() => self.push(Unit::Abs(c)),
@@ -167,7 +187,8 @@ impl<'a> Collector<'a, '_> {
                     let end = self.cx.abs.len();
                     let wrap = space_mode(c.style.white_space).wrap || self.parent_wraps;
                     self.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end), level: 0 });
-                    self.state = SegState { after_space: false, last_char: None, space_wraps: None };
+                    self.finder.atom();
+                    self.state = SegState { after_space: false, in_word: false, space_wraps: None };
                 }
             }
         }
@@ -176,7 +197,7 @@ impl<'a> Collector<'a, '_> {
     fn text(&mut self, c: &'a LayoutBox, text: &str) {
         let style = &c.style;
         let mode = space_mode(style.white_space);
-        let break_all = style.word_break == WordBreak::BreakAll;
+        let tailor = Tailor::new(style, c.cjk);
         let mut run = None;
         let mut rest = text;
         // The offset of `rest` in the text of the node.
@@ -192,7 +213,11 @@ impl<'a> Collector<'a, '_> {
             rest = tail;
             let part_base = base;
             base += cut;
-            let segs = segments(part, mode, break_all, &mut self.state);
+            let before = self.finder.count();
+            let segs = segments(part, mode, &tailor, &mut self.state, &mut self.finder);
+            let finder_bytes = (self.finder.count() - before) * FINDER_BYTES_PER_CHAR;
+            super::meter::add(finder_bytes);
+            self.bytes += finder_bytes;
             if segs.is_empty() {
                 continue;
             }
@@ -204,8 +229,11 @@ impl<'a> Collector<'a, '_> {
                         node: c.node,
                         font: self.cx.font(style),
                         metrics: self.cx.metrics(style),
+                        wrap: mode.wrap,
+                        hyphens: style.hyphens != Hyphens::None,
                         break_anywhere: mode.wrap
-                            && (style.overflow_wrap == OverflowWrap::Anywhere || style.word_break != WordBreak::Normal),
+                            && (style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord),
+                        anywhere_min: style.overflow_wrap == OverflowWrap::Anywhere || style.word_break == WordBreak::BreakWord,
                     });
                     *run.insert(self.runs.len() - 1)
                 }
@@ -213,10 +241,7 @@ impl<'a> Collector<'a, '_> {
             for seg in segs {
                 let src = ((part_base + seg.at.0) as u32, (part_base + seg.at.1) as u32);
                 match seg.kind {
-                    SegKind::Word => {
-                        let width = self.cx.measure(style, &seg.text);
-                        self.push(Unit::Word { text: seg.text, width, run, break_before: seg.break_before, level: 0, src });
-                    }
+                    SegKind::Word => self.push(Unit::Raw { text: seg.text, run, break_before: seg.break_before, src, first: seg.first }),
                     SegKind::Space => {
                         let width = self.cx.measure(style, &seg.text);
                         self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, level: 0, src });
@@ -226,6 +251,64 @@ impl<'a> Collector<'a, '_> {
             }
         }
     }
+}
+
+/// Makes words of the text of the collector: a word ends at each break opportunity of the Unicode Line Breaking
+/// Algorithm (`Finder`). An atomic inline learns if a line can break before it. Returns the bytes of the new
+/// units (`super::meter`).
+fn split_words<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, runs: &[Run], finder: Finder) -> usize {
+    let (breaks, atoms) = finder.finish();
+    let mut atom = 0;
+    let mut bytes = 0;
+    let mut out: Vec<Unit<'a>> = Vec::with_capacity(units.len());
+    for u in std::mem::take(units) {
+        match u {
+            Unit::Raw { text, run, break_before, src, first } => {
+                // The pass is above its limit: the page does not use the result.
+                if super::meter::over() {
+                    continue;
+                }
+                let r = &runs[run];
+                let from = first as usize;
+                let allowed = |k: usize| breaks.get(k).is_some_and(|b| *b != crate::linebreak::Break::No);
+                let break_before = break_before && allowed(from);
+                // The usual word has no break opportunity inside it and no soft hyphen.
+                let count = if text.is_ascii() { text.len() } else { text.chars().count() };
+                if (!r.wrap || !(from + 1..from + count).any(allowed)) && !text.contains('\u{00AD}') {
+                    let width = cx.measure(&r.style, &text);
+                    out.push(Unit::Word { text, width, run, break_before, level: 0, src, shy: false });
+                    continue;
+                }
+                let mut is_first = true;
+                pieces(&text, &breaks, first, r.wrap, |p| {
+                    let width = cx.measure(&r.style, &p.text);
+                    if !is_first {
+                        let size = 2 * std::mem::size_of::<Unit>() + p.text.capacity().max(super::meter::BLOCK);
+                        super::meter::add(size);
+                        bytes += size;
+                    }
+                    out.push(Unit::Word {
+                        text: p.text,
+                        width,
+                        run,
+                        break_before: if is_first { break_before } else { true },
+                        level: 0,
+                        src: (src.0 + p.at.0 as u32, src.0 + p.at.1 as u32),
+                        shy: p.soft_hyphen && r.hyphens,
+                    });
+                    is_first = false;
+                });
+            }
+            Unit::Atomic { b, frag, dims, break_before, abs, level } => {
+                let break_before = break_before && atoms.get(atom).copied().unwrap_or(true);
+                atom += 1;
+                out.push(Unit::Atomic { b, frag, dims, break_before, abs, level });
+            }
+            other => out.push(other),
+        }
+    }
+    *units = out;
+    bytes
 }
 
 /// The bidi classes of the formatting characters at the start and at the end of an inline box (CSS Writing
@@ -381,7 +464,7 @@ fn resolve_paragraph<'a>(
     let levels = resolved.levels;
     for (u, start) in paragraph.drain(..).zip(starts) {
         match u {
-            Unit::Word { text, width, run, break_before, src, .. } => {
+            Unit::Word { text, width, run, break_before, src, shy, .. } => {
                 // The parts of the word with one level.
                 let mut parts: Vec<(usize, u8)> = Vec::new();
                 for (i, (at, _)) in text.char_indices().enumerate() {
@@ -392,7 +475,7 @@ fn resolve_paragraph<'a>(
                 }
                 if parts.len() <= 1 {
                     let level = parts.first().map_or(resolved.level, |p| p.1);
-                    out.push(Unit::Word { text, width, run, break_before, level, src });
+                    out.push(Unit::Word { text, width, run, break_before, level, src, shy });
                     continue;
                 }
                 for (n, &(at, level)) in parts.iter().enumerate() {
@@ -403,7 +486,8 @@ fn resolve_paragraph<'a>(
                     super::meter::add(size);
                     *bytes += size;
                     let part_src = (src_at(src, text.len(), at), src_at(src, text.len(), end));
-                    out.push(Unit::Word { text: part, width, run, break_before: break_before && n == 0, level, src: part_src });
+                    let shy = shy && n + 1 == parts.len();
+                    out.push(Unit::Word { text: part, width, run, break_before: break_before && n == 0, level, src: part_src, shy });
                 }
             }
             Unit::Space { text, width, run, collapsible, src, .. } => {
@@ -510,23 +594,25 @@ pub fn layout_inline<'a>(
 ) -> Flow {
     let cb = Cb { width: if width.is_finite() { width } else { 0.0 }, height: cb_height };
     let parent_wraps = space_mode(b.style.white_space).wrap;
-    let (mut units, runs, boxes, unit_bytes) = {
+    let (mut units, runs, boxes, unit_bytes, finder) = {
         let mut col = Collector {
             cx,
             units: Vec::new(),
             runs: Vec::new(),
             boxes: Vec::new(),
-            state: SegState { after_space: true, last_char: None, space_wraps: None },
+            state: SegState { after_space: true, in_word: false, space_wraps: None },
+            finder: Finder::new(),
             cb,
             available: width,
             parent_wraps,
             bytes: 0,
         };
         col.collect(&b.children);
-        (col.units, col.runs, col.boxes, col.bytes)
+        (col.units, col.runs, col.boxes, col.bytes, col.finder)
     };
+    let word_bytes = split_words(cx, &mut units, &runs, finder);
     let (para_levels, bidi_bytes) = resolve_bidi(cx, &mut units, &runs, &boxes, &b.style);
-    let unit_bytes = unit_bytes + bidi_bytes;
+    let unit_bytes = unit_bytes + word_bytes + bidi_bytes;
     // The paragraph of the line in work: a forced line break ends a paragraph.
     let mut para = 0usize;
 
@@ -534,6 +620,8 @@ pub fn layout_inline<'a>(
     let strut = cx.metrics(style);
     let strut_lh = cx.line_height(style);
     let measuring = !width.is_finite() || cx.is_sizing();
+    // The layout finds the min-content width: only `overflow-wrap: anywhere` breaks a word there.
+    let min_content = cx.is_sizing() && width.is_finite();
     let mut flow = Flow::default();
     let mut y = 0.0f32;
     let mut i = 0usize;
@@ -560,6 +648,8 @@ pub fn layout_inline<'a>(
         let mut line_clear = Clear::None;
         let mut deferred: Vec<&'a LayoutBox> = Vec::new();
         let mut retry_lower = false;
+        // The run of the last word, if the word ends with a soft hyphen.
+        let mut shy_before: Option<usize> = None;
         let mut j = i;
         while j < units.len() {
             let avail = right - left;
@@ -595,7 +685,7 @@ pub fn layout_inline<'a>(
                         units[j] = Unit::Done;
                     }
                 }
-                Unit::Done => {}
+                Unit::Done | Unit::Raw { .. } => {}
                 Unit::Abs(_) => {}
                 Unit::Open(k) => w += boxes[*k].start_edge(),
                 Unit::Close(k) => w += boxes[*k].end_edge(),
@@ -603,20 +693,30 @@ pub fn layout_inline<'a>(
                     if has_content || !*collapsible {
                         w += *sw;
                     }
+                    shy_before = None;
                 }
                 Unit::Word { .. } | Unit::Atomic { .. } => {
-                    let (uw, break_before, splittable) = match &units[j] {
-                        Unit::Word { width, break_before, run, text, .. } => {
-                            (*width, *break_before, runs[*run].break_anywhere && text.chars().count() > 1)
+                    let (uw, break_before, splittable, shy) = match &units[j] {
+                        Unit::Word { width, break_before, run, text, shy, .. } => {
+                            let r = &runs[*run];
+                            let splittable = r.break_anywhere && (r.anywhere_min || !min_content) && text.chars().count() > 1;
+                            (*width, *break_before, splittable, shy.then_some(*run))
                         }
                         Unit::Atomic { frag, dims, break_before, .. } => (
                             frag.as_ref().map(|f| f.rect.width).unwrap_or(0.0) + dims.margin.horizontal(),
                             *break_before,
                             false,
+                            None,
                         ),
                         _ => unreachable!(),
                     };
-                    if break_before && has_content {
+                    // The hyphen of a soft hyphen must fit on the line, if the line has another place to end.
+                    let hyphen_fits = match shy_before {
+                        Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, HYPHEN) <= avail + 0.01,
+                        _ => true,
+                    };
+                    shy_before = shy;
+                    if break_before && has_content && hyphen_fits {
                         // The line can end before this unit. The inline boxes that open here go to the next line.
                         let mut bj = j;
                         while bj > i && matches!(units[bj - 1], Unit::Open(_)) {
@@ -640,18 +740,21 @@ pub fn layout_inline<'a>(
                         }
                         if splittable && (!has_content || last_break.is_none()) {
                             // A long word breaks between two characters.
-                            let Unit::Word { text, run, break_before, level, src, .. } = &units[j] else { unreachable!() };
-                            let (run, break_before, level, src) = (*run, *break_before, *level, *src);
+                            let Unit::Word { text, run, break_before, level, src, shy, .. } = &units[j] else { unreachable!() };
+                            let (run, break_before, level, src, shy) = (*run, *break_before, *level, *src, *shy);
                             let text = text.clone();
                             let st = runs[run].style.clone();
                             let room = avail - w;
-                            let mut cut = text.chars().next().map(char::len_utf8).unwrap_or(0);
-                            if has_content {
-                                cut = 0;
-                            }
-                            for (idx, ch) in text.char_indices() {
+                            // The word breaks between two typographic character units. The first unit stays
+                            // on a line without content.
+                            let mut cut = 0;
+                            let mut chars = text.char_indices().peekable();
+                            while let Some((idx, ch)) = chars.next() {
                                 let e = idx + ch.len_utf8();
-                                if cx.measure(&st, &text[..e]) <= room + 0.01 {
+                                if chars.peek().is_some_and(|next| !cluster_start(ch, next.1)) {
+                                    continue;
+                                }
+                                if cx.measure(&st, &text[..e]) <= room + 0.01 || (cut == 0 && !has_content) {
                                     cut = e;
                                 } else {
                                     break;
@@ -668,8 +771,8 @@ pub fn layout_inline<'a>(
                                 let hw = cx.measure(&st, &head);
                                 let tw = cx.measure(&st, &tail);
                                 let middle = src_at(src, text.len(), cut);
-                                units[j] = Unit::Word { text: head, width: hw, run, break_before, level, src: (src.0, middle) };
-                                units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true, level, src: (middle, src.1) });
+                                units[j] = Unit::Word { text: head, width: hw, run, break_before, level, src: (src.0, middle), shy: false };
+                                units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true, level, src: (middle, src.1), shy });
                                 end = j + 1;
                                 break;
                             }
@@ -782,6 +885,22 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         input;
     let style = &b.style;
     let (start, end) = range;
+
+    // The line ends after a soft hyphen: the word shows a hyphen (CSS Text 3, section 6.1).
+    if !forced && !is_last {
+        for u in units[start..end].iter_mut().rev() {
+            match u {
+                Unit::Open(_) | Unit::Close(_) | Unit::Abs(_) | Unit::Float(_) | Unit::Done => {}
+                Unit::Word { text, width, run, shy, .. } if *shy => {
+                    text.push_str(HYPHEN);
+                    *width += cx.measure(&runs[*run].style, HYPHEN);
+                    *shy = false;
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
 
     // Find the last unit with content: collapsible spaces after it go away.
     let mut last_content = None;
@@ -1051,7 +1170,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
                 }
             }
-            Unit::Float(_) | Unit::Done => {}
+            Unit::Float(_) | Unit::Done | Unit::Raw { .. } => {}
         }
     }
     // The inline boxes that are still open continue on the next line. One without content has an empty leaf.

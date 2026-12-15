@@ -31,6 +31,7 @@ fn line_break_test() {
             }
         }
         assert_eq!(expected.len(), entries.len() + 1, "line {}", number + 1);
+        breaks.clear();
         linebreak::find_breaks(&entries, &mut breaks);
         // The end of the text is a break (rule LB3).
         let mut found: Vec<bool> = breaks.iter().map(|b| *b != Break::No).collect();
