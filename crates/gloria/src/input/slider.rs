@@ -92,9 +92,10 @@ impl Page {
         ]
     }
 
-    /// Adds the display items of the sliders, the color wells, and the gauges of the document.
-    pub(crate) fn paint_other_controls(&self, boxes: &std::collections::HashMap<NodeId, BoxGeom>, out: &mut std::collections::HashMap<NodeId, Vec<DisplayItem>>) {
-        for (n, geom) in boxes {
+    /// Adds the display items of the sliders, the color wells, and the gauges in `controls`.
+    pub(crate) fn paint_other_controls(&self, controls: &[NodeId], boxes: &std::collections::HashMap<NodeId, BoxGeom>, out: &mut std::collections::HashMap<NodeId, Vec<DisplayItem>>) {
+        for n in controls {
+            let Some(geom) = boxes.get(n) else { continue };
             if self.dom.is_html(*n, "progress") || self.dom.is_html(*n, "meter") {
                 out.insert(*n, self.paint_gauge(*n, geom));
                 continue;

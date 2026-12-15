@@ -2303,7 +2303,7 @@ impl ComputedStyle {
     pub(crate) fn stacks(&self, inline: bool) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
-            || self.clip_path != ClipPath::None
+            || !matches!(self.clip_path, ClipPath::None)
             || (self.has_transform() && !inline)
             || self.position == Position::Fixed
             || self.has_filter()

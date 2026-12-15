@@ -8,7 +8,7 @@
 use crate::css::cascade::{Origin, RuleSet, Scopes};
 use crate::css::invalidate;
 use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
-use crate::css::ua::{QUIRKS_CSS, UA_CSS};
+use crate::css::ua::{self, QUIRKS_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::host::{Clock, Entropy, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
@@ -2510,7 +2510,7 @@ impl Page {
             url: String::new(),
             base_url: String::new(),
             title: String::new(),
-            ua_sheet: Rc::new(parse_stylesheet(UA_CSS, false)),
+            ua_sheet: ua::sheet(),
             quirks: false,
             slots: Vec::new(),
             top_slots: Vec::new(),

@@ -630,9 +630,16 @@ impl Page {
 
     /// Makes the display items of the text controls. `update` calls this before it builds the display list.
     pub(crate) fn paint_controls(&mut self) -> HashMap<NodeId, Vec<DisplayItem>> {
-        let mut out = self.paint_text_controls();
+        // Most documents have no control: the table of the boxes is not necessary then.
+        let names = ["input", "textarea", "progress", "meter"];
+        let controls = self.dom.composed_elements(self.dom.document(), |e| names.iter().any(|n| e.is_html(n)));
+        if controls.is_empty() {
+            self.input.reveal_caret = false;
+            return HashMap::new();
+        }
         let boxes = self.boxes();
-        self.paint_other_controls(&boxes, &mut out);
+        let mut out = self.paint_text_controls(&controls, &boxes);
+        self.paint_other_controls(&controls, &boxes, &mut out);
         out
     }
 }

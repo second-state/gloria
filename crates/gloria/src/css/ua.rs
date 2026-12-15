@@ -1,5 +1,8 @@
 //! The user-agent style sheet for HTML. It follows the "Rendering" section of the HTML standard.
 
+use super::sheet::{parse_stylesheet, Stylesheet};
+use std::rc::Rc;
+
 pub const UA_CSS: &str = r#"
 html, body, address, blockquote, center, dialog, div, figure, figcaption, footer, form, header, hr, legend, listing,
 main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt,
@@ -150,3 +153,13 @@ pub const QUIRKS_CSS: &str = "
 table { white-space: normal; line-height: normal; font-weight: normal; font-size: medium; font-style: normal;
   text-align: start; }
 ";
+
+thread_local! {
+    static SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(UA_CSS, false));
+}
+
+/// The style sheet of the user agent. Nothing changes it, so the documents of a thread share one: a frame and a
+/// navigation do not parse it again.
+pub(crate) fn sheet() -> Rc<Stylesheet> {
+    SHEET.with(Rc::clone)
+}

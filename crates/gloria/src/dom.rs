@@ -1014,6 +1014,24 @@ fn node(vm: &Vm, n: NodeId) -> &Node {
     vm.host_data::<Node>(n.value()).expect("the handle refers to a node")
 }
 
+/// Calls `visit` for each node below `n` in tree order. It reads each node one time.
+fn walk_below(vm: &Vm, n: NodeId, mut visit: impl FnMut(NodeId, &Node)) {
+    // The next siblings of the nodes from `n` to the current node.
+    let mut later = Vec::new();
+    let mut next = node(vm, n).first_child;
+    while let Some(c) = next {
+        let node = node(vm, c);
+        visit(c, node);
+        next = match node.first_child {
+            Some(first) => {
+                later.extend(node.next);
+                Some(first)
+            }
+            None => node.next.or_else(|| later.pop()),
+        };
+    }
+}
+
 #[inline]
 fn node_mut(vm: &mut Vm, n: NodeId) -> &mut Node {
     crate::work::node();
@@ -2198,14 +2216,27 @@ pub trait DomTree {
     /// All nodes below `n` in tree order. `n` is not included.
     fn descendants(&self, n: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
-        let mut stack: Vec<NodeId> = self.children(n).collect();
-        stack.reverse();
-        while let Some(c) = stack.pop() {
-            out.push(c);
-            let at = stack.len();
-            stack.extend(self.children(c));
-            stack[at..].reverse();
+        walk_below(self.vm(), n, |c, _| out.push(c));
+        out
+    }
+
+    /// The elements of `composed_descendants` for which `keep` is true. The walk reads each node one time, so it
+    /// costs less than a filter of the list.
+    fn composed_elements(&self, n: NodeId, keep: impl Fn(&ElementData) -> bool) -> Vec<NodeId>
+    where
+        Self: Sized,
+    {
+        if self.has_shadow_trees() {
+            return self.composed_descendants(n).into_iter().filter(|c| self.element(*c).is_some_and(&keep)).collect();
         }
+        let mut out = Vec::new();
+        walk_below(self.vm(), n, |c, node| {
+            if let NodeData::Element(e) = &node.data {
+                if keep(e) {
+                    out.push(c);
+                }
+            }
+        });
         out
     }
 
