@@ -1436,12 +1436,18 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let mut frag = cx.make_box(b, GSize::new(content_w, content_h), &dims, "grid");
     let (ox, oy) = (dims.content_x(), dims.content_y());
 
-    // The positioned children. A child with a grid position has its grid area as its containing block.
+    // The positioned children. A child with a grid position has its grid area as its containing block, if the
+    // grid is its containing block.
+    let container = cx.abs_container(b);
     for c in b.children.iter().filter(|c| c.is_out_of_flow()) {
         let cs = &c.style;
         let lines = [(&cs.grid_column_start, &cs.grid_column_end), (&cs.grid_row_start, &cs.grid_row_end)];
         let no_position = lines.iter().all(|(s, e)| **s == GridLine::Auto && **e == GridLine::Auto);
-        if no_position || !style.is_positioned() || cs.position == Position::Fixed || cx.is_measuring() {
+        let contained = match container {
+            Some(fixed) => fixed || cs.position != Position::Fixed,
+            None => false,
+        };
+        if no_position || !contained || cx.is_measuring() {
             cx.push_abs(c, Point::new(ox, oy));
             continue;
         }

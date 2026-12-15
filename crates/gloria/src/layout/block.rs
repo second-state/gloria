@@ -349,9 +349,9 @@ impl<'a> LayoutCx<'a> {
             }
             through = self.collapses_through(c, cb.width);
             let mut frag = self.finish_block(c, flow, GSize::new(content_w, content_h), &dims, mark);
-            if style.is_positioned() {
+            if let Some(fixed) = self.abs_container(c) {
                 let pb = frag.padding_box();
-                self.resolve_abs(mark, &mut frag, pb, false);
+                self.resolve_abs(mark, &mut frag, pb, fixed);
             }
             frag
         };

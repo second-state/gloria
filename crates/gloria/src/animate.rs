@@ -89,6 +89,8 @@ pub(crate) enum Value {
     Transform(Rc<[TransformOp<LP>]>),
     /// Shadows. Their colors are resolved.
     Shadows(Rc<[Shadow]>),
+    /// A filter list. The colors of the shadows are resolved.
+    Filters(Rc<[FilterFn<f32>]>),
     Visibility(Visibility),
     LineHeight(LineHeight),
 }
@@ -144,6 +146,25 @@ impl Animate for Rc<[Shadow]> {
     fn from_value(v: &Value) -> Option<Rc<[Shadow]>> {
         match v {
             Value::Shadows(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl Animate for Rc<[FilterFn<f32>]> {
+    fn value(&self, style: &ComputedStyle) -> Value {
+        Value::Filters(
+            self.iter()
+                .map(|f| match f {
+                    FilterFn::DropShadow(x, y, b, c) => FilterFn::DropShadow(*x, *y, *b, CssColor::Rgba(c.resolve(style.color))),
+                    other => other.clone(),
+                })
+                .collect(),
+        )
+    }
+    fn from_value(v: &Value) -> Option<Rc<[FilterFn<f32>]>> {
+        match v {
+            Value::Filters(f) => Some(f.clone()),
             _ => None,
         }
     }
@@ -215,6 +236,8 @@ animatable! {
     ColumnGap => column_gap,
     BoxShadow => box_shadow,
     TextShadow => text_shadow,
+    Filter => filter,
+    BackdropFilter => backdrop_filter,
     Transform => transform,
     TransformOrigin => transform_origin,
     Translate => translate,
@@ -292,6 +315,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
         (Value::Num2(x), Value::Num2(y)) => Value::Num2([lerp(x[0], y[0], t), lerp(x[1], y[1], t)]),
         (Value::Transform(x), Value::Transform(y)) => Value::Transform(transform_mix(x, y, t)?),
         (Value::Shadows(x), Value::Shadows(y)) => Value::Shadows(shadows_mix(x, y, t)?),
+        (Value::Filters(x), Value::Filters(y)) => Value::Filters(filters_mix(x, y, t)?),
         (Value::LineHeight(LineHeight::Number(x)), Value::LineHeight(LineHeight::Number(y))) => Value::LineHeight(LineHeight::Number(lerp(*x, *y, t))),
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
         // `visibility`: the box is visible for the full time when one end is `visible`.
@@ -335,6 +359,63 @@ fn shadows_mix(a: &[Shadow], b: &[Shadow], t: f32) -> Option<Rc<[Shadow]>> {
             spread: lerp(x.spread, y.spread, t),
             color: CssColor::Rgba(color),
             inset: x.inset,
+        });
+    }
+    Some(out.into())
+}
+
+// ---- Filters ----
+
+/// The function with the initial value for interpolation of each argument (Filter Effects 1, section 5).
+fn filter_identity(f: &FilterFn<f32>) -> Option<FilterFn<f32>> {
+    Some(match f {
+        FilterFn::Blur(_) => FilterFn::Blur(0.0),
+        FilterFn::Brightness(_) => FilterFn::Brightness(1.0),
+        FilterFn::Contrast(_) => FilterFn::Contrast(1.0),
+        FilterFn::Grayscale(_) => FilterFn::Grayscale(0.0),
+        FilterFn::HueRotate(_) => FilterFn::HueRotate(0.0),
+        FilterFn::Invert(_) => FilterFn::Invert(0.0),
+        FilterFn::Opacity(_) => FilterFn::Opacity(1.0),
+        FilterFn::Saturate(_) => FilterFn::Saturate(1.0),
+        FilterFn::Sepia(_) => FilterFn::Sepia(0.0),
+        FilterFn::DropShadow(..) => FilterFn::DropShadow(0.0, 0.0, 0.0, CssColor::Rgba(Color::TRANSPARENT)),
+        FilterFn::Url(_) => return None,
+    })
+}
+
+/// The list between two filter lists (Filter Effects 1, section 14.1). The functions of the two lists must be
+/// the same, in the same order. The shorter list (also `none`) gets the missing functions with their initial
+/// values. A list with `url()` has no values between it and another list.
+fn filters_mix(a: &[FilterFn<f32>], b: &[FilterFn<f32>], t: f32) -> Option<Rc<[FilterFn<f32>]>> {
+    use FilterFn as F;
+    let mut out = Vec::new();
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => (x.clone(), y.clone()),
+            (Some(x), None) => (x.clone(), filter_identity(x)?),
+            (None, Some(y)) => (filter_identity(y)?, y.clone()),
+            (None, None) => break,
+        };
+        // The amounts stay not negative: a timing function can give a value outside of the two ends.
+        let amount = |p: f32, q: f32| lerp(p, q, t).max(0.0);
+        let unit = |p: f32, q: f32| lerp(p, q, t).clamp(0.0, 1.0);
+        out.push(match (x, y) {
+            (F::Blur(p), F::Blur(q)) => F::Blur(amount(p, q)),
+            (F::Brightness(p), F::Brightness(q)) => F::Brightness(amount(p, q)),
+            (F::Contrast(p), F::Contrast(q)) => F::Contrast(amount(p, q)),
+            (F::Grayscale(p), F::Grayscale(q)) => F::Grayscale(unit(p, q)),
+            (F::HueRotate(p), F::HueRotate(q)) => F::HueRotate(lerp(p, q, t)),
+            (F::Invert(p), F::Invert(q)) => F::Invert(unit(p, q)),
+            (F::Opacity(p), F::Opacity(q)) => F::Opacity(unit(p, q)),
+            (F::Saturate(p), F::Saturate(q)) => F::Saturate(amount(p, q)),
+            (F::Sepia(p), F::Sepia(q)) => F::Sepia(unit(p, q)),
+            (F::DropShadow(x1, y1, b1, c1), F::DropShadow(x2, y2, b2, c2)) => F::DropShadow(
+                lerp(x1, x2, t),
+                lerp(y1, y2, t),
+                amount(b1, b2),
+                CssColor::Rgba(color_mix(c1.resolve(Color::BLACK), c2.resolve(Color::BLACK), t)),
+            ),
+            _ => return None,
         });
     }
     Some(out.into())
@@ -458,7 +539,7 @@ fn damage_of(p: Prop) -> Damage {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
         | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::BoxShadow | P::Transform | P::TransformOrigin
-        | P::Translate | P::Rotate | P::Scale => Damage::Paint,
+        | P::Translate | P::Rotate | P::Scale | P::Filter | P::BackdropFilter => Damage::Paint,
         _ => Damage::Layout,
     }
 }
@@ -999,7 +1080,8 @@ impl Animator {
             if d == Damage::Inherit {
                 crate::dom::request_restyle(dom, node);
             }
-            if d == Damage::Paint || (d == Damage::Inherit && old.same_layout(&new)) {
+            // A filter that becomes `none`, or the reverse, changes the containing blocks: `same_layout` is false.
+            if matches!(d, Damage::Paint | Damage::Inherit) && old.same_layout(&new) {
                 patches.push((old, new));
                 damage = damage.max(Damage::Paint);
             } else {

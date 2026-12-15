@@ -160,6 +160,25 @@ fn a_shadow_with_a_very_large_blur_does_not_take_much_time_or_memory() {
 }
 
 #[test]
+fn a_filter_with_a_very_large_reach_draws_without_the_filter() {
+    let mut h = page();
+    // The buffer of the filter is the shape and the reach of the filter, inside the bitmap and the reach around
+    // it. Above `filter::MAX_PIXELS` the page draws the shape without the filter and writes a warning.
+    assert_eq!(eval(&mut h, "const d = make(2000, 2000).getContext('2d'); d.filter = 'blur(1000px)'; d.fillStyle = '#ff0000'; d.fillRect(0, 0, 2000, 2000); return Array.from(d.getImageData(0, 0, 1, 1).data)"), "[255,0,0,255]");
+    assert_eq!(warnings(&mut h, "without the filter"), 1);
+    // A blur of a small shape on a large bitmap needs a small buffer: the filter applies.
+    assert_eq!(eval(&mut h, "const d = make(2000, 2000).getContext('2d'); d.filter = 'blur(1000px)'; d.fillRect(1000, 1000, 2, 2); return d.getImageData(1000, 1000, 1, 1).data[3] < 255"), "true");
+    // A number at the end of the range of a float. The blur has its largest radius: its work is more than the
+    // usual step budget.
+    h.page.set_step_budget(0);
+    assert_eq!(eval(&mut h, "x.filter = 'blur(1e30px) hue-rotate(1e30deg)'; x.fillRect(0, 0, 5, 5); x.fillRect(-1e30, -1e30, 2e30, 2e30); return typeof x.getImageData(0, 0, 1, 1).data[3]"), r#""number""#);
+    assert_eq!(warnings(&mut h, "without the filter"), 0);
+    // The offset of a drop shadow has a limit too, but the reach of the largest offset is too large for a buffer.
+    assert_eq!(eval(&mut h, "x.reset(); x.filter = 'drop-shadow(1e30px -1e30px 1e30px red)'; x.fillRect(0, 0, 5, 5); return x.getImageData(1, 1, 1, 1).data[3]"), "255");
+    assert_eq!(warnings(&mut h, "without the filter"), 1);
+}
+
+#[test]
 fn the_work_of_a_draw_counts_for_the_step_budget_of_a_task() {
     let mut h = page();
     eval(&mut h, "globalThis.d = make(400, 400); globalThis.y = d.getContext('2d'); y.fillRect(0, 0, 400, 400); globalThis.data = y.getImageData(0, 0, 400, 400); globalThis.long = new Path2D(); for (let i = 0; i < 20000; i++) long.lineTo(i % 400, (i * 7) % 400); globalThis.g = y.createConicGradient(0, 200, 200); g.addColorStop(0, 'red'); g.addColorStop(1, 'blue'); globalThis.p = y.createPattern(c, 'repeat'); globalThis.opaque = make(400, 400).getContext('2d', { alpha: false }); return 1");
@@ -172,6 +191,8 @@ fn the_work_of_a_draw_counts_for_the_step_budget_of_a_task() {
         "y.fillStyle = p; y.fillRect(0, 0, 400, 400)",
         "y.globalCompositeOperation = 'copy'; y.fillRect(0, 0, 1, 1)",
         "y.shadowColor = 'black'; y.shadowBlur = 20; y.fillRect(100, 100, 200, 200)",
+        "y.filter = 'blur(20px)'; y.fillRect(100, 100, 200, 200)",
+        "y.filter = 'grayscale(1) sepia(1) invert(1)'; y.fillRect(0, 0, 400, 400)",
         "y.clearRect(0, 0, 400, 400)",
         "y.strokeRect(10, 10, 300, 300)",
         "y.fill(long)",

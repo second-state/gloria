@@ -334,6 +334,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`LayoutCx::set_subgrid`). A new use of the tracks of a grid must read `AxisGeom`: `pos` has the areas of the items,
   and `raw` has the tracks for a subgrid. The tests are `tests/pages/grid-subgrid*.html` and
   `crates/gloria-ref/pages/subgrid.html`.
+- Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
+  (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
+  context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the
+  opacity; a stacking context that has a box with a blend mode is a group too (it isolates the blend mode).
+  `crates/gloria/src/filter.rs` has the pixel operations in sRGB; the canvas and the reference backend use them.
+  `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
+  its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
+  and `crates/gloria-ref/pages/filters.html`.
 - Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
   update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
@@ -397,8 +405,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").
   The canvases of the documents whose origin is not the origin of the page hold at most one half of the memory
   limit (`budget::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
-  The limits are in the design (`tests/canvas_limits.rs`). `filter`, WebGL, `OffscreenCanvas`, and `ImageBitmap` are
-  not implemented. The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
+  The limits are in the design (`tests/canvas_limits.rs`). WebGL, `OffscreenCanvas`, and `ImageBitmap` are
+  not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
+  "The filter"). The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
   `tests/canvas_review.rs` has the attack tests of an independent review.
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page

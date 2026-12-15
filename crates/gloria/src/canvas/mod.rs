@@ -40,6 +40,8 @@ pub const MAX_STATES: usize = 1024;
 pub const MAX_STOPS: usize = 1024;
 /// The largest number of bytes of the text of one `fillText`, `strokeText`, or `measureText`.
 pub const MAX_TEXT_BYTES: usize = 65_536;
+/// The largest number of bytes of the text of `filter`.
+pub const MAX_FILTER_BYTES: usize = 4096;
 /// The largest distance in pixels between a curve and the lines that draw it.
 const TOLERANCE: f32 = 0.02;
 
@@ -209,6 +211,10 @@ pub struct State {
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub clip: Option<Rc<Clip>>,
+    /// The value of `filter` as the context gives it back.
+    pub filter_text: Rc<str>,
+    /// The functions of `filter`. Empty for `none` and for a list with `url()`: a canvas draws no SVG filter.
+    pub filter: Rc<[crate::paint::Filter]>,
 }
 
 impl Default for State {
@@ -238,6 +244,8 @@ impl Default for State {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             clip: None,
+            filter_text: Rc::from("none"),
+            filter: Rc::from(Vec::new()),
         }
     }
 }
@@ -271,7 +279,7 @@ impl Warn {
             Warn::Work => "A shape on a canvas has too many lines: the page drew a part of it.".to_string(),
             Warn::Text => format!("The text of a canvas call has more than {MAX_TEXT_BYTES} bytes: the page did not draw or measure it."),
             Warn::NoOutlines => "The host gives no outlines of text (TextHost::outline): fillText() and strokeText() of a canvas draw nothing.".to_string(),
-            Warn::Filter => "The filter of a canvas context can only be 'none': the page ignored another value.".to_string(),
+            Warn::Filter => format!("The filter of a draw on a canvas needs a buffer of more than {} pixels: the page drew the shape without the filter.", crate::filter::MAX_PIXELS),
         }
     }
 }
@@ -542,6 +550,57 @@ impl Context {
         Some(Shadow { color, blur: s.shadow_blur, dx: s.shadow_x, dy: s.shadow_y })
     }
 
+    /// Draws a shape on the bitmap through the clipping region, with the filter of the state (HTML, "Drawing
+    /// model"): the shape goes into a buffer, the filter applies to the buffer, and the buffer is the shape and
+    /// the source of the draw with the shadow, the alpha, the operator, and the clip.
+    fn paint_filtered(&mut self, shape: &Shape, source: &Source, shadow: Option<Shadow>) {
+        let filters = self.state.filter.clone();
+        let (op, alpha) = (self.state.op, self.state.alpha);
+        if filters.is_empty() {
+            return self.paint(shape, source, shadow, op, alpha);
+        }
+        // A shape without points draws nothing, but an operator such as `copy` still clears the bitmap.
+        let Some(b) = shape.bounds() else { return self.paint(shape, source, shadow, op, alpha) };
+        // The part of the plane that the filter can bring into the bitmap: the shape and the reach of the filter,
+        // inside the bitmap and the reach around it.
+        let m = crate::filter::reach(&filters, [1.0, 0.0, 0.0, 1.0]) as i64;
+        let edge = |v: f32| v.clamp(-1e9, 1e9) as i64;
+        let (w, h) = (self.width as i64, self.height as i64);
+        let (x0, y0) = ((edge(b[0].floor()) - m).max(-m), (edge(b[1].floor()) - m).max(-m));
+        let (x1, y1) = ((edge(b[2].ceil()) + m).min(w + m), (edge(b[3].ceil()) + m).min(h + m));
+        if x0 >= x1 || y0 >= y1 {
+            return self.paint(shape, source, shadow, op, alpha);
+        }
+        let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        if bw.saturating_mul(bh) > crate::filter::MAX_PIXELS {
+            self.warn(Warn::Filter);
+            return self.paint(shape, source, shadow, op, alpha);
+        }
+        if !self.drawable() || !self.work.take(crate::filter::cost(&filters, bw * bh)) {
+            return;
+        }
+        let mut buffer = vec![0u8; bw * bh * 4];
+        let mut lines = MAX_WORK;
+        let mut target = Target { w: bw, h: bh, px: &mut buffer, clip: None, op: Op::SourceOver, alpha: 1.0, origin: (x0, y0) };
+        paint::draw(&mut target, shape, source, None, &mut self.work, &mut lines);
+        if lines == 0 {
+            self.warn(Warn::Work);
+        }
+        crate::filter::apply(&filters, &mut buffer, bw, bh, false, [1.0, 0.0, 0.0, 1.0], crate::filter::Edge::Transparent);
+        let image = ImageSource {
+            px: &buffer,
+            w: bw,
+            h: bh,
+            inverse: crate::svg::Tf::translate(-x0 as f32, -y0 as f32),
+            repeat_x: false,
+            repeat_y: false,
+            bounds: None,
+            smooth: false,
+        };
+        let area = Shape { polygons: vec![rect_polygon(x0 as f64, y0 as f64, bw as f64, bh as f64)], tf: crate::svg::Tf::IDENTITY, even_odd: false };
+        self.paint(&area, &Source::Image(Box::new(image)), shadow, op, alpha);
+    }
+
     /// Draws a shape on the bitmap through the clipping region.
     fn paint(&mut self, shape: &Shape, source: &Source, shadow: Option<Shadow>, op: Op, alpha: f32) {
         let clip = self.state.clip.clone();
@@ -551,7 +610,7 @@ impl Context {
         }
         let Context { px: Some(px), work, .. } = self else { return };
         let px = Rc::make_mut(px);
-        let mut target = Target { w, h, px: &mut px[..], clip: clip.as_ref().map(|c| &c.mask[..]), op, alpha };
+        let mut target = Target { w, h, px: &mut px[..], clip: clip.as_ref().map(|c| &c.mask[..]), op, alpha, origin: (0, 0) };
         let mut lines = MAX_WORK;
         let shadow_ok = paint::draw(&mut target, shape, source, shadow.as_ref(), work, &mut lines);
         if opaque {
@@ -620,7 +679,7 @@ impl Context {
             return;
         }
         let shape = self.fill_shape(segs, even_odd);
-        self.paint(&shape, source, self.shadow(), self.state.op, self.state.alpha);
+        self.paint_filtered(&shape, source, self.shadow());
     }
 
     /// Strokes a path that is in the coordinates of the bitmap.
@@ -629,7 +688,7 @@ impl Context {
             return;
         }
         let Some(shape) = self.stroke_shape(segs) else { return };
-        self.paint(&shape, source, self.shadow(), self.state.op, self.state.alpha);
+        self.paint_filtered(&shape, source, self.shadow());
     }
 
     /// `clearRect()`: the pixels of the rectangle in the clipping region become transparent black.
@@ -682,7 +741,7 @@ impl Context {
             smooth: self.state.smoothing,
         };
         let shape = Shape { polygons: vec![rect_polygon(dx, dy, dw, dh)], tf: self.state.ctm.tf(), even_odd: false };
-        self.paint(&shape, &Source::Image(Box::new(image)), self.shadow(), self.state.op, self.state.alpha);
+        self.paint_filtered(&shape, &Source::Image(Box::new(image)), self.shadow());
     }
 
     /// `getImageData()`: the pixels of a rectangle of the bitmap. A pixel outside of the bitmap is transparent black.

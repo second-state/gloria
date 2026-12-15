@@ -717,6 +717,92 @@ impl FromSv for Rc<[TransformOp<LP>]> {
     }
 }
 
+/// One function of a `filter` or `backdrop-filter` list (Filter Effects 1, section 5). `L` is the type of a
+/// length. The amounts of the computed value are numbers (50% is 0.5); `grayscale`, `invert`, `opacity`, and
+/// `sepia` are clamped to 1.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterFn<L> {
+    Blur(L),
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    /// Degrees.
+    HueRotate(f32),
+    Invert(f32),
+    Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+    /// The offsets, the blur, and the color (`currentColor` if the value has no color).
+    DropShadow(L, L, L, CssColor),
+    /// A reference to an SVG `filter` element. The paint does not draw it: a list with `url()` shows the box without
+    /// the filter.
+    Url(Rc<str>),
+}
+
+impl FromSv for Rc<[FilterFn<f32>]> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[FilterFn<f32>]>> {
+        let Sv::Filters(list) = sv else { return None };
+        let px = |l: &Len| l.to_lp(ctx).px;
+        Some(
+            list.iter()
+                .map(|f| match f {
+                    FilterFn::Blur(l) => FilterFn::Blur(px(l).max(0.0)),
+                    FilterFn::Brightness(a) => FilterFn::Brightness(*a),
+                    FilterFn::Contrast(a) => FilterFn::Contrast(*a),
+                    FilterFn::Grayscale(a) => FilterFn::Grayscale(a.min(1.0)),
+                    FilterFn::HueRotate(a) => FilterFn::HueRotate(*a),
+                    FilterFn::Invert(a) => FilterFn::Invert(a.min(1.0)),
+                    FilterFn::Opacity(a) => FilterFn::Opacity(a.min(1.0)),
+                    FilterFn::Saturate(a) => FilterFn::Saturate(*a),
+                    FilterFn::Sepia(a) => FilterFn::Sepia(a.min(1.0)),
+                    FilterFn::DropShadow(x, y, b, c) => FilterFn::DropShadow(px(x), px(y), px(b).max(0.0), c.clone()),
+                    FilterFn::Url(u) => FilterFn::Url(u.clone()),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The filter functions of a computed list for the display list, with the colors resolved. `None` if the list
+/// has a `url()`: the paint does not draw an SVG filter, so the box shows without the filter. The list has at
+/// most `filter::MAX_FILTERS` functions.
+pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate::paint::Filter>> {
+    use crate::paint::Filter;
+    list.iter()
+        .take(crate::filter::MAX_FILTERS)
+        .map(|f| {
+            Some(match f {
+                // The value of `blur()` is the standard deviation. The blur of `drop-shadow()` is two times it
+                // (Filter Effects 1, section 13).
+                FilterFn::Blur(s) => Filter::Blur(*s),
+                FilterFn::Brightness(a) => Filter::Brightness(*a),
+                FilterFn::Contrast(a) => Filter::Contrast(*a),
+                FilterFn::Grayscale(a) => Filter::Grayscale(*a),
+                FilterFn::HueRotate(a) => Filter::HueRotate(*a),
+                FilterFn::Invert(a) => Filter::Invert(*a),
+                FilterFn::Opacity(a) => Filter::Opacity(*a),
+                FilterFn::Saturate(a) => Filter::Saturate(*a),
+                FilterFn::Sepia(a) => Filter::Sepia(*a),
+                FilterFn::DropShadow(x, y, b, c) => {
+                    Filter::DropShadow { offset: crate::geom::Point::new(*x, *y), std_dev: b / 2.0, color: c.resolve(current) }
+                }
+                FilterFn::Url(_) => return None,
+            })
+        })
+        .collect()
+}
+
+keywords!(Isolation { Auto = "auto", Isolate = "isolate" });
+
+impl FromSv for crate::paint::BlendMode {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<crate::paint::BlendMode> {
+        match sv {
+            Sv::Kw(s) => crate::paint::BlendMode::from_kw(s),
+            _ => None,
+        }
+    }
+}
+
 /// One part of the value of `content`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
@@ -993,6 +1079,11 @@ pub struct ComputedStyle {
     /// The shadows of the text. The spread is 0 and `inset` is false.
     pub text_shadow: Rc<[Shadow]>,
     pub clip_path: ClipPath<LP>,
+    /// The lists of `filter` and `backdrop-filter`. An empty list is `none`.
+    pub filter: Rc<[FilterFn<f32>]>,
+    pub backdrop_filter: Rc<[FilterFn<f32>]>,
+    pub mix_blend_mode: crate::paint::BlendMode,
+    pub isolation: Isolation,
     pub transform: Rc<[TransformOp<LP>]>,
     pub transform_origin: [LP; 2],
     /// The property `translate`.
@@ -1100,6 +1191,11 @@ fn image_bytes(image: &BgImage) -> usize {
     }
 }
 
+fn filters_bytes(list: &Rc<[FilterFn<f32>]>) -> usize {
+    let urls: usize = list.iter().map(|f| if let FilterFn::Url(u) = f { u.len() } else { 0 }).sum();
+    part(list, std::mem::size_of_val(&**list) + urls)
+}
+
 fn tracks_bytes(list: &[crate::css::grid::TrackEntry<LP>]) -> usize {
     use crate::css::grid::TrackEntry;
     let names = |names: &Vec<String>| names.iter().map(|n| std::mem::size_of::<String>() + n.capacity()).sum::<usize>();
@@ -1174,6 +1270,8 @@ impl ComputedStyle {
             + part(&self.box_shadow, std::mem::size_of_val(&*self.box_shadow))
             + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
             + clip
+            + filters_bytes(&self.filter)
+            + filters_bytes(&self.backdrop_filter)
             + part(&self.transform, std::mem::size_of_val(&*self.transform))
             + content
             + counters(&self.counter_reset)
@@ -1304,6 +1402,10 @@ impl ComputedStyle {
             box_shadow: Rc::from(Vec::new()),
             text_shadow: Rc::from(Vec::new()),
             clip_path: ClipPath::None,
+            filter: Rc::from(Vec::new()),
+            backdrop_filter: Rc::from(Vec::new()),
+            mix_blend_mode: crate::paint::BlendMode::Normal,
+            isolation: Isolation::Auto,
             transform: Rc::from(Vec::new()),
             transform_origin: [LP::percent(0.5); 2],
             translate: [LP::ZERO; 2],
@@ -1440,13 +1542,20 @@ impl ComputedStyle {
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
-            transform transform_origin translate rotate scale object_position image_rendering
+            mix_blend_mode isolation transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function
             animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
             animation_direction animation_fill_mode animation_play_state
             fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
             stroke_linejoin stroke_miterlimit stroke_dasharray stroke_dashoffset fill_rule clip_rule stop_color stop_opacity
         );
+        // A filter is a paint property, but `none` and a list give different containing blocks.
+        if self.filter.is_empty() == new.filter.is_empty() {
+            s.filter = new.filter.clone();
+        }
+        if self.backdrop_filter.is_empty() == new.backdrop_filter.is_empty() {
+            s.backdrop_filter = new.backdrop_filter.clone();
+        }
         s == *new
     }
 
@@ -1556,5 +1665,15 @@ impl ComputedStyle {
             || self.clip_path != ClipPath::None
             || self.has_transform()
             || self.position == Position::Fixed
+            || self.has_filter()
+            || self.mix_blend_mode != crate::paint::BlendMode::Normal
+            || self.isolation == Isolation::Isolate
+    }
+
+    /// True if `filter` or `backdrop-filter` is not `none`. Such a box is the containing block of its
+    /// descendants with `position: absolute` and `fixed`, unless it is the root element (Filter Effects 1,
+    /// section 6; Filter Effects 2, section 2).
+    pub fn has_filter(&self) -> bool {
+        !self.filter.is_empty() || !self.backdrop_filter.is_empty()
     }
 }

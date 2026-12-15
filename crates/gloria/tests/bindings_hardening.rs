@@ -724,7 +724,9 @@ try {
   ctx.stroke(pth);
   const imageData = own(ctx.getImageData(0, 0, 1, 1));
   ctx.putImageData(imageData, 1, 1);
+  ctx.filter = 'blur(1px) drop-shadow(1px 1px currentColor)';
   ctx.drawImage(cv, 0, 0);
+  ctx.filter = 'none';
   const pattern = own(ctx.createPattern(cv, 'repeat'));
   ctx.fillStyle = pattern;
   say('own canvas ' + ctx.isPointInPath(pth, 0, 0) + ' ' + imageData.data[0] + ' ' + (ctx.fillStyle === pattern) + ' ' + (cv.toDataURL().length > 0));

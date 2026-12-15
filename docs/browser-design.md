@@ -599,7 +599,8 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `transform`, `transform-origin`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `filter`,
+`backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
@@ -657,12 +658,12 @@ declaration and layout or paint reads the value. The parser accepts some values 
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
 `white-space: break-spaces`, `word-break: keep-all`,
-a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, and the style of a line in
-`text-decoration`. `background-clip: text` does not parse. A property that the engine does not know does not
-parse, so the answer is false (`filter`, `writing-mode`, and so on).
+a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
+`text-decoration`, and a list of `filter` or `backdrop-filter` with `url()`. `background-clip: text` does not parse.
+A property that the engine does not know does not parse, so the answer is false (`writing-mode`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: multi-column, filters, 3D transforms,
+Later rounds: multi-column, 3D transforms,
 writing modes, `@layer`, `@container`, `::first-line`, `@counter-style`.
 
 ### Transitions and animations
@@ -675,8 +676,10 @@ is a transition or an animation.
 engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
 `letter-spacing`, `word-spacing`, `text-indent`, the gaps, the flex factors, `box-shadow`, `text-shadow`,
-`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, and
-`visibility`. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
+`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, `filter`,
+`backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
+the same in the same order; the shorter list (also `none`) gets the missing functions with their initial values
+(Filter Effects 1, section 14.1). Other lists, and a list with `url()`, change at the middle. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
 matrices: each matrix is a rotation, a shear, and a scale, and these parts are interpolated. If a translation of
 such a list has a percentage, the value changes at the middle. `auto`, a content keyword, and a length with the
@@ -717,7 +720,7 @@ finds the damage of each property whose value changed, which says which stages m
 
 | Damage | Properties whose value changed | What runs |
 |---|---|---|
-| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
+| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow`, `filter`, `backdrop-filter` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
 | `Layout` | The other properties that are not inherited | Layout and the display list |
 | `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on) and `text-decoration-color` | The cascade for the descendants of the element. Then the display list, if the old and the new style have the same layout (`color`, `visibility`); if not, layout and the display list |
 
@@ -911,6 +914,11 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
   The static position of a block-level box after the content of a line is below that line; the static position
   of an inline-level box is after the content, on the line.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
+- A box with `filter` or `backdrop-filter` (not `none`) is the containing block of its `absolute` and `fixed`
+  descendants, as a positioned box is (Filter Effects 1, section 6). The root element is not
+  (`LayoutCx::abs_container`). A `fixed` box in such a box scrolls with it, and `getBoundingClientRect` follows
+  the scroll. A list with `url()` makes a containing block too: the value is not `none`. In a grid container with
+  a filter, a child with grid lines has its grid area as its containing block.
   The fragment of a fixed box in a positioned box that the viewport contains is a child of that box, so that it
   paints in the stacking context of that box.
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
@@ -1174,7 +1182,8 @@ lengths with units and percentages.
 - `text` and its children. The text interface of the host measures and shapes text for the display list; it gives no
   pixels to the engine. Thus the engine cannot put text into a drawing.
 - `image`, `foreignObject`, `marker`, and a `pattern` as a paint (the fallback color after the `url()` applies).
-- `filter`: the element shows without the filter.
+- The `filter` element, and the `filter` property on an element in an `svg` element: the element shows without the
+  filter. The `filter` property of the `svg` element itself applies (section 6, "Filters and blend modes").
 - Animations (SMIL elements, and CSS animations and transitions of the SVG properties: a property takes its
   final value at once).
 - The CSS `transform` property on an element in an `svg` element. Only the `transform` attribute applies.
@@ -1217,6 +1226,74 @@ a mask, and `CSS.supports` is false for them and for a list of two or more layer
 
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
+
+### Filters and blend modes
+
+`filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done (Filter Effects 1 and 2, Compositing and
+Blending 1). `style::FilterFn` is the computed value of a function, `css::properties::parse_filters` reads a list, and
+`crate::filter` has the pixel operations. The tests are `crates/gloria/tests/filters.rs`, the unit tests of
+`filter.rs`, `an_effect_group_filters_and_blends_its_items` in `crates/gloria-ref/tests/render.rs`, and the page
+`crates/gloria-ref/pages/filters.html` with its test `filters_page` in `crates/gloria-ref/tests/pages.rs`.
+
+**The values.** A list is `none` or one or more of `blur()`, `brightness()`, `contrast()`, `drop-shadow()`,
+`grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`, and `url()`. An amount is a number
+or a percentage; without an argument it is 1 (`blur()` is 0px, `hue-rotate()` is 0deg). A negative amount or a
+negative blur makes the declaration invalid. The computed value clamps `grayscale`, `invert`, `opacity`, and `sepia`
+to 1, gives the amounts as numbers and `hue-rotate` in degrees, and resolves `currentColor` of `drop-shadow`.
+`mix-blend-mode` has the 16 blend modes of Compositing and Blending 1. `plus-lighter` does not parse.
+
+**`url()`.** The parser accepts a reference to an SVG `filter` element, so that the other declarations of a fallback
+stay. The engine draws no SVG filter: a list with `url()` shows the box without the filter, and `CSS.supports` is
+false for it. The value is not `none`, so the box is still a stacking context and a containing block (section 6,
+"Positioned layout"; Filter Effects 1, section 6).
+
+**Stacking contexts.** `filter` and `backdrop-filter` other than `none`, `mix-blend-mode` other than `normal`, and
+`isolation: isolate` make a stacking context (`ComputedStyle::is_stacking_context`).
+
+**The display list.** A stacking context with effects gets one `PushEffect` group (section 7). The group has the
+filters, the backdrop, the blend mode, and the opacity of the box, in the order of the specifications: the filters
+first, then the clip of `clip-path` (it is around the group), then the opacity, then the blend mode. A stacking context
+without effects gets a group only if one of its boxes has a blend mode: a stacking context is an isolated group
+(Compositing and Blending 1, section 3.2), so the blend mode blends only with the items of the stacking context. The
+blur of `drop-shadow()` is a standard deviation of one half of its length, as for `box-shadow`.
+
+**The pixel operations.** `filter::apply` changes an RGBA image with a list of functions. The canvas uses it, and
+the reference backend uses it for the groups. A host can use it, or it can map the functions to the filters of its
+graphics library (`filter::color_matrix` gives the matrix of each color function). The functions operate in sRGB
+(the specification says that `color-interpolation-filters` does not apply to them). Each function clamps its result,
+so a list applies one function after the other. The blur is a Gaussian kernel below a standard deviation of 2
+device pixels, and three box blurs in each direction from 2 pixels (`feGaussianBlur` permits this approximation).
+At the edge of a shape, the result is within 3 % of the Gaussian function (`a_blur_is_near_the_gaussian_function`
+in `filter.rs`). A blur of `filter` reads transparent black outside of the image; a blur of
+`backdrop-filter` reads the pixels of the image mirrored at its edges (`edgeMode="mirror"`, Filter Effects 2).
+
+**The backdrop.** The reference backend copies the layer below the group: the pixels of the nearest open group, or
+of the page. Thus the group of an ancestor with `opacity` below 1, a filter, a backdrop filter, or a blend mode ends
+the backdrop, as the backdrop root of Filter Effects 2 does. The filtered copy shows inside the border box with its
+radii.
+
+**Limits.** These limits are for input that is not trusted:
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| Functions of a list that the display list and the canvas use (`filter::MAX_FILTERS`) | 32 | The functions after the 32nd are dropped |
+| Pixels of an image that `filter::apply` changes (`filter::MAX_PIXELS`) | 8 388 608 | The image stays without the filter; a canvas draws the shape without the filter and writes a warning |
+| Standard deviation of a blur, in device pixels (`filter::MAX_STD_DEV`) | 341.3 (a reach of 1024 pixels) | The blur has this value |
+| Offset of a drop shadow, in device pixels (`filter::MAX_OFFSET`) | 4096 | The offset has this value |
+| Bytes of the text of `ctx.filter` (`canvas::MAX_FILTER_BYTES`) | 4096 | The value is ignored |
+
+The work of `apply` is linear in the number of pixels: the box blur has the same cost for each radius, and the
+kernel below 2 pixels has at most 13 values. The costs of
+a canvas are in the table of "Canvas", "The work of a draw".
+
+**Not implemented.**
+
+- `url()` (SVG filter elements), and `color-interpolation-filters`.
+- `plus-lighter`, `background-blend-mode`, and `mask-border`.
+- The reference backend: `clip-path` and `mask` do not end a backdrop, and a group that only isolates a blend
+  mode ends it (the specification does not end it there). The filter of a group sees only the pixels
+  of the viewport, so a blur at the edge of the viewport does not get the content outside of it.
+- The hit test does not change with a filter (the specification says the same).
 
 ### Canvas
 
@@ -1361,6 +1438,7 @@ The unit of work is about one nanosecond of a release build on the machine of th
 | One pixel of a bitmap for a draw with an operator that changes all pixels | 8 |
 | One value of one pass of the blur of a shadow (6 passes at most) | 4 |
 | One pixel of the mask of a clipping region | 2 |
+| One pixel of the buffer of `filter`: the conversion, and each function | 16, and 12 for a color function, 96 for `blur()`, 32 for `drop-shadow()` (`filter::*_WORK`) |
 | One point of the lines of a path, and of a stroke | 8; 32 for a stroke with dashes |
 | A copy of bytes (a new bitmap, `getImageData`, `putImageData`, the copy of a bitmap that a pattern holds) | 1 for 16 bytes |
 | One byte of the pixels of a PNG file (`toDataURL`, `toBlob`) | 3 |
@@ -1380,6 +1458,17 @@ bytes), so many small draws on a large context without alpha use the budget fast
 The tests are `the_work_of_a_draw_counts_for_the_step_budget_of_a_task` in `crates/gloria/tests/canvas_limits.rs`
 and `the_step_budget_of_a_task_stops_a_script_that_only_draws` in `crates/gloria/tests/canvas_review.rs`.
 
+**The filter.** `filter` takes `none` or a list of the filter functions of CSS (section 6, "Filters and blend
+modes"). A value that does not parse changes nothing, and the getter gives the last text that parsed. A length in
+`em` uses the font of the `canvas` element, and `currentColor` is its color; the lengths do not use the transform.
+A list with `url()` draws as `none`. A fill, a stroke, an image, and a text with a filter go through a buffer
+(HTML, "Drawing model"): the context draws the shape into the buffer, applies the filter, and then draws the buffer
+with the shadow, `globalAlpha`, the operator, and the clipping region. The buffer has the box of the shape and the
+reach of the filter, inside the bitmap and the reach around it. A buffer of more than `filter::MAX_PIXELS` pixels
+is not made: the context draws the shape without the filter and writes a warning. `clearRect` and `putImageData`
+have no filter. The tests are `filters` in `crates/gloria/tests/canvas_draw.rs` and
+`a_filter_with_a_very_large_reach_draws_without_the_filter` in `canvas_limits.rs`.
+
 **The PNG file.** `canvas/png.rs` writes the file of `toDataURL` and `toBlob`. The encoder of `zune-png` stores the
 pixels without compression: a canvas of 300 by 150 pixels then gives a string of 240 000 characters, and the
 scripts of six saved pages that read each character of that string used more steps than the budget of a task.
@@ -1388,7 +1477,6 @@ The writer gives each row the filter `Up`, and it compresses the rows with the c
 
 **Not implemented.**
 
-- `filter`: the value stays `none`; another value is ignored with one warning.
 - `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`, `drawFocusIfNeeded`: not defined.
   `letterSpacing` and `wordSpacing` are implemented. `direction` changes only the meaning of `start` and `end`.
 - The text of a canvas uses the fonts of the host. A web font of the page (`@font-face`) is not used.
@@ -1561,6 +1649,8 @@ pub enum DisplayItem {
     PopOpacity,
     PushBlur { radius: f32, bounds: Rect },
     PopBlur,
+    PushEffect { bounds: Rect, opacity: f32, filters: Vec<Filter>, blend: BlendMode, backdrop: Option<Box<Backdrop>> },
+    PopEffect,
 }
 ```
 
@@ -1603,6 +1693,21 @@ pub enum DisplayItem {
   border box. `inset()`, `circle()`, and `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle
   with radii of half its size. `polygon()` gives a `PushClipPolygon` with the points in page coordinates. `PopClip`
   ends the two kinds of clip. A box with a `clip-path` is a stacking context.
+- A stacking context with `filter`, `backdrop-filter`, or `mix-blend-mode` is a group: `PushEffect`, its items,
+  `PopEffect` (section 6, "Filters and blend modes"). The host does these steps:
+  1. It starts a new transparent layer.
+  2. If `backdrop` is not `None`: it copies the layer below, applies `backdrop.filters` to the copy, and draws the
+     copy into the new layer inside `backdrop.rect` with `backdrop.radii`.
+  3. It draws the items of the group into the new layer.
+  4. It applies `filters` to the layer, in order.
+  5. It multiplies the layer by `opacity`.
+  6. It composites the layer into the layer below with `blend`, through the clips that are open at the push.
+
+  `paint::Filter` has the functions with lengths in CSS pixels: `Blur` has the standard deviation, and
+  `DropShadow` has the offset, the standard deviation, and an sRGB color. `paint::BlendMode` has the 16 blend
+  modes. A group with no filters, an opacity of 1, and `Normal` isolates the blend modes of its items. The box of
+  the group has no `PushOpacity`: the group has the opacity. A host that does not know the item draws the items
+  without the effects. `crate::filter::apply` is the software form of step 4.
 
 ### Backgrounds
 
@@ -3171,7 +3276,7 @@ The order of expected change, from low to high:
 | Part | State |
 |---|---|
 | The `TextHost`, `Network`, `Clock` traits | Expected to stay. `shape` and the `Glyph` type can change when the display list carries glyphs. |
-| `DisplayItem` | New variants will come (filters, glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
+| `DisplayItem` | New variants will come (glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
 | `Page` | Functions will be added. `DomEvent`, `LogEntry`, and `set_engine_setup` are new and can change. |
 | `PageEvent`, `TextInputState` | New variants and fields will come. `PageEvent` is `#[non_exhaustive]`. |
 | The default action functions of `Page` | Their names stay. The DOM event dispatch will call them; a host calls `handle_event`. |
@@ -3198,7 +3303,8 @@ Implemented:
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
-  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
+  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms,
+  `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` (section 6, "Filters and blend modes").
 - Transitions and animations of CSS (section 5, "Transitions and animations"; the tests are `crates/gloria/tests/animation.rs`
   and the page `gloria-ref/pages/spinner.html`).
 - The page: loading, `pump`, the viewport scroll offset, scroll containers with scroll bars, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
@@ -3216,8 +3322,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Tab characters in `white-space: pre` are spaces.
 - `subgrid`, multi-column.
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
-- `filter`, `backdrop-filter`, `mix-blend-mode`. They do not parse. `mask-image` works only for a box with a
-  background color and an image file as the mask (section 6, "SVG").
+- The parts of filters in the list of section 6, "Filters and blend modes" (`url()`, for example). `mask-image`
+  works only for a box with a background color and an image file as the mask (section 6, "SVG").
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
@@ -3240,7 +3346,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
-- Canvas, not supported: the list of section 6, "Canvas" (`filter`, WebGL, and `OffscreenCanvas`, for example).
+- Canvas, not supported: the list of section 6, "Canvas" (WebGL and `OffscreenCanvas`, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF,
   an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
