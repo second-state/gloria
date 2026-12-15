@@ -203,6 +203,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and the table in `docs/browser-design.md`, section 12, current when you add a global.
   The page decodes the legacy encodings (GBK, Big5, Shift_JIS, and the others) with `encoding_rs`; a form in such a
   document sends its entries in that encoding (`navigate::decode_bytes`, `net/encoding.rs`).
+  Subresource Integrity is done for `script`, `link` with a style sheet, and `fetch` (`net/integrity.rs`; tests:
+  `tests/net_integrity.rs`). The check is in Rust with the metadata that the page read at the start of the request.
+  The `crossorigin` attribute of these two elements asks for CORS mode (`Load.cors`). A new kind of load that
+  takes integrity metadata must fail for an opaque response (`Core::integrity_ok`).
+  Referrer Policy is done (`navigate::ReferrerPolicy`; tests: `tests/net_referrer.rs`). Rust calculates each
+  `Referer` header with `navigate::referrer_with` from the URL and the policy of the document in `Core`
+  (`Core::policy`). A new kind of request must use it; a new element with `referrerpolicy` reads `page::element_policy`.
+  Each request has the Fetch Metadata headers (`Sec-Fetch-*`; `navigate::add_fetch_metadata`; tests:
+  `tests/net_fetch_metadata.rs`). Rust writes them. A new place that builds a `host::Request` must call it.
+  `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with `encoding_rs`; the state
+  of a decoder is host data (`js/net.rs`; tests: `tests/net_text_decoder.rs`).
   A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.
@@ -402,7 +413,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A byte stream takes the buffer of each view that it gets (TransferArrayBuffer); a binding reads a view of a script
   with `viewArg` (`S.viewParts`). `Blob.stream()` and the `body` of a response are byte streams of `Uint8Array`
   chunks, and `new Response(stream)` reads a stream; the body of a `fetch`
-  response gives its first chunk when the network sent all bytes. `S.streams` has the functions that `net.js` and
+  response is a byte stream that gives the parts that the network sends, when a reader wants one (`$.netPull`,
+  `fromParts`; tests: `tests/net_body_parts.rs`), and an asynchronous `XMLHttpRequest` gives a `progress` event for
+  each part. `S.streams` has the functions that `net.js` and
   `compression.js` use. `crates/gloria/src/deflate.rs` is DEFLATE with the containers of zlib and gzip (a
   compressor and a decompressor for data in parts; code of this repository); `CompressionStream`,
   `DecompressionStream` (`js/compression.js`, `js/compression.rs`), and the PNG writer of a canvas use it.

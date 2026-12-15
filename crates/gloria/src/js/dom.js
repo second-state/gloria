@@ -615,8 +615,9 @@
     'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
   reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', accessKey: 'str', draggable: 'bool', translate: 'str', nonce: 'str' });
-  reflect('HTMLAnchorElement', { href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
-  reflect('HTMLAreaElement', { href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });
+  const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
+  reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
+  reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });
   reflect('HTMLBaseElement', { href: 'url', target: 'str' });
   reflect('HTMLButtonElement', { type: ['enum', 'type', ['submit', 'reset', 'button'], 'submit'], name: 'str', value: 'str', disabled: 'bool', autofocus: 'bool' });
   reflect('HTMLFieldSetElement', { disabled: 'bool', name: 'str' });
@@ -625,9 +626,9 @@
     enctype: ['enum', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded'],
     noValidate: 'bool', autocomplete: ['enum', 'autocomplete', ['on', 'off'], 'on'],
   });
-  reflect('HTMLIFrameElement', { src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
+  reflect('HTMLIFrameElement', { referrerPolicy, src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
   mix(P('HTMLIFrameElement'), { get sandbox() { return $.collection(this, 'sandbox'); }, set sandbox(v) { $.setAttr(this, 'sandbox', str(v)); } });
-  reflect('HTMLImageElement', { name: 'str', src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
+  reflect('HTMLImageElement', { referrerPolicy, name: 'str', src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
     decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'cors', hspace: 'uint', vspace: 'uint',
     border: 'nstr' });
   reflect('HTMLInputElement', {
@@ -638,12 +639,12 @@
   });
   reflect('HTMLLabelElement', { htmlFor: ['str', 'for'] });
   reflect('HTMLLIElement', { value: 'long' });
-  reflect('HTMLLinkElement', { href: 'url', rel: 'str', type: 'str', media: 'str', hreflang: 'str', as: 'str', crossOrigin: 'cors', disabled: 'bool' });
+  reflect('HTMLLinkElement', { referrerPolicy, href: 'url', rel: 'str', type: 'str', media: 'str', hreflang: 'str', as: 'str', crossOrigin: 'cors', disabled: 'bool' });
   reflect('HTMLMetaElement', { name: 'str', content: 'str', httpEquiv: ['str', 'http-equiv'], media: 'str' });
   reflect('HTMLOListElement', { start: ['long', 'start', 1], reversed: 'bool', type: 'str' });
   reflect('HTMLOptGroupElement', { disabled: 'bool', label: 'str' });
   reflect('HTMLOptionElement', { disabled: 'bool', defaultSelected: ['bool', 'selected'] });
-  reflect('HTMLScriptElement', { src: 'url', type: 'str', defer: 'bool', noModule: 'bool', charset: 'str', crossOrigin: 'cors', integrity: 'str' });
+  reflect('HTMLScriptElement', { referrerPolicy, src: 'url', type: 'str', defer: 'bool', noModule: 'bool', charset: 'str', crossOrigin: 'cors', integrity: 'str' });
   reflect('HTMLSelectElement', { name: 'str', disabled: 'bool', multiple: 'bool', required: 'bool', size: 'uint', autofocus: 'bool' });
   reflect('HTMLStyleElement', { media: 'str', type: 'str' });
   reflect('HTMLTableCellElement', { colSpan: ['clamped', 'colspan', 1, 1, 1000], rowSpan: ['clamped', 'rowspan', 1, 0, 65534], headers: 'str', scope: 'str' });

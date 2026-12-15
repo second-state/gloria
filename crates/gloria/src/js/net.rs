@@ -8,7 +8,7 @@
 use super::{arg, core, string, R};
 use crate::budget::{much_memory, Charge};
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
-use crate::navigate::{no_public_suffix, referrer_for, same_site};
+use crate::navigate::{add_fetch_metadata, no_public_suffix, referrer_with, same_site, ReferrerPolicy};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
 use crate::net::form::{self, Entry, EntryValue};
 use crate::net::http;
@@ -37,6 +37,15 @@ pub(crate) struct FetchLoad {
     /// The bytes of the body in `fetch` in the budget of the messages. They go back when the request ends or when
     /// the document goes away; then `KEPT_BYTES` limits the requests that go on (`Core::end_fetch`).
     _kept: Option<Charge>,
+    /// A script asked for the next part of the body (`$.netPull`), and the page had none: the next bytes of
+    /// the network go to the script at once.
+    want: bool,
+    /// A script reads the body in parts. `data` has only the bytes that the script did not take, and they are in
+    /// the budget of the messages (`held`): the script decides how long they wait.
+    parts: bool,
+    held: Option<Charge>,
+    /// The global scope of the request is foreign (`worker::foreign`), for the budget.
+    foreign: bool,
 }
 
 /// The largest sum of the bodies of the `keepalive` requests of one document that are not complete (Fetch Standard,
@@ -46,6 +55,8 @@ pub(crate) const KEEPALIVE_BYTES: usize = 64 * 1024;
 /// What a network event of a script request gives to the script.
 pub(crate) enum FetchOut {
     Response { status: u16, headers: Vec<(String, String)>, url: String },
+    /// A part of the body for a script that reads the body in parts.
+    Data(Vec<u8>),
     Done(Vec<u8>),
     Error(String),
 }
@@ -72,6 +83,22 @@ impl Core {
                 let load = self.fetches.get_mut(&id)?;
                 load.body = None;
                 load.data.extend_from_slice(&bytes);
+                if load.want {
+                    load.want = false;
+                    load.held = None;
+                    return Some(FetchOut::Data(std::mem::take(&mut load.data)));
+                }
+                if load.parts {
+                    // The bytes wait for the script. The host interface cannot stop the network, so a body
+                    // that the script does not read fails when the budget has no room.
+                    load.held = None;
+                    load.held = Charge::take(&self.workers.memory, load.data.len(), load.foreign);
+                    if load.held.is_none() {
+                        self.fetches.remove(&id);
+                        self.hosts.network.cancel(id);
+                        return Some(FetchOut::Error("The page has no memory for the body of the response that the script did not read".to_string()));
+                    }
+                }
                 None
             }
             NetworkEvent::Done => Some(FetchOut::Done(self.fetches.remove(&id)?.data)),
@@ -153,6 +180,7 @@ fn pair_values(vm: &mut Vm, items: &[(String, String)]) -> Value {
 pub(crate) fn out_values(vm: &mut Vm, out: FetchOut) -> JsResult<Vec<Value>> {
     Ok(match out {
         FetchOut::Response { status, headers, url } => vec![vm.str("response"), Value::num(status as f64), pair_values(vm, &headers), vm.str(&url)],
+        FetchOut::Data(bytes) => vec![vm.str("data"), new_buffer(vm, &bytes)?],
         FetchOut::Done(bytes) => vec![vm.str("done"), new_buffer(vm, &bytes)?],
         FetchOut::Error(message) => vec![vm.str("error"), vm.str(&message)],
     })
@@ -207,6 +235,8 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
         redirects: if redirects.is_finite() && redirects > 0.0 { redirects.min(100.0) as u32 } else { 0 },
         unsafe_names,
         referrer: String::new(),
+        policy: ReferrerPolicy::default(),
+        site: Default::default(),
         origin: String::new(),
         origin_url: String::new(),
         third_party: false,
@@ -215,11 +245,15 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
     })
 }
 
-/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch)`: starts a request and returns its id.
+/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch, more)`: starts a request and returns its id.
 /// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`, and -2 if the budget of the
 /// messages has no room for the body: the page does not send the request.
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
-/// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL, or empty for none), and
+/// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL of the origin of the
+/// document, or empty for none; `more` is `[policy, mode, destination, chain]`: the referrer policy of the
+/// request, or empty for the policy of the document; the mode of the request; `worker` or `script` for such a
+/// file; and the URLs of the requests before a redirect. Rust calculates the `Referer` header and the
+/// `Sec-Fetch-*` headers with the URL and the policy of the document from `Core`), and
 /// `Cookie` (if `credentials` is true). The script gets the events through `hooks.netEvent`.
 fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let method = string(vm, arg(args, 0))?;
@@ -258,7 +292,35 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         return vm.type_err("The method or a header of the request is not valid");
     }
     let foreign = super::worker::foreign(vm);
+    // The referrer policy: the policy of the request, or the policy of the document.
+    let more = if arg(args, 8).as_obj().is_some() { list(vm, arg(args, 8))? } else { Vec::new() };
+    let policy = string(vm, arg(&more, 0))?;
+    let mode = match string(vm, arg(&more, 1))?.as_str() {
+        "same-origin" => "same-origin",
+        "no-cors" => "no-cors",
+        _ => "cors",
+    };
+    let dest = match string(vm, arg(&more, 2))?.as_str() {
+        "worker" => "worker",
+        "script" => "script",
+        _ => "empty",
+    };
+    let mut chain = Vec::new();
+    if arg(&more, 3).as_obj().is_some() {
+        for url in list(vm, arg(&more, 3))? {
+            chain.push(string(vm, url)?);
+        }
+    }
+    let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
+    let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
+    let policy = ReferrerPolicy::from_token(&policy).or(meta).unwrap_or(c.referrer_policy);
+    // A script names only a URL of its origin as the referrer. `net.js` makes this check; Rust makes it again.
+    let own_referrer = |r: &str| match (Url::parse(r, None), Url::parse(c.origin_url(), None)) {
+        (Ok(r), Ok(document)) => r.origin().same_origin(&document.origin()),
+        _ => false,
+    };
+    let referrer = if referrer.is_empty() || own_referrer(&referrer) { referrer } else { "client".to_string() };
     let scheme_ok = match Url::parse(&target, None) {
         Ok(u) => matches!(u.scheme(), "http" | "https") || (u.scheme() == "file" && c.origin_url().starts_with("file:")),
         Err(_) => false,
@@ -294,11 +356,13 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         fetch.origin = Url::parse(c.origin_url(), None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
         fetch.third_party = c.third_party;
         fetch.referrer = if referrer == "client" { c.origin_url().to_string() } else { referrer.clone() };
+        fetch.policy = policy;
+        fetch.site = chain.iter().filter_map(|u| Url::parse(u, None).ok()).map(|u| c.site_of(&u)).max().unwrap_or_default();
     }
     if let Ok(parsed) = Url::parse(&target, None) {
         if !referrer.is_empty() {
             let from = if referrer == "client" { c.origin_url().to_string() } else { referrer };
-            if let Some(value) = referrer_for(&from, &parsed) {
+            if let Some(value) = referrer_with(&from, &parsed, policy) {
                 headers.push(("Referer".to_string(), value));
             }
         }
@@ -307,11 +371,31 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 headers.push(("Cookie".to_string(), cookie));
             }
         }
+        // The largest value of the URLs on the way of the request.
+        let site = chain.iter().filter_map(|u| Url::parse(u, None).ok()).map(|u| c.site_of(&u)).chain([c.site_of(&parsed)]).max().unwrap_or_default();
+        add_fetch_metadata(&mut headers, &parsed, site, mode, dest, false);
     }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign });
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
     Ok(Value::num(id.0 as f64))
+}
+
+/// `$.netPull(id)`: the bytes of the body of a response that the network sent and that the script did not take,
+/// or `null` if there are none. After `null`, the next bytes come as the event `data`. After the first call, the
+/// event `done` has only the bytes that the script did not take. The requests are the requests of the global
+/// scope of the caller, so a script does not read the body of a request of another document.
+fn net_pull(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let id = RequestId(vm.to_number(arg(args, 0))? as u32);
+    let Some(load) = core(vm).and_then(|c| c.fetches.get_mut(&id)) else { return Ok(Value::NULL) };
+    load.parts = true;
+    if load.data.is_empty() {
+        load.want = true;
+        return Ok(Value::NULL);
+    }
+    load.held = None;
+    let bytes = std::mem::take(&mut load.data);
+    new_buffer(vm, &bytes)
 }
 
 fn net_cancel(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -437,6 +521,15 @@ fn data_url(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::obj(vm.new_array(vec![mime, bytes])))
 }
 
+/// `$.integrity(metadata, buffer)`: true if the bytes have a digest of the integrity metadata
+/// (`crate::net::integrity`).
+fn integrity(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let metadata = string(vm, arg(args, 0))?;
+    let bytes = buffer_bytes(vm, arg(args, 1));
+    vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
+    Ok(Value::bool(crate::net::integrity::matches(&metadata, &bytes)))
+}
+
 // ---- Text ----
 
 fn utf8_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -444,18 +537,72 @@ fn utf8_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     new_buffer(vm, text.as_bytes())
 }
 
-/// `$.encodingName(label)`: the name of the encoding of a label in lower case, or `null` if the page has no
+/// The encoding of a label for `TextDecoder` (Encoding Standard, "get an encoding"). `replacement` has no
+/// decoder for a script.
+fn decoder_encoding(label: &str) -> Option<&'static encoding_rs::Encoding> {
+    encoding_rs::Encoding::for_label(label.as_bytes()).filter(|e| *e != encoding_rs::REPLACEMENT)
+}
+
+/// `$.encodingName(label)`: the name of the encoding of a label in lower case, or `null` if `TextDecoder` has no
 /// decoder for it.
 fn encoding_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let label = string(vm, arg(args, 0))?;
-    Ok(match encoding::encoding_for_label(&label) {
-        Some(EncodingLookup::Supported(e)) => vm.str(&e.name().to_ascii_lowercase()),
-        _ => Value::NULL,
+    Ok(match decoder_encoding(&label) {
+        Some(e) => vm.str(&e.name().to_ascii_lowercase()),
+        None => Value::NULL,
     })
 }
 
+/// The state of a `TextDecoder`: a host object that only `net.js` holds. The decoder of `encoding_rs` keeps at
+/// most the bytes of one character and the state of the byte order mark, so its size has a fixed limit.
+struct TextState {
+    encoding: &'static encoding_rs::Encoding,
+    /// The decoder of the stream. `None` before the first bytes and after the end of a stream.
+    decoder: Option<encoding_rs::Decoder>,
+}
+
+impl gloria_js::heap::HostObject for TextState {
+    fn trace(&self, _: &mut gloria_js::heap::Tracer) {}
+}
+
+/// `$.textDecoder(label)`: the state of a new `TextDecoder`, or `null` for a label without a decoder.
+fn text_decoder(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let label = string(vm, arg(args, 0))?;
+    let Some(encoding) = decoder_encoding(&label) else { return Ok(Value::NULL) };
+    let proto = vm.realm.object_proto;
+    Ok(Value::obj(vm.new_host_object(proto, Box::new(TextState { encoding, decoder: None }))))
+}
+
+/// `$.textDecoderRun(state, buffer, stream, fatal, ignoreBOM)`: the text of the next bytes of a stream
+/// (Encoding Standard, `TextDecoder.decode`). Without `stream`, the bytes are the last bytes, and the next call
+/// starts a new stream. With `fatal`, bytes that are not valid give `null`, and the next call starts a new stream.
+fn text_decoder_run(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let bytes = buffer_bytes(vm, arg(args, 1));
+    vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
+    let (stream, fatal, keep_bom) = (vm.to_boolean(arg(args, 2)), vm.to_boolean(arg(args, 3)), vm.to_boolean(arg(args, 4)));
+    let Some(encoding) = vm.host_data::<TextState>(arg(args, 0)).map(|s| s.encoding) else { return vm.type_err("Illegal invocation") };
+    // One byte gives at most one UTF-16 code unit, and the decoder holds less than one character.
+    vm.check_str_len(bytes.len() + 4)?;
+    let state = vm.host_data_mut::<TextState>(arg(args, 0)).expect("the value is a state");
+    let decoder = state.decoder.get_or_insert_with(|| if keep_bom { encoding.new_decoder_without_bom_handling() } else { encoding.new_decoder_with_bom_removal() });
+    let mut text = String::new();
+    let mut valid = true;
+    if fatal {
+        text.reserve(decoder.max_utf8_buffer_length_without_replacement(bytes.len()).unwrap_or(0));
+        let (result, _) = decoder.decode_to_string_without_replacement(&bytes, &mut text, !stream);
+        valid = result == encoding_rs::DecoderResult::InputEmpty;
+    } else {
+        text.reserve(decoder.max_utf8_buffer_length(bytes.len()).unwrap_or(0));
+        let _ = decoder.decode_to_string(&bytes, &mut text, !stream);
+    }
+    if !stream || !valid {
+        state.decoder = None;
+    }
+    Ok(if valid { vm.str(&text) } else { Value::NULL })
+}
+
 /// `$.decoderName(label)`: as `$.encodingName`, and also the encodings that have a data table. `$.textDecode`
-/// decodes them. `TextDecoder` does not use them: it has no stream decoder for them.
+/// decodes them.
 fn decoder_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let label = string(vm, arg(args, 0))?;
     Ok(match encoding::encoding_for_label(&label) {
@@ -917,6 +1064,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("netStart", 8, net_start),
         ("netCancel", 1, net_cancel),
+        ("netPull", 1, net_pull),
         ("netWait", 2, net_wait),
         ("urlParse", 2, url_parse),
         ("urlSet", 3, url_set),
@@ -926,7 +1074,10 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("utf8Encode", 1, utf8_encode),
         ("encodingName", 1, encoding_name),
         ("decoderName", 1, decoder_name),
+        ("textDecoder", 1, text_decoder),
+        ("textDecoderRun", 5, text_decoder_run),
         ("textDecode", 4, text_decode),
+        ("integrity", 2, integrity),
         ("http", 3, http_rule),
         ("mime", 1, mime),
         ("multipartEncode", 1, multipart_encode),

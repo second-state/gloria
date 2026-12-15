@@ -412,16 +412,16 @@
     #name;
     #fatal;
     #ignoreBOM;
-    // The bytes of a character that is not complete, and true after the start of the stream.
-    #rest = new U8(0);
-    #started = false;
+    // The decoder of Rust. It keeps the bytes of a character that is not complete.
+    #state;
     constructor(label, options) {
       label = label === undefined ? 'utf-8' : str(label);
       const fatal = Boolean(member(options, 'fatal'));
       const ignoreBOM = Boolean(member(options, 'ignoreBOM'));
-      const name = $.encodingName(label);
-      if (name === null) throw new RangeError(`The encoding '${label}' is not supported`);
-      this.#name = name;
+      const state = $.textDecoder(label);
+      if (state === null) throw new RangeError(`The encoding '${label}' is not supported`);
+      this.#state = state;
+      this.#name = $.encodingName(label);
       this.#fatal = fatal;
       this.#ignoreBOM = ignoreBOM;
     }
@@ -432,31 +432,11 @@
       // Web IDL converts the two arguments before the steps copy the bytes.
       if (input !== undefined && !isBuffer(input) && !ArrayBuffer.isView(input)) throw new TypeError('The input is not a buffer or a view');
       const stream = Boolean(member(options, 'stream'));
-      let bytes = input === undefined ? new U8(0) : copyBytes(input);
-      if (this.#rest.length) bytes = concat([this.#rest, bytes]);
-      this.#rest = new U8(0);
-      if (stream) {
-        const keep = TextDecoder.#incomplete(this.#name, bytes);
-        if (keep) { this.#rest = bytes.slice(bytes.length - keep); bytes = bytes.subarray(0, bytes.length - keep); }
-      }
-      // The byte order mark is only at the start of the stream.
-      const text = $.textDecode(exact(bytes), this.#name, this.#fatal, this.#ignoreBOM || this.#started);
-      this.#started = stream && (this.#started || bytes.length > 0);
+      const state = this.#state;
+      const bytes = input === undefined ? new ArrayBuffer(0) : S.copyBuffer(input);
+      const text = $.textDecoderRun(state, bytes, stream, this.#fatal, this.#ignoreBOM);
       if (text === null) throw new TypeError('The bytes are not valid for the encoding');
       return text;
-    }
-    // The number of bytes at the end that are the start of a character.
-    static #incomplete(name, bytes) {
-      const n = bytes.length;
-      if (name === 'utf-16le' || name === 'utf-16be') return n % 2;
-      if (name !== 'utf-8') return 0;
-      for (let back = 1; back <= 3 && back <= n; back++) {
-        const b = bytes[n - back];
-        if ((b & 0xC0) === 0x80) continue;
-        const need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
-        return need > back ? back : 0;
-      }
-      return 0;
     }
   }
   tag(TextDecoder, 'TextDecoder');
@@ -678,7 +658,9 @@
     if (body.stream === undefined) {
       if (body.bytes === null && !body.wait) return null;
       const wait = body.wait;
-      body.stream = body.used ? S.streams.used() : S.streams.fromBytes(wait ? () => wait.then(() => body.bytes || new U8(0)) : body.bytes);
+      // The body of a response that the network still sends: the stream gives its parts when they come.
+      if (!body.used && wait && body.next !== undefined) body.stream = S.streams.fromParts(body.next, body.stop);
+      else body.stream = body.used ? S.streams.used() : S.streams.fromBytes(wait ? () => wait.then(() => body.bytes || new U8(0)) : body.bytes);
     }
     return body.stream;
   };
@@ -931,6 +913,8 @@
     clone() {
       const s = this.#s;
       if (bodyUsed(s.body) || (s.body.stream !== undefined && S.streams.unusable(s.body.stream))) throw new TypeError('The body of the response is already used');
+      // The two responses read the parts of a body that the network still sends from one stream.
+      if (s.body.wait && s.body.next !== undefined) bodyStream(s.body);
       const copy = makeResponse({ type: s.type, url: s.url, redirected: s.redirected, status: s.status, statusText: s.statusText, headers: headerList(s.headers), bytes: s.body.bytes });
       if (s.body.wait) {
         // The two responses get the same bytes when the network sent them all.
@@ -1018,8 +1002,9 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null) => {
-    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept);
+  // `more`: `[policy, mode, destination, chain]` for `$.netStart`.
+  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, more = null) => {
+    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept, more);
     if (id === -1) {
       on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
       return () => {};
@@ -1031,7 +1016,7 @@
     let open = true;
     const handler = (kind, a, b, c) => {
       if (!open) return;
-      if (kind !== 'response') { open = false; exchanges.delete(id); }
+      if (kind !== 'response' && kind !== 'data') { open = false; exchanges.delete(id); }
       on(kind, a, b, c);
     };
     const cancel = () => {
@@ -1045,6 +1030,9 @@
       cancel();
     } else {
       exchanges.set(id, handler);
+      // The bytes of the body that the network sent until now (an ArrayBuffer), or `null`: then the next
+      // bytes come as the event `data`.
+      cancel.pull = () => (open ? $.netPull(id) : null);
     }
     return cancel;
   };
@@ -1057,7 +1045,11 @@
   // Runs the fetch algorithm of the Fetch Standard (sections 4.1 to 4.4, and the CORS protocol of section 3.2) for one
   // request. `req` has `method`, `url`, `headers`, `bytes`, `mode`, `credentials`, `redirect`, `referrer`, and
   // `keepalive` (optional).
-  // `cb.response(info, raw)` gets the filtered response: `type`, `status`, `headers`, `url`, `redirected`. `raw` has
+  // `cb.response` gets also `pull`: a function that gives the bytes of the body that the network sent until now
+  // (a Uint8Array), or `null`; after `null`, `cb.data(bytes)` gets the next bytes one time, if `cb` has it. After
+  // a call of `pull`, `cb.done` gets only the bytes that `pull` and `cb.data` did not give. An opaque response
+  // and a response with integrity metadata give no part.
+  // `cb.response(info, raw, pull)` gets the filtered response: `type`, `status`, `headers`, `url`, `redirected`. `raw` has
   // the `status`, the `headers`, and the `url` of the response without the filter: only the page reads it, for
   // the script of a worker. `cb.done(bytes)` gets the body (`null` for an opaque response; with `req.script`, the
   // page gets the body of an opaque response also, to run it). `cb.fail(kind, message)` gets a network error;
@@ -1085,6 +1077,11 @@
       cb.fail(kind, message);
     };
     const include = req.credentials === 'include';
+    const policy = req.referrerPolicy === undefined ? '' : req.referrerPolicy;
+    // The destination of the request (`worker` or `script`), and the URLs of the requests before a redirect:
+    // Rust calculates the `Sec-Fetch-*` headers from them.
+    const dest = req.dest === undefined ? '' : req.dest;
+    const chain = [];
     const requestOrigin = () => (taintedOrigin ? 'null' : origin);
     // The CORS check of a response.
     const corsCheck = (url, responseHeaders) => {
@@ -1106,13 +1103,34 @@
         list = list.filter((h) => (all ? !$.http('forbiddenResponse', h[0]) : $.http('exposed', h[0], exposed)));
       } else {
         // An opaque response and an opaque redirect response show nothing.
-        cb.response({ type, status: 0, headers: [], url: '', redirected: false }, { status, headers: responseHeaders, url: withoutFragment(url) });
+        give({ type, status: 0, headers: [], url: '', redirected: false }, { status, headers: responseHeaders, url: withoutFragment(url) });
         return;
       }
-      cb.response({ type, status, headers: list, url: withoutFragment(url), redirected }, { status, headers: responseHeaders, url: withoutFragment(url) });
+      give({ type, status, headers: list, url: withoutFragment(url), redirected }, { status, headers: responseHeaders, url: withoutFragment(url) });
+    };
+    // With integrity metadata, the response waits for the check of its body (Fetch Standard, "main fetch"):
+    // a script gets no status and no header of a body that fails the check.
+    const integrity = req.integrity === undefined ? '' : req.integrity;
+    let held = null;
+    const pull = () => {
+      if (finished || tainting === 'opaque' || integrity !== '' || stop.pull === undefined) return null;
+      const buffer = stop.pull();
+      return buffer === null ? null : new U8(buffer);
+    };
+    const give = (info, raw) => {
+      if (integrity === '') cb.response(info, raw, pull);
+      else held = [info, raw];
     };
     const finish = (buffer) => {
       if (finished) return;
+      if (integrity !== '') {
+        // An opaque response and a response without a body have no bytes for the check.
+        if (tainting === 'opaque' || buffer === null || held === null || !$.integrity(integrity, buffer)) {
+          $.log('error', `The response of '${req.url}' does not have a digest of the integrity metadata '${integrity}'`);
+          return failWith('The integrity check failed');
+        }
+        cb.response(held[0], held[1], pull);
+      }
       finished = true;
       cb.done((tainting === 'opaque' && req.script !== true) || buffer === null ? null : new U8(buffer));
     };
@@ -1169,8 +1187,9 @@
           if (kind === 'error') return failWith(a, b || 'network');
           if (kind === 'timeout') return failWith('The request did not end in its time limit', 'timeout');
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
+          if (kind === 'data') return cb.data === undefined ? undefined : cb.data(new U8(a));
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []));
+        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain]);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1211,6 +1230,7 @@
         }
         if (to[ORIGIN] !== u[ORIGIN]) headers = headers.filter((h) => lower(h[0]) !== 'authorization');
         redirected = true;
+        chain.push(url);
         step(to[HREF]);
       };
       // The CORS-unsafe request header names, for the preflight.
@@ -1247,7 +1267,7 @@
           }
         }
         send();
-      }, keep, kept(true, unsafe));
+      }, keep, kept(true, unsafe), [policy, 'cors', dest, chain]);
     };
     step(req.url);
     return () => {
@@ -1258,8 +1278,6 @@
   };
   // The functions that the bindings of the workers use (`worker.js`, `scope.js`).
   S.net = { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN };
-  // The referrer for `$.netStart`: no referrer with the policy `no-referrer`.
-  const referrerOf = (s) => (s.referrerPolicy === 'no-referrer' ? '' : s.referrer);
 
   expose('fetch', (input, init) => new Promise((resolve, reject) => {
     const s = requestState(new Request(input, init));
@@ -1268,28 +1286,56 @@
     let response = null;
     let body = null;
     let settle = null;
-    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: referrerOf(s), keepalive: s.keepalive }, null, {
-      response(info) {
+    // The stream of the body reads the body in parts: `streaming` is true after its first read. `waiting` is the
+    // read that waits for the network, `rest` has the last bytes, and `failure` is the error of the request.
+    let streaming = false;
+    let waiting = null;
+    let ended = false;
+    let rest = null;
+    let failure = null;
+    const failed = (error) => {
+      failure = error;
+      if (waiting) { const w = waiting; waiting = null; w.no(error); }
+      if (settle) settle.no(error); else reject(error);
+    };
+    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity }, null, {
+      response(info, raw, pull) {
         response = makeResponse(info);
         body = responseState(response).body;
         // The functions of the body wait for the end of the network.
         body.wait = new Promise((ok, no) => { settle = { ok, no }; });
         body.wait.catch(() => {});
+        // The next part of the body for its stream, or `null` at the end.
+        body.next = () => {
+          streaming = true;
+          if (failure !== null) return Promise.reject(failure);
+          if (ended) { const last = rest; rest = null; return Promise.resolve(last !== null && last.length ? last : null); }
+          const chunk = pull();
+          if (chunk !== null) return Promise.resolve(chunk);
+          return new Promise((ok, no) => { waiting = { ok, no }; });
+        };
+        // A cancel of the stream stops the request.
+        body.stop = () => { if (!ended && failure === null) { failure = new TypeError('The stream of the body was canceled'); stop(); } };
         resolve(response);
       },
+      data(chunk) {
+        if (waiting) { const w = waiting; waiting = null; w.ok(chunk); }
+      },
       done(bytes) {
-        body.bytes = bytes;
+        ended = true;
+        // After a read of the stream, the stream has the body. Before it, the functions of the body have it.
+        if (!streaming) body.bytes = bytes;
+        if (waiting) { const w = waiting; waiting = null; w.ok(bytes !== null && bytes.length ? bytes : null); } else rest = bytes;
         body.wait = null;
         settle.ok();
       },
       fail(kind, message) {
-        const error = new TypeError(`The request failed: ${message}`);
-        if (settle) settle.no(error); else reject(error);
+        failed(new TypeError(`The request failed: ${message}`));
       },
     });
     follow(signal, () => {
       stop();
-      if (settle) settle.no(reasonOf(signal)); else reject(reasonOf(signal));
+      failed(reasonOf(signal));
     });
   }));
 
@@ -1322,6 +1368,8 @@
     #responseURL = '';
     #responseHeaders = [];
     #bytes = null;
+    // The parts of the body while the network sends it, or null.
+    #parts = null;
     // The value of `response` for this state, so that two reads give one object.
     #cache = undefined;
     #xml = undefined;
@@ -1342,6 +1390,7 @@
       this.#responseURL = '';
       this.#responseHeaders = [];
       this.#bytes = null;
+      this.#parts = null;
       this.#cache = undefined;
       this.#xml = undefined;
     }
@@ -1461,16 +1510,42 @@
       };
       this.#abort = () => failed('abort');
       if (this.#timeout > 0) this.#timer = setTimer(false, () => { this.#timer = 0; failed('timeout'); }, this.#timeout, []);
+      // The parts of the body that the network sent until now. Each part gives a `progress` event.
+      const parts = [];
+      let loaded = 0;
+      let pull = () => null;
+      const part = (chunk) => {
+        parts.push(chunk);
+        loaded += chunk.length;
+        this.#parts = parts;
+        this.#cache = undefined;
+        // The total is the `Content-Length` of the response, if it has one that fits.
+        const length = Number(findHeader(this.#responseHeaders, 'content-length'));
+        this.#change(3);
+        progress(this, 'progress', loaded, Number.isInteger(length) && length >= loaded ? length : 0);
+      };
+      const pump = () => {
+        for (let chunk = pull(); chunk !== null; chunk = pull()) part(chunk);
+      };
       this.#stop = fetching(req, null, {
-        response: (info) => {
+        response: (info, raw, pullPart) => {
           if (upload) { progress(upload, 'progress', size, size); progress(upload, 'load', size, size); progress(upload, 'loadend', size, size); }
           gotResponse(info);
           this.#change(2);
+          pull = pullPart;
+          pump();
+        },
+        data: (chunk) => {
+          part(chunk);
+          pump();
         },
         done: (b) => {
-          this.#bytes = b || new U8(0);
+          const last = b || new U8(0);
+          this.#bytes = parts.length ? concat([...parts, last]) : last;
+          this.#parts = null;
+          this.#cache = undefined;
           const length = this.#bytes.length;
-          if (length > 0) {
+          if (last.length > 0) {
             this.#change(3);
             progress(this, 'progress', length, length);
           }
@@ -1515,9 +1590,11 @@
     // The MIME type of the response: `[essence, charset, serialized, kind]`.
     #mime() { return $.mime(this.#override !== null ? this.#override : findHeader(this.#responseHeaders, 'content-type') || '') || ['text/xml', null, 'text/xml', 'xml']; }
     #text() {
-      if (this.#bytes === null) return '';
+      // While the network sends the body, the text is the text of the parts until now.
+      const bytes = this.#bytes === null && this.#parts !== null ? concat(this.#parts) : this.#bytes;
+      if (bytes === null) return '';
       const charset = this.#mime()[1];
-      return $.textDecode(exact(this.#bytes), (charset && $.decoderName(charset)) || 'utf-8', false, false);
+      return $.textDecode(exact(bytes), (charset && $.decoderName(charset)) || 'utf-8', false, false);
     }
     get responseText() {
       if (this.#responseType !== '' && this.#responseType !== 'text') fail('InvalidStateError', `The response type is '${this.#responseType}'`);

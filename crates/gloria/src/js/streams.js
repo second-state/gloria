@@ -1740,6 +1740,24 @@
       }, () => { bytes = new U8(0); return resolved(undefined); });
       return s.pub;
     },
+    // A byte stream of the parts of a body that the network sends. `next` gives a promise of the next part (a
+    // Uint8Array of the bindings), or of `null` at the end. The stream asks for a part only when a reader
+    // wants one. `cancel` stops the network.
+    fromParts: (next, cancel) => {
+      const pull = () => resolved(next()).then((chunk) => {
+        if (chunk === null) {
+          rbClose(s.ctl);
+          // The reads of a BYOB reader that wait get the end of the stream.
+          if (s.ctl.pending.length > 0) rbRespond(s.ctl, 0);
+          return undefined;
+        }
+        // A part without bytes gives a read nothing: ask for the next part.
+        if (chunk.length === 0) return pull();
+        return rbEnqueue(s.ctl, { buffer: chunk.buffer, offset: chunk.byteOffset, length: chunk.length });
+      });
+      const s = rbCreate(() => undefined, pull, () => { cancel(); return resolved(undefined); });
+      return s.pub;
+    },
     // The stream of a body that a body function read: it is closed, and a script cannot use it as a body.
     used: () => {
       const s = rbCreate(() => undefined, () => resolved(undefined), () => resolved(undefined));

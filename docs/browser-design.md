@@ -2239,7 +2239,60 @@ pub enum PageEvent {
   (`navigate::decode_subresource`); the page does not read the `charset` of its response or `@charset`.
   `document.characterSet` gives the encoding. A form in a document with a legacy encoding sends
   `application/x-www-form-urlencoded` entries in that encoding; `multipart/form-data` and `text/plain` stay UTF-8.
-  `TextDecoder` has only UTF-8, UTF-16, and windows-1252. The query of a link is always UTF-8.
+  `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with the stream decoders of
+  `encoding_rs` (`text_decoder_run` in `js/net.rs`; tests: `tests/net_text_decoder.rs`). The decoder is host data
+  of the engine: it keeps at most the bytes of one character. The query of a link is always UTF-8.
+- Subresource Integrity (`net/integrity.rs`; tests: `tests/net_integrity.rs`). The `integrity` attribute of a
+  `script` element and of a `link` element with a style sheet, and the `integrity` option of `fetch`, give
+  integrity metadata: digests with SHA-256, SHA-384, or SHA-512. The digests of the strongest algorithm decide,
+  and metadata without a known algorithm asks for no check. The check is in Rust. The page reads the metadata of
+  an element when it starts the request (`Load.integrity`); a later change of the attribute changes nothing.
+  A resource that fails the check did not load: the element gets an `error` event, the console log gets an error,
+  and `fetch` rejects with a TypeError. With metadata, the promise of `fetch` waits for the body, so a script gets
+  no status and no header of a response that fails. An opaque response has no integrity: a resource of another
+  origin needs a CORS check, or a script could learn the bytes of a file that it must not read (it tries digests).
+  Thus the `crossorigin` attribute of `script` and of `link` with a style sheet asks for CORS mode
+  (`Load.cors`, `cors_mode` in `page.rs`): a request to another origin has the `Origin` header, `anonymous` sends
+  no cookie to another origin, `use-credentials` sends them, and the response needs `Access-Control-Allow-Origin`
+  (`Page::cors_ok`). The page makes the CORS check for the last response only, not for each redirect on the way.
+  The `crossorigin` attribute of an image changes nothing. Import maps have no `integrity`.
+- Referrer Policy (`navigate::ReferrerPolicy`, `navigate::referrer_with`; tests: `tests/net_referrer.rs`). The
+  eight policies of the standard are done; the default is `strict-origin-when-cross-origin`. The policy of a
+  document is the last known token of the `Referrer-Policy` header of its response (`Core.referrer_policy`), or
+  the policy of a `<meta name=referrer>` element of the document (`Core::policy`; with more than one such
+  element, one of them decides). The `referrerpolicy` attribute of `a`, `area`, `img`, `script`, `link`, and
+  `iframe`, `rel=noreferrer` of a link, and the `referrerPolicy` option of `fetch` set the policy of one request.
+  The policy is a decision of security: Rust calculates the `Referer` header and `document.referrer` from the
+  URL and the policy of the document in `Core`. The bindings give only the policy of the request and a
+  referrer that Rust accepts only if it is a URL of the origin of the document (`net_start`). A worker has the
+  default policy. Not implemented: the `Referrer-Policy` header of a redirect and of the script of a worker, the
+  policy of an `about:` document from the document that made it, and `referrerpolicy` of an image whose URL
+  another element loaded first.
+- Fetch Metadata (`navigate::add_fetch_metadata`; tests: `tests/net_fetch_metadata.rs`). Each request to a URL
+  that is potentially trustworthy (HTTPS, or HTTP to this device) has `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, and
+  `Sec-Fetch-Site`; a navigation of the top frame that the user started has `Sec-Fetch-User: ?1` (a navigation
+  without a document that asked, or in the 5 seconds after an input event of the user). Rust writes the headers
+  and removes each header of a script with such a name. The site is the largest value of the URLs on the way of
+  the request (`navigate::Relation`): `Load.site` and `PendingNav.site` keep it for the redirects that Rust
+  follows, and `net.js` gives the URLs of the redirects of a `fetch`. A document with an opaque origin sends
+  `cross-site`. The destinations are `document`, `iframe`, `style`, `image`, `script`, `font`, `worker`, and
+  `empty`. A navigation that the host starts while the page shows a document counts as a navigation of that
+  document: `Page::navigate` does not tell the two apart.
+- The body of a response in parts (`net_pull` and `Core::fetch_event` in `js/net.rs`; `fromParts` in
+  `js/streams.js`; tests: `tests/net_body_parts.rs`). The host gives the body as `NetworkEvent::Data` events, and
+  the page keeps the bytes of a request of a script in Rust (`FetchLoad.data`). The stream of `response.body`
+  asks for a part only when a reader wants one: `$.netPull` gives the bytes that the page has, or it records
+  that the script waits, and then the next `Data` event goes to the script as one task. The stream is a readable byte stream, so a BYOB reader gets the bytes of a
+  part in its own buffer. So the chunks of the
+  stream are the parts of the network, and bytes that no reader wants stay in Rust, not in the queue of the
+  stream. The host interface cannot stop a response. Thus, after the first read in parts, the bytes that wait
+  are in the budget of the messages (`budget::Charge`), and a request whose bytes do not fit fails with a
+  network error. A body that no script reads in parts is as before: `text()`, `json()`, and the other functions
+  get all bytes at the end, and its bytes are in no budget. A cancel of the stream stops the request.
+  An opaque response and a response with integrity metadata give no part. `XMLHttpRequest` (asynchronous)
+  reads each part at once: each part gives `readystatechange` with the state 3 and a `progress` event, and
+  `responseText` has the text until now. The total of a `progress` event is the `Content-Length` of the
+  response, or 0 without one.
 
 ### Scripts
 
@@ -3539,7 +3592,6 @@ Implemented:
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
 - The selection of text outside of a text control.
-- `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
 - Vertical writing modes. For bidirectional text, the parts of `direction: rtl` that are not done are in section 6,
   "Inline layout". The line breaker does not have all classes of UAX 14, and it has no hyphenation.
 - For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
@@ -3729,11 +3781,11 @@ Implemented:
   | `ByteLengthQueuingStrategy`, `CountQueuingStrategy` | implemented |
   | `TextEncoderStream`, `TextDecoderStream` | implemented |
   | `CompressionStream`, `DecompressionStream` (section 6, "DEFLATE and the compression streams") | implemented |
-  | `Blob.stream()`, `Response.body`, `Request.body` | implemented: a byte stream of `Uint8Array` chunks of at most 64 KiB; a BYOB reader can read it |
+  | `Blob.stream()`, `Response.body`, `Request.body` | implemented: a byte stream of `Uint8Array` chunks of at most 64 KiB (the body of a `fetch` response: the parts that the network sends); a BYOB reader can read it |
   | `new Response(stream)` with `text`, `json`, `arrayBuffer`, `bytes`, `blob`, `formData`, and `clone` | implemented |
   | Readable byte streams: `type: 'bytes'`, `autoAllocateChunkSize`, `ReadableByteStreamController`, `ReadableStreamBYOBReader` (`read` with `min`), `ReadableStreamBYOBRequest` (`respond`, `respondWithNewView`), `getReader({ mode: 'byob' })`, the tee of a byte stream | implemented (the tests are `tests/byte_streams.rs`) |
   | A `ReadableStream` as the body of a `Request` (`duplex: 'half'`) | not implemented: the constructor throws a TypeError |
-  | The body of a `fetch` response in parts while the network sends it | not implemented: `body` gives its first chunk when the network sent all bytes |
+  | The body of a `fetch` response in parts while the network sends it | implemented (section 9, "The body of a response in parts") |
   | A stream of another document (of a frame) as the body of a `Response`, or as the destination of `pipeTo` and `pipeThrough` | not implemented: a TypeError (`pipeTo` gives a promise that rejects) |
   | The transfer of a stream with `postMessage`, `structuredClone` of a stream | not implemented: `DataCloneError` |
   | `WebSocketStream`, the stream of a `File` from the disk | not defined |
@@ -3764,12 +3816,10 @@ Implemented:
 
 Not implemented:
 
-- In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
-  stream that gives its first chunk when the body is complete); a stream as the body of a request; the HTTP cache (`cache` is stored and not used); `integrity`; the cookies of the response of a `keepalive` request whose document went away;
-  the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
-  policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
-  progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
-  (`gbk`, `shift_jis`, and the others give a RangeError).
+- In the network interfaces: a way to stop the network while a script does not read the body of a response
+  (the host interface has none); a stream as the body of a request; the HTTP cache (`cache` is stored and not used); `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
+  the preflight cache (each request that needs a preflight sends one); the `Referrer-Policy` header
+  of a redirect; `statusText` of a network response (the host interface has no status text).
 - The names in the column "absent on purpose" of the table below, and `contenteditable`.
 - `document.write` after the end of the parse, or in a script that the parser did not start (a timer, a listener,
   an `async` script): the call does nothing. The standard replaces the document in that case (`document.open`).

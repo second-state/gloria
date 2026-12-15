@@ -9,11 +9,13 @@
 //! - [`form`]: the form submission encodings of the HTML Standard.
 //! - [`mime`]: the MIME types of the MIME Sniffing Standard.
 //! - [`http`]: the header, status, and `data:` URL rules of the Fetch Standard.
+//! - [`integrity`]: the check of Subresource Integrity.
 //! - [`encoding`]: the text decoders that need no data table (Encoding Standard).
 
 pub mod cookie;
 pub mod encoding;
 pub mod form;
 pub mod http;
+pub mod integrity;
 pub mod mime;
 pub mod url;

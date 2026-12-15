@@ -617,7 +617,8 @@ fn the_body_of_a_fetch_is_a_stream() {
          const piped = await new Response(c.body.pipeThrough(new TransformStream())).text();
          return [sizes, r.bodyUsed, await failure(r.text()), piped, await copy.text()]",
     );
-    assert_eq!(got, r#"[[65536,34464],true,"TypeError","clone me","clone me"]"#);
+    // The chunks of the stream are the parts that the network gave: this network gives the body in one part.
+    assert_eq!(got, r#"[[100000],true,"TypeError","clone me","clone me"]"#);
     assert_eq!(unhandled(&mut h), Vec::<String>::new());
 }
 

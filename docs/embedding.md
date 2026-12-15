@@ -368,6 +368,9 @@ The contract of the host:
   it returns `None`.
 - The events of one request have this order: one `Response`, then zero or more `Data`, then `Done`.
   `Error` can come at each point, and it is the last event of the request.
+- Give each `Data` event when its bytes arrive, not at the end of the body. A script reads the body of a `fetch`
+  in these parts (`response.body`), and `XMLHttpRequest` gives a `progress` event for each part.
+  The interface has no way to stop a response: the page keeps the bytes that a script did not read.
 - After `cancel(id)`, `poll` must not return an event for that id. A cancel of an id that is complete is not an error.
 - The host wakes its loop when an event becomes ready, and then the loop calls `pump`.
 
