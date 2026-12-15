@@ -25,6 +25,7 @@ pub(crate) mod state;
 pub(crate) mod node;
 pub(crate) mod offscreen;
 pub(crate) mod shadow;
+mod sockets;
 pub(crate) mod window;
 pub(crate) mod worker;
 
@@ -44,9 +45,9 @@ pub(crate) const BYTES_PER_STEP: u64 = 64;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
 const WORKER_INTERFACES: &[(&str, &str)] = &[
@@ -70,7 +71,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
-    "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
+    "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "socketOpen", "socketSend", "socketClose", "socketBuffered", "eventStream", "eventStreamPush", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
     "toStr", "toNum", "member", "callOperation", "sequence", "record",
     "canvasPng", "c2dSetTransform", "c2dTransform", "c2dMeasure", "c2dGetImageData", "c2dPutImageData", "pathRoundRect", "isPath", "pathAdd", "patternTransform",
     "isBitmap", "bitmapCreate", "bitmapFromData", "bitmapDecode", "bitmapCheck", "bitmapClone", "bitmapMove", "bitmapBytes", "bitmapMake",
@@ -564,6 +565,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     globals::install_internal(vm, all);
     worker::install_internal(vm, all);
     broadcast::install_internal(vm, all);
+    sockets::install_internal(vm, all);
     compression::install_internal(vm, all);
     convert::install_internal(vm, all);
     canvas::install_internal(vm, all);
@@ -628,6 +630,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     offscreen::install_internal(vm, internal);
     worker::install_internal(vm, internal);
     broadcast::install_internal(vm, internal);
+    sockets::install_internal(vm, internal);
     compression::install_internal(vm, internal);
     fonts::install_internal(vm, internal);
     animations::install_internal(vm, internal);

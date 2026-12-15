@@ -7,11 +7,19 @@
 //! The other tests are attacks: each one states the safe behavior.
 
 mod common;
+mod sockets;
 
-use common::{empty, Harness};
+use common::Harness;
 use gloria::host::ScriptedResponse;
 
 const A: &str = "http://a.test";
+
+/// A page without a document. Its network accepts each byte stream and sends each message of a `WebSocket` back.
+fn empty() -> Harness {
+    let mut h = common::empty();
+    h.page = sockets::echo_page(&h.net, &h.clock);
+    h
+}
 
 fn settle(h: &mut Harness) {
     for _ in 0..12 {
@@ -31,6 +39,7 @@ fn serve(h: &mut Harness, body: &str) {
     h.net.respond("GET", &format!("{A}/data"), ScriptedResponse::new(200, "text/plain", b"the data"));
     h.net.respond("GET", &format!("{A}/json"), ScriptedResponse::new(200, "application/json", b"{\"a\":[1,2,3]}"));
     h.net.respond("POST", &format!("{A}/post"), ScriptedResponse::new(200, "text/plain", b"posted"));
+    h.net.respond("GET", &format!("{A}/events"), ScriptedResponse::new(200, "text/event-stream", b"retry: 5\nid: 3\ndata: one\n\nevent: named\ndata: two\n\n"));
     h.net.respond("GET", &format!("{A}/worker.js"), ScriptedResponse::new(200, "text/javascript", b"onmessage = (e) => postMessage({ got: e.data, list: [1, 2] });"));
     h.net.respond("GET", &format!("{A}/frame"), ScriptedResponse::html("<!doctype html><body><script>onmessage = (e) => e.source.postMessage({ echo: e.data }, '*');</script>"));
     h.page.navigate(&format!("{A}/"));
@@ -253,6 +262,15 @@ onmessage = async (e) => {
     say('broadcast ' + (await heard));
     bc.close();
     bc2.close();
+    const ws = new WebSocket('/live', L('one', 'two')), heardWs = [];
+    ws.binaryType = 'arraybuffer';
+    const ended = new Promise((resolve) => { ws.onclose = (m) => resolve(m.code + ' ' + m.reason + ' ' + m.wasClean); });
+    ws.onmessage = (m) => { heardWs[heardWs.length] = typeof m.data === 'string' ? m.data : m.data.byteLength; if (heardWs.length === 2) ws.close(3000, 'bye'); };
+    ws.onopen = () => { ws.send('hi'); ws.send(new Uint8Array([1, 2, 3])); };
+    say('socket ' + (await ended) + ' ' + heardWs[0] + ' ' + heardWs[1] + ' ' + ws.protocol + ' ' + ws.bufferedAmount);
+    const source = new EventSource('/events', D({ withCredentials: true }));
+    say('source ' + (await new Promise((resolve) => { source.addEventListener('named', (m) => resolve(m.data + ' ' + m.lastEventId + ' ' + m.origin)); })));
+    source.close();
     await new Promise((resolve) => setTimeout(resolve, 0));
     say('blob ' + (await new Blob(L('hello')).slice(1, 3).text()));
     const wf = new File(L('wf'), 'w.txt', D({ type: 'a/b', lastModified: 2 }));
@@ -397,6 +415,28 @@ try {
   const bc1 = new BroadcastChannel('ops'), bc2 = new BroadcastChannel('ops');
   bc2.onmessage = P((e) => { say('broadcast ' + e.data.x[1] + ' ' + e.origin + ' ' + bc2.name); bc1.close(); bc2.close(); });
   bc1.postMessage({ x: [1, 2] });
+  // Sockets.
+  {
+    const socket = own(new WebSocket('/live', L('one', 'two')));
+    let socketText = '';
+    socket.onopen = P((e) => { socket.send('hi'); socket.send(new Uint8Array([1, 2, 3])); socket.send(new Blob(L('blob'))); socketText += socket.bufferedAmount > 0; });
+    socket.onmessage = P((e) => {
+      socketText += ' ' + (typeof e.data === 'string' ? e.data : e.data.size === undefined ? e.data.byteLength : e.data.size);
+      if (e.data.size === 3) socket.binaryType = 'arraybuffer';
+      if (e.data.byteLength === 4) socket.close(3000, 'bye');
+    });
+    socket.onclose = P((e) => { socket.send('late'); say('socket ' + socketText + ' ' + e.code + ' ' + e.reason + ' ' + e.wasClean + ' ' + socket.protocol + ' ' + socket.bufferedAmount + ' ' + socket.readyState + ' ' + socket.url); });
+    const socketBad = own(new WebSocket('ws://refused.test/'));
+    socketBad.onerror = P(() => say('socket error ' + socketBad.readyState));
+    const closeEvent = new CloseEvent('close', D({ code: 4, reason: 'r', wasClean: true }));
+    say('close event ' + closeEvent.code + closeEvent.reason + closeEvent.wasClean);
+    const events = own(new EventSource('/events', D({ withCredentials: true })));
+    let sourceText = '', sourceErrors = 0;
+    events.onopen = P(() => { sourceText += 'open' + events.readyState; });
+    events.onmessage = P((e) => { sourceText += ' ' + e.data + e.lastEventId + e.origin; });
+    events.addEventListener('named', P((e) => { sourceText += ' ' + e.data + ' '; }));
+    events.onerror = P(() => { if (++sourceErrors === 2) { events.close(); say('source ' + sourceText + events.readyState + ' ' + events.url); } });
+  }
   // URL.
   const url = new URL('/p?a=1&b=2#h', location.href);
   url.searchParams.append('c', '3');
@@ -1284,7 +1324,8 @@ fn operations(sweep: bool) -> (String, String) {
 fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
+    for line in ["built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "socket true hi 3 4 3000 bye true one 4 3 ws://a.test/live", "socket error 3", "close event 4rtrue",
+        "source open1 one3http://a.test two open1 one3http://a.test two 2 http://a.test/events", "fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "numbers 7 2024-02-27 2024-W09 false true true datalist true true", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
         "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed,6,9,0 IndexSizeError IndexSizeError",
@@ -1453,7 +1494,7 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let (hits, plain) = run(false);
     assert_eq!(hits, "");
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "byob 2055 113", "blob el", "blob clone w.txt a/b 2 wf"] {
+    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "socket 3000 bye true hi 3 one 0", "source two 3 http://a.test", "gzip zzzzzzzzzz", "read a", "byob 2055 113", "blob el", "blob clone w.txt a/b 2 wf"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = run(true);

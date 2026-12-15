@@ -873,6 +873,14 @@ impl SharedNetwork {
             self.network.borrow_mut().cancel(id);
         }
     }
+    /// Opens a byte stream. It does not go through the HTTP cache.
+    pub(crate) fn open_stream(&mut self, id: RequestId, target: &crate::host::StreamTarget) -> bool {
+        self.network.borrow_mut().open_stream(id, target)
+    }
+    /// The number of bytes that the host took. It is at most the length of `bytes`.
+    pub(crate) fn write_stream(&mut self, id: RequestId, bytes: &[u8]) -> usize {
+        self.network.borrow_mut().write_stream(id, bytes).min(bytes.len())
+    }
     pub(crate) fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
         let next = self.backlog.borrow_mut().pop_front();
         next.or_else(|| self.poll_fresh())
@@ -939,6 +947,9 @@ pub(crate) struct Core {
     pub(crate) workers: crate::worker::Hub,
     /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
     pub(crate) channels: crate::broadcast::Channels,
+    /// The `WebSocket` objects of all global scopes of the page, and the number of the open connections
+    /// (`crate::sockets`).
+    pub(crate) sockets: crate::sockets::Sockets,
     /// The id of the frame of this state: 0 for the top frame. For the state of the global scope of a worker, it is
     /// the frame of the document that made the worker.
     pub(crate) frame_id: u32,
@@ -2486,6 +2497,7 @@ impl Page {
             messages: Vec::new(),
             workers: Default::default(),
             channels: Default::default(),
+            sockets: Default::default(),
             frame_id: 0,
             worker_id: 0,
             dead: false,
@@ -3223,6 +3235,7 @@ impl Page {
         core.top_url = base_url.to_string();
         core.messages.clear();
         core.channels.clear();
+        core.close_sockets(None);
         core.doc_id = core.new_doc_id();
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
         core.origin_source = None;
@@ -3658,6 +3671,8 @@ impl Page {
                 self.in_frame(frame, move |page| page.net_event(id, event));
             } else if let Some(worker) = self.worker_of_request(id) {
                 self.worker_net_event(worker, id, event);
+            } else if self.c.sockets.contains(id) {
+                self.c.socket_event(id, event);
             } else if self.c.kept.contains_key(&id) {
                 self.c.kept_event(id, event);
             }
@@ -3676,6 +3691,8 @@ impl Page {
         self.run_workers();
         // The messages of `BroadcastChannel` objects of the documents and of the workers.
         self.give_broadcasts();
+        // The events of `WebSocket` objects of the documents and of the workers.
+        self.give_socket_events();
         self.run_later();
         self.each_frame(false, |page| {
             page.nav_before_update();
@@ -3710,6 +3727,8 @@ impl Page {
         }
         core.free_images.append(&mut core.stale_images);
         let text_input_changed = self.update_text_input();
+        // The messages that the tasks of this call sent go to the host now.
+        self.c.drive_sockets();
         let next_timer = self.min_over_frames(|page| {
             let script_timer = if page.c.frame_requested { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
@@ -3720,7 +3739,7 @@ impl Page {
         });
         // A message to a window of another origin or to a `BroadcastChannel` waits for the next call.
         let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() { next_timer } else { Some(self.c.clock_now()) };
-        let next_timer = [next_timer, self.workers_next_timer()].into_iter().flatten().reduce(f64::min);
+        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -3934,9 +3953,10 @@ impl Page {
         Some(nesting)
     }
 
-    /// True if a request is not complete: a request of the document, or a request of a script.
+    /// True if a request is not complete: a request of the document, or a request of a script. The connections of
+    /// `EventSource` and `WebSocket` objects do not count: they stay open while the page shows.
     pub fn is_loading(&self) -> bool {
-        !self.c.loads.is_empty() || !self.c.fetches.is_empty() || self.frames_loading() || self.workers_loading()
+        !self.c.loads.is_empty() || js::net::fetching(&self.c.fetches) || self.frames_loading() || self.workers_loading()
     }
 
     /// Tells the page if the host shows it. A change dispatches `visibilitychange` at the document.

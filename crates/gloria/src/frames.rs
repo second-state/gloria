@@ -111,6 +111,7 @@ impl Core {
         self.blobs.retain(|_, b| b.doc != old.doc_id);
         // The `BroadcastChannel` objects of the global scope close.
         self.channels.forget(old.doc_id);
+        self.close_sockets(Some(old.doc_id));
         for id in old.loads.keys() {
             self.hosts.network.cancel(*id);
         }
@@ -907,7 +908,7 @@ impl Page {
         if self.c.frames.is_empty() {
             return false;
         }
-        !self.frame_loaded.is_empty() || dom::state(&self.dom).frames.values().any(|e| !e.core.loads.is_empty() || !e.core.fetches.is_empty())
+        !self.frame_loaded.is_empty() || dom::state(&self.dom).frames.values().any(|e| !e.core.loads.is_empty() || crate::js::net::fetching(&e.core.fetches))
     }
 
     /// The id of the frame that sent a request.

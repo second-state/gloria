@@ -9,6 +9,7 @@ use super::{arg, core, string, R};
 use crate::budget::{much_memory, Charge};
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
 use crate::navigate::{add_fetch_metadata, no_public_suffix, referrer_with, same_site, ReferrerPolicy};
+use crate::net::cache::{CacheMode, CacheUse};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
 use crate::net::form::{self, Entry, EntryValue};
 use crate::net::http;
@@ -46,6 +47,14 @@ pub(crate) struct FetchLoad {
     held: Option<Charge>,
     /// The global scope of the request is foreign (`worker::foreign`), for the budget.
     foreign: bool,
+    /// `Some` for the connection of an `EventSource`: its part of the connections of the page
+    /// (`sockets::Sockets::connections`).
+    stream: Option<Charge>,
+}
+
+/// True if a request of a script is not complete. The connection of an `EventSource` does not count: it stays open.
+pub(crate) fn fetching(fetches: &std::collections::HashMap<RequestId, FetchLoad>) -> bool {
+    fetches.values().any(|l| l.stream.is_none())
 }
 
 /// The largest sum of the bodies of the `keepalive` requests of one document that are not complete (Fetch Standard,
@@ -247,7 +256,9 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
 
 /// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch, more)`: starts a request and returns its id.
 /// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`, and -2 if the budget of the
-/// messages has no room for the body: the page does not send the request.
+/// messages has no room for the body: the page does not send the request. The connection of an `EventSource` (the
+/// sixth item of `more` is true) also gives -3 (the request is mixed content) and -4 (the page has too many
+/// connections). Such a request never uses the HTTP cache.
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
 /// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL of the origin of the
 /// document, or empty for none; `more` is `[policy, mode, destination, chain]`: the referrer policy of the
@@ -312,7 +323,8 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         }
     }
     // The cache mode of the request. Rust reads the partition of the cache from `Core`.
-    let cache_mode = crate::net::cache::CacheMode::from_token(&string(vm, arg(&more, 4))?);
+    let cache_mode = CacheMode::from_token(&string(vm, arg(&more, 4))?);
+    let event_source = vm.to_boolean(arg(&more, 5));
     let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
     let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
@@ -329,6 +341,16 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     };
     if !scheme_ok {
         return vm.type_err("The page cannot load this URL");
+    }
+    let mut stream = None;
+    if event_source {
+        if Url::parse(&target, None).is_ok_and(|u| c.is_mixed_content(&u)) {
+            return Ok(Value::int(-3));
+        }
+        stream = c.sockets.connect(foreign);
+        if stream.is_none() {
+            return Ok(Value::int(-4));
+        }
     }
     if let Some(bytes) = keepalive {
         let open: usize = c.fetches.values().filter_map(|l| l.keepalive).sum();
@@ -378,8 +400,8 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         add_fetch_metadata(&mut headers, &parsed, site, mode, dest, false);
     }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign });
-    let how = c.cache_use(cache_mode, foreign);
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign, stream });
+    let how = if event_source { CacheUse { partition: None, mode: CacheMode::NoStore, foreign } } else { c.cache_use(cache_mode, foreign) };
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other }, how);
     Ok(Value::num(id.0 as f64))
 }

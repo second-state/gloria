@@ -1003,7 +1003,7 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  // `more`: `[policy, mode, destination, chain, cache]` for `$.netStart`.
+  // `more`: `[policy, mode, destination, chain, cache, stream]` for `$.netStart`.
   const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, more = null) => {
     const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept, more);
     if (id === -1) {
@@ -1012,6 +1012,10 @@
     }
     if (id === -2) {
       on('error', 'The page has no memory for the body of the request', 'memory');
+      return () => {};
+    }
+    if (id === -3 || id === -4) {
+      on('error', id === -3 ? 'A document that came with HTTPS does not open a connection without TLS' : 'The page has too many open connections', 'refused');
       return () => {};
     }
     let open = true;
@@ -1045,7 +1049,8 @@
 
   // Runs the fetch algorithm of the Fetch Standard (sections 4.1 to 4.4, and the CORS protocol of section 3.2) for one
   // request. `req` has `method`, `url`, `headers`, `bytes`, `mode`, `credentials`, `redirect`, `referrer`, and
-  // `keepalive` (optional).
+  // `keepalive` (optional). `stream` (optional): true for the connection of an `EventSource`. It gets no CORS
+  // preflight: only the page adds its headers. An error of the network then has the kind `connection`.
   // `cb.response` gets also `pull`: a function that gives the bytes of the body that the network sent until now
   // (a Uint8Array), or `null`; after `null`, `cb.data(bytes)` gets the next bytes one time, if `cb` has it. After
   // a call of `pull`, `cb.done` gets only the bytes that `pull` and `cb.data` did not give. An opaque response
@@ -1185,12 +1190,12 @@
       const send = () => {
         stop = exchange(sync, method, url, sent, bytes, credentials, req.referrer, (kind, a, b, c) => {
           if (finished) return;
-          if (kind === 'error') return failWith(a, b || 'network');
+          if (kind === 'error') return failWith(a, b || (req.stream === true ? 'connection' : 'network'));
           if (kind === 'timeout') return failWith('The request did not end in its time limit', 'timeout');
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           if (kind === 'data') return cb.data === undefined ? undefined : cb.data(new U8(a));
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache]);
+        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache, req.stream === true]);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1235,7 +1240,7 @@
         step(to[HREF]);
       };
       // The CORS-unsafe request header names, for the preflight.
-      const unsafe = cors ? [...new Set(headers.filter((h) => !$.http('safelistedRequest', h[0], h[1])).map((h) => lower(h[0])))].sort() : [];
+      const unsafe = cors && req.stream !== true ? [...new Set(headers.filter((h) => !$.http('safelistedRequest', h[0], h[1])).map((h) => lower(h[0])))].sort() : [];
       if (!cors || ($.http('safelistedMethod', method) && unsafe.length === 0)) return send();
       // The CORS-preflight request.
       const preflight = [['Accept', '*/*'], ['Access-Control-Request-Method', method]];
@@ -1277,8 +1282,8 @@
       stop();
     };
   };
-  // The functions that the bindings of the workers use (`worker.js`, `scope.js`).
-  S.net = { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN };
+  // The functions that the bindings of the workers and of the sockets use (`worker.js`, `scope.js`, `sockets.js`).
+  S.net = { fetching, resolveUrl, baseHref, documentParts, utf8, utf8Text, findHeader, exact, copyBytes, isBlob, blobBytes, constants, HREF, PROTOCOL, ORIGIN };
 
   expose('fetch', (input, init) => new Promise((resolve, reject) => {
     const s = requestState(new Request(input, init));

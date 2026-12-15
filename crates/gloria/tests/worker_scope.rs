@@ -45,7 +45,7 @@ const FUNCTIONS: &str = "
     setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone reportError atob btoa
     fetch XMLHttpRequest Headers Request Response FormData Blob File FileReader URL URLSearchParams URL.createObjectURL
     TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent
-    DOMException MessageChannel MessagePort BroadcastChannel Worker
+    DOMException MessageChannel MessagePort BroadcastChannel Worker WebSocket EventSource CloseEvent
     WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator
     crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
     performance.now performance.mark performance.measure performance.getEntriesByType PerformanceObserver PerformanceEntry
@@ -70,7 +70,7 @@ const ABSENT: &str = "
     HTMLCanvasElement CanvasRenderingContext2D DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
     StorageEvent PopStateEvent Navigator Location requestIdleCallback AbstractRange StaticRange
     MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
-    SharedWorker ServiceWorker Worklet WebSocket EventSource indexedDB caches WebGLRenderingContext WebGL2RenderingContext
+    SharedWorker ServiceWorker Worklet WebSocketStream indexedDB caches WebGLRenderingContext WebGL2RenderingContext
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
     navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
     performance.timing performance.navigation SharedWorkerGlobalScope ServiceWorkerGlobalScope FileReaderSync

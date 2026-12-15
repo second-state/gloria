@@ -27,7 +27,7 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel Worker Worker.prototype.postMessage Worker.prototype.terminate
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent Worker Worker.prototype.postMessage Worker.prototype.terminate
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection AbstractRange StaticRange InputEvent.prototype.getTargetRanges
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
@@ -116,7 +116,7 @@ const VALUES: &str = "
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
 /// `ScrollTimeline` and the others here have no partial object in their place.
 const ABSENT: &str = "
-    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket WebSocketStream EventSource Notification indexedDB caches
+    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification indexedDB caches
     document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
     location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share

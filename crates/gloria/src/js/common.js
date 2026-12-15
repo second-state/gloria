@@ -71,7 +71,7 @@
     static {
       messageEvent = (type, i) => {
         const e = new MessageEvent(type);
-        e.#f = { data: i.data === undefined ? null : i.data, origin: i.origin === undefined ? '' : i.origin, lastEventId: '', source: i.source === undefined ? null : i.source,
+        e.#f = { data: i.data === undefined ? null : i.data, origin: i.origin === undefined ? '' : i.origin, lastEventId: i.lastEventId === undefined ? '' : i.lastEventId, source: i.source === undefined ? null : i.source,
           ports: Object.freeze(i.ports === undefined ? [] : [...i.ports]) };
         return e;
       };

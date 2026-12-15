@@ -201,6 +201,17 @@ pub enum NetworkEvent {
     Error(String),
 }
 
+/// The server of a byte stream (`Network::open_stream`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamTarget {
+    /// The name of the server in ASCII, an IPv4 address, or an IPv6 address without brackets.
+    pub host: String,
+    pub port: u16,
+    /// True: the stream is a TLS connection to `host`, and the host checks the certificate. The host offers no
+    /// protocol with ALPN, or only `http/1.1`.
+    pub tls: bool,
+}
+
 /// The Network interface: requests and responses. There is no async runtime: the page calls `poll`.
 pub trait Network {
     /// Starts a request. The function returns immediately.
@@ -209,6 +220,24 @@ pub trait Network {
     fn cancel(&mut self, id: RequestId);
     /// Returns the next event that is ready, or `None`. The function does not block.
     fn poll(&mut self) -> Option<(RequestId, NetworkEvent)>;
+    /// Opens a byte stream to a server for a `WebSocket`: a TCP connection, with TLS if `target.tls` is true.
+    /// The function returns immediately. The page does the WebSocket protocol.
+    ///
+    /// False: the host does not support byte streams or refuses this one. The `WebSocket` then fails as it does
+    /// for a server that does not answer. The default is false.
+    ///
+    /// The bytes of the server come from `poll` as `NetworkEvent::Data`. `Done` says that the server closed the
+    /// stream, and `Error` says that the connection failed. `cancel` closes the stream after the bytes that
+    /// `write_stream` took.
+    fn open_stream(&mut self, _id: RequestId, _target: &StreamTarget) -> bool {
+        false
+    }
+    /// Sends bytes to the server of a byte stream. The function does not block. The result is the number of
+    /// bytes that the host took: 0 while the host connects or while the stream is full. The page keeps the other
+    /// bytes and gives them again in a later `Page::pump`.
+    fn write_stream(&mut self, _id: RequestId, _bytes: &[u8]) -> usize {
+        0
+    }
 }
 
 /// The Clock interface.

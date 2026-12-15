@@ -234,6 +234,8 @@ fn worker_close(vm: &mut Vm, _: Value, _: &[Value]) -> R {
         for (request, _) in c.fetches.drain() {
             c.hosts.network.cancel(request);
         }
+        let doc = c.doc_id;
+        c.close_sockets(Some(doc));
     }
     Ok(Value::UNDEFINED)
 }

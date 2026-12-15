@@ -36,6 +36,7 @@ pub mod paint;
 pub mod srcset;
 pub mod page;
 mod script_time;
+mod sockets;
 pub mod storage;
 pub mod style;
 pub mod svg;

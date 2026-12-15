@@ -414,7 +414,7 @@ impl Relation {
 }
 
 /// True if a URL is potentially trustworthy (Secure Contexts): HTTPS, or HTTP to this device.
-fn potentially_trustworthy(url: &Url) -> bool {
+pub(crate) fn potentially_trustworthy(url: &Url) -> bool {
     let host = url.hostname();
     url.scheme() == "https" || (url.scheme() == "http" && (host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "[::1]"))
 }

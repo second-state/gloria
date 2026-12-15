@@ -801,7 +801,7 @@ impl Page {
 
     /// True if a request of a worker is not complete.
     pub(crate) fn workers_loading(&self) -> bool {
-        self.workers.iter().any(|w| !w.core.loads.is_empty() || !w.core.fetches.is_empty())
+        self.workers.iter().any(|w| !w.core.loads.is_empty() || js::net::fetching(&w.core.fetches))
     }
 
     /// The time of the next task of a worker: now if a message or a script waits, or the time of a timer.
@@ -1149,7 +1149,8 @@ impl Page {
             let state = self.workers.iter().find(|w| w.id == r.id).map(|w| &w.core);
             let has_child = hub.recs.iter().any(|c| c.parent == Some(r.id) && c.life != Life::Dead)
                 || hub.ends.values().any(|e| e.home.is_some_and(|h| h.worker == r.id))
-                || self.c.channels.held_by_worker(r.id);
+                || self.c.channels.held_by_worker(r.id)
+                || self.c.sockets.held_by_worker(r.id);
             let busy = r.life != Life::Running
                 || !r.inbox.is_empty()
                 || !r.outbox.is_empty()
