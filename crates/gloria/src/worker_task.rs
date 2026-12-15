@@ -327,6 +327,7 @@ impl Page {
         let out = self.task_part(f);
         let steps = self.dom.engine().vm_ref().steps;
         task.used += steps;
+        crate::work::worker_step(steps);
         if *left != u64::MAX {
             *left = left.saturating_sub(steps);
         }
@@ -360,6 +361,7 @@ impl Page {
         let before = vm.steps;
         let out = f(vm);
         let now = vm.steps;
+        crate::work::worker_step(now - before);
         if *left != u64::MAX {
             *left = left.saturating_sub(now - before);
         }

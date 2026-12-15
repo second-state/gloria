@@ -806,7 +806,10 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
-    (from..=haystack.len() - needle.len()).find(|i| &haystack[*i..*i + needle.len()] == needle)
+    let at = (from..=haystack.len() - needle.len()).find(|i| &haystack[*i..*i + needle.len()] == needle);
+    // Each position compares at most the full needle.
+    crate::work::items((at.unwrap_or(haystack.len()).saturating_sub(from) * needle.len()) as u64);
+    at
 }
 
 /// The value of a parameter of a `Content-Disposition` header.

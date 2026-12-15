@@ -6,7 +6,7 @@ mod workers;
 
 use common::PLAIN;
 use gloria::host::{Clock, ScriptedResponse};
-use std::time::{Duration, Instant};
+use gloria::work::worker_steps;
 use workers::{errors, eval, json, page, run, script, script_errors, Harness, ORIGIN, WATCH};
 
 /// A proof of work: the smallest number `n` for which the hash of `seed + n` starts with `bits` zero bits.
@@ -41,14 +41,15 @@ fn due(h: &Harness, pump: &gloria::page::Pump) -> bool {
     pump.next_timer.is_some_and(|t| t <= h.clock.now())
 }
 
-/// Pumps the page until `out` of the page has `count` items. Returns the number of calls and the longest call.
-fn pump_until(h: &mut Harness, count: usize, mut each: impl FnMut(&mut Harness, usize)) -> (usize, Duration) {
-    let mut longest = Duration::ZERO;
+/// Pumps the page until `out` of the page has `count` items. Returns the number of calls, and the number of steps
+/// that the tasks of the workers used in the longest call.
+fn pump_until(h: &mut Harness, count: usize, mut each: impl FnMut(&mut Harness, usize)) -> (usize, u64) {
+    let mut longest = 0;
     for pumps in 1..20_000 {
         h.clock.advance(1.0);
-        let start = Instant::now();
+        let before = worker_steps();
         let pump = h.page.pump();
-        longest = longest.max(start.elapsed());
+        longest = longest.max(worker_steps() - before);
         if h.page.eval("out.length").unwrap().parse::<usize>().unwrap() >= count {
             return (pumps, longest);
         }
@@ -84,9 +85,9 @@ fn a_long_task_runs_in_slices_and_the_page_stays_live() {
     whole.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/pow.js')); 0")).unwrap();
     run(&mut whole);
     whole.page.eval("w.postMessage(['portal', 14]); 0").unwrap();
-    let start = Instant::now();
+    let before = worker_steps();
     whole.page.pump();
-    let whole_time = start.elapsed();
+    let whole_steps = worker_steps() - before;
     run(&mut whole);
     assert_eq!(json(&mut whole, "out"), format!(r#"["message:{want}"]"#));
 
@@ -112,7 +113,7 @@ fn a_long_task_runs_in_slices_and_the_page_stays_live() {
     // The clock moves 1 ms for each call, and an interval that repeats has a period of 4 ms at least.
     assert!(ticks >= pumps / 5, "{ticks} timer callbacks in {pumps} calls of pump");
     // One call of `pump` is short: the longest call is much shorter than the whole task.
-    assert!(longest * 8 < whole_time, "the longest pump: {longest:?}; the whole task in one pump: {whole_time:?}");
+    assert!(longest > 0 && longest * 8 < whole_steps, "the longest pump: {longest} steps; the whole task in one pump: {whole_steps} steps");
     assert_eq!(errors(&mut h), Vec::<String>::new());
     // The worker has no work: the page does not ask for a call now.
     h.page.eval("clearInterval(1); for (let i = 0; i < 9; i++) clearInterval(i); 0").unwrap();
@@ -371,7 +372,7 @@ fn the_slice_is_not_longer_than_the_step_budget_of_the_page() {
     h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); w.postMessage(1); 0")).unwrap();
     let (pumps, longest) = pump_until(&mut h, 1, |_, _| {});
     assert!(pumps >= 30, "{pumps}");
-    assert!(longest < Duration::from_millis(500), "{longest:?}");
+    assert!(longest > 0 && longest < 20_000, "{longest} steps");
     assert_eq!(json(&mut h, "out"), format!(r#"["message:{}"]"#, spin(60000)));
 }
 
@@ -390,7 +391,7 @@ fn a_part_that_cannot_suspend_has_the_step_budget_of_the_page() {
     h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); w.postMessage('callback'); w.postMessage('bound'); w.postMessage('short'); 0")).unwrap();
     let (pumps, longest) = pump_until(&mut h, 3, |_, _| {});
     assert!(pumps <= 12, "{pumps}");
-    assert!(longest < Duration::from_millis(500), "{longest:?}");
+    assert!(longest > 0 && longest < 400_000, "{longest} steps");
     // A callback that is shorter than the budget runs to its end.
     assert_eq!(json(&mut h, "out.map((x) => x.slice(0, 16))"), r#"["error:ErrorEvent","error:ErrorEvent","message:3"]"#);
 }
@@ -412,7 +413,7 @@ fn a_long_timer_callback_runs_in_slices() {
     });
     // The callback needs many slices. The message waits for the end of the timer task.
     assert!(pumps >= 30, "{pumps}");
-    assert!(longest < Duration::from_millis(500), "{longest:?}");
+    assert!(longest > 0 && longest < 20_000, "{longest} steps");
     assert_eq!(json(&mut h, "out"), format!(r#"["message:[\"arg\",1,{}]","message:\"message 1\""]"#, spin(60000)));
     assert_eq!(errors(&mut h), Vec::<String>::new());
 }

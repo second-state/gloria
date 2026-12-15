@@ -1,4 +1,4 @@
-//! Counts of work for the tests of time (`tests/dom_time.rs`, `tests/layout_time.rs`). A time depends on the
+//! Counts of work for the tests of time (`tests/dom_time.rs`, `tests/layout_time.rs`, and others). A time depends on the
 //! load of the machine. A count does not: a test compares the counts of two sizes of the same input.
 //! A host does not need this module.
 
@@ -7,6 +7,8 @@ use std::cell::Cell;
 thread_local! {
     static NODES: Cell<u64> = const { Cell::new(0) };
     static BOXES: Cell<u64> = const { Cell::new(0) };
+    static ITEMS: Cell<u64> = const { Cell::new(0) };
+    static WORKER_STEPS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A function read a node of a DOM tree.
@@ -22,6 +24,19 @@ pub(crate) fn layout_box() {
     BOXES.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
+/// A loop of Rust code over data of a script did `n` units of work: the messages that a queue reads, the bytes
+/// that a search compares, or the units of work of a draw on a canvas (`canvas::paint::Work`).
+#[inline]
+pub(crate) fn items(n: u64) {
+    ITEMS.with(|c| c.set(c.get().wrapping_add(n)));
+}
+
+/// A task of a worker used `n` steps of the engine (`worker_task.rs`).
+#[inline]
+pub(crate) fn worker_step(n: u64) {
+    WORKER_STEPS.with(|c| c.set(c.get().wrapping_add(n)));
+}
+
 /// The number of reads of a node of a DOM tree on this thread.
 pub fn nodes() -> u64 {
     NODES.with(Cell::get)
@@ -31,4 +46,14 @@ pub fn nodes() -> u64 {
 /// the intrinsic widths of a box.
 pub fn boxes() -> u64 {
     BOXES.with(Cell::get)
+}
+
+/// The units of work of the loops that call `items` on this thread.
+pub fn items_done() -> u64 {
+    ITEMS.with(Cell::get)
+}
+
+/// The steps of the engine that the tasks of workers used on this thread.
+pub fn worker_steps() -> u64 {
+    WORKER_STEPS.with(Cell::get)
 }

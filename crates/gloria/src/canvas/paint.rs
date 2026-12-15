@@ -314,6 +314,7 @@ impl Work {
     /// Counts `n` units. False: the task has less work left, and the caller does not do the work.
     pub fn take(&mut self, n: u64) -> bool {
         self.spent = self.spent.saturating_add(n);
+        crate::work::items(n.min(self.left));
         if n > self.left {
             (self.left, self.over) = (0, true);
             return false;

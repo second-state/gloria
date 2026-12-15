@@ -190,16 +190,22 @@ impl Harness {
     }
 }
 
-/// The times of `run` with a small input and with a large input, for a test that compares the two
-/// (`tests/dom_time.rs`). Each time is the smallest time of three runs: the other processes of the machine make
-/// a run slower, never faster. The runs of the two inputs alternate, so a change of the load of the machine
-/// has the same effect on the two times. With `GLORIA_GC_STRESS`, each input runs one time.
-pub fn smallest_times<T>(small: T, large: T, mut run: impl FnMut(&T) -> Duration) -> (Duration, Duration) {
-    let runs = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 1 } else { 3 };
+/// Fails if the time of `run` with a large input is more than `limit` times its time with a small input. Use a
+/// count of `gloria::work` and not this function when the code has a loop that can count: this function is for a
+/// search in a collection of the standard library, which counts nothing.
+///
+/// A loaded machine must not fail the test. The other processes of the machine make a run slower, never faster:
+/// each time is the smallest time of all rounds, and a round comes after a round until the times are in the
+/// limit. The test fails only if no round of 30 is in the limit. With `GLORIA_GC_STRESS`, each input runs one
+/// time and the times tell nothing: the time of a collection grows with the heap.
+pub fn assert_times<T>(what: &str, small: T, large: T, limit: u32, mut run: impl FnMut(&T) -> Duration) {
     let mut times = (Duration::MAX, Duration::MAX);
-    for _ in 0..runs {
+    for _ in 0..30 {
         times.0 = times.0.min(run(&small));
         times.1 = times.1.min(run(&large));
+        if std::env::var_os("GLORIA_GC_STRESS").is_some() || times.1 < times.0 * limit + Duration::from_millis(1) {
+            return;
+        }
     }
-    times
+    panic!("{what}: the small input needs {:?}, the large input needs {:?}", times.0, times.1);
 }

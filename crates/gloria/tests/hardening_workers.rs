@@ -57,27 +57,15 @@ fn small_page() -> Harness {
     h
 }
 
-/// The time of a script of the page.
-fn timed(h: &mut Harness, code: &str) -> Duration {
-    let start = Instant::now();
+/// The work of a script of the page and of the tasks after it: the steps of the engine, and the units of the loops
+/// of Rust code that count (`gloria::work`). A time would depend on the load of the machine.
+fn work(h: &mut Harness, code: &str) -> u64 {
+    let items = gloria::work::items_done();
     let out = ev(h, code);
+    let steps = h.page.dom().steps;
     run(h);
     assert!(!out.starts_with("error"), "{code}: {out}");
-    start.elapsed()
-}
-
-/// Fails if the time of a script grows more than linearly: `large` has 4 times the input of `small`. A linear
-/// function gives a ratio of 4, and a quadratic function gives 16. Each time is the smallest of three runs
-/// (`common::smallest_times`).
-fn assert_linear(what: &str, h: &mut Harness, small: &str, large: &str) {
-    let (small, large) = common::smallest_times(small, large, |code| timed(h, code));
-    // With `GLORIA_GC_STRESS`, each safepoint collects, and a collection reads each object of the script: the
-    // time of each script then grows with the square of its objects, and it tells nothing about the function.
-    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
-        return;
-    }
-    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
-    assert!(large < small * 8 + Duration::from_millis(10), "{what}: 4 times the input needs {ratio:.1} times the time ({small:?} and {large:?})");
+    steps + (gloria::work::items_done() - items)
 }
 
 // ---- Memory of Rust that a script fills ----
@@ -224,7 +212,9 @@ fn the_time_of_form_data_is_linear_in_the_size_of_the_body() {
             "{{ const n = {n}; new Response('-'.repeat(2 * n), {{ headers: {{ 'content-type': 'multipart/form-data; boundary=' + '-'.repeat(n - 2) + 'b' }} }}).formData().catch(() => 0); 0 }}"
         )
     };
-    assert_linear("formData() of a body with a long boundary", &mut h, &read(65536), &read(262144));
+    let (small, large) = (work(&mut h, &read(65536)), work(&mut h, &read(262144)));
+    // A search that compares the boundary at each position of the body has 16 times the work.
+    assert!(large < small * 6, "4 times the input: {small} and {large} units of work");
 }
 
 /// DEFECT. Severity: medium.
@@ -240,7 +230,14 @@ fn the_time_of_form_data_is_linear_in_the_size_of_the_body() {
 fn the_time_of_clear_timeout_does_not_grow_with_the_number_of_timers() {
     let mut h = workers::page(&[]);
     let clear = |n: usize| format!("{{ const ids = []; for (let i = 0; i < {n}; i++) ids.push(setTimeout(() => 0, 1e9)); for (const id of ids) clearTimeout(id); 0 }}");
-    assert_linear("clearTimeout of each timer", &mut h, &clear(5000), &clear(20000));
+    // The timers are in a `BTreeMap`, which counts nothing. A list would need 16 times the time.
+    common::assert_times("clearTimeout of 5000 and of 20000 timers", clear(5000), clear(20000), 8, |code| {
+        let start = Instant::now();
+        assert_eq!(ev(&mut h, code), "0");
+        let time = start.elapsed();
+        run(&mut h);
+        time
+    });
 }
 
 /// DEFECT. Severity: medium.
