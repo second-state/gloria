@@ -12,12 +12,16 @@
 //! - [`integrity`]: the check of Subresource Integrity.
 //! - [`cache`]: the HTTP cache (RFC 9111).
 //! - [`encoding`]: the text decoders that need no data table (Encoding Standard).
+//! - [`event_stream`]: the parser of an event stream (`EventSource`).
+//! - [`websocket`]: the WebSocket protocol (RFC 6455) without the I/O.
 
 pub mod cache;
 pub mod cookie;
 pub mod encoding;
+pub mod event_stream;
 pub mod form;
 pub mod http;
 pub mod integrity;
 pub mod mime;
 pub mod url;
+pub mod websocket;
