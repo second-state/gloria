@@ -1030,6 +1030,10 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "rotate" => format!("{}deg", number_text(s.rotate)),
         "scale" if s.scale == [1.0, 1.0] => "none".to_string(),
         "scale" => format!("{} {}", number_text(s.scale[0]), number_text(s.scale[1])),
+        "clip" => s.clip.map_or("auto".to_string(), |edges| {
+            let edge = |e: Option<f32>| e.map_or("auto".to_string(), |v| lp_text(crate::css::values::LP::px(v)));
+            format!("rect({})", edges.map(edge).join(", "))
+        }),
         "object-position" => format!("{} {}", lp_text(s.object_position[0]), lp_text(s.object_position[1])),
         "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
         _ if name.starts_with("--") => s.custom.get(name)?.clone(),

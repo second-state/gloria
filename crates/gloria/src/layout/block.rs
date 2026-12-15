@@ -489,6 +489,8 @@ impl<'a> LayoutCx<'a> {
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
+                            order: 0,
+                            slice: None,
                             role: "marker",
                         },
                     );
@@ -513,6 +515,8 @@ impl<'a> LayoutCx<'a> {
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
+                            order: 0,
+                            slice: None,
                             role: "marker",
                         },
                     )

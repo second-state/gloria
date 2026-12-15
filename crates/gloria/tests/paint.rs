@@ -527,6 +527,60 @@ fn clip_path_makes_a_clip_and_the_hit_test_reads_it() {
 }
 
 #[test]
+fn the_background_image_of_an_inline_box_is_cut_into_its_lines() {
+    // The place of each tile that shows, and the part of it in the fragment.
+    let show = |dir: &str, position: &str| {
+        let p = page(&format!(
+            "<style>html,body{{margin:0;font-size:10px;line-height:20px}}</style><div dir={dir} style='width:60px'><a style='padding:0 6px;\
+             background:linear-gradient(red,red) {position} / 6px 10px no-repeat'>aaaaaaaa bbbbbbbb cccc</a></div>"
+        ));
+        p.display_list().items.iter().filter_map(|i| match i {
+            DisplayItem::Gradient { rect, .. } => Some((rect.x, rect.y, rect.width)),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    // Each character has a width of 5. The lines have the widths 46, 40, and 26.
+    assert_eq!(show("ltr", "left center"), [(0.0, 5.0, 6.0)]);
+    assert_eq!(show("ltr", "right center"), [(20.0, 45.0, 6.0)]);
+    // The box on one line is 112 wide: its center is 53 to 59, and that is 7 to 13 in the second line.
+    assert_eq!(show("ltr", "center"), [(7.0, 25.0, 6.0)]);
+    assert_eq!(show("rtl", "right center"), [(54.0, 5.0, 6.0)]);
+    assert_eq!(show("rtl", "left center"), [(34.0, 45.0, 6.0)]);
+}
+
+#[test]
+fn the_clip_property_clips_a_positioned_box_and_its_descendants() {
+    let show = |style: &str| {
+        let mut p = page(&format!(
+            "{BASE}<div id=a style='left:10px;top:20px;width:200px;height:100px;background:red;{style}'><p id=in style='position:relative;margin:0;height:100px;width:150px;background:blue'></p></div>"
+        ));
+        let (mut clips, mut open) = (Vec::new(), 0);
+        for i in &p.display_list().items {
+            match i {
+                DisplayItem::PushClip { rect, .. } => {
+                    clips.push(*rect);
+                    open += 1;
+                }
+                DisplayItem::PopClip => open -= 1,
+                DisplayItem::Rect { color, .. } if color.a > 0 => assert!(open > 0 || style.contains("relative"), "each box has the clip"),
+                _ => {}
+            }
+        }
+        (p.eval("getComputedStyle(document.getElementById('a')).clip").unwrap(), clips, p)
+    };
+    let (text, clips, p) = show("position:absolute;clip:rect(5px, 60px, auto, 10px)");
+    assert_eq!(text, "rect(5px, 60px, auto, 10px)");
+    assert_eq!(clips, vec![Rect::new(20.0, 25.0, 50.0, 95.0); 2]);
+    assert_eq!((id_at(&p, 30.0, 40.0), id_at(&p, 15.0, 40.0), id_at(&p, 75.0, 40.0)), ("in".to_string(), "html".to_string(), "html".to_string()));
+    // The usual text for a screen reader: nothing shows.
+    let (_, clips, p) = show("position:fixed;clip:rect(0 0 0 0)");
+    assert!(clips.iter().all(|c| c.width == 0.0 && c.height == 0.0));
+    assert_eq!(id_at(&p, 11.0, 21.0), "html");
+    // The property has no effect on a box that is not absolutely positioned.
+    assert_eq!(show("position:relative;clip:rect(0 0 0 0)").1, Vec::<Rect>::new());
+}
+
+#[test]
 fn shadows_and_outlines_have_their_geometry() {
     let p = page(&format!(
         "{BASE}<div style='margin:20px;outline:2px solid #00f;outline-offset:5px;box-shadow:inset 1px 2px 3px 4px #f00, 5px 6px 7px 8px #0f0'></div>

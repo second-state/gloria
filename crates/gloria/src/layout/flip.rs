@@ -4,7 +4,7 @@
 //! the inline axis, and y is the block axis (`crate::writing`). `reframe` puts such a tree into the physical
 //! space, or into the logical space of the formatting context around an orthogonal flow.
 
-use super::fragment::{FragKind, Fragment};
+use super::fragment::{FragKind, Fragment, Slice};
 use crate::geom::Size;
 use crate::writing::Mode;
 
@@ -41,6 +41,9 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
                 if out {
                     b.border = mode.edges_out(b.border);
                     b.padding = mode.edges_out(b.padding);
+                    if let Some(s) = &mut b.slice {
+                        **s = Slice { outside: mode.edges_out(s.outside), border: mode.edges_out(s.border), padding: mode.edges_out(s.padding) };
+                    }
                     // A fragment with a style of the cascade is in an orthogonal flow that has its mode already.
                     if let Some(physical) = b.style.physical.clone() {
                         b.style = physical;
@@ -51,6 +54,9 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
                 } else {
                     b.border = mode.edges_in(b.border);
                     b.padding = mode.edges_in(b.padding);
+                    if let Some(s) = &mut b.slice {
+                        **s = Slice { outside: mode.edges_in(s.outside), border: mode.edges_in(s.border), padding: mode.edges_in(s.padding) };
+                    }
                 }
                 // The baselines are distances in the old space.
                 b.first_baseline = None;

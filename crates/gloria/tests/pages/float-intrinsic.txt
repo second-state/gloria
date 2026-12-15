@@ -1,0 +1,32 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x0
+    block <body> 0,0 400x0
+      block <div#inline> 0,0 90x12
+        block <div> 0,0 40x10
+        block <div> 60,0 30x10
+        line 0,0 90x12
+          text "abcd" 40,1 20x10
+      block <div#items> 0,16 120x10
+        block <div> 0,16 40x10
+        block <div> 40,16 40x10
+        block <div> 80,16 40x10
+      block <div#clear> 0,30 70x20
+        block <div> 0,30 40x10
+        block <div> 0,40 40x10
+        block <div> 40,40 30x10
+      block <div#forced> 0,54 75x24
+        block <div> 0,54 40x10
+        line 0,54 75x12
+          text "ab" 40,55 10x10
+        line 0,66 75x12
+          text "abcdefghijklmno" 0,67 75x10
+      block <div#context> 0,82 70x12
+        block <div> 0,82 40x10
+        block <div> 40,82 30x12
+          line 40,82 30x12
+            text "abcdef" 40,83 30x10
+      block <div#block> 0,98 60x22
+        block <div> 0,98 40x10
+        block <div> 0,98 60x22
+          line 0,108 60x12
+            text "abcdefghijkl" 0,109 60x10

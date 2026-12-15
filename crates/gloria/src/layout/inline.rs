@@ -1,18 +1,18 @@
 //! Inline layout: line boxes, line breaking, and vertical alignment (CSS 2.2 sections 9.4.2 and 10.8).
 
 use super::block::Flow;
-use super::float::FloatCtx;
-use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
+use super::float::{FloatCtx, FloatRun};
+use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, Slice, TextFrag};
 use super::linebreak::{cluster_start, is_wide, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR};
 use super::tree::{BoxKind, LayoutBox};
-use super::{Cb, Dims, LayoutCx};
+use super::{AbsPending, Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
-use crate::geom::{Point, Rect};
+use crate::geom::{Edges, Point, Rect};
 use crate::bidi::{self, Bracket, Class};
 use crate::host::{FontId, FontMetrics};
 use crate::style::*;
 use crate::writing::TextFlow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 mod emphasis;
@@ -121,6 +121,10 @@ struct Collector<'a, 'c> {
     parent_wraps: bool,
     /// The bytes of `units` that the layout pass counts (`super::meter`).
     bytes: usize,
+    /// The inline boxes around the next unit that contain the absolute boxes and the fixed boxes.
+    containers: [Option<usize>; 2],
+    /// The boxes out of flow whose containing block is an inline box, with the index of that inline box.
+    contained: Vec<(*const LayoutBox, usize)>,
 }
 
 /// The largest number of bytes of a text that `Collector::text` splits into units in one step. A text of a
@@ -189,7 +193,10 @@ impl<'a> Collector<'a, '_> {
                     self.state = SegState { after_space: true, in_word: false, space_wraps: None };
                 }
                 BoxKind::Marker(_) => {}
-                _ if c.is_out_of_flow() => self.push(Unit::Abs(c)),
+                _ if c.is_out_of_flow() => {
+                    self.contain(c);
+                    self.push(Unit::Abs(c));
+                }
                 _ if c.is_floating() => self.push(Unit::Float(c)),
                 BoxKind::Inline => {
                     let k = self.boxes.len();
@@ -198,10 +205,15 @@ impl<'a> Collector<'a, '_> {
                     let line_height = self.cx.line_height(&c.style);
                     self.boxes.push(IBox { b: c, dims, metrics, line_height, pair: None });
                     self.push(Unit::Open(k));
+                    let around = self.containers;
+                    if let Some(fixed) = self.cx.abs_container(c) {
+                        self.containers = [Some(k), if fixed { Some(k) } else { around[1] }];
+                    }
                     // When the stack is low (`gloria_js::guard`), the inline box is empty.
                     if !crate::guard::stack_low() {
                         self.collect(&c.children);
                     }
+                    self.containers = around;
                     self.push(Unit::Close(k));
                 }
                 BoxKind::RubyPair(sides) => self.pair(c, sides),
@@ -211,12 +223,24 @@ impl<'a> Collector<'a, '_> {
                     let dims = self.cx.dims(&c.style, self.cb.width);
                     let frag = self.cx.layout_shrink(c, self.cb, self.available);
                     let end = self.cx.abs.len();
+                    for i in start..end {
+                        self.contain(self.cx.abs[i].b);
+                    }
                     let wrap = space_mode(&c.style).wrap || self.parent_wraps;
                     self.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end), level: 0 });
                     self.finder.atom();
                     self.state = SegState { after_space: false, in_word: false, space_wraps: None };
                 }
             }
+        }
+    }
+
+    /// Records the inline box that is the containing block of a box out of flow.
+    fn contain(&mut self, b: &LayoutBox) {
+        if let Some(k) = self.containers[usize::from(b.style.position == Position::Fixed)] {
+            self.contained.push((b, k));
+            super::meter::add(std::mem::size_of::<(usize, usize)>());
+            self.bytes += std::mem::size_of::<(usize, usize)>();
         }
     }
 
@@ -787,9 +811,10 @@ pub fn layout_inline<'a>(
     // The finder of the layout pass keeps its lists from one inline formatting context to the next. A context
     // in an atomic inline of this one makes its own.
     let finder = std::mem::take(&mut cx.finder);
+    let abs_mark = cx.abs.len();
     // An annotation of ruby is one line.
     let annotation = b.style.display == Display::RubyText;
-    let (mut units, runs, boxes, mut pairs, unit_bytes, mut finder) = {
+    let (mut units, runs, boxes, mut pairs, unit_bytes, mut finder, contained) = {
         let mut col = Collector {
             cx,
             units: Vec::new(),
@@ -803,12 +828,14 @@ pub fn layout_inline<'a>(
             available: width,
             parent_wraps,
             bytes: 0,
+            containers: [None; 2],
+            contained: Vec::new(),
         };
         col.collect(&b.children);
         if annotation {
             col.trim(0);
         }
-        (col.units, col.runs, col.boxes, col.pairs, col.bytes, col.finder)
+        (col.units, col.runs, col.boxes, col.pairs, col.bytes, col.finder, col.contained)
     };
     let word_bytes = split_words(cx, &mut units, &runs, &mut finder);
     finder.clear();
@@ -839,6 +866,8 @@ pub fn layout_inline<'a>(
     // The largest width of the lines of the paragraph, and true if the next line starts a paragraph.
     let mut limit = f32::INFINITY;
     let mut new_para = true;
+    // For the max-content width: the floats next to the line in work.
+    let mut beside = FloatRun::default();
 
     // The loop stops if the pass is above its limit: the page does not use the result.
     while i < units.len() && !super::meter::over() {
@@ -886,7 +915,14 @@ pub fn layout_inline<'a>(
                     let fb: &'a LayoutBox = fb;
                     if measuring {
                         let (min, max) = cx.outer_intrinsic(fb);
-                        flow.max_line_width = flow.max_line_width.max(if width.is_finite() { min } else { max });
+                        if width.is_finite() {
+                            flow.max_line_width = flow.max_line_width.max(min);
+                        } else {
+                            // The floats are next to the content of the line.
+                            beside.clear(fb.style.clear);
+                            beside.add(fb.style.float, max);
+                            flow.max_line_width = flow.max_line_width.max(beside.width());
+                        }
                     } else {
                         // A float goes on this line if the line is empty or if the float fits next to the content.
                         let fits = !has_content || {
@@ -1080,7 +1116,9 @@ pub fn layout_inline<'a>(
             new_para = true;
         }
         if let Some(line) = line {
-            flow.max_line_width = flow.max_line_width.max(line.content_width + indent);
+            flow.max_line_width = flow.max_line_width.max(line.content_width + indent + beside.width());
+            // After a forced line break, the next line can be below the floats.
+            beside = FloatRun::default();
             if flow.first_baseline.is_none() {
                 flow.first_baseline = Some(y + line.baseline);
             }
@@ -1097,10 +1135,169 @@ pub fn layout_inline<'a>(
             y = y.max(floats.clear_y(line_clear) - origin.y);
         }
     }
+    if !measuring && flow.fragments.len() > 1 {
+        slice_backgrounds(&mut flow, &boxes);
+    }
+    if !contained.is_empty() && !super::meter::over() {
+        place_contained(cx, &mut flow, abs_mark, &boxes, contained, cb, style.direction == Direction::Rtl);
+    }
     flow.height = y;
     // The units go away with this function.
     super::meter::sub(unit_bytes);
     flow
+}
+
+/// Gives each fragment of an inline box with a background image its place in the full box (`Slice`).
+fn slice_backgrounds(flow: &mut Flow, boxes: &[IBox]) {
+    // For each such box: the width of its fragments, the number of its fragments, and the width that is used.
+    let mut full: HashMap<u32, (&IBox, f32, usize, f32)> = boxes
+        .iter()
+        .filter(|ib| {
+            let s = &ib.b.style;
+            s.background_image.0.iter().chain(s.mask_image.0.iter()).any(|i| !matches!(i, BgImage::None))
+        })
+        .map(|ib| (ib.b.order, (ib, 0.0, 0, 0.0)))
+        .collect();
+    if full.is_empty() {
+        return;
+    }
+    let in_flow = |f: &Fragment| matches!(&f.kind, FragKind::Line) || f.as_box().is_some_and(|b| b.inline);
+    let mut work: Vec<&Fragment> = flow.fragments.iter().filter(|f| in_flow(f)).collect();
+    while let Some(f) = work.pop().filter(|_| !super::meter::over()) {
+        if let Some((_, width, count, _)) = f.as_box().and_then(|b| full.get_mut(&b.order)) {
+            *width += f.rect.width;
+            *count += 1;
+        }
+        work.extend(f.children.iter().filter(|c| in_flow(c)));
+    }
+    let mut work: Vec<&mut Fragment> = flow.fragments.iter_mut().rev().filter(|f| in_flow(f)).collect();
+    while let Some(f) = work.pop() {
+        let width = f.rect.width;
+        if let Some(b) = f.as_box_mut() {
+            if let Some((ib, total, _, used)) = full.get_mut(&b.order).filter(|e| e.2 > 1) {
+                let (before, after) = (*used, *total - *used - width);
+                *used += width;
+                let (left, right) = if ib.b.style.direction == Direction::Rtl { (after, before) } else { (before, after) };
+                b.slice = Some(Box::new(Slice { outside: Edges::new(0.0, right, 0.0, left), border: ib.dims.border, padding: ib.dims.padding }));
+            }
+        }
+        work.extend(f.children.iter_mut().rev().filter(|c| in_flow(c)));
+    }
+}
+
+/// Lays out the boxes out of flow whose containing block is an inline box of this formatting context. They are
+/// in `cx.abs` from `mark` on. The containing block goes from the start of the first fragment of the inline box
+/// to the end of its last fragment (CSS 2.2, section 10.1), and the boxes become children of the first fragment.
+fn place_contained<'a>(
+    cx: &mut LayoutCx<'a>,
+    flow: &mut Flow,
+    mark: usize,
+    boxes: &[IBox<'a>],
+    contained: Vec<(*const LayoutBox, usize)>,
+    cb: Cb,
+    rtl: bool,
+) {
+    let owner: HashMap<*const LayoutBox, usize> = contained.into_iter().collect();
+    let mut groups: BTreeMap<usize, Vec<AbsPending<'a>>> = BTreeMap::new();
+    for entry in cx.abs.split_off(mark) {
+        match owner.get(&(entry.b as *const LayoutBox)) {
+            Some(k) => groups.entry(*k).or_default().push(entry),
+            None => cx.abs.push(entry),
+        }
+    }
+    if groups.is_empty() {
+        return;
+    }
+    // The fragments of the inline boxes with such a box. `seen` has the place of each fragment in the tree: the
+    // number of its parent in `seen`, and its index there.
+    struct Found {
+        at: usize,
+        origin: Point,
+        first: Rect,
+        last: Rect,
+    }
+    let wanted: HashMap<u32, usize> = groups.keys().map(|k| (boxes[*k].b.order, *k)).collect();
+    let mut found: HashMap<usize, Found> = HashMap::new();
+    let mut seen: Vec<(usize, usize)> = Vec::new();
+    let mut work: Vec<(&Fragment, usize, usize, Point)> = Vec::new();
+    work.extend(flow.fragments.iter().enumerate().rev().map(|(i, f)| (f, usize::MAX, i, Point::default())));
+    while let Some((f, parent, index, off)) = work.pop() {
+        let at = seen.len();
+        let origin = Point::new(off.x + f.rect.x, off.y + f.rect.y);
+        match &f.kind {
+            FragKind::Line => {}
+            FragKind::Box(b) if b.inline => {
+                if let Some(k) = wanted.get(&b.order) {
+                    let pad = f.padding_box().translate(origin.x, origin.y);
+                    found.entry(*k).and_modify(|e| e.last = pad).or_insert(Found { at, origin, first: pad, last: pad });
+                }
+            }
+            _ => continue,
+        }
+        seen.push((parent, index));
+        work.extend(f.children.iter().enumerate().rev().map(|(i, c)| (c, at, i, origin)));
+    }
+    for (k, mut group) in groups {
+        let ib = &boxes[k];
+        // The static position moves with the inline box.
+        let (rx, ry) = cx.relative_offset(&ib.b.style, cb, rtl);
+        for e in &mut group {
+            e.pos = Point::new(e.pos.x + rx, e.pos.y + ry);
+        }
+        // A line without content makes no fragments: the inline box is then an empty box at the static position.
+        let found = found.remove(&k).unwrap_or_else(|| {
+            let at = flow.fragments.len();
+            let rect = Rect::new(group[0].pos.x, group[0].pos.y, 0.0, 0.0);
+            flow.fragments.push(Fragment::new_box(rect, inline_box(ib.b, Edges::default(), Edges::default())));
+            seen.push((usize::MAX, at));
+            Found { at: seen.len() - 1, origin: Point::new(rect.x, rect.y), first: rect, last: rect }
+        });
+        let mut path = Vec::new();
+        let mut at = found.at;
+        while at != usize::MAX {
+            path.push(seen[at].1);
+            at = seen[at].0;
+        }
+        let (first, last, origin) = (found.first, found.last, found.origin);
+        let height = (last.bottom() - first.y).max(0.0);
+        let area = if ib.b.style.direction == Direction::Rtl {
+            let width = (first.right() - last.x).max(0.0);
+            Rect::new(first.right() - width, first.y, width, height)
+        } else {
+            Rect::new(first.x, first.y, (last.right() - first.x).max(0.0), height)
+        };
+        let mut list = &mut flow.fragments;
+        for i in path.drain(1..).rev() {
+            list = &mut list[i].children;
+        }
+        let frag = &mut list[path[0]];
+        let start = cx.abs.len();
+        cx.abs.extend(group);
+        cx.shift_abs(start, -origin.x, -origin.y);
+        cx.resolve_abs(start, frag, area.translate(-origin.x, -origin.y), cx.abs_container(ib.b) == Some(true));
+        // The fixed boxes that another box contains.
+        cx.shift_abs(start, origin.x, origin.y);
+    }
+}
+
+/// The data of a fragment of an inline box.
+fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
+    BoxFrag {
+        style: b.style.clone(),
+        node: b.node,
+        border,
+        padding,
+        content: BoxContent::None,
+        inline: true,
+        first_baseline: None,
+        last_baseline: None,
+        overflow: Rect::default(),
+        sticky: Default::default(),
+        flow: Default::default(),
+        order: b.order,
+        slice: None,
+        role: "inline",
+    }
 }
 
 struct LineInput<'a, 'u> {
@@ -1734,20 +1931,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         }
         let mut frag = Fragment::new_box(
             Rect::new(rect.x + rx, rect.y + ry, rect.width, rect.height),
-            BoxFrag {
-                style: ib.b.style.clone(),
-                node: ib.b.node,
-                border,
-                padding,
-                content: BoxContent::None,
-                inline: true,
-                first_baseline: None,
-                last_baseline: None,
-                overflow: Rect::default(),
-                sticky: Default::default(),
-                flow: Default::default(),
-                role: "inline",
-            },
+            inline_box(ib.b, border, padding),
         );
         for mut c in frame.children {
             c.rect.x -= rect.x;

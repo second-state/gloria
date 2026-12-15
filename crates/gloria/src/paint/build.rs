@@ -258,6 +258,30 @@ fn rounded_contains(rect: &Rect, radii: &Radii, p: Point) -> bool {
     true
 }
 
+/// The product of two matrices: the result does `b` first, and then `a`.
+pub(crate) fn mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+/// The bounds of a rectangle after a transform. A result that is not finite gives the rectangle without a change.
+pub(crate) fn bounds(m: &[f32; 6], r: Rect) -> Rect {
+    let corner = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    let points = [corner(r.x, r.y), corner(r.right(), r.y), corner(r.x, r.bottom()), corner(r.right(), r.bottom())];
+    if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return r;
+    }
+    let (x0, x1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+    let (y0, y1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
 /// The inverse of a matrix `[a, b, c, d, e, f]`, or `None` if the matrix has no inverse.
 pub fn invert(m: [f32; 6]) -> Option<[f32; 6]> {
     let det = m[0] * m[3] - m[1] * m[2];
@@ -351,8 +375,17 @@ fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry])
     Some(DisplayItem::PushEffect { bounds, opacity: style.opacity, filters, blend, backdrop })
 }
 
+/// The clip of the `clip` property, which applies only to an absolutely positioned box (CSS Masking 1, section 9).
+/// `rect` is the border box.
+fn rect_clip(b: &BoxFrag, rect: Rect) -> Option<Rect> {
+    let [top, right, bottom, left] = b.style.clip.filter(|_| matches!(b.style.position, Position::Absolute | Position::Fixed))?;
+    let (x, y) = (left.unwrap_or(0.0), top.unwrap_or(0.0));
+    let (right, bottom) = (right.unwrap_or(rect.width), bottom.unwrap_or(rect.height));
+    Some(Rect::new(rect.x + x, rect.y + y, (right - x).max(0.0), (bottom - y).max(0.0)))
+}
+
 fn is_separate(b: &BoxFrag) -> bool {
-    b.style.is_positioned() || b.style.is_stacking_context()
+    b.style.is_positioned() || b.style.stacks(b.inline)
 }
 
 /// The radii of the border box. A percentage is a fraction of the size of the box. Radii that overlap get smaller.
@@ -386,16 +419,6 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
 
 /// The matrix of a `transform` list for a box at `rect` (page coordinates).
 pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
-    fn mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
-        [
-            a[0] * b[0] + a[2] * b[1],
-            a[1] * b[0] + a[3] * b[1],
-            a[0] * b[2] + a[2] * b[3],
-            a[1] * b[2] + a[3] * b[3],
-            a[0] * b[4] + a[2] * b[5] + a[4],
-            a[1] * b[4] + a[3] * b[5] + a[5],
-        ]
-    }
     let ox = rect.x + style.transform_origin[0].resolve(rect.width);
     let oy = rect.y + style.transform_origin[1].resolve(rect.height);
     // The properties `translate`, `rotate`, and `scale` come before the list of `transform`, in this order.
@@ -557,13 +580,14 @@ impl<'a> Builder<'a> {
             return;
         }
         let group = real && b.role != "viewport";
-        let has_transform = group && style.has_transform();
+        let has_transform = group && style.has_transform() && !b.inline;
         let mut entries: Vec<Entry> = Vec::new();
         if real {
             let mut clips = Vec::new();
             self.collect(f, pos, &mut clips, &mut entries);
-            // A stable sort keeps the tree order of boxes with the same `z-index`.
-            entries.sort_by_key(|e| e.z);
+            // Boxes with the same `z-index` paint in the order-modified document order. A box with more than one
+            // fragment keeps the order of its fragments.
+            entries.sort_by_key(|e| (e.z, e.frag.as_box().map_or(0, |b| b.order)));
         }
         let effect = if group && self.hit.is_none() { effect_of(style, rect, b.overflow.translate(pos.x, pos.y).union(&rect), &entries) } else { None };
         let has_opacity = group && style.opacity < 1.0 && self.hit.is_none() && effect.is_none();
@@ -579,6 +603,10 @@ impl<'a> Builder<'a> {
                 }
                 None => self.items.push(DisplayItem::PushTransform { matrix }),
             }
+        }
+        let rect_clip = rect_clip(b, rect);
+        if let Some(clip) = rect_clip {
+            self.push_clip(clip, Radii::default());
         }
         let has_clip_path = group && style.clip_path != ClipPath::None;
         if has_clip_path {
@@ -615,6 +643,9 @@ impl<'a> Builder<'a> {
             self.items.push(DisplayItem::PopEffect);
         }
         if has_clip_path {
+            self.pop_clip();
+        }
+        if rect_clip.is_some() {
             self.pop_clip();
         }
         if has_transform {
@@ -655,13 +686,18 @@ impl<'a> Builder<'a> {
                     // A fixed box does not scroll with the viewport.
                     let fixed = viewport && b.style.position == Position::Fixed;
                     let off = if fixed { pos } else { child_off };
-                    let real = b.style.is_stacking_context();
+                    let real = b.style.stacks(b.inline);
                     out.push(Entry { frag: c, off, clips: clips.clone(), z: b.style.z_index.unwrap_or(0), real });
                     if !real {
                         // The positioned boxes inside a positioned box without `z-index` belong to this context.
                         let o = c.origin();
                         let cpos = Point::new(off.x + o.x, off.y + o.y);
+                        let clip = rect_clip(b, Rect::new(cpos.x, cpos.y, c.rect.width, c.rect.height));
+                        clips.extend(clip.map(|c| (c, Radii::default())));
                         self.collect(c, cpos, clips, out);
+                        if clip.is_some() {
+                            clips.pop();
+                        }
                     }
                 }
                 _ => {
@@ -1357,6 +1393,15 @@ impl<'a> Builder<'a> {
             BgBox::PaddingBox => (padding_box, padding_radii),
             BgBox::ContentBox => (padding_box.inset(&b.padding), padding_radii.shrink(&b.padding)),
         };
+        // The border box of the full box, and the box that gives a background image its place. A fragment of an
+        // inline box shows its part of the background of the full box.
+        let whole = b.slice.as_ref().map_or(rect, |s| rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)));
+        let origin_of = |kind: BgBox| match &b.slice {
+            None => box_of(kind).0,
+            Some(_) if kind == BgBox::BorderBox => whole,
+            Some(s) if kind == BgBox::PaddingBox => whole.inset(&s.border),
+            Some(s) => whole.inset(&s.border).inset(&s.padding),
+        };
         let layers = style.background_image.0.len();
         // The color is below the images. It has the clip of the last layer.
         let color = style.background_color.resolve(style.color);
@@ -1371,7 +1416,7 @@ impl<'a> Builder<'a> {
                     Some(info) if plain && !color.is_transparent() && info.width > 0 && info.height > 0 && !rect.is_empty() => {
                         self.mask = Some([color.r, color.g, color.b, color.a]);
                         let layer = Layer { size: *style.mask_size.get(0), repeat: *style.mask_repeat.get(0), position: *style.mask_position.get(0) };
-                        self.background_layer(Tile::Image(info), style, layer, rect, rect, radii);
+                        self.background_layer(Tile::Image(info), style, layer, whole, rect, radii);
                         self.mask = None;
                     }
                     _ => {}
@@ -1394,7 +1439,7 @@ impl<'a> Builder<'a> {
                 BgImage::Gradient(g) => Tile::Gradient(g),
             };
             let (mut clip, mut clip_radii) = box_of(*style.background_clip.get(i));
-            let origin = box_of(*style.background_origin.get(i)).0;
+            let origin = origin_of(*style.background_origin.get(i));
             // The positioning area: the image has its place and its size in this rectangle.
             let area = match style.background_attachment.get(i) {
                 BgAttachment::Scroll => origin,
@@ -1513,6 +1558,9 @@ impl<'a> Builder<'a> {
         }
         let last = tile(columns - 1, rows - 1);
         let all = Rect::new(first.x, first.y, last.right() - first.x, last.bottom() - first.y);
+        if all.intersect(&clip).is_empty() {
+            return;
+        }
         let clipped = !(clip_radii.is_zero() && contains(&clip, &all));
         if clipped {
             self.push_clip(clip, clip_radii);

@@ -913,6 +913,17 @@ impl FromSv for ClipPath<LP> {
     }
 }
 
+/// The value of `clip`: `None` is `auto`. The offsets of the top, right, bottom, and left edges of the clip are from
+/// the top left corner of the border box, and an offset without a value is the edge of the border box.
+pub type ClipRect = Option<[Option<f32>; 4]>;
+
+impl FromSv for ClipRect {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ClipRect> {
+        let Sv::ClipRect(rect) = sv else { return None };
+        Some(rect.as_ref().map(|edges| edges.each_ref().map(|e| e.as_ref().map(|l| l.to_lp(ctx).px))))
+    }
+}
+
 /// One function of a `transform` list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformOp<L> {
@@ -1322,6 +1333,7 @@ pub struct ComputedStyle {
     /// The shadows of the text. The spread is 0 and `inset` is false.
     pub text_shadow: Rc<[Shadow]>,
     pub clip_path: ClipPath<LP>,
+    pub clip: ClipRect,
     /// The lists of `filter` and `backdrop-filter`. An empty list is `none`.
     pub filter: Rc<[FilterFn<f32>]>,
     pub backdrop_filter: Rc<[FilterFn<f32>]>,
@@ -1695,6 +1707,7 @@ impl ComputedStyle {
             box_shadow: Rc::from(Vec::new()),
             text_shadow: Rc::from(Vec::new()),
             clip_path: ClipPath::None,
+            clip: None,
             filter: Rc::from(Vec::new()),
             backdrop_filter: Rc::from(Vec::new()),
             mix_blend_mode: crate::paint::BlendMode::Normal,
@@ -1879,7 +1892,7 @@ impl ComputedStyle {
             background_color background_image background_position background_size background_repeat background_origin
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color
-            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
+            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function transition_behavior
@@ -1888,7 +1901,8 @@ impl ComputedStyle {
             fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
             stroke_linejoin stroke_miterlimit stroke_dasharray stroke_dashoffset fill_rule clip_rule stop_color stop_opacity
         );
-        // A filter is a paint property, but `none` and a list give different containing blocks.
+        // A filter is a paint property, but `none` and a list give different containing blocks. The same is true for
+        // a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for the boxes.
         if self.filter.is_empty() == new.filter.is_empty() {
             s.filter = new.filter.clone();
         }
@@ -2017,14 +2031,27 @@ impl ComputedStyle {
 
     /// True if the box makes a stacking context.
     pub fn is_stacking_context(&self) -> bool {
+        self.stacks(false)
+    }
+
+    /// `is_stacking_context` for a box. `inline` is true for an inline box: a transform has no effect on it.
+    pub(crate) fn stacks(&self, inline: bool) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
             || self.clip_path != ClipPath::None
-            || self.has_transform()
+            || (self.has_transform() && !inline)
             || self.position == Position::Fixed
             || self.has_filter()
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
             || self.isolation == Isolation::Isolate
+    }
+
+    /// True if a box with this style is the containing block of its descendants with `position: absolute` and
+    /// `fixed` that no box between them contains. `root` is true for the box of the root element: a filter of the
+    /// root element does not make a containing block, and a transform does (CSS Transforms 1, section 2).
+    /// `inline` is true for an inline box: a transform has no effect on it.
+    pub(crate) fn contains_fixed(&self, root: bool, inline: bool) -> bool {
+        (self.has_transform() && !inline) || (self.has_filter() && !root)
     }
 
     /// True if `filter` or `backdrop-filter` is not `none`. Such a box is the containing block of its

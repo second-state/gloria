@@ -52,8 +52,8 @@
     get y() { return this.#d.clientY; }
     get pageX() { return this.#d.clientX + $.viewport()[3]; }
     get pageY() { return this.#d.clientY + $.viewport()[4]; }
-    get offsetX() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientX - $.rect(t)[0] : this.#d.clientX; }
-    get offsetY() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientY - $.rect(t)[1] : this.#d.clientY; }
+    get offsetX() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientX - $.rect(t)[7] : this.#d.clientX; }
+    get offsetY() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientY - $.rect(t)[8] : this.#d.clientY; }
     get which() { return this.#d.button + 1; }
     getModifierState(key) { return modifier(this, str(key)); }
   }
@@ -449,9 +449,14 @@
   const isViewportElement = (el) => el === doc.documentElement || el === doc.body;
   // `r` is the result of `$.rect(el)`. An element without a box has no offset parent.
   const offsetParent = (el, r) => {
-    if (r[6] === 0 || el === doc.body || isRoot(el) || computed(el, 'position') === 'fixed') return null;
+    if (r[6] === 0 || el === doc.body || isRoot(el)) return null;
     let p = parentElementOf(el);
-    while (p && p !== doc.body && computed(p, 'position') === 'static' && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
+    // A box with a transform or with a filter contains the fixed boxes in it. The viewport is not an offset parent.
+    if (computed(el, 'position') === 'fixed') {
+      while (p && !$.containsFixed(p)) p = parentElementOf(p);
+      return p;
+    }
+    while (p && p !== doc.body && computed(p, 'position') === 'static' && !$.containsFixed(p) && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
     return p;
   };
   // The arguments of `scrollTo` and of the functions like it: two numbers, or `ScrollToOptions`. A member that
@@ -473,8 +478,8 @@
     return Math.max(0, Math.round(r[2 + i] - px(el, sides[0]) - px(el, sides[1])));
   };
   mix(EP, {
-    getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[0], r[1], r[2], r[3]); },
-    getClientRects() { const r = $.rect(this); return r[2] === 0 && r[3] === 0 ? [] : [new DOMRect(r[0], r[1], r[2], r[3])]; },
+    getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[7], r[8], r[9], r[10]); },
+    getClientRects() { const r = $.rect(this); return r[2] === 0 && r[3] === 0 ? [] : [new DOMRect(r[7], r[8], r[9], r[10])]; },
     get clientWidth() { return clientSize(this, 0); },
     get clientHeight() { return clientSize(this, 1); },
     get clientLeft() { return $.rect(this)[6] === 0 ? 0 : Math.round(px(this, 'border-left-width')); },

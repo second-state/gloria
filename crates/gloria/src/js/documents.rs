@@ -197,13 +197,15 @@ fn text_rect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         if let Some(f) = c.current_fragment(vm) {
             walk(f, n, 0.0, 0.0, &mut out);
         }
-        out.map(|r| (r, c.scroll))
+        out.map(|r| (r, c.scroll, c.update_sticky(vm)))
     })
     .flatten();
-    let Some((r, scroll)) = found else { return Ok(Value::NULL) };
-    // The scroll offsets of the scroll containers around the text, as for the box of an element.
-    let inner = super::window::scrolled(vm, n);
-    let values = [r.x - inner.x - scroll.x, r.y - inner.y - scroll.y, r.width, r.height].iter().map(|v| Value::num(*v as f64)).collect();
+    let Some((r, scroll, sticky)) = found else { return Ok(Value::NULL) };
+    // The scroll offsets and the transforms of the boxes around the text, as for the box of an element.
+    let place = super::window::place(vm, n, scroll, &sticky)?;
+    let shift = vm.flat_parent_element(n).and_then(|p| sticky.get(&p)).copied().unwrap_or_default();
+    let r = place.bounds(r.translate(shift.x - place.scroll.x, shift.y - place.scroll.y));
+    let values = [r.x, r.y, r.width, r.height].iter().map(|v| Value::num(*v as f64)).collect();
     Ok(Value::obj(vm.new_array(values)))
 }
 

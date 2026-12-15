@@ -649,6 +649,8 @@ pub struct Node {
     style: Option<Rc<ComputedStyle>>,
     pseudo_styles: [Option<Rc<ComputedStyle>>; Pseudo::COUNT],
     layout_rect: Option<Rect>,
+    /// True if the first box of the node is an inline box: a transform and a filter do not change it.
+    inline_box: bool,
     /// The `slot` element that the node is assigned to. Only a child of a shadow host has one.
     slot: Option<NodeId>,
     js: Option<Box<JsData>>,
@@ -998,6 +1000,7 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
         style: None,
         pseudo_styles: Default::default(),
         layout_rect: None,
+        inline_box: false,
         slot: None,
         js: None,
         live,
@@ -2244,8 +2247,22 @@ pub trait DomTree {
         let node = node(self.vm(), n);
         node.layout_rect.filter(|_| node.connected && self.doc_data(self.document_of(n)).shown)
     }
-    fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>) {
-        node_mut(self.vm_mut(), n).layout_rect = rect;
+    /// `inline` is true if the box is an inline box (not an atomic inline).
+    fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>, inline: bool) {
+        let node = node_mut(self.vm_mut(), n);
+        node.layout_rect = rect;
+        node.inline_box = inline;
+    }
+    /// True if the box of a node is the containing block of the fixed boxes in it (`ComputedStyle::contains_fixed`).
+    fn contains_fixed(&self, n: NodeId) -> bool {
+        let root = self.root_element() == Some(n);
+        self.style(n).is_some_and(|s| s.contains_fixed(root, node(self.vm(), n).inline_box))
+    }
+    /// The style of a node whose box can have a transform: each box that is not an inline box (CSS Transforms 1,
+    /// "transformable element").
+    fn transformable_style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>> {
+        let node = node(self.vm(), n);
+        node.style.as_ref().filter(|_| !node.inline_box && node.layout_rect.is_some())
     }
 
     /// The scroll offset of a scroll container.

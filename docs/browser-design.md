@@ -647,7 +647,7 @@ Round 1 (this round):
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
 `column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `filter`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
@@ -1132,6 +1132,9 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - A line box becomes shorter next to a float. A box that makes a new BFC goes next to the floats or below them.
 - `clear` moves a box below the floats. The height of a BFC root includes its floats.
   A `br` element with `clear` (the property or the attribute of HTML) moves the next line below the floats.
+- The max-content width of a block container has its floats (`float::FloatRun`): the floats in a row add their
+  widths, and the line or the box with a BFC after them goes next to them. A float or a box with `clear` starts a
+  new row. The min-content width is the widest of the floats and of the words.
 
 ### Inline layout
 
@@ -1690,12 +1693,19 @@ The tests are `crates/gloria/tests/ruby.rs`, the pages `tests/pages/ruby-*.html`
   Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
   The static position of a block-level box after the content of a line is below that line; the static position
   of an inline-level box is after the content, on the line.
+- An inline box that is positioned or that has a filter is a containing block too (`inline::place_contained`). The
+  block goes from the start of the first fragment of the inline box to the end of its last fragment, and its size is
+  not less than zero. The boxes out of flow are children of the first fragment. An inline box without a line is an
+  empty box at the static position. If a block breaks the inline box into parts, the part with the box out of flow
+  counts.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
-- A box with `filter` or `backdrop-filter` (not `none`) is the containing block of its `absolute` and `fixed`
-  descendants, as a positioned box is (Filter Effects 1, section 6). The root element is not
-  (`LayoutCx::abs_container`). A `fixed` box in such a box scrolls with it, and `getBoundingClientRect` follows
-  the scroll. A list with `url()` makes a containing block too: the value is not `none`. In a grid container with
-  a filter, a child with grid lines has its grid area as its containing block.
+- A box with a transform (`transform`, `translate`, `rotate`, or `scale`) or with `filter` or `backdrop-filter`
+  (not `none`) is the containing block of its `absolute` and `fixed` descendants, as a positioned box is (CSS
+  Transforms 1, section 2; Filter Effects 1, section 6). For the root element, only a transform does this
+  (`LayoutCx::abs_container`, `ComputedStyle::contains_fixed`). A `fixed` box in such a box
+  scrolls with it, and `getBoundingClientRect` follows the scroll. A transform that starts or ends needs a layout
+  only if the element has such descendants (`layout::transform_moves_boxes`). A list with `url()` makes a containing block too: the value is not `none`. In a grid container with
+  a transform or a filter, a child with grid lines has its grid area as its containing block.
   The fragment of a fixed box in a positioned box that the viewport contains is a child of that box, so that it
   paints in the stacking context of that box.
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
@@ -2664,6 +2674,9 @@ pub enum DisplayItem {
   border box. `inset()`, `circle()`, and `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle
   with radii of half its size. `polygon()` gives a `PushClipPolygon` with the points in page coordinates. `PopClip`
   ends the two kinds of clip. A box with a `clip-path` is a stacking context.
+- `clip: rect()` clips an absolutely positioned box and its descendants (`build::rect_clip`). It makes no stacking
+  context, so each positioned descendant that paints in another context gets the clip too. The text for a screen
+  reader of many pages uses it.
 - A stacking context with `filter`, `backdrop-filter`, or `mix-blend-mode` is a group: `PushEffect`, its items,
   `PopEffect` (section 6, "Filters and blend modes"). The host does these steps:
   1. It starts a new transparent layer.
@@ -2694,6 +2707,10 @@ the padding box. `background-size` gives the size of one tile in the area. A gra
 number of tiles fills the area. `space` puts the tiles that fit at equal distances; if only one tile fits,
 `background-position` gives its place.
 
+An inline box with more than one line has one background: the positioning area is the box on one line, and each
+fragment shows its part (`fragment::Slice`; `box-decoration-break: slice`). If a block breaks the inline box, the
+part before the block and the part after it have a background each.
+
 Each tile is one `Image` or `Gradient` item. A `PushClip` with the clip box surrounds the tiles if a tile goes
 outside of the box or the box has round corners. One gradient tile that covers the clip box is one item with the
 shape of the box, and no clip. One layer makes 4096 tiles at most.
@@ -2703,6 +2720,10 @@ shape of the box, and no clip. One layer makes 4096 tiles at most.
 
 Paint order follows CSS 2.2 appendix E: for each stacking context, the background and borders of the root, the children with
 negative `z-index`, the block backgrounds in flow, the floats, the inline content, the positioned descendants with `z-index: auto` or 0, and the children with positive `z-index`.
+Two positioned boxes with the same `z-index` paint in tree order, also if the layout places one of them later
+(an `absolute` box after its siblings). `LayoutBox.order` has that order: the items of a flex container and of a
+grid count in their order after the `order` property.
+A transform has no effect on an inline box (CSS Transforms 1, "transformable element").
 `opacity` less than 1, a transform, a `clip-path`, and a `z-index` on a positioned box make a stacking context.
 
 ### The hit test
@@ -4889,7 +4910,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
-  They do not parse (section 5). A fixed box in a box with a transform has the viewport as its containing block.
+  They do not parse (section 5).
 - `border-image`, `background-clip: text`, `background-blend-mode`. They do not parse.
 - A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
@@ -4900,7 +4921,6 @@ Not implemented. The style system ignores the declaration, or the stage does the
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
 - `::first-line`. `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
@@ -4976,6 +4996,11 @@ Implemented:
   `matches`, `closest`, `getElementById`, `getElementsBy*`, the reflected attributes, `style` (inline declarations),
   `getComputedStyle`, `classList`, the form control properties (`value`, `checked`, `selected`, `selectedIndex`, `form`,
   `elements`, `validity`).
+- The rectangles of `getBoundingClientRect`, `getClientRects`, `Range`, `IntersectionObserver`, `offsetX`, and `offsetY`
+  have the transforms: the bounds of the transformed box (`js::window::place`). The walk follows the containing
+  blocks, so a box out of flow moves only with the scroll containers that contain it. `offsetLeft`, `offsetWidth`,
+  and `ResizeObserver` have the values of the layout. The place of a text control for the input is the transformed
+  top left corner with the size of the layout: the caret is not correct in a box with a rotation or a scale.
 - Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
   `scrollIntoView`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
   An element that is not connected, or that is in a document that the page does not show, has no box: its

@@ -4,10 +4,12 @@
 use super::{arg, core, node_arg, nv, string, this_el, with_core, R};
 use crate::css::sheet::MediaList;
 use crate::dom::{DomTree, NodeId};
-use crate::geom::Point;
+use crate::geom::{Point, Rect};
 use crate::net::url::Url;
 use crate::page::{LogLevel, Timer};
+use crate::style::Position;
 use gloria_js::{JsResult, ObjId, Value, Vm};
+use std::collections::HashMap;
 
 /// The function that runs the task of the page (`Core::task`). The page calls it through the engine, so that the
 /// Rust code of the task runs as a native function.
@@ -184,57 +186,104 @@ fn scroll_to(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// The sum of the scroll offsets of the scroll containers around a node.
-pub(crate) fn scrolled(vm: &Vm, n: NodeId) -> Point {
-    let mut sum = Point::default();
-    let mut cur = vm.flat_parent_element(n);
-    while let Some(p) = cur {
-        let s = vm.scroll_offset(p);
-        sum = Point::new(sum.x + s.x, sum.y + s.y);
-        cur = vm.flat_parent_element(p);
-    }
-    sum
+/// How a node goes from the coordinates of the layout slots (the page, without scroll offsets) to the viewport.
+pub(crate) struct Place {
+    /// The sum of the scroll offsets that move the node: the scroll containers around it, and the viewport.
+    pub scroll: Point,
+    /// The transforms of the boxes around the node, for coordinates after the scroll. The transform of the node
+    /// itself is in it. `None` is the identity.
+    pub map: Option<[f32; 6]>,
 }
 
-/// True if the element has `position: fixed` and the viewport is its containing block: no ancestor except the
-/// root element has a filter. Such a box does not move with the scroll of the viewport. The walk counts as steps.
-fn fixed_to_viewport(vm: &mut Vm, el: NodeId) -> JsResult<bool> {
-    if !vm.style(el).is_some_and(|s| s.position == crate::style::Position::Fixed) {
-        return Ok(false);
+impl Place {
+    /// The bounds on the screen of a rectangle that the scroll offsets already moved.
+    pub fn bounds(&self, r: Rect) -> Rect {
+        self.map.map_or(r, |m| crate::paint::build::bounds(&m, r))
     }
-    super::node::count_ancestors(vm, el)?;
-    let root = vm.root_element();
-    let mut cur = vm.flat_parent_element(el);
-    while let Some(n) = cur {
-        if Some(n) != root && vm.style(n).is_some_and(|s| s.has_filter()) {
-            return Ok(false);
+}
+
+/// Finds the place of a node. The walk follows the containing blocks: a box that is out of flow does not move with
+/// the scroll containers and the transforms between it and its containing block. The walk counts as steps.
+/// `scroll` is the scroll offset of the viewport, and `sticky` has the offsets of the boxes with `position: sticky`.
+pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<NodeId, Point>) -> JsResult<Place> {
+    super::node::count_ancestors(vm, n)?;
+    // The node and its containing blocks, from the node to the viewport. The last box of the list with
+    // `position: fixed` and no containing block does not scroll with the viewport.
+    let mut chain = vec![n];
+    let mut scroll = scroll;
+    let mut at = n;
+    loop {
+        let position = vm.style(at).map_or(Position::Static, |s| s.position);
+        let mut cur = vm.flat_parent_element(at);
+        while let Some(p) = cur {
+            let found = match position {
+                Position::Fixed | Position::Absolute => {
+                    vm.contains_fixed(p)
+                        || position == Position::Absolute && vm.style(p).is_some_and(|s| s.is_positioned())
+                }
+                _ => true,
+            };
+            if found {
+                break;
+            }
+            cur = vm.flat_parent_element(p);
         }
-        cur = vm.flat_parent_element(n);
+        match cur {
+            Some(p) => chain.push(p),
+            None => {
+                if position == Position::Fixed {
+                    scroll = Point::default();
+                }
+                break;
+            }
+        }
+        at = chain[chain.len() - 1];
     }
-    Ok(true)
+    let mut map: Option<[f32; 6]> = None;
+    for (i, b) in chain.iter().enumerate().rev() {
+        if let Some((s, r)) = vm.transformable_style(*b).filter(|s| s.has_transform()).cloned().zip(vm.layout_rect(*b)) {
+            let shift = sticky.get(b).copied().unwrap_or_default();
+            let own = crate::paint::build::transform_matrix(&s, &r.translate(shift.x - scroll.x, shift.y - scroll.y));
+            map = Some(map.map_or(own, |m| crate::paint::build::mul(m, own)));
+        }
+        if i > 0 {
+            let s = vm.scroll_offset(*b);
+            scroll = Point::new(scroll.x + s.x, scroll.y + s.y);
+        }
+    }
+    Ok(Place { scroll, map })
 }
 
-/// `$.rect(el)`: the border box of the first box of an element in viewport coordinates, its offset from the
-/// page, and 1 if the element has a box: `[x, y, width, height, pageX, pageY, box]`. An element without a box gives zeros.
+/// `$.rect(el)`: the first box of an element. The result is `[x, y, width, height, pageX, pageY, box, left, top, boundsWidth,
+/// boundsHeight]`: the border box in viewport coordinates without the transforms, its offset from the page, 1 if the
+/// element has a box, and the bounds of the border box with the transforms. An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let (scroll, sticky) = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        (c.scroll, c.update_sticky(vm).get(&el).copied().unwrap_or_default())
+        (c.scroll, c.update_sticky(vm))
     })
     .unwrap_or_default();
     let v = match vm.layout_rect(el) {
-        Some(r) => {
-            let s = scrolled(vm, el);
-            let fixed = fixed_to_viewport(vm, el)?;
-            let (sx, sy) = if fixed { (0.0, 0.0) } else { (scroll.x, scroll.y) };
+        Some(page) => {
+            let place = place(vm, el, scroll, &sticky)?;
             // A box with `position: sticky`, or a box in one, moves with the scroll offsets.
-            let (r, page) = (r.translate(sticky.x, sticky.y), r);
-            [r.x - s.x - sx, r.y - s.y - sy, r.width, r.height, page.x, page.y, 1.0]
+            let shift = sticky.get(&el).copied().unwrap_or_default();
+            let r = page.translate(shift.x - place.scroll.x, shift.y - place.scroll.y);
+            let b = place.bounds(r);
+            [r.x, r.y, r.width, r.height, page.x, page.y, 1.0, b.x, b.y, b.width, b.height]
         }
-        None => [0.0; 7],
+        None => [0.0; 11],
     };
     Ok(numbers(vm, &v))
+}
+
+/// `$.containsFixed(el)`: true if the box of the element is the containing block of the fixed boxes in it: it has a
+/// transform or a filter.
+fn contains_fixed(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    with_core(vm, |vm, c| c.update_layout(vm));
+    Ok(Value::bool(vm.contains_fixed(el)))
 }
 
 /// The range of the scroll offset of an element, for the current layout. An element that is not a scroll
@@ -695,6 +744,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("viewportSize", 0, viewport_size),
         ("scrollTo", 2, scroll_to),
         ("rect", 1, rect),
+        ("containsFixed", 1, contains_fixed),
         ("scroll", 1, scroll),
         ("setScroll", 3, set_scroll),
         ("scrollArea", 1, scroll_area),

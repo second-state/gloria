@@ -4,6 +4,7 @@
 `details` element, the CSS-wide keywords on custom properties, and frames of another origin. All numbers come from
 one run of `scripts/acceptance.py run` on this tree (the file `results.tsv` of the run). They are not estimates.
 The section "The run after the fixes" has the numbers of a second run, on the tree with the fixes of this work.
+The section "The run for layout and paint" has the newest classes (2026-12-16).
 A reader looked at all 80 PNG files of this run and gave each page its class again. The reader did not use the
 classes of the runs before.
 
@@ -375,6 +376,95 @@ decision of the owner.
 | bbc-news | page-intl | https://www.bbc.com/news | usable with defects | 2 / 2 | 2819 / 2927 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
 | danluu-blog | page-intl | https://danluu.com/ | correct | 0 / 0 | 46 / 45 |  |
 | python-docs | page-intl | https://docs.python.org/3/tutorial/introduction.html | usable with defects | 0 / 0 | 119 / 172 |  |
+
+## The run for layout and paint
+
+2026-12-16. A reader looked at the PNG files of all 40 pages at the two widths, before and after eight fixes of the
+layout and of the paint. Two runs of `scripts/acceptance.py run` used the same saved pages and did not use the
+network: one with the tree before the fixes (0567513) and one with the tree after them (7260705). The store was read
+only (`--store` named a directory of links). The comparison of the two records gives:
+
+- All 80 loads have their load event in the two runs. No load ended with a panic or at a time limit.
+- No load has another number of script errors, of console lines, or of requests that the manifest does not have.
+  12 pages have a script error that no code handled.
+
+| Class | Before | After |
+|---|---|---|
+| correct | 18 | 23 |
+| usable with defects | 19 | 14 |
+| broken | 3 | 3 |
+| crash | 0 | 0 |
+
+`baidu-login`, `qqmail-login`, `wikipedia-login`, `sina-news`, and `bbc-news` changed from "usable with defects" to
+"correct".
+
+The causes, in the order of the fixes:
+
+| Cause | Pages | The test |
+|---|---|---|
+| The paint put each absolutely positioned box after the other positioned boxes with the same `z-index`, not in the order of the tree | qqmail-login | `tests/positioned.rs` |
+| A box with a transform did not contain its fixed boxes | baidu-login, gitee-login | `tests/positioned.rs` |
+| `getBoundingClientRect` did not have the transform of a box | none that the PNG files show; found during the fix above | `tests/positioned.rs` |
+| The max-content width of a line did not have the floats of the line | sina-news, wikipedia-login, mail163-login | `tests/pages/float-intrinsic.html` |
+| The style sheet of the engine did not clip an `svg` element, so a grid row was as high as the drawing, and the picture below covered the heading | bbc-news | `tests/pages/svg-minimum.html` |
+| `clip` was not implemented: the text for a screen reader showed as one pixel | github-login, wikipedia-login, wikipedia-article (the PNG files of the three changed; the reader saw the pixel on wikipedia-login) | `tests/paint.rs`, `tests/style.rs` |
+| An inline box with a position was not the containing block of its absolute boxes | mail163-login | `tests/pages/inline-containing-block.html` |
+| The shadow of a box at a fractional place showed at the edges of the box (reference backend) | mdn-article | `gloria-ref/tests/render.rs`, `a_shadow_has_the_pixels_of_its_box` |
+| Each line of an inline box painted the full background image | zh-wikipedia-article | `tests/paint.rs`, `the_background_image_of_an_inline_box_is_cut_into_its_lines` |
+
+What is open:
+
+- `wikipedia-article`: `video` shows no poster.
+- `bugzilla-login`: the limit of 2 MB for a font file is a decision of the owner.
+- `openwisp-demo-login` at 480: the dark layer is a fixed box with no `left`, so its place is its static position,
+  15 px from the edge. This is not a fault of the engine: a small page with the same rules has the box at 15 px in
+  Chrome too.
+- `python-docs` at 1280: the `select` of the languages is as wide as its longest option. A page of the reader with
+  such a `select` has 270 px in Chrome and 278 px in Gloria.
+- The other faults come from the replay or from a fixed width of the page.
+
+| Page | Class | Script errors | What the reader saw |
+|---|---|---|---|
+| baidu-login | correct | 0 / 0 | The phone picture has its place; the title and the QR code show. Before: the picture was on top of the two. |
+| weibo-login | usable with defects | 0 / 0 | The QR code is missing (replay). |
+| zhihu-login | usable with defects | 5 / 5 | The QR code is missing (replay). The card is cut at 480: the page gives it a fixed width. |
+| bilibili-login | usable with defects | 3 / 3 | The QR code has the state "expired" (replay). |
+| douban-login | broken | 0 / 0 | The store has no main script (418). |
+| gitee-login | correct | 0 / 0 | The form is complete. |
+| csdn-login | usable with defects | 1 / 1 | The QR code does not load (replay). |
+| mail163-login | usable with defects | 0 / 0 | A message about a network error is on top of the first field (replay). The layout has no fault. |
+| qqmail-login | correct | 2 / 2 | The three tabs have their text. Before: the middle tab was empty. |
+| v2ex-login | correct | 0 / 0 | The form is complete. |
+| oschina-login | correct | 1 / 1 | The form and the logo are complete. |
+| tsinghua-login | correct | 0 / 0 | The form is complete. |
+| ustc-login | broken | 0 / 0 | The page needs the answer of a POST request. The picture is empty. |
+| jd-login | usable with defects | 3 / 3 | A horizontal scroll bar shows at 1280: the page gives its banner a width of 1520 px. |
+| cnblogs-login | usable with defects | 0 / 0 | The error text of the captcha script is on top of the fields (replay). |
+| github-login | correct | 0 / 0 | The form is complete. |
+| wikipedia-login | correct | 0 / 0 | The badges of the footer are side by side. Before: one was below the other. |
+| hn-login | correct | 0 / 0 | The two forms are complete. |
+| pypi-login | correct | 1 / 1 | The form is complete. |
+| lobsters-login | correct | 0 / 0 | The form is complete. |
+| sourcehut-login | correct | 0 / 0 | The form is complete. |
+| discourse-login | usable with defects | 2 / 2 | The logo at 480 and the icons are missing (not in the store). |
+| osm-login | correct | 1 / 1 | The form is complete. |
+| bugzilla-login | usable with defects | 0 / 0 | The names of the icons show as text: the font file is larger than 2 MB. |
+| openwisp-demo-login | usable with defects | 0 / 0 | At 480, a strip of 15 px at the left is not below the dark layer. |
+| baidu-home | correct | 0 / 0 | The search field and the links are complete. |
+| douban-top250 | usable with defects | 0 / 0 | The pictures are missing (418). |
+| bilibili-home | broken | 2 / 2 | Only the logo shows: the scripts need requests with credentials. |
+| ruanyifeng-blog | correct | 0 / 0 | The text and the pictures are complete. |
+| sina-news | correct | 8 / 8 | The search controls are in one row, and one slide shows. Before: a control and a slide were below. |
+| people-news | correct | 0 / 0 | The text and the pictures are complete. |
+| zh-wikipedia-article | correct | 0 / 0 | The article is complete. The icons of the links in the references no longer show twice. |
+| hn | correct | 0 / 0 | The list is complete. |
+| wikipedia-article | usable with defects | 0 / 0 | The box of the video has no picture: `video` has no poster. |
+| mdn-article | usable with defects | 0 / 0 | The output of "Try it" is empty (not in the store). The thin lines between the entries of a list are gone. |
+| rust-book | correct | 0 / 0 | The text is complete. |
+| rust-blog | correct | 0 / 0 | The list is complete. |
+| bbc-news | correct | 3 / 3 | The heading "NEWS" is complete. Before: the main picture covered a part of it. |
+| danluu-blog | correct | 0 / 0 | The list is complete. |
+| python-docs | usable with defects | 0 / 0 | At 1280, the controls of the header are in two rows. |
 
 ## The run with frames of another origin
 

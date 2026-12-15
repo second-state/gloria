@@ -18,7 +18,7 @@ pub mod tree;
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::host::{FontId, FontMetrics, FontQuery, TextHost};
 use crate::style::*;
-use float::FloatCtx;
+use float::{FloatCtx, FloatRun};
 use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
 use std::collections::HashMap;
 use crate::writing::Mode;
@@ -176,6 +176,8 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
             overflow: Rect::default(),
             sticky: Default::default(),
             flow: Default::default(),
+            order: 0,
+            slice: None,
             role: "viewport",
         },
     );
@@ -308,6 +310,8 @@ impl<'a> LayoutCx<'a> {
                 overflow: Rect::default(),
                 sticky: Default::default(),
                 flow: Default::default(),
+                order: b.order,
+                slice: None,
                 role,
             },
         )
@@ -635,20 +639,30 @@ impl<'a> LayoutCx<'a> {
         } else {
             let (mut min, mut max) = (0.0f32, 0.0f32);
             // The floats in a row add their widths for the max-content width.
-            let mut float_run = 0.0f32;
+            let mut floats = FloatRun::default();
             for c in &b.children {
                 if c.is_out_of_flow() || matches!(c.kind, BoxKind::Marker(_)) {
                     continue;
                 }
                 let (cmin, cmax) = self.outer_intrinsic(c);
                 min = min.max(cmin);
+                floats.clear(c.style.clear);
                 if c.is_floating() {
-                    float_run += cmax;
-                    max = max.max(float_run);
-                } else {
-                    float_run = 0.0;
-                    max = max.max(cmax);
+                    floats.add(c.style.float, cmax);
+                    max = max.max(floats.width());
+                    continue;
                 }
+                // A box that makes a block formatting context goes next to the floats, and the lines of an
+                // anonymous block do too. The content of another block can flow below the floats.
+                let beside = block::establishes_bfc(c) || (c.node.is_none() && c.has_inline_children());
+                let cmax = if beside && floats.width() > 0.0 {
+                    let margin = self.dims(&c.style, 0.0).margin;
+                    cmax - margin.horizontal() + floats.left.max(margin.left) + floats.right.max(margin.right)
+                } else {
+                    cmax
+                };
+                max = max.max(cmax);
+                floats = FloatRun::default();
             }
             (min, max)
         }
@@ -846,9 +860,9 @@ impl<'a> LayoutCx<'a> {
 
     /// The descendants out of flow that a box is the containing block for: `None` for none, `Some(false)` for
     /// the absolutely positioned boxes (a positioned box), and `Some(true)` also for the fixed boxes (a box with
-    /// a filter that is not the root element).
+    /// a transform or a filter, `ComputedStyle::contains_fixed`).
     pub(super) fn abs_container(&self, b: &LayoutBox) -> Option<bool> {
-        let fixed = b.style.has_filter() && !std::ptr::eq(b, self.root);
+        let fixed = b.style.contains_fixed(std::ptr::eq(b, self.root), b.kind == BoxKind::Inline);
         (b.style.is_positioned() || fixed).then_some(fixed)
     }
 
@@ -1064,7 +1078,8 @@ impl<'a> LayoutCx<'a> {
 
     /// Lays out the pending positioned boxes from `mark` on and adds them to `frag`.
     /// `cb_rect` is the containing block, relative to the border box of `frag`.
-    /// A box with `position: fixed` waits for the viewport or for a box with a filter (`all` is true there).
+    /// A box with `position: fixed` waits for the viewport or for a box with a transform or a filter (`all` is
+    /// true there).
     pub fn resolve_abs(&mut self, mark: usize, frag: &mut Fragment, cb_rect: Rect, all: bool) {
         let pending: Vec<AbsPending<'a>> = self.abs.drain(mark..).collect();
         let mut keep = Vec::new();
@@ -1085,7 +1100,7 @@ impl<'a> LayoutCx<'a> {
             let (cb_rect, pos) = (flip::rerect(cb_rect, space, own, outer), flip::repoint(entry.pos, space, own, outer));
             let mut child = self.layout_absolute(entry.b, cb_rect, cb_rtl && own == space, pos, entry.rtl);
             if all {
-                // This is the viewport or a box with a filter: it is also the containing block of the fixed boxes
+                // This is the viewport or a box with a transform or a filter: it is also the containing block of the fixed boxes
                 // inside `child`.
                 // Their fragments are children of `child`, so that they paint in its stacking context.
                 let rect = Rect::new(cb_rect.x - child.rect.x, cb_rect.y - child.rect.y, cb_rect.width, cb_rect.height);
@@ -1223,8 +1238,44 @@ impl<'a> LayoutCx<'a> {
 pub(crate) fn clear_rects(dom: &mut crate::dom::Dom) {
     use crate::dom::DomTree;
     for n in dom.composed_descendants(dom.document()) {
-        dom.set_layout_rect(n, None);
+        dom.set_layout_rect(n, None, false);
     }
+}
+
+/// The elements that `transform_moves_boxes` visits in one update at most.
+pub(crate) const TRANSFORM_WALK: usize = 10_000;
+
+/// True if layout must run because the transform of an element became `none`, or the reverse: the box of the
+/// element is or was the containing block of descendants out of flow (`ComputedStyle::contains_fixed`). The
+/// answer is true also if the walk needs more elements than `room`, which the calls of one update share.
+pub(crate) fn transform_moves_boxes(dom: &crate::dom::Dom, n: crate::dom::NodeId, old: &ComputedStyle, new: &ComputedStyle, room: &mut usize) -> bool {
+    use crate::dom::{DomTree, Pseudo};
+    use crate::style::Position;
+    if old.has_transform() == new.has_transform() {
+        return false;
+    }
+    // Each element with a flag: no box from the changed one to it contains the absolute boxes.
+    let mut work = vec![(n, !new.is_positioned())];
+    while let Some((n, absolute)) = work.pop() {
+        if *room == 0 {
+            return true;
+        }
+        *room -= 1;
+        let moves = |s: &ComputedStyle| s.position == Position::Fixed || (absolute && s.position == Position::Absolute);
+        if [Pseudo::Before, Pseudo::After].iter().any(|p| dom.pseudo_style(n, *p).is_some_and(|s| moves(s))) {
+            return true;
+        }
+        for c in dom.flat_children(n) {
+            let Some(s) = dom.style(c).filter(|s| s.display != Display::None) else { continue };
+            if moves(s) {
+                return true;
+            }
+            if !s.contains_fixed(false, true) {
+                work.push((c, absolute && !s.is_positioned()));
+            }
+        }
+    }
+    false
 }
 
 /// Sets the layout slot of each node from the fragment tree: the border box of its first fragment, and for a
@@ -1242,9 +1293,9 @@ pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
             if let Some(n) = b.node {
                 let rect = Rect::new(x, y, f.rect.width, f.rect.height);
                 match dom.layout_rect(n) {
-                    None => dom.set_layout_rect(n, Some(rect)),
+                    None => dom.set_layout_rect(n, Some(rect), b.inline),
                     // A block that breaks between columns: the bounds of its parts.
-                    Some(first) if b.role == multicol::PART => dom.set_layout_rect(n, Some(first.union(&rect))),
+                    Some(first) if b.role == multicol::PART => dom.set_layout_rect(n, Some(first.union(&rect)), b.inline),
                     Some(_) => {}
                 }
             }
