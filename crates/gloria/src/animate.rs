@@ -974,6 +974,10 @@ pub(crate) struct PlaybackEvent {
     pub scripted: bool,
 }
 
+/// A keyframe of an effect of CSS for `getKeyframes`: the offset, the timing function, the style, and the
+/// properties that the keyframe sets.
+pub(crate) type CssFrame = (f64, Easing, ComputedStyle, Vec<Prop>);
+
 /// What the bindings must know after a `tick` or a cascade pass.
 #[derive(Default)]
 pub(crate) struct Notes {
@@ -1092,7 +1096,7 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64) {
             points.push((0.0, None));
         }
         points.extend(own().map(|f| (f.offset, Some(f))));
-        if own().last().is_none_or(|f| f.offset != 1.0) {
+        if own().next_back().is_none_or(|f| f.offset != 1.0) {
             points.push((1.0, None));
         }
         let zeros = points.iter().filter(|x| x.0 == 0.0).count();
@@ -1146,7 +1150,7 @@ impl Animator {
 
     /// The nodes that the animator holds. The page keeps them for the GC while a script runs.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.elements.keys().chain(self.targets.keys()).chain(self.owned.keys()).copied().chain(self.events.iter().map(|e| e.node))
+        self.elements.keys().chain(self.targets.keys()).chain(self.owned.keys()).chain(&self.stale).copied().chain(self.events.iter().map(|e| e.node))
     }
 
     /// The time of the document timeline at the last `tick`.
@@ -1478,7 +1482,8 @@ impl Animator {
         props
     }
 
-    fn start_transition(&mut self, node: NodeId, prop: Prop, from: Value, to: Value, timing: (f64, f64, Easing), reversing: (Value, f64), t: f64) {
+    fn start_transition(&mut self, node: NodeId, prop: Prop, ends: (Value, Value), timing: (f64, f64, Easing), reversing: (Value, f64), t: f64) {
+        let (from, to) = ends;
         let id = self.new_id();
         let (duration, delay, easing) = timing;
         let mut a = Anim::new(
@@ -1654,14 +1659,14 @@ impl Animator {
                             timing.0 = duration * factor;
                             reversing = (old_to, factor);
                         }
-                        self.start_transition(node, p, current, new_value, timing, reversing, t);
+                        self.start_transition(node, p, (current, new_value), timing, reversing, t);
                     }
                     None => {
                         let Some(timing) = wanted else { continue };
                         if old_value == new_value || interpolate(&old_value, &new_value, 0.5).is_none() {
                             continue;
                         }
-                        self.start_transition(node, p, old_value.clone(), new_value, timing, (old_value, 1.0), t);
+                        self.start_transition(node, p, (old_value.clone(), new_value), timing, (old_value, 1.0), t);
                     }
                 }
             }
@@ -1837,8 +1842,6 @@ impl Animator {
         notes
     }
 
-    /// The number of animations that scripts hold or made.
-
     /// Makes an idle animation of a script without an effect. `None`: the document has too many animations.
     pub(crate) fn create(&mut self, origin: Option<f64>, token: &Rc<()>) -> Option<AnimId> {
         if self.scripted >= MAX_SCRIPT_ANIMATIONS {
@@ -1996,7 +1999,9 @@ impl Animator {
     /// an element in the tree: the transitions and the animations of CSS of an earlier element come first.
     pub(crate) fn list(&self, filter: &dyn Fn(NodeId) -> bool, place: &dyn Fn(NodeId) -> usize) -> Vec<AnimId> {
         let t = self.time();
-        let mut out: Vec<((u8, usize, u64, &'static str, AnimId), AnimId)> = Vec::new();
+        // The key of the order: the class, the place of the element, and the order in the class.
+        type Key = (u8, usize, u64, &'static str, AnimId);
+        let mut out: Vec<(Key, AnimId)> = Vec::new();
         for (id, a) in &self.anims {
             let Some(target) = a.effect.as_ref().and_then(|e| e.target) else { continue };
             if !a.relevant(t) || !filter(target) {
@@ -2015,7 +2020,7 @@ impl Animator {
 
     /// The keyframes of an effect whose values come from CSS, with the values of its target: the offset, the
     /// timing function, the style, and the properties. `None`: the keyframes are the keyframes of a script.
-    pub(crate) fn css_frames(&self, id: AnimId) -> Option<Vec<(f64, Easing, ComputedStyle, Vec<Prop>)>> {
+    pub(crate) fn css_frames(&self, id: AnimId) -> Option<Vec<CssFrame>> {
         let a = self.anims.get(&id)?;
         let e = a.effect.as_ref()?;
         match (&e.body, &a.owner) {

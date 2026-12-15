@@ -980,3 +980,19 @@ fn a_navigation_drops_the_animations_of_the_old_document() {
     assert_eq!(step(&mut h, 100.0).next_timer, None, "the new document has no animation");
     assert_eq!(eval(&mut h, "document.getAnimations().length"), "0");
 }
+
+#[test]
+fn the_limits_of_the_design_hold() {
+    // A custom property in a keyframe changes nothing, and `getKeyframes` gives it.
+    let mut h = page("<div id=a style='--w:10px;width:var(--w)'></div>");
+    eval(&mut h, &format!("{A} window.x = a.animate({{ '--w': ['200px', '200px'] }}, {{ duration: 1000, fill: 'both' }})"));
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 10.0);
+    assert_eq!(eval(&mut h, "x.effect.getKeyframes()[0]['--w']"), "200px");
+    // The computed style has the text of the properties that an animation changes.
+    let mut h = page("<div id=a style='transform:translate(5px, 10%) rotate(90deg);box-shadow:1px 2px 3px 4px red inset;border-radius:4px;rotate:10deg;scale:2;translate:3px 4px'></div>");
+    assert_eq!(computed(&mut h, "a", "transform"), "matrix(0, 1, -1, 0, 5, 2)");
+    assert_eq!(computed(&mut h, "a", "box-shadow"), "rgb(255, 0, 0) 1px 2px 3px 4px inset");
+    assert_eq!(computed(&mut h, "a", "border-top-left-radius"), "4px");
+    assert_eq!(json(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.rotate, s.scale, s.translate, s.textShadow, s.transformOrigin]"), r#"["10deg","2 2","3px 4px","none","50% 50%"]"#);
+}

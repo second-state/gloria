@@ -754,7 +754,8 @@ fn filters_text(list: &[crate::style::FilterFn<f32>], s: &ComputedStyle) -> Stri
 }
 
 fn number_text(v: f32) -> String {
-    (((v as f64) * 10000.0).round() / 10000.0).to_string()
+    // The sum with zero makes a negative zero positive.
+    (((v as f64) * 10000.0).round() / 10000.0 + 0.0).to_string()
 }
 
 fn lp_text(l: crate::css::values::LP) -> String {

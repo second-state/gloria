@@ -68,6 +68,7 @@ const ABSENT: &str = "
     StorageEvent PopStateEvent Navigator Location requestIdleCallback AbstractRange StaticRange
     MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
     SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches fonts FontFace FontFaceSet FontFaceSetLoadEvent
+    Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
     createImageBitmap navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
     performance.timing performance.navigation SharedWorkerGlobalScope ServiceWorkerGlobalScope FileReaderSync
     ononline_missing

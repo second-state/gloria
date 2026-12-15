@@ -1842,8 +1842,8 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                 while at < last {
                     let next = (at + 1..=last).find(|k| stops[*k].1.is_some()).unwrap_or(last);
                     let (a, b) = (stops[at].1.unwrap_or(0.0), stops[next].1.unwrap_or(1.0));
-                    for k in at + 1..next {
-                        stops[k].1 = Some(a + (b - a) * (k - at) as f32 / (next - at) as f32);
+                    for (k, stop) in stops.iter_mut().enumerate().take(next).skip(at + 1) {
+                        stop.1 = Some(a + (b - a) * (k - at) as f32 / (next - at) as f32);
                     }
                     at = next;
                 }
