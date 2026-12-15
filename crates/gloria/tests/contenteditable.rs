@@ -141,6 +141,34 @@ fn a_listener_cancels_an_edit() {
 }
 
 #[test]
+fn the_listeners_of_an_edit_change_the_document() {
+    // A `beforeinput` listener moves the selection out of the editing host: the edit does not change the
+    // content at the new place.
+    let mut h = page("<div id=e contenteditable>abc</div><p id=o>out</p><script>var mode = 'move'; var depth = 0;
+        document.addEventListener('beforeinput', () => { if (mode === 'move') getSelection().collapse(document.getElementById('o').firstChild, 1); if (mode === 'swap') document.getElementById('e').innerHTML = '<i>new</i>'; });
+        document.addEventListener('input', () => { if (mode === 'again') { depth++; document.execCommand('insertText', false, 'y'); } });</script>");
+    caret(&mut h, "e.firstChild", 1);
+    h.text("x");
+    h.key("Backspace");
+    h.key("Enter");
+    assert_eq!(eval(&mut h, "e.innerHTML + o.innerHTML"), "abcout");
+    // The listener replaces the content: the selection is at the start of the host, and the text goes there.
+    eval(&mut h, "mode = 'swap'; 0");
+    caret(&mut h, "e.firstChild", 1);
+    h.text("x");
+    assert_eq!(eval(&mut h, "e.innerHTML"), "x<i>new</i>");
+    // An `input` listener edits again and again. The engine stops the calls, and the page stays in order.
+    eval(&mut h, "mode = 'again'; 0");
+    h.text("z");
+    let depth: usize = eval(&mut h, "mode = ''; depth").parse().unwrap();
+    assert!(depth > 10 && depth < 100_000, "{depth}");
+    h.text("!");
+    assert!(eval(&mut h, "e.textContent").contains('!'));
+    h.page.check_incremental().unwrap();
+    while h.page.undo() {}
+}
+
+#[test]
 fn the_enter_key_makes_a_paragraph_and_a_line_break() {
     let mut h = page(&format!("<div id=e contenteditable><p>Hello world</p></div>{LOG}"));
     caret(&mut h, "e.firstChild.firstChild", 5);
@@ -249,8 +277,11 @@ fn the_text_of_an_input_method() {
     assert_eq!(content(&mut h), "a\u{4f60}|b");
     let log = eval(&mut h, "log.splice(0).join(';')");
     assert!(log.contains("input deleteCompositionText") && log.ends_with(r#"input insertText "你" false"#), "{log}");
-    // Committed text that comes while the composition shows replaces it.
-    h.page.handle_event(InputEvent::Composition { text: "hao".to_string(), cursor: 3 });
+    // Committed text that comes while the composition shows replaces it. A space in the text of a composition
+    // stays a space, so that the page finds the text again.
+    h.page.handle_event(InputEvent::Composition { text: "ha ".to_string(), cursor: 3 });
+    h.page.handle_event(InputEvent::Composition { text: "ha o".to_string(), cursor: 4 });
+    assert_eq!(content(&mut h), "a\u{4f60}ha o|b");
     h.text("\u{597d}");
     assert_eq!(content(&mut h), "a\u{4f60}\u{597d}|b");
 }
@@ -339,6 +370,11 @@ fn the_format_keys_and_commands() {
     h.key("Ctrl+b");
     h.text("z");
     assert_eq!(content(&mut h), "a<b>xy</b>z|b");
+    // Text with a space that becomes a no-break space gets the format too.
+    h.key("End");
+    h.key("Ctrl+i");
+    h.text(" w ");
+    assert_eq!(content(&mut h), "a<b>xy</b>zb<i> w_|</i>");
 }
 
 #[test]

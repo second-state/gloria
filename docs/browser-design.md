@@ -2044,6 +2044,117 @@ defined. `DataTransfer.files` and `items` are not defined. One object holds at m
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
 
+### Editing hosts
+
+The user edits the content of an element with `contenteditable`, and of a document in design mode
+(`crates/gloria/src/editing/commands.rs`, `input/rich.rs`, `js/editing.rs`, `js/editing.js`; tests:
+`crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).
+
+The states of the attribute are `true` (also the empty string), `false`, `plaintext-only`, and inherit (no
+attribute, or another value). `isContentEditable` and `contentEditable` reflect them. `document.designMode = 'on'`
+makes each node of the document editable that has no `false` state around it. An editing host is an editable
+element whose parent is not editable. An editing host is a focusable area, and the Tab key visits it. The page
+paints a caret at a collapsed selection in the editing host with the focus, and the caret blinks as in a text
+control. `Page::text_input_state` reports the editing host: `node` is the host, `value` is its text as the user
+sees it, and `kind` is `Multiline` unless `inputmode` says more. In design mode the document needs no focus.
+
+An edit is one task with three steps (`js::editing::edit`):
+
+1. The `beforeinput` event at the editing host. A listener can cancel it; then nothing changes.
+2. The change of the tree. The code reads the selection again after the event. It changes the tree with the
+   functions of `js::node`, so each change is a `dom::Change` and a mutation record. No script runs in this step:
+   a MutationObserver gets its records after the task, and a custom element reaction waits in its queue.
+3. The `input` event at the editing host.
+
+The events are `InputEvent` objects. `getTargetRanges()` of a `beforeinput` event has one `StaticRange`: the range
+that the edit changes (for a deletion at a collapsed selection: the content that goes away). The `input` event
+and the history events have no ranges. `dataTransfer` is not implemented: the event of a paste has `data` null
+for HTML and the text for plain text.
+
+The input of the user and its `inputType`:
+
+| Input | `inputType` | Change |
+|---|---|---|
+| Text (`InputEvent::Text`) | `insertText` | The text replaces the selection. |
+| A composition (`InputEvent::Composition`) | `insertCompositionText` | The text of the composition is in the document, and it replaces the text of the composition before it. A listener cannot cancel it. |
+| The end of a composition | `deleteCompositionText` | The text of the composition goes away. The committed text comes as `insertText`. |
+| Backspace, Delete | `deleteContentBackward`, `deleteContentForward` | The selection, or one place before or after the caret. At the edge of a block the two blocks join. |
+| The same with Ctrl or Alt | `deleteWordBackward`, `deleteWordForward` | One word. |
+| The same with Meta | `deleteSoftLineBackward`, `deleteSoftLineForward` | To the edge of the line. |
+| Enter | `insertParagraph` | The block of the caret splits into two blocks of the same element. Inline content directly in the host: the rest of the line goes into a new `div`. |
+| Shift+Enter, and Enter in a `plaintext-only` host | `insertLineBreak` | A `br` element (a line feed where `white-space` keeps line feeds). |
+| Ctrl+B, Ctrl+I, Ctrl+U (or Meta) | `formatBold`, `formatItalic`, `formatUnderline` | See "The formats" below. |
+| Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, `Page::undo`, `Page::redo` | `historyUndo`, `historyRedo` | See "The history" below. |
+| `Page::cut`, Ctrl+X | `deleteByCut` | The selection goes to the clipboard and away. |
+| `Page::paste`, Ctrl+V | `insertFromPaste` | See "The paste" below. |
+
+The arrow keys, Home, and End move the caret in logical order through the elements of the host, by the same
+functions as the selection of a document. The caret does not leave the host.
+
+Rules of the changes:
+
+- A space that would not show (at the start or the end of a line, or after a space) becomes a no-break space.
+  The next text changes a no-break space before the caret back to a space. Where `white-space` is `pre` or
+  `pre-wrap`, the text goes in as it is.
+- An empty block and an empty host keep a `br` element, so that they have a line for the caret. A line break at
+  the end of a block has a second `br` element for the same reason. The next text removes that element.
+- An element that the user cannot edit in a host (`contenteditable="false"`), a replaced element, and a form
+  control are one piece: the caret goes around it, and one key removes it.
+- A selection whose two ends are not in one editing host is not edited.
+- A `plaintext-only` host takes text and line breaks only: a format does nothing, and HTML goes in as its text.
+
+The formats. A format command with a selection puts each selected text node into a `b`, `i`, or `u` element. If
+all of the selected text has the format (by an element of the format, or by its computed style), the command
+takes the format away: it splits the `b`, `strong`, `i`, `em`, `u`, or `ins` element around the text. A format
+that comes only from a style sheet stays. With a collapsed selection, the next text that the user types gets the
+format; a move of the caret cancels this.
+
+The history (`commands::EditState`, in `DocumentData`). An entry is the content of the host as HTML, with the
+selection as paths of child numbers, before an edit. An undo parses the HTML as `innerHTML` does, so the nodes
+of the host are new nodes after an undo. Characters that the user types one after the other are one entry, and so
+are deletions; a move of the caret, a press of the pointer, and a change of the format end the entry. If a script
+changed the content since the last edit, the history does not apply, and the entries go away. The limits: 100
+entries and 4 MiB for each of the two lists of a host, 1 MiB for one entry (a larger host has no history), and
+the histories of 8 hosts for one document.
+
+The paste. The data is the HTML of the clipboard if the host gives it (`Clipboard::read_html`) and the editing
+host is not `plaintext-only`; otherwise it is the text, with a line break for each line feed. The page parses
+the HTML with the fragment parser in the context of the host, so a `script` element does not run (as with
+`innerHTML`). Then `commands::sanitize` removes what `innerHTML` would run or load later: the elements `script`,
+`style`, `link`, `meta`, `base`, `iframe`, `frame`, `frameset`, `object`, `embed`, `applet`, `noscript`,
+`template`, and `title`; the SVG elements `script`, `foreignObject`, `use`, `animate`, and `set`; each attribute
+whose name starts with `on`; `srcdoc`; and each URL attribute whose value starts with `javascript:`,
+`vbscript:`, or `data:text/html`.
+
+The editing commands. `document.execCommand(name, showUI, value)` does one edit at the selection of that document
+and returns true if the selection is in an editing host. It dispatches the `input` event and no `beforeinput`
+event, as other browsers do. `insertHTML` does not sanitize: the script already has the DOM. The names do not
+depend on the case.
+
+| Command | `inputType` of the `input` event |
+|---|---|
+| `insertText` | `insertText` |
+| `insertHTML` | `insertHTML` |
+| `delete`, `forwardDelete` | `deleteContentBackward`, `deleteContentForward` |
+| `insertParagraph`, `insertLineBreak` | the same names |
+| `bold`, `italic`, `underline` | `formatBold`, `formatItalic`, `formatUnderline` |
+| `undo`, `redo` | `historyUndo`, `historyRedo` |
+| `selectAll` | none: the command selects the editing host of the selection, or the body |
+
+`queryCommandSupported` is true for these names and false for each other name. `copy`, `cut`, and `paste` are
+not commands here: `execCommand` gives false for them, because only the user starts a clipboard action
+(`Page::copy`, `cut`, `paste`). `queryCommandEnabled` is true if the command can work now. `queryCommandState`
+is true if the selected text has the format of `bold`, `italic`, or `underline`; `queryCommandValue` gives the
+same state as the text `true` or `false` for these three, and the empty string for the others.
+`queryCommandIndeterm` is false. A page with a frame of the same origin in design mode can call the commands
+of the document of the frame; a deletion at a collapsed selection then removes one character of a text node,
+because the script has no layout of the other document.
+
+Not implemented: the other commands (lists, links, colors, alignment, `formatBlock`, `indent`, `styleWithCSS`),
+the events `compositionstart`, `compositionupdate`, and `compositionend` (`CompositionEvent` is not defined), a
+line under the text of a composition, `InputEvent.dataTransfer`, the drop of dragged content, spelling, and
+`Selection.modify`. A text control in an editing host edits as a text control.
+
 ## 8. The host interfaces
 
 There are five host interfaces. Locale data is an interface of the engine (`gloria_js::LocaleData`); the page passes it on.
@@ -2232,7 +2343,7 @@ pub enum InputEvent {
 ```rust
 impl Page {
     // The on-screen keyboard.
-    pub fn text_input_state(&self) -> Option<TextInputState>;    // `Some` while an editable text control has the focus
+    pub fn text_input_state(&self) -> Option<TextInputState>;    // `Some` while a text control or an editing host has the focus
     pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>);
     // The focus.
     pub fn focused(&self) -> Option<NodeId>;
@@ -3901,7 +4012,7 @@ Not implemented:
   (the host interface has none); a stream as the body of a request; the HTTP cache (`cache` is stored and not used); `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
   the preflight cache (each request that needs a preflight sends one); the `Referrer-Policy` header
   of a redirect; `statusText` of a network response (the host interface has no status text).
-- The names in the column "absent on purpose" of the table below, and `contenteditable`.
+- The names in the column "absent on purpose" of the table below.
 - `document.write` after the end of the parse, or in a script that the parser did not start (a timer, a listener,
   an `async` script): the call does nothing. The standard replaces the document in that case (`document.open`).
   A script with `defer` that `document.write` adds runs when its file is complete, not after the parse.
@@ -4020,7 +4131,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly` | `OffscreenCanvas`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `canvas.transferControlToOffscreen`, `drawFocusIfNeeded` |
-| Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` (false: no command is supported) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
+| Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
 Notes on the table:
 
@@ -4069,6 +4180,8 @@ Implemented:
 - The selection of a document by the user, `user-select`, `::selection`, the `selectstart` and `selectionchange`
   events, and the `copy`, `cut`, and `paste` events (section 7, "The selection of a document"; tests:
   `crates/gloria/tests/selection_user.rs`).
+- Editing hosts: `contenteditable`, `document.designMode`, the keys that edit, the input events, undo and redo, the
+  editing commands, and the paste (section 7, "Editing hosts"; tests: `crates/gloria/tests/contenteditable.rs`).
 - Text controls: committed text, composition, the caret by grapheme cluster and by word, Home and End, lines in a text area,
   the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
   copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
@@ -4198,7 +4311,6 @@ Not implemented:
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
 - A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
   empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
-  `contenteditable`.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.

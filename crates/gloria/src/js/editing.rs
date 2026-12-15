@@ -134,9 +134,11 @@ pub(crate) enum Edit {
     /// The selected text gets the format, or loses it if all of it has the format.
     Format(Format),
     History { redo: bool },
-    /// Text replaces a range: the text of a composition of the input method. The range must be in one text
-    /// node or collapsed.
+    /// Text replaces a range: the committed text replaces the text of a composition of the input method.
     Replace { range: (Pos, Pos), text: String },
+    /// The text of a composition replaces the text of the composition before it (`range`), or the selection.
+    /// The text goes into the document as it is, so that the page finds it again.
+    Composition { range: Option<(Pos, Pos)>, text: String },
 }
 
 /// The place of an edit: the editing host, and the range that the edit changes.
@@ -198,7 +200,7 @@ fn target(vm: &mut Vm, doc: NodeId, edit: &Edit) -> Option<Target> {
                 }
             }
         }
-        Edit::Replace { range, .. } => {
+        Edit::Replace { range, .. } | Edit::Composition { range: Some(range), .. } => {
             let ok = [range.0, range.1].iter().all(|p| vm.is_connected(p.node) && editing::editing_host(vm, p.node) == Some(t.host) && p.offset <= vm.node_length(p.node));
             if !ok || editing::compare(vm, range.0, range.1) == Ordering::Greater {
                 return None;
@@ -246,7 +248,7 @@ fn around(vm: &Vm, pos: Pos) -> (Option<char>, Option<char>) {
     };
     match vm.text(pos.node) {
         Some(text) => {
-            let at = pos.offset.min(text.len());
+            let at = crate::input::edit::floor_boundary(text, pos.offset.min(text.len()));
             let before = text[..at].chars().next_back().or_else(|| of(vm.prev_sibling(pos.node), true));
             let after = text[at..].chars().next().or_else(|| of(vm.next_sibling(pos.node), false));
             (before, after)
@@ -257,23 +259,30 @@ fn around(vm: &Vm, pos: Pos) -> (Option<char>, Option<char>) {
 
 /// Inserts the text of the user at a boundary point. A space that would not show becomes a no-break space, and
 /// a no-break space before the place becomes a space again when text comes after it.
-fn insert_typed(vm: &mut Vm, mut pos: Pos, text: &str) -> JsResult<Pos> {
+fn insert_typed(vm: &mut Vm, pos: Pos, text: &str) -> JsResult<Pos> {
+    Ok(insert_typed_len(vm, pos, text)?.0)
+}
+
+/// The same, with the number of bytes that the text has in the document.
+fn insert_typed_len(vm: &mut Vm, mut pos: Pos, text: &str) -> JsResult<(Pos, usize)> {
     if keeps_spaces(vm, pos) {
-        return commands::insert_text(vm, pos, text);
+        return Ok((commands::insert_text(vm, pos, text)?, text.len()));
     }
     let (before, after) = around(vm, pos);
     if let (Some(old), Some('\u{a0}')) = (vm.text(pos.node).map(str::to_string), before) {
-        let at = pos.offset.min(old.len());
+        let at = crate::input::edit::floor_boundary(&old, pos.offset.min(old.len()));
         if at >= 2 && old[..at].ends_with('\u{a0}') {
             let head = &old[..at - 2];
             if head.chars().next_back().is_some_and(|c| !matches!(c, ' ' | '\u{a0}' | '\t' | '\n')) {
                 super::node::set_data(vm, pos.node, &format!("{head} {}", &old[at..]))?;
                 pos = Pos::new(pos.node, at - 1);
-                return commands::insert_text(vm, pos, &commands::visible_spaces(text, Some(' '), after));
+                let shown = commands::visible_spaces(text, Some(' '), after);
+                return Ok((commands::insert_text(vm, pos, &shown)?, shown.len()));
             }
         }
     }
-    commands::insert_text(vm, pos, &commands::visible_spaces(text, before, after))
+    let shown = commands::visible_spaces(text, before, after);
+    Ok((commands::insert_text(vm, pos, &shown)?, shown.len()))
 }
 
 /// Inserts text with lines. A line feed is a line break (or a line feed where white space does not collapse).
@@ -312,19 +321,29 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
             }
             let formats = pending(vm, t.doc);
             let pos = commands::delete_range(vm, host, t.start, t.end)?;
-            let end = insert_lines(vm, host, pos, text)?;
-            // The formats that the user set at the caret go to the text of one line in one text node.
+            if formats.is_empty() || text.contains('\n') || text.is_empty() {
+                return Ok(caret(insert_lines(vm, host, pos, text)?));
+            }
+            // The formats that the user set at the caret go to the text: it is in one text node.
+            let (end, len) = insert_typed_len(vm, pos, text)?;
             let mut range = (end, end);
-            if !formats.is_empty() && !text.contains('\n') && vm.text(end.node).is_some() && end.offset >= text.len() {
-                let start = Pos::new(end.node, end.offset - text.len());
+            if vm.text(end.node).is_some() && end.offset >= len {
                 for (format, on) in formats {
+                    let (from, to) = (range.1.offset.saturating_sub(len), range.1.offset);
+                    let (start, end) = (Pos::new(range.1.node, from), Pos::new(range.1.node, to));
                     if commands::format_state(vm, host, start, end, format) != on {
-                        let (from, to) = (range.1.offset.saturating_sub(text.len()), range.1.offset);
-                        range = commands::set_format(vm, host, Pos::new(range.1.node, from), Pos::new(range.1.node, to), format, on)?;
+                        range = commands::set_format(vm, host, start, end, format, on)?;
                     }
                 }
             }
             caret(range.1)
+        }
+        Edit::Composition { text, .. } => {
+            if collapsed && text.is_empty() {
+                return Ok(None);
+            }
+            let pos = commands::delete_range(vm, host, t.start, t.end)?;
+            caret(commands::insert_text(vm, pos, text)?)
         }
         Edit::Html { html, clean } => {
             let pos = commands::delete_range(vm, host, t.start, t.end)?;
@@ -396,7 +415,7 @@ fn format_now(vm: &mut Vm, t: &Target, format: Format) -> bool {
 pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static str, before: bool, user: bool) -> JsResult<bool> {
     let Some(mut t) = target(vm, doc, &edit) else { return Ok(false) };
     let data = match &edit {
-        Edit::Text(text) | Edit::Replace { text, .. } => Some(text.clone()),
+        Edit::Text(text) | Edit::Replace { text, .. } | Edit::Composition { text, .. } => Some(text.clone()),
         _ => None,
     };
     if before {

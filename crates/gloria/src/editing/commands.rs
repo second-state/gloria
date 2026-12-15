@@ -14,6 +14,12 @@ use std::collections::HashMap;
 
 // ---- Small steps ----
 
+/// An offset in the text of a node that is not in a character: the offset of a boundary point can be in one
+/// after a script changed the text.
+fn floor(text: &str, at: usize) -> usize {
+    crate::input::edit::floor_boundary(text, at.min(text.len()))
+}
+
 /// Inserts a node at a boundary point that is not in a text node.
 fn insert_at(vm: &mut Vm, at: Pos, node: NodeId) -> JsResult<()> {
     let next = vm.child_at(at.node, at.offset);
@@ -25,10 +31,7 @@ fn split_text(vm: &mut Vm, pos: Pos) -> JsResult<Pos> {
     let Some(text) = vm.text(pos.node).map(str::to_string) else { return Ok(pos) };
     let Some(parent) = vm.parent(pos.node) else { return Ok(pos) };
     let index = vm.index_of(pos.node);
-    let mut at = pos.offset.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
+    let at = floor(&text, pos.offset);
     if at == 0 {
         return Ok(Pos::new(parent, index));
     }
@@ -134,8 +137,8 @@ fn text_parts(dom: &Dom, start: Pos, end: Pos) -> Vec<(NodeId, usize, usize)> {
         }
         let skip = dom.is_element(n) && (is_atom(dom, n) || editable_attr(dom, n) == Some(Editable::False));
         if let (NodeKind::Text, Some(text)) = (dom.kind(n), dom.text(n)) {
-            let from = if n == start.node { start.offset.min(text.len()) } else { 0 };
-            let to = if n == end.node { end.offset.min(text.len()) } else { text.len() };
+            let from = if n == start.node { floor(text, start.offset) } else { 0 };
+            let to = if n == end.node { floor(text, end.offset) } else { text.len() };
             if from < to {
                 out.push((n, from, to));
             }
@@ -186,7 +189,7 @@ pub(crate) fn delete_range(vm: &mut Vm, host: NodeId, start: Pos, end: Pos) -> J
     let end_block = block_of(vm, host, end.node);
     if start.node == end.node {
         if let Some(text) = vm.text(start.node).map(str::to_string) {
-            let (a, b) = (start.offset.min(text.len()), end.offset.min(text.len()));
+            let (a, b) = (floor(&text, start.offset), floor(&text, end.offset));
             set_data(vm, start.node, &format!("{}{}", &text[..a], &text[b..]))?;
             return finish_delete(vm, host, start, start_block);
         }
@@ -194,12 +197,12 @@ pub(crate) fn delete_range(vm: &mut Vm, host: NodeId, start: Pos, end: Pos) -> J
     // The parts of the text nodes at the two ends.
     let mut first = start;
     if let Some(text) = vm.text(start.node).map(str::to_string) {
-        set_data(vm, start.node, &text[..start.offset.min(text.len())])?;
+        set_data(vm, start.node, &text[..floor(&text, start.offset)])?;
         first = after(vm, start.node).unwrap_or(start);
     }
     let mut last = end;
     if let Some(text) = vm.text(end.node).map(str::to_string) {
-        set_data(vm, end.node, &text[end.offset.min(text.len())..])?;
+        set_data(vm, end.node, &text[floor(&text, end.offset)..])?;
         last = before(vm, end.node).unwrap_or(end);
     }
     for n in whole_nodes(vm, first, last) {
@@ -299,7 +302,7 @@ pub(crate) fn insert_text(vm: &mut Vm, pos: Pos, text: &str) -> JsResult<Pos> {
         return Ok(pos);
     }
     if let Some(old) = vm.text(pos.node).map(str::to_string) {
-        let at = pos.offset.min(old.len());
+        let at = floor(&old, pos.offset);
         set_data(vm, pos.node, &format!("{}{}{}", &old[..at], text, &old[at..]))?;
         return Ok(Pos::new(pos.node, at + text.len()));
     }
@@ -420,7 +423,7 @@ pub(crate) fn sanitize(vm: &mut Vm, fragment: NodeId) {
         for name in names {
             let local = name.local.to_ascii_lowercase();
             let value: String = vm.element(n).and_then(|e| e.attr_ns(&name.ns, &name.local)).unwrap_or("").chars().filter(|c| !c.is_ascii_control() && *c != ' ').collect();
-            let code = (URLS.contains(&&*local) || local.ends_with("href")) && ["javascript:", "vbscript:", "data:text/html"].iter().any(|scheme| value.len() >= scheme.len() && value[..scheme.len()].eq_ignore_ascii_case(scheme));
+            let code = (URLS.contains(&&*local) || local.ends_with("href")) && ["javascript:", "vbscript:", "data:text/html"].iter().any(|scheme| value.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)));
             if local.starts_with("on") || code || &*local == "srcdoc" {
                 vm.remove_attr_ns(n, &name.ns, &name.local);
             }
@@ -608,21 +611,18 @@ pub(crate) fn set_format(vm: &mut Vm, host: NodeId, start: Pos, end: Pos, format
         // Each element of the format around the text splits. The other elements between them stay around it.
         while let Some(target) = format_element(vm, host, middle, format) {
             let mut inner = middle;
-            loop {
-                let Some(parent) = vm.parent(inner) else { break };
+            while let Some(parent) = vm.parent(inner) {
+                vm.tick(16)?;
+                // The text leaves its parent. A copy of a parent that is not the element of the format goes with it.
                 let wrapper = (parent != target).then(|| vm.clone_node(parent, false));
                 lift(vm, inner)?;
-                if let Some(w) = wrapper {
-                    if vm.has_attr(w, "id") {
-                        vm.remove_attr(w, "id");
-                    }
-                    let Some(grand) = vm.parent(inner) else { break };
-                    insert(vm, grand, w, Some(inner))?;
-                    insert(vm, w, inner, None)?;
-                    inner = w;
-                } else {
-                    break;
+                let (Some(w), Some(grand)) = (wrapper, vm.parent(inner)) else { break };
+                if vm.has_attr(w, "id") {
+                    vm.remove_attr(w, "id");
                 }
+                insert(vm, grand, w, Some(inner))?;
+                insert(vm, w, inner, None)?;
+                inner = w;
             }
         }
     }

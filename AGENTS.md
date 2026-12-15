@@ -334,6 +334,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is in `paint::build::SelectionPaint`. `user-select` and `::selection` are done. The `copy`, `cut`, and `paste`
   events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
   A selection belongs to one document: a new path that reads a selection reads the one of the document of the caller.
+- Editing hosts are done: `contenteditable`, `designMode`, the keys, the input events, undo and redo, the editing
+  commands, and the paste (`docs/browser-design.md`, section 7, "Editing hosts", has the lists of the input types
+  and of the commands; tests: `crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).
+  An edit is one task (`js::editing::edit`): `beforeinput`, the change of the tree, `input`. The changes of the
+  tree are in `editing/commands.rs`; they call the functions of `js::node` and no script. A new kind of edit is a
+  variant of `js::editing::Edit`, so it gets the events, the history, and the checks of the editing host.
+  A new path that puts HTML of the clipboard or of another document into the tree calls `commands::sanitize`.
+  A new command of `execCommand` must be in `COMMANDS` of `js/editing.rs` and in the table of the design.
 - The form controls (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation"):
   - Constraint validation is in Rust (`forms::problems`; `forms/number.rs` has the numbers, the dates, and the steps
     of each input type). The validity selectors, the bindings, and the submission read that one result. A script

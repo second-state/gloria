@@ -75,13 +75,11 @@ impl Page {
         if text.is_empty() {
             return self.rich_end_composition();
         }
-        let used = match self.rich_composition_range() {
-            Some(range) => {
-                self.dom.document_data_mut().pinned.push(range.0.node);
-                self.rich_edit(Edit::Replace { range, text: text.to_string() }, "insertCompositionText")
-            }
-            None => self.rich_edit(Edit::Text(text.to_string()), "insertCompositionText"),
-        };
+        let range = self.rich_composition_range();
+        if let Some(range) = range {
+            self.dom.document_data_mut().pinned.push(range.0.node);
+        }
+        let used = self.rich_edit(Edit::Composition { range, text: text.to_string() }, "insertCompositionText");
         // The caret is after the text now. The text is in one text node if no listener changed the tree.
         self.input.rich_composition = None;
         if let Some((_, end)) = self.dom.doc_selection() {
@@ -105,7 +103,7 @@ impl Page {
         let Some(range) = self.rich_composition_range() else { return false };
         self.input.rich_composition = None;
         self.dom.document_data_mut().pinned.push(range.0.node);
-        self.rich_edit(Edit::Replace { range, text: String::new() }, "deleteCompositionText")
+        self.rich_edit(Edit::Composition { range: Some(range), text: String::new() }, "deleteCompositionText")
     }
 
     /// The default action of a key in the editing host with the focus: the keys that change the content.

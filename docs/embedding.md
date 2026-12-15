@@ -676,7 +676,9 @@ pub struct TextInputState {
 }
 ```
 
-The state is `Some` while a text control that the user can change has the focus. The state is the state at the
+The state is `Some` while a text control that the user can change has the focus, or an editing host
+(`contenteditable`, `designMode`). For an editing host, `node` is the host, `kind` is `Multiline` unless
+`inputmode` says more, and `value` is the text of the host as the user sees it. The state is the state at the
 last `pump`. `Pump::text_input_changed` and `PageEvent::TextInputChanged` say that it changed: the focus moved, or
 the value, the selection, or the place of the control changed.
 
@@ -701,7 +703,9 @@ give `None`.
 
 Other functions for a host that has its own editing UI: `Page::focused`, `focus_element(node, ring)`,
 `focus_next(backward)`, `insert_text`, `select_all`, `copy`, `cut`, `paste`, `undo`, `redo`,
-`set_text_selection(node, anchor, focus)` (byte offsets).
+`set_text_selection(node, anchor, focus)` (byte offsets). `insert_text`, `undo`, `redo`, and the composition
+events work in a text control and in an editing host. `set_text_selection` is for a text control; the selection
+in an editing host is the selection of the document (`Page::set_document_selection`).
 
 ### 4.5 The pickers for dates and colors
 
