@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fetch the files of the Unicode Character Database that scripts/gen-locale-data.py (part `segment`),
-# scripts/gen-case-tables.py, scripts/gen-bidi-tables.py, and scripts/gen-linebreak-tables.py read, into
+# scripts/gen-case-tables.py, scripts/gen-bidi-tables.py, scripts/gen-linebreak-tables.py, and
+# scripts/gen-vertical-tables.py read, into
 # vendor/ucd (git-ignored).
 # The test crates/gloria/tests/bidi_conformance.rs reads BidiTest.txt and BidiCharacterTest.txt from there, and
 # crates/gloria/tests/linebreak_conformance.rs reads LineBreakTest.txt. The Unicode version is pinned here.
@@ -30,6 +31,7 @@ FILES="
     LineBreak.txt
     EastAsianWidth.txt
     auxiliary/LineBreakTest.txt
+    VerticalOrientation.txt
 "
 if [ "$(cat "$DIR/.gloria-version" 2>/dev/null)" != "$VERSION" ]; then
     rm -rf "$DIR"

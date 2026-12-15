@@ -843,6 +843,9 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "overflow-y" | "overflow" => return kw(&s.overflow_y),
         "text-align" => return kw(&s.text_align),
         "direction" => return kw(&s.direction),
+        "writing-mode" => return kw(&s.writing_mode),
+        "text-orientation" => return kw(&s.text_orientation),
+        "text-combine-upright" => return kw(&s.text_combine_upright),
         "unicode-bidi" => return kw(&s.unicode_bidi),
         "text-transform" => return kw(&s.text_transform),
         "white-space" => return kw(&s.white_space),
@@ -972,6 +975,13 @@ fn computed_value(vm: &mut Vm, el: NodeId, name: &str) -> String {
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
     let Some(style) = vm.style(el).cloned() else { return String::new() };
+    // A flow-relative name has the value of the physical side for the writing mode and the direction.
+    if crate::css::properties::is_logical(name) {
+        if let Some(p) = CssProp::from_name(canonical_name(name)) {
+            let physical = p.physical(crate::writing::Mode::of(style.writing_mode), style.direction);
+            return computed_text(vm, Some(el), &style, physical.name()).unwrap_or_default();
+        }
+    }
     computed_text(vm, Some(el), &style, name).unwrap_or_default()
 }
 

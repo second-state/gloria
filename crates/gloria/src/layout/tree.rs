@@ -4,7 +4,9 @@ use super::fragment::{FragKind, Fragment};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::paint::ImageId;
 use crate::css::counter::{counter_text, marker_text, CounterStyleRule};
+use crate::css::values::LP;
 use crate::style::*;
+use crate::writing::Mode;
 use gloria_js::unicode;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -108,6 +110,10 @@ pub enum BoxKind {
     ColumnGroup,
     /// The marker of a list item with `list-style-position: outside`.
     Marker(Marker),
+    /// A box whose writing mode is not the writing mode of its formatting context (an orthogonal flow). Its
+    /// style is the style for that formatting context, and its one child is the box itself with the style for
+    /// its own writing mode (`modes`, `LayoutCx::layout_orthogonal`).
+    Orthogonal,
 }
 
 #[derive(Debug)]
@@ -240,7 +246,87 @@ pub(crate) fn build_with_derived(dom: &Dom, resources: &dyn Resources) -> Option
     if boxes.is_empty() {
         return None;
     }
-    Some((boxes.remove(0), builder.derived.into_inner()))
+    let mut root = boxes.remove(0);
+    modes(&mut root, crate::direction::principal_mode(dom));
+    Some((root, builder.derived.into_inner()))
+}
+
+/// Gives each box the style for the writing mode of its formatting context (`crate::writing::logical_style`),
+/// and makes the boxes of the orthogonal flows. `principal` is the principal writing mode of the document: the
+/// writing mode of the root box. A tree in which each box has `horizontal-tb` does not change.
+fn modes(root: &mut LayoutBox, principal: Mode) {
+    // The copies of the styles. The key has the address of a style; the copy keeps that style, so the address
+    // is not used again.
+    let mut copies: HashMap<(*const ComputedStyle, Mode), Rc<ComputedStyle>> = HashMap::new();
+    let mut logical = |style: &Rc<ComputedStyle>, mode: Mode| -> Rc<ComputedStyle> {
+        if mode == Mode::Htb {
+            return style.clone();
+        }
+        copies
+            .entry((Rc::as_ptr(style), mode))
+            .or_insert_with(|| {
+                super::meter::add(std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK);
+                crate::writing::logical_style(style, mode)
+            })
+            .clone()
+    };
+    // A list of work, not recursion: the tree can be deep. An entry has a box, the writing mode of its
+    // formatting context, and the mode that the box must have.
+    let mut work: Vec<(&mut LayoutBox, Mode, Option<Mode>)> = vec![(root, principal, Some(principal))];
+    while let Some((b, outer, forced)) = work.pop() {
+        let style = b.style.clone();
+        let container = matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table | BoxKind::Cell | BoxKind::Caption);
+        let own = match forced {
+            Some(mode) => mode,
+            // A box without an element has the writing mode of the box around it.
+            None if container && b.node.is_some() => Mode::of(style.writing_mode),
+            None => outer,
+        };
+        let combine = outer.is_vertical()
+            && style.text_combine_upright == TextCombine::All
+            && matches!(&b.kind, BoxKind::Text(t) if !t.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')));
+        let b = if combine {
+            // The text is horizontal in a box that has the size of one character (`text-combine-upright`).
+            let mut cell = ComputedStyle::anonymous(&style, Display::InlineBlock);
+            cell.width = Size::Lp(LP::px(style.font_size));
+            cell.line_height = LineHeight::Px(style.font_size);
+            cell.text_align = TextAlign::Center;
+            cell.white_space = WhiteSpace::Nowrap;
+            cell.letter_spacing = 0.0;
+            cell.writing_mode = WritingMode::HorizontalTb;
+            let cell = Rc::new(cell);
+            super::meter::add(3 * (std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK));
+            let outer_style = logical(&Rc::new(ComputedStyle::anonymous(&style, Display::InlineBlock)), outer);
+            let mut text = std::mem::replace(b, LayoutBox::new(outer_style, None, BoxKind::Orthogonal));
+            text.style = Rc::new(ComputedStyle::anonymous(&cell, Display::Inline));
+            let mut inner = LayoutBox::new(cell, None, BoxKind::Block);
+            inner.children.push(text);
+            b.children.push(inner);
+            continue;
+        } else if own == outer {
+            b.style = logical(&style, outer);
+            b
+        } else if matches!(b.kind, BoxKind::Cell | BoxKind::Caption) {
+            // The table reads the cell. The content of the cell is the orthogonal flow.
+            b.style = logical(&style, outer);
+            let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
+            super::meter::add(std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK);
+            let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
+            inner.children = std::mem::take(&mut b.children);
+            let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
+            facade.children.push(inner);
+            b.children.push(facade);
+            &mut b.children[0].children[0]
+        } else {
+            let mut inner = std::mem::replace(b, LayoutBox::new(logical(&style, outer), b.node, BoxKind::Orthogonal));
+            inner.style = logical(&style, own);
+            b.children.push(inner);
+            &mut b.children[0]
+        };
+        for c in &mut b.children {
+            work.push((c, own, None));
+        }
+    }
 }
 
 /// A style that the tree builder made from another style, for a box without an element: a text box, an anonymous

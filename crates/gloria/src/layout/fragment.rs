@@ -101,6 +101,9 @@ pub struct BoxFrag {
     pub overflow: Rect,
     /// The offset of a box with `position: sticky` for the current scroll offsets. `layout::sticky::update` sets it.
     pub sticky: Cell<Point>,
+    /// The writing mode of the content of the box. `None` is `horizontal-tb`, and it is the value during the
+    /// layout: `super::flip` sets the mode when the fragment goes into the physical space.
+    pub flow: Option<crate::writing::Mode>,
     /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
     pub role: &'static str,
 }
@@ -118,6 +121,10 @@ pub struct TextFrag {
     /// The text goes from right to left: its level in the Unicode Bidirectional Algorithm is odd. The text is in
     /// logical order.
     pub rtl: bool,
+    /// How the text goes: horizontal, or one of the forms of vertical text. For vertical text, the width of
+    /// the fragment in the logical space of the layout is its height on the screen, and `ascent` is the
+    /// distance from the side of the ascenders of sideways text to the baseline.
+    pub flow: crate::writing::TextFlow,
     /// The byte range of the text in the text of the node. The text of the fragment can be shorter than the
     /// range (white space collapsed), and `text-transform` can change its length.
     pub src: (u32, u32),
@@ -155,6 +162,11 @@ impl Fragment {
             }
             _ => Point::new(self.rect.x, self.rect.y),
         }
+    }
+
+    /// The writing mode of the content of a box fragment.
+    pub fn flow(&self) -> crate::writing::Mode {
+        self.as_box().and_then(|b| b.flow).unwrap_or_default()
     }
 
     pub fn as_box(&self) -> Option<&BoxFrag> {

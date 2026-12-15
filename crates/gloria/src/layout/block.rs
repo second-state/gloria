@@ -73,7 +73,7 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let w = match (&b.kind, style.width) {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
-            (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
+            (BoxKind::Table | BoxKind::Orthogonal, _) => return self.auto_or_specified_width(b, cb, available, dims),
             (_, Size::Auto) => available - dims.margin.horizontal() - dims.bp_h(),
             (_, Size::Lp(_)) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             _ => return self.auto_or_specified_width(b, cb, available, dims),
@@ -445,6 +445,7 @@ impl<'a> LayoutCx<'a> {
                                 ascent: m.ascent,
                                 justify: 0.0,
                                 rtl: run_rtl,
+                                flow: crate::writing::text_flow(style, 'A'),
                                 src: (0, 0),
                             })),
                             Vec::new(),
@@ -475,6 +476,7 @@ impl<'a> LayoutCx<'a> {
                             last_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
+                            flow: Default::default(),
                             role: "marker",
                         },
                     );
@@ -498,6 +500,7 @@ impl<'a> LayoutCx<'a> {
                             last_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
+                            flow: Default::default(),
                             role: "marker",
                         },
                     )

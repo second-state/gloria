@@ -503,6 +503,7 @@ fn text_item(text: &str, font: FontId, x: f32, y: f32, size: f32) -> DisplayItem
         word_spacing: 0.0,
         width: 0.0,
         rtl: false,
+        flow: Default::default(),
     }
 }
 
@@ -514,7 +515,7 @@ fn a_run_from_right_to_left_has_mirrored_brackets_and_the_reverse_order() {
         let DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width, .. } = text_item(s, sans, 5.0, 25.0, 20.0) else {
             unreachable!()
         };
-        DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width, rtl }
+        DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width, rtl, flow: Default::default() }
     };
     // Rule L4: an opening bracket in a run from right to left has the glyph of the closing bracket.
     let mirrored = draw_with(&mut text, vec![item("(", true)], 60.0, 40.0, 1.0);
@@ -571,6 +572,7 @@ fn spacing_moves_the_next_glyphs() {
         word_spacing,
         width: 0.0,
         rtl: false,
+        flow: Default::default(),
     };
     let plain = last_ink(&draw_with(&mut text, vec![item(0.0, 0.0)], 120.0, 40.0, 1.0));
     let letters = last_ink(&draw_with(&mut text, vec![item(10.0, 0.0)], 120.0, 40.0, 1.0));
@@ -817,6 +819,7 @@ fn a_picture_with_all_items() {
         word_spacing: 0.0,
         width: 0.0,
         rtl: false,
+        flow: Default::default(),
     });
     items.push(DisplayItem::PopClip);
     let (sin, cos) = (-0.26f32).sin_cos();

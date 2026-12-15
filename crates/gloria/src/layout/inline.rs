@@ -11,6 +11,7 @@ use crate::geom::{Point, Rect};
 use crate::bidi::{self, Bracket, Class};
 use crate::host::{FontId, FontMetrics};
 use crate::style::*;
+use crate::writing::TextFlow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -1259,30 +1260,81 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         text: String,
         width: f32,
         src: (u32, u32),
+        /// The form of the text, or `None` for a word of vertical text with characters of two forms.
+        flow: Option<TextFlow>,
     }
+    // The form of a text with the style of a run.
+    let flow_of = |run: usize, text: &str| -> Option<TextFlow> {
+        let style = &runs[run].style;
+        if !style.space.is_vertical() {
+            return Some(TextFlow::Horizontal);
+        }
+        let parts = crate::writing::flow_runs(style, text);
+        match parts.len() {
+            0 => Some(crate::writing::text_flow(style, ' ')),
+            1 => Some(parts[0].2),
+            _ => None,
+        }
+    };
     let mut pending: Option<Pending> = None;
-    let flush = |pending: &mut Option<Pending>, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>| {
-        if let Some(p) = pending.take() {
-            let run = &runs[p.run];
-            let shift = frames.last().map_or(0.0, |f| f.shift);
-            let frag = Fragment::new(
-                Rect::new(p.x, baseline - shift - run.metrics.ascent, p.width, run.metrics.ascent + run.metrics.descent),
+    let flush = |pending: &mut Option<Pending>, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, cx: &mut LayoutCx| {
+        let Some(p) = pending.take() else { return };
+        let run = &runs[p.run];
+        let shift = frames.last().map_or(0.0, |f| f.shift);
+        let rtl = p.level % 2 == 1;
+        let make = |text: String, x: f32, width: f32, src: (u32, u32), flow: TextFlow| {
+            Fragment::new(
+                Rect::new(x, baseline - shift - run.metrics.ascent, width, run.metrics.ascent + run.metrics.descent),
                 FragKind::Text(Box::new(TextFrag {
-                    text: p.text,
+                    text,
                     style: run.style.clone(),
                     node: run.node,
                     font: run.font,
                     ascent: run.metrics.ascent,
                     justify,
-                    rtl: p.level % 2 == 1,
-                    src: p.src,
+                    rtl,
+                    flow,
+                    src,
                 })),
                 Vec::new(),
-            );
-            match frames.last_mut() {
-                Some(f) => f.children.push(frag),
-                None => line_children.push(frag),
+            )
+        };
+        let mut frags = Vec::new();
+        match p.flow {
+            Some(flow) => frags.push(make(p.text, p.x, p.width, p.src, flow)),
+            None => {
+                // One word of vertical text with upright characters and with sideways characters: each part
+                // with one form is a fragment.
+                let parts = crate::writing::flow_runs(&run.style, &p.text);
+                let len = p.src.1 - p.src.0;
+                let exact = p.text.len() as u32 == len;
+                let count = parts.len();
+                let mut used = 0.0;
+                for (i, (from, to, flow)) in parts.into_iter().enumerate() {
+                    let part = &p.text[from..to];
+                    let last = i + 1 == count;
+                    let w = if last { (p.width - used).max(0.0) } else { cx.measure(&run.style, part) };
+                    // The text is in logical order: its start is at the right end in a run from right to left.
+                    let x = if rtl { p.x + p.width - used - w } else { p.x + used };
+                    used += w;
+                    // The text can be another text than the text of the node (`text-transform`): then the
+                    // ranges are not exact.
+                    let src = if exact {
+                        (p.src.0 + from as u32, p.src.0 + to as u32)
+                    } else {
+                        (p.src.0 + (from as u32).min(len), if last { p.src.1 } else { p.src.0 + (to as u32).min(len) })
+                    };
+                    frags.push(make(part.to_string(), x, w, src, flow));
+                }
+                // The children of a line are in visual order.
+                if rtl {
+                    frags.reverse();
+                }
             }
+        }
+        match frames.last_mut() {
+            Some(f) => f.children.extend(frags),
+            None => line_children.extend(frags),
         }
     };
     let close_frame = |x: &mut f32, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, cx: &LayoutCx| {
@@ -1319,6 +1371,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 last_baseline: None,
                 overflow: Rect::default(),
                 sticky: Default::default(),
+                flow: Default::default(),
                 role: "inline",
             },
         );
@@ -1352,7 +1405,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         }
         // The frames of the boxes that do not contain the leaf end here.
         while frames.last().is_some_and(|f| Some(f.k) != common) {
-            flush(&mut pending, &mut frames, &mut line_children);
+            flush(&mut pending, &mut frames, &mut line_children, cx);
             if let Some(f) = frames.last() {
                 if let Some(l) = lines.get_mut(&f.k) {
                     l.in_frame = false;
@@ -1361,7 +1414,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             close_frame(&mut x, &mut frames, &mut line_children, cx);
         }
         for &k in path.iter().rev() {
-            flush(&mut pending, &mut frames, &mut line_children);
+            flush(&mut pending, &mut frames, &mut line_children, cx);
             let Some(l) = lines.get_mut(&k) else { continue };
             l.in_frame = true;
             // The frame has the leaves that follow in visual order and that are in the box. Its leaves on this
@@ -1393,8 +1446,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             LeafKind::Text { unit, run, .. } => {
                 let (Unit::Word { text, src, .. } | Unit::Space { text, src, .. }) = &units[*unit] else { unreachable!() };
                 let src = *src;
+                let flow = flow_of(*run, text);
                 match &mut pending {
-                    Some(p) if p.run == *run && p.level == leaf.level => {
+                    Some(p) if p.run == *run && p.level == leaf.level && flow.is_some() && p.flow == flow => {
                         // In a run from right to left, the visual order is the reverse of the logical order.
                         if leaf.level % 2 == 1 {
                             p.text.insert_str(0, text);
@@ -1405,14 +1459,14 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         p.src = (p.src.0.min(src.0), p.src.1.max(src.1));
                     }
                     _ => {
-                        flush(&mut pending, &mut frames, &mut line_children);
-                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src });
+                        flush(&mut pending, &mut frames, &mut line_children, cx);
+                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src, flow });
                     }
                 }
                 x += leaf.width;
             }
             LeafKind::Atom { b: ab, frag, dims, abs, v } => {
-                flush(&mut pending, &mut frames, &mut line_children);
+                flush(&mut pending, &mut frames, &mut line_children, cx);
                 let mut frag = std::mem::replace(frag, Fragment::new(Rect::default(), FragKind::Line, Vec::new()));
                 let top = match v.above {
                     Some(a) => baseline - a,
@@ -1447,14 +1501,14 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 cx.push_abs(ab, Point::new(sx, *sy), rtl);
             }
             LeafKind::Mark { run, at } => {
-                flush(&mut pending, &mut frames, &mut line_children);
-                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at) });
-                flush(&mut pending, &mut frames, &mut line_children);
+                flush(&mut pending, &mut frames, &mut line_children, cx);
+                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at), flow: flow_of(*run, "") });
+                flush(&mut pending, &mut frames, &mut line_children, cx);
             }
             LeafKind::Empty => {}
         }
     }
-    flush(&mut pending, &mut frames, &mut line_children);
+    flush(&mut pending, &mut frames, &mut line_children, cx);
     while !frames.is_empty() {
         close_frame(&mut x, &mut frames, &mut line_children, cx);
     }
@@ -1485,6 +1539,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     ascent: strut.ascent,
                     justify: 0.0,
                     rtl: false,
+                    flow: crate::writing::text_flow(style, '\u{2026}'),
                     src: (0, 0),
                 })),
                 Vec::new(),
