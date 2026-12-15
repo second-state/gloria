@@ -147,6 +147,7 @@ impl ImageRendering {
     }
 }
 keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
+keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
@@ -1173,6 +1174,8 @@ pub struct ComputedStyle {
     pub word_break: WordBreak,
     pub overflow_wrap: OverflowWrap,
     pub pointer_events: PointerEvents,
+    /// `user-select`. The used value is `crate::editing::user_select`.
+    pub user_select: UserSelect,
     // The presentation properties of SVG elements (`crate::svg::inline`).
     pub fill: SvgValue,
     pub stroke: SvgValue,
@@ -1496,6 +1499,7 @@ impl ComputedStyle {
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             pointer_events: PointerEvents::Auto,
+            user_select: UserSelect::Auto,
             fill: SvgValue::default(),
             stroke: SvgValue::default(),
             fill_opacity: SvgValue::default(),
@@ -1548,6 +1552,7 @@ impl ComputedStyle {
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             pointer_events: parent.pointer_events,
+            user_select: UserSelect::Auto,
             fill: parent.fill.clone(),
             stroke: parent.stroke.clone(),
             fill_opacity: parent.fill_opacity.clone(),
@@ -1576,7 +1581,7 @@ impl ComputedStyle {
             ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };
         }
         copy!(
-            color color_wide visibility cursor pointer_events opacity z_index
+            color color_wide visibility cursor pointer_events user_select opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin

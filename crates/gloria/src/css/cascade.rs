@@ -761,7 +761,9 @@ impl<'a> Cx<'a> {
                 && match pseudo {
                     Pseudo::Before | Pseudo::After => style.display != Display::None,
                     Pseudo::Marker => style.display == Display::ListItem,
-                    Pseudo::Placeholder | Pseudo::Selection => text_control,
+                    Pseudo::Placeholder => text_control,
+                    // The selected text of each element can have the style.
+                    Pseudo::Selection => true,
                     Pseudo::FirstLetter => block_container,
                     Pseudo::Scrollbar => scrolls,
                 };

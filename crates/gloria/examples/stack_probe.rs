@@ -269,6 +269,11 @@ fn cases() -> Vec<(&'static str, String)> {
         ("layout-deep-mixed", js("var d=document.body;var s=['display:flex','display:grid','display:table','float:left','display:inline-block','position:absolute','','display:table-cell','display:inline'];for(var i=0;i<9000;i++){var c=document.createElement(i%9==8?'span':'div');c.style.cssText=s[i%9];d.appendChild(c);d=c} d.textContent='x';d.getBoundingClientRect().width".to_string())),
         ("layout-deep-restyle", js(deep("div", "", "d.getBoundingClientRect();document.body.firstChild.style.color='red';document.body.firstChild.className='a';var st=document.createElement('style');st.textContent='.a div{color:blue} div div div{margin:0}';document.head.appendChild(st);getComputedStyle(d).color.length"))),
         ("layout-deep-transition", js(deep("div", "transition:opacity 1s", "d.getBoundingClientRect();document.body.firstChild.style.opacity='.5';d.style.opacity='.5';getComputedStyle(d).opacity.length"))),
+        ("selection-deep-inline", js(deep("span", "", "getSelection().selectAllChildren(document.body);getSelection().toString().length"))),
+        ("selection-deep-block", js(deep("div", "user-select:text", "getSelection().selectAllChildren(document.body);getSelection().toString().length"))),
+        ("edit-deep-inline", js(deep("span", "", "document.body.contentEditable='true';getSelection().collapse(d.firstChild,1);document.execCommand('insertText',false,'a b');document.execCommand('bold');getSelection().setBaseAndExtent(d.firstChild,0,d.firstChild,2);document.execCommand('bold');document.execCommand('italic');document.execCommand('bold');document.execCommand('insertParagraph');document.execCommand('delete');document.execCommand('insertHTML',false,'<p>x</p>');getSelection().selectAllChildren(document.body);document.execCommand('delete');document.execCommand('undo');document.execCommand('undo');document.execCommand('redo');document.body.textContent.length"))),
+        ("edit-deep-block", js(deep("div", "", "document.designMode='on';getSelection().collapse(d.firstChild,1);document.execCommand('insertText',false,'a b');document.execCommand('bold');getSelection().setBaseAndExtent(d.firstChild,0,d.firstChild,2);document.execCommand('bold');document.execCommand('italic');document.execCommand('bold');document.execCommand('insertParagraph');document.execCommand('delete');document.execCommand('insertHTML',false,'<p>x</p>');getSelection().selectAllChildren(document.body);document.execCommand('delete');document.execCommand('undo');document.execCommand('undo');document.execCommand('redo');document.body.textContent.length"))),
+        ("edit-deep-format", js(deep("b", "", "document.body.contentEditable='true';getSelection().collapse(d.firstChild,1);document.execCommand('insertText',false,'a b');document.execCommand('bold');getSelection().setBaseAndExtent(d.firstChild,0,d.firstChild,2);document.execCommand('bold');document.execCommand('italic');document.execCommand('bold');document.execCommand('insertParagraph');document.execCommand('delete');document.execCommand('insertHTML',false,'<p>x</p>');getSelection().selectAllChildren(document.body);document.execCommand('delete');document.execCommand('undo');document.execCommand('undo');document.execCommand('redo');document.body.textContent.length"))),
         ("layout-deep-table-html", format!("html:{}x", rep("<table><tbody><tr><td>", 300))),
         ("layout-deep-select-html", format!("html:{}x", rep("<select><option><optgroup>", 5000))),
         ("layout-deep-button-html", format!("html:{}x", rep("<button><fieldset><legend><details><summary>", 2000))),
@@ -454,6 +459,16 @@ fn run(input: &str) -> String {
     page.handle_event(InputEvent::PointerMove { x: 5.0, y: 5.0 });
     page.handle_event(InputEvent::PointerDown { x: 5.0, y: 5.0, button: PointerButton::Primary });
     page.handle_event(InputEvent::PointerUp { x: 5.0, y: 5.0, button: PointerButton::Primary });
+    // The selection of the document and the edits of an editing host.
+    let shift = gloria::page::Modifiers { shift: true, ..Default::default() };
+    page.handle_event(InputEvent::Text("x".to_string()));
+    page.handle_event(InputEvent::KeyDown { key: gloria::page::Key::Backspace, modifiers: Default::default() });
+    page.handle_event(InputEvent::KeyDown { key: gloria::page::Key::ArrowRight, modifiers: shift });
+    page.handle_event(InputEvent::KeyDown { key: gloria::page::Key::ArrowDown, modifiers: shift });
+    page.select_all();
+    let _ = page.selected_text().len() + page.selected_html().len();
+    page.copy();
+    let _ = page.text_input_state();
     page.handle_event(InputEvent::Wheel { x: 5.0, y: 5.0, dx: 0.0, dy: 10.0 });
     page.scroll_to(0.0, 20.0);
     page.set_viewport(Viewport { width: 300.0, height: 300.0, device_pixel_ratio: 1.0 });

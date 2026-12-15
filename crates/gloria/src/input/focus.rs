@@ -43,7 +43,8 @@ pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
         || dom.is_html(n, "textarea")
         || (dom.is_html(n, "input") && !dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
         || is_details_summary(dom, n);
-    native || tab_index(dom, n).is_some()
+    // An editing host is focusable (HTML Standard, "focusable area").
+    native || tab_index(dom, n).is_some() || crate::editing::editing_host(dom, n) == Some(n)
 }
 
 /// The elements that the Tab key visits, in order: first the elements with a positive `tabindex` in the order of
@@ -285,7 +286,7 @@ impl Page {
     }
 
     pub(crate) fn compute_text_input(&mut self) -> Option<TextInputState> {
-        let n = self.editable_focus()?;
+        let Some(n) = self.editable_focus() else { return self.rich_text_input() };
         let mut kind = text_control_kind(&self.dom, n)?;
         if kind != TextInputKind::Multiline && kind != TextInputKind::Password {
             match self.dom.attr(n, "inputmode").map(str::to_ascii_lowercase).as_deref() {

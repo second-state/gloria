@@ -32,6 +32,32 @@ pub struct PaintInput<'a> {
     pub frames: &'a HashMap<NodeId, std::rc::Rc<DisplayList>>,
     /// True if the builder paints the scroll bars.
     pub scrollbars: bool,
+    /// The selection of the document and its caret.
+    pub selection: &'a SelectionPaint,
+}
+
+/// What the builder paints for the selection of the document. The page calculates it from the selection and
+/// the fragment tree (`crate::input::select`). The places are relative to a fragment, so the builder needs no
+/// text measurement.
+#[derive(Default)]
+pub struct SelectionPaint {
+    /// The text fragments with a selected part or with the caret. The key is the node and the byte range of
+    /// the fragment in the text of the node (`TextFrag::src`).
+    pub text: HashMap<(NodeId, u32, u32), TextMark>,
+    /// The selected elements that are one piece (an image, for example): the color above the box.
+    pub pieces: HashMap<NodeId, Color>,
+    /// The caret in a box without text: the element, and the rectangle relative to its border box.
+    pub caret: Option<(NodeId, Rect, Color)>,
+}
+
+/// The selected part of one text fragment, and the caret in it.
+#[derive(Default)]
+pub struct TextMark {
+    /// The distances from the left end of the fragment to the two ends of the selected part, the color behind
+    /// the text, and the color of the selected text if it is not the color of the text.
+    pub range: Option<(f32, f32, Color, Option<Color>)>,
+    /// The distance from the left end of the fragment to the caret, and the color of the caret.
+    pub caret: Option<(f32, Color)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -776,7 +802,18 @@ impl<'a> Builder<'a> {
             self.region(f, Rect::new(pos.x, pos.y, f.rect.width, f.rect.height), Radii::ZERO, style);
             return;
         }
-        if style.visibility != Visibility::Visible || t.text.is_empty() {
+        if style.visibility != Visibility::Visible {
+            return;
+        }
+        let mark = t.node.and_then(|n| self.input.selection.text.get(&(n, t.src.0, t.src.1)));
+        let selected = mark.and_then(|m| m.range).map(|(a, b, background, color)| (Rect::new(pos.x + a.min(b), pos.y, (a - b).abs(), f.rect.height), background, color));
+        if let Some((rect, background, _)) = selected {
+            self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
+        }
+        if let Some((x, color)) = mark.and_then(|m| m.caret) {
+            self.items.push(DisplayItem::Rect { rect: Rect::new((pos.x + x).round(), pos.y, 1.0, f.rect.height), color, radii: Radii::ZERO });
+        }
+        if t.text.is_empty() {
             return;
         }
         // The first shadow of the list is the top shadow. All shadows are below the text.
@@ -801,6 +838,14 @@ impl<'a> Builder<'a> {
             }
         }
         self.text_items(f, t, pos, None);
+        if let Some((rect, background, Some(color))) = selected {
+            // The selected part with its color: the text again, only in the rectangle of the part. The host
+            // shapes the same string, so the glyphs do not move.
+            self.items.push(DisplayItem::PushClip { rect, radii: Radii::ZERO });
+            self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
+            self.text_items(f, t, pos, Some(color));
+            self.items.push(DisplayItem::PopClip);
+        }
     }
 
     /// Makes the items of a text fragment and of its decoration lines. A shadow gives its color to all of them.
@@ -871,6 +916,18 @@ impl<'a> Builder<'a> {
 
     /// Paints the shadows, the background, the borders, and the replaced content of one box.
     fn decorations(&mut self, f: &Fragment, pos: Point) {
+        self.box_decorations(f, pos);
+        let Some(n) = f.as_box().and_then(|b| b.node).filter(|_| self.hit.is_none()) else { return };
+        let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        if let Some(color) = self.input.selection.pieces.get(&n) {
+            self.items.push(DisplayItem::Rect { rect, color: *color, radii: Radii::ZERO });
+        }
+        if let Some((_, caret, color)) = self.input.selection.caret.filter(|c| c.0 == n) {
+            self.items.push(DisplayItem::Rect { rect: Rect::new((pos.x + caret.x).round(), pos.y + caret.y, caret.width, caret.height), color, radii: Radii::ZERO });
+        }
+    }
+
+    fn box_decorations(&mut self, f: &Fragment, pos: Point) {
         let Some(b) = f.as_box() else { return };
         let style = &b.style;
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);

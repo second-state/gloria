@@ -522,13 +522,35 @@ impl gloria_js::Engine {
 pub trait Clipboard {
     fn read_text(&mut self) -> Option<String>;
     fn write_text(&mut self, text: &str);
+    fn read_html(&mut self) -> Option<String> { None }
+    fn write_html(&mut self, _html: &str) {}
 }
 impl Page { pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>); }
 ```
 
-Optional. The page calls it for cut, copy, and paste in a text control (`Page::cut`, `copy`, `paste`, and
-Ctrl+X, Ctrl+C, Ctrl+V). Without it the page keeps the text in itself, so copy and paste work in one page.
-A password field does not copy.
+Optional. The page calls it for cut, copy, and paste (`Page::cut`, `copy`, `paste`, and Ctrl+X, Ctrl+C, Ctrl+V)
+in a text control and in the document. Without it the page keeps the data in itself, so copy and paste work in
+one page. A password field does not copy.
+
+- A copy calls `write_text` and then `write_html`. The HTML is the selected part of the document; a text control
+  gives an empty string. A host that keeps only text does not implement the two HTML functions.
+- Call `Page::copy`, `cut`, and `paste` only when the user asked for the action. Each call dispatches a `copy`,
+  `cut`, or `paste` event to the scripts of the document, and a `paste` event shows them the data of the clipboard.
+- A host with its own clipboard code reads the selection with `Page::selected_text()` and `Page::selected_html()`.
+  These two functions dispatch no event. `Page::clear_selection()` removes the selection.
+
+The selection of the document: the user selects text of a document with the pointer events and the key events that the host sends: a press, a
+drag, two and three presses, Shift with the arrow keys, and Ctrl+A. The page paints the selection into the display
+list. The host does nothing for this, with one exception: `InputEvent::PointerDown` has no modifier keys, so a
+host with a keyboard states them before the pointer event.
+
+```rust
+page.set_modifiers(Modifiers { shift: true, ..Modifiers::default() });
+page.handle_event(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+```
+
+The state stays until the next call of `set_modifiers`. A press with the Shift key moves the end of the selection
+to the point.
 
 ### 3.7 Dialogs
 
@@ -683,7 +705,9 @@ pub struct TextInputState {
 }
 ```
 
-The state is `Some` while a text control that the user can change has the focus. The state is the state at the
+The state is `Some` while a text control that the user can change has the focus, or an editing host
+(`contenteditable`, `designMode`). For an editing host, `node` is the host, `kind` is `Multiline` unless
+`inputmode` says more, and `value` is the text of the host as the user sees it. The state is the state at the
 last `pump`. `Pump::text_input_changed` and `PageEvent::TextInputChanged` say that it changed: the focus moved, or
 the value, the selection, or the place of the control changed.
 
@@ -708,7 +732,9 @@ give `None`.
 
 Other functions for a host that has its own editing UI: `Page::focused`, `focus_element(node, ring)`,
 `focus_next(backward)`, `insert_text`, `select_all`, `copy`, `cut`, `paste`, `undo`, `redo`,
-`set_text_selection(node, anchor, focus)` (byte offsets).
+`set_text_selection(node, anchor, focus)` (byte offsets). `insert_text`, `undo`, `redo`, and the composition
+events work in a text control and in an editing host. `set_text_selection` is for a text control; the selection
+in an editing host is the selection of the document (`Page::set_document_selection`).
 
 ### 4.5 The pickers for dates and colors
 

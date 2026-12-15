@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Selection and editing</title>
+<style>
+  body { margin: 20px; font: 16px/1.5 sans-serif; background: #f4f1ea; color: #1f2933; }
+  h2 { font-size: 16px; margin: 18px 0 8px; }
+  p { margin: 0 0 8px; }
+
+  /* The selected text of this paragraph has its own colors. */
+  #read::selection, #read *::selection { background: #ffd54a; color: #7a1f00; }
+  .fixed { user-select: none; color: #7b8794; }
+  .all { user-select: all; background: #dbe4ff; padding: 0 4px; }
+
+  #editor, #plain { padding: 8px 12px; background: white; border: 1px solid #9aa5b1; border-radius: 6px; }
+  #editor { min-height: 96px; }
+  #editor:focus, #plain:focus { outline: 2px solid #2463eb; }
+  #editor p:last-child { margin-bottom: 0; }
+  #log { margin: 0; min-height: 84px; padding: 8px 12px; font: 12px/1.4 monospace; white-space: pre-wrap; background: #1f2933; color: #c7f0d8; }
+</style>
+</head>
+<body>
+<h2>Text that the user selects</h2>
+<p id="read">Drag across this paragraph to select its text. The selected text has the colors of a <code>::selection</code> rule.</p>
+<p class="fixed">This paragraph has <code>user-select: none</code>. A drag does not select it.</p>
+<p>One press on <span class="all">this piece</span> selects all of it.</p>
+
+<h2>An editing host</h2>
+<div id="editor" contenteditable="true"><p>Type here. <b>Ctrl+B</b>, <i>Ctrl+I</i>, and <u>Ctrl+U</u> change the format.</p><p>Enter makes a paragraph. Ctrl+Z takes an edit back.</p></div>
+
+<h2>An editing host for text only</h2>
+<div id="plain" contenteditable="plaintext-only">This host takes text and line breaks.</div>
+
+<h2>The input events</h2>
+<pre id="log"></pre>
+
+<script>
+  const log = document.getElementById('log');
+  const lines = [];
+  const note = (text) => {
+    lines.push(text);
+    while (lines.length > 6) lines.shift();
+    log.textContent = lines.join('\n');
+  };
+  for (const type of ['beforeinput', 'input']) {
+    document.addEventListener(type, (e) => note(type + ' ' + e.inputType + (e.data === null ? '' : ' ' + JSON.stringify(e.data))));
+  }
+  for (const type of ['copy', 'cut', 'paste']) {
+    document.addEventListener(type, (e) => note(type + ' ' + JSON.stringify(e.clipboardData.getData('text/plain'))));
+  }
+  document.addEventListener('selectionchange', () => { document.title = 'Selected: ' + String(getSelection()).length; });
+</script>
+</body>
+</html>

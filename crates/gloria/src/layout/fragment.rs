@@ -118,6 +118,9 @@ pub struct TextFrag {
     /// The text goes from right to left: its level in the Unicode Bidirectional Algorithm is odd. The text is in
     /// logical order.
     pub rtl: bool,
+    /// The byte range of the text in the text of the node. The text of the fragment can be shorter than the
+    /// range (white space collapsed), and `text-transform` can change its length.
+    pub src: (u32, u32),
 }
 
 impl Fragment {
@@ -244,6 +247,10 @@ pub fn dump(root: &Fragment, dom: &Dom) -> String {
 
 fn dump_into(f: &Fragment, dom: &Dom, ox: f32, oy: f32, depth: usize, out: &mut String) {
     if crate::guard::stack_low() {
+        return;
+    }
+    // The empty fragment of a forced line break is not in the dump.
+    if matches!(&f.kind, FragKind::Text(t) if t.text.is_empty()) {
         return;
     }
     let x = ox + f.rect.x;

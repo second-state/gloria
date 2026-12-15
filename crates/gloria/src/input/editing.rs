@@ -94,16 +94,16 @@ impl Page {
     /// Takes back the last edit of the text control with the focus. Returns false if no text control that the
     /// user can change has the focus, or if its history has no edit.
     pub fn undo(&mut self) -> bool {
-        self.history_step(false)
+        self.in_key_frame(|page| page.history_step(false))
     }
 
     /// Does again the edit that `undo` took back last.
     pub fn redo(&mut self) -> bool {
-        self.history_step(true)
+        self.in_key_frame(|page| page.history_step(true))
     }
 
     fn history_step(&mut self, redo: bool) -> bool {
-        let Some(n) = self.editable_focus() else { return false };
+        let Some(n) = self.editable_focus() else { return self.rich_history(redo) };
         self.input.composition = None;
         let (anchor, focus) = self.dom.selection(n);
         let now = history::State { text: self.dom.control_value(n), anchor, focus };
@@ -129,7 +129,10 @@ impl Page {
     /// The default action of committed text: the text replaces the selection of the text control with the focus.
     /// Text that comes after a composition replaces the composition.
     pub fn insert_text(&mut self, text: &str) {
-        let Some(n) = self.editable_focus() else { return };
+        let Some(n) = self.editable_focus() else {
+            self.rich_insert_text(text);
+            return;
+        };
         self.input.composition = None;
         let mut buffer = self.buffer(n);
         let changed = buffer.insert(text, self.is_multiline(n), self.max_length(n));
@@ -140,7 +143,10 @@ impl Page {
     /// under it. It is not in the value. `cursor` is the byte offset of the caret in the text. An empty text ends
     /// the composition.
     pub fn set_composition(&mut self, text: &str, cursor: usize) {
-        let Some(n) = self.editable_focus() else { return };
+        let Some(n) = self.editable_focus() else {
+            self.rich_set_composition(text, cursor);
+            return;
+        };
         if text.is_empty() {
             self.end_composition();
             return;
@@ -160,28 +166,44 @@ impl Page {
     /// The default action of the end of a composition: the text of the composition goes away. The input method
     /// sends the text that the user accepted as committed text.
     pub fn end_composition(&mut self) {
+        self.rich_end_composition();
         if self.input.composition.take().is_some() {
             self.input.reveal_caret = true;
             self.c.paint_dirty = true;
         }
     }
 
-    fn write_clipboard(&mut self, text: &str) {
+    pub(crate) fn write_clipboard(&mut self, text: &str) {
         match &mut self.input.clipboard {
             Some(c) => c.write_text(text),
-            None => self.input.own_clipboard = text.to_string(),
+            None => self.input.own_clipboard = (text.to_string(), String::new()),
         }
     }
 
-    fn read_clipboard(&mut self) -> Option<String> {
+    pub(crate) fn read_clipboard(&mut self) -> Option<String> {
         match &mut self.input.clipboard {
             Some(c) => c.read_text(),
-            None => Some(self.input.own_clipboard.clone()).filter(|t| !t.is_empty()),
+            None => Some(self.input.own_clipboard.0.clone()).filter(|t| !t.is_empty()),
+        }
+    }
+
+    /// Gives the HTML of a copy to the clipboard. `write_clipboard` comes first.
+    pub(crate) fn write_clipboard_html(&mut self, html: &str) {
+        match &mut self.input.clipboard {
+            Some(c) => c.write_html(html),
+            None => self.input.own_clipboard.1 = html.to_string(),
+        }
+    }
+
+    pub(crate) fn read_clipboard_html(&mut self) -> Option<String> {
+        match &mut self.input.clipboard {
+            Some(c) => c.read_html(),
+            None => Some(self.input.own_clipboard.1.clone()).filter(|t| !t.is_empty()),
         }
     }
 
     /// Copies the selection of the text control with the focus. A password field does not give its text.
-    pub fn copy(&mut self) -> bool {
+    pub(crate) fn copy_control(&mut self) -> bool {
         let Some(n) = self.dom.document_data().focus.filter(|n| text_control_kind(&self.dom, *n).is_some_and(|k| k != TextInputKind::Password)) else {
             return false;
         };
@@ -195,9 +217,9 @@ impl Page {
     }
 
     /// Copies the selection, then removes it from the value.
-    pub fn cut(&mut self) -> bool {
+    pub(crate) fn cut_control(&mut self) -> bool {
         let Some(n) = self.editable_focus() else { return false };
-        if !self.copy() {
+        if !self.copy_control() {
             return false;
         }
         let mut buffer = self.buffer(n);
@@ -207,12 +229,12 @@ impl Page {
         true
     }
 
-    /// Replaces the selection with the text of the clipboard.
-    pub fn paste(&mut self) -> bool {
+    /// Replaces the selection of the text control with the focus with text of the clipboard.
+    pub(crate) fn paste_control(&mut self, text: Option<String>) -> bool {
         if self.editable_focus().is_none() {
             return false;
         }
-        match self.read_clipboard() {
+        match text {
             Some(text) => {
                 self.input.input_type = Some("insertFromPaste");
                 self.insert_text(&text);
@@ -223,7 +245,7 @@ impl Page {
     }
 
     /// Selects all the text of the text control with the focus.
-    pub fn select_all(&mut self) -> bool {
+    pub(crate) fn select_all_control(&mut self) -> bool {
         let Some(n) = self.dom.document_data().focus.filter(|n| text_control_kind(&self.dom, *n).is_some()) else { return false };
         let mut buffer = self.buffer(n);
         buffer.select_all();

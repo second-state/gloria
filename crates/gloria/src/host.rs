@@ -265,12 +265,21 @@ impl Entropy for TestEntropy {
     }
 }
 
-/// The clipboard of the host. The page calls it for cut, copy, and paste in a text control.
+/// The clipboard of the host. The page calls it for cut, copy, and paste in a text control, in an editing host,
+/// and for a copy of the selection of the document.
 /// A page without a clipboard keeps the text in itself.
 pub trait Clipboard {
     /// The text of the clipboard, or `None` if the clipboard has no text.
     fn read_text(&mut self) -> Option<String>;
     fn write_text(&mut self, text: &str);
+    /// The HTML of the clipboard, or `None` if the clipboard has no HTML. The page gives it to the `paste`
+    /// event, and an editing host takes it. The default has no HTML.
+    fn read_html(&mut self) -> Option<String> {
+        None
+    }
+    /// The HTML of a copy of the selection of the document. It comes after `write_text` for the same copy.
+    /// The default does nothing.
+    fn write_html(&mut self, _html: &str) {}
 }
 
 /// A network that fails each request. Use it for pages that have no sub-resources.

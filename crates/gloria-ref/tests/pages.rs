@@ -653,3 +653,54 @@ fn filters_page() {
     let edge = pixel(&p2, 310, 120).0;
     assert!(edge > 40 && edge < 230, "blur at 2x: {edge}");
 }
+
+#[test]
+fn editable_page_selects_and_edits() {
+    use gloria_ref::{run_script, settle, ManualClock};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("editable.html");
+    let text = SharedText::new(CosmicText::new());
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    page.navigate(&format!("file://{}", path.to_str().expect("a path in UTF-8")));
+    settle(&mut page);
+    // The places come from the layout: the fonts are the fonts of the machine.
+    let mut rect = |page: &mut Page, id: &str| -> (f32, f32, f32, f32) {
+        let r = page.eval(&format!("(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(); }})()")).expect("a rectangle");
+        let v: Vec<f32> = r.split(',').map(|n| n.parse().expect("a number")).collect();
+        (v[0], v[1], v[2], v[3])
+    };
+    let count = |pixmap: &tiny_skia::Pixmap, color: (u8, u8, u8)| (0..pixmap.height()).flat_map(|y| (0..pixmap.width()).map(move |x| (x, y))).filter(|(x, y)| pixel(pixmap, *x, *y) == color).count();
+    let mark = (0xff, 0xd5, 0x4a);
+    assert_eq!(count(&render_page(&page, &text), mark), 0);
+    // A drag in the first line of the paragraph selects text, and the highlight has the color of `::selection`.
+    let (x, y, w, _) = rect(&mut page, "read");
+    run_script(&mut page, &text, &clock, &format!("drag {},{} {},{}", x + 4.0, y + 12.0, x + w - 40.0, y + 12.0)).expect("the steps");
+    let selected = page.selected_text();
+    assert!(selected.starts_with("Drag across") || selected.starts_with("rag across"), "{selected}");
+    assert!(count(&render_page(&page, &text), mark) > 500);
+    assert_eq!(page.title(), format!("Selected: {}", selected.encode_utf16().count()));
+    // A drag in the paragraph with `user-select: none` selects nothing.
+    let (x, y, w, _) = rect(&mut page, "read");
+    run_script(&mut page, &text, &clock, &format!("click {},{}", x + 4.0, y + 12.0)).expect("the steps");
+    let fixed = page.eval("(() => { const r = document.querySelector('.fixed').getBoundingClientRect(); return [r.x, r.y].join(); })()").expect("a place");
+    let (fx, fy) = fixed.split_once(',').map(|(a, b)| (a.parse::<f32>().expect("x"), b.parse::<f32>().expect("y"))).expect("two numbers");
+    run_script(&mut page, &text, &clock, &format!("drag {},{} {},{}", fx + 4.0, fy + 12.0, fx + w - 40.0, fy + 12.0)).expect("the steps");
+    assert_eq!(page.selected_text(), "");
+    // The user edits the editing host: text, a format, a paragraph, and undo.
+    let (x, y, _, _) = rect(&mut page, "editor");
+    run_script(&mut page, &text, &clock, &format!("click {},{}; key Ctrl+Home; type New; key Ctrl+b; type bold", x + 20.0, y + 20.0)).expect("the steps");
+    let state = page.text_input_state().expect("the editing host has the focus");
+    assert!(state.value.starts_with("NewboldType here."), "{}", state.value);
+    let html = page.eval("document.getElementById('editor').firstChild.innerHTML").expect("the content");
+    assert!(html.starts_with("New<b>bold</b>Type here. "), "{html}");
+    run_script(&mut page, &text, &clock, "key Enter; key Ctrl+z; key Ctrl+z").expect("the steps");
+    let html = page.eval("document.getElementById('editor').firstChild.innerHTML").expect("the content");
+    assert!(html.starts_with("NewType here. "), "{html}");
+    let log = page.eval("document.getElementById('log').textContent").expect("the log");
+    assert!(log.contains("beforeinput historyUndo") && log.contains("input insertParagraph"), "{log}");
+    // The caret of the editing host shows, and it does not show after half of its period.
+    let shown = render_page(&page, &text);
+    run_script(&mut page, &text, &clock, "wait 530").expect("the steps");
+    assert_ne!(shown.data(), render_page(&page, &text).data());
+}

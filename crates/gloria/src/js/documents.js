@@ -199,7 +199,7 @@
 
   // `AbstractRange` is the parent of `Range` and `StaticRange` (DOM Standard, section 5.3). Its getters read the
   // boundary points of the two kinds: `[start, start offset, end, end offset]`.
-  let rangeState, staticState;
+  let rangeState, staticState, setRange;
   const points = (r) => {
     const p = rangeState(r) || staticState(r);
     if (p === null) throw new TypeError('Illegal invocation');
@@ -252,6 +252,8 @@
     #s; #so; #e; #eo;
     static {
       rangeState = (r) => (r !== null && typeof r === 'object' && #s in r ? [r.#s, r.#so, r.#e, r.#eo] : null);
+      // Gives a range the boundary points of the selection of Rust.
+      setRange = (r, s, so, e, eo) => { r.#s = s; r.#so = so; r.#e = e; r.#eo = eo; };
     }
     #isCollapsed() { return this.#s === this.#e && this.#so === this.#eo; }
     #common() {
@@ -462,67 +464,131 @@
 
   // ---- Selection ----
 
-  // The selection of the document has zero ranges or one range. The page does not paint it, and the text
-  // selection of a text control is not part of it.
+  // The selection of the document has zero ranges or one range. The selection is in Rust: the page changes it
+  // for the user and paints it (`input/select.rs`). This object keeps a Range with the same boundary points.
+  // `#sync` makes the two the same before each read; each function that changes the selection writes it to Rust
+  // (`#push`). The text selection of a text control is not part of it.
+  let syncSelection;
   class Selection {
     #range = null;
     #backward = false;
+    // The epoch of the selection of Rust that this object has.
+    #epoch = -1;
+    // The boundary points that Rust has, and true if a script has the Range object.
+    #pushed = null;
+    #watched = false;
+    static { syncSelection = (s) => s.#sync(); }
     constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
+    #sync() {
+      const r = this.#range;
+      if (r !== null && this.#watched) {
+        // A script changed the Range object of the selection: the selection of Rust follows.
+        const now = rangeState(r), was = this.#pushed;
+        if (was === null || now[0] !== was[0] || now[1] !== was[1] || now[2] !== was[2] || now[3] !== was[3]) {
+          this.#backward = false;
+          this.#push();
+          return;
+        }
+      }
+      const epoch = $.selEpoch(doc);
+      if (epoch === this.#epoch) return;
+      this.#epoch = epoch;
+      const state = $.selGet(doc);
+      if (state === null) { this.#range = null; this.#pushed = null; this.#watched = false; return; }
+      const a = state[0], ao = state[1], f = state[2], fo = state[3];
+      const backward = compare(f, fo, a, ao) === -1;
+      const range = r === null ? new Range() : r;
+      if (backward) setRange(range, f, fo, a, ao); else setRange(range, a, ao, f, fo);
+      this.#range = range;
+      this.#backward = backward;
+      this.#pushed = rangeState(range);
+    }
+    #push() {
+      const r = this.#range;
+      if (r === null) {
+        $.selSet(doc, null, 0, null, 0);
+        this.#pushed = null;
+        this.#watched = false;
+      } else {
+        const p = rangeState(r), b = this.#backward;
+        // Rust takes only boundary points in the document that the page shows.
+        if ($.selSet(doc, p[b ? 2 : 0], p[b ? 3 : 1], p[b ? 0 : 2], p[b ? 1 : 3])) this.#pushed = p;
+        else { this.#range = null; this.#pushed = null; this.#watched = false; }
+      }
+      this.#epoch = $.selEpoch(doc);
+    }
     #set(a, ao, f, fo) {
       const r = new Range();
       this.#backward = compare(f, fo, a, ao) === -1;
       if (this.#backward) { RP.setStart.call(r, f, fo); RP.setEnd.call(r, a, ao); } else { RP.setStart.call(r, a, ao); RP.setEnd.call(r, f, fo); }
       this.#range = r;
+      this.#watched = false;
+      this.#push();
     }
+    #clear() { this.#range = null; this.#push(); }
     // The boundary points of the range: [start, start offset, end, end offset].
     #points() { return rangeState(this.#range); }
     #collapsed() { const p = this.#points(); return p[0] === p[2] && p[1] === p[3]; }
-    get rangeCount() { return this.#range === null ? 0 : 1; }
-    get anchorNode() { return this.#range === null ? null : this.#points()[this.#backward ? 2 : 0]; }
-    get anchorOffset() { return this.#range === null ? 0 : this.#points()[this.#backward ? 3 : 1]; }
-    get focusNode() { return this.#range === null ? null : this.#points()[this.#backward ? 0 : 2]; }
-    get focusOffset() { return this.#range === null ? 0 : this.#points()[this.#backward ? 1 : 3]; }
-    get isCollapsed() { return this.#range === null || this.#collapsed(); }
-    get type() { return this.#range === null ? 'None' : this.#collapsed() ? 'Caret' : 'Range'; }
-    get direction() { return this.#range === null || this.#collapsed() ? 'none' : this.#backward ? 'backward' : 'forward'; }
+    get rangeCount() { this.#sync(); return this.#range === null ? 0 : 1; }
+    get anchorNode() { this.#sync(); return this.#range === null ? null : this.#points()[this.#backward ? 2 : 0]; }
+    get anchorOffset() { this.#sync(); return this.#range === null ? 0 : this.#points()[this.#backward ? 3 : 1]; }
+    get focusNode() { this.#sync(); return this.#range === null ? null : this.#points()[this.#backward ? 0 : 2]; }
+    get focusOffset() { this.#sync(); return this.#range === null ? 0 : this.#points()[this.#backward ? 1 : 3]; }
+    get isCollapsed() { this.#sync(); return this.#range === null || this.#collapsed(); }
+    get type() { this.#sync(); return this.#range === null ? 'None' : this.#collapsed() ? 'Caret' : 'Range'; }
+    get direction() { this.#sync(); return this.#range === null || this.#collapsed() ? 'none' : this.#backward ? 'backward' : 'forward'; }
     getRangeAt(i) {
+      this.#sync();
       if (num(i) >>> 0 !== 0 || this.#range === null) fail('IndexSizeError', 'The selection has no range with this index');
+      // The script can change the Range object from now on: the page asks for the state before it paints.
+      this.#watched = true;
+      $.selWatch(doc);
       return this.#range;
     }
     addRange(r) {
+      this.#sync();
       const state = rangeState(r);
       if (state === null) throw new TypeError('The argument is not a Range');
       // A range of another tree is not added, and a selection has only one range.
       if (this.#range !== null || rootOf(state[0]) !== doc) return;
       this.#range = r;
       this.#backward = false;
+      this.#push();
+      if (this.#range !== null) { this.#watched = true; $.selWatch(doc); }
     }
     removeRange(r) {
+      this.#sync();
       if (r !== this.#range) fail('NotFoundError', 'The range is not in the selection');
-      this.#range = null;
+      this.#clear();
     }
-    removeAllRanges() { this.#range = null; }
-    empty() { this.#range = null; }
+    removeAllRanges() { this.#sync(); this.#clear(); }
+    empty() { this.#sync(); this.#clear(); }
     collapse(n, offset = 0) {
+      this.#sync();
       if (n !== null && n !== undefined) node(n);
       offset = num(offset);
-      if (n === null || n === undefined) { this.#range = null; return; }
+      if (n === null || n === undefined) { this.#clear(); return; }
       offset = point(n, offset);
       if (rootOf(n) !== doc) return;
       this.#set(n, offset, n, offset);
     }
     setPosition(n, offset = 0) { SP.collapse.call(this, n, offset); }
     collapseToStart() {
+      this.#sync();
       if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
       RP.collapse.call(this.#range, true);
       this.#backward = false;
+      this.#push();
     }
     collapseToEnd() {
+      this.#sync();
       if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
       RP.collapse.call(this.#range, false);
       this.#backward = false;
+      this.#push();
     }
     extend(n, offset = 0) {
+      this.#sync();
       node(n);
       offset = num(offset);
       if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
@@ -532,6 +598,7 @@
       this.#set(p[b ? 2 : 0], p[b ? 3 : 1], n, offset);
     }
     setBaseAndExtent(a, ao, f, fo) {
+      this.#sync();
       node(a);
       ao = num(ao);
       node(f);
@@ -542,12 +609,19 @@
       this.#set(a, ao, f, fo);
     }
     selectAllChildren(n) {
+      this.#sync();
       point(n, 0);
       if (rootOf(n) !== doc) return;
       this.#set(n, 0, n, length(n));
     }
-    deleteFromDocument() { if (this.#range !== null) RP.deleteContents.call(this.#range); }
+    deleteFromDocument() {
+      this.#sync();
+      if (this.#range === null) return;
+      RP.deleteContents.call(this.#range);
+      this.#push();
+    }
     containsNode(n, partial = false) {
+      this.#sync();
       const r = this.#range;
       if (r === null || rootOf(node(n)) !== doc) return false;
       const p = parentOf(n);
@@ -556,11 +630,15 @@
       const startsIn = compare(p, i, s, so) !== -1, endsIn = compare(p, i + 1, e, eo) !== 1;
       return partial ? RP.intersectsNode.call(r, n) : startsIn && endsIn;
     }
-    toString() { return this.#range === null ? '' : RP.toString.call(this.#range); }
+    toString() { this.#sync(); return this.#range === null ? '' : RP.toString.call(this.#range); }
   }
   const SP = Selection.prototype;
   tag(Selection, 'Selection');
   expose('Selection', Selection);
   const selection = new Selection(secret);
+  // Rust calls this before it reads the selection for the paint, if a script has the Range object.
+  hooks.syncSelection = () => { syncSelection(selection); };
+  // The editing code makes the target ranges of its `beforeinput` events.
+  S.newStaticRange = (sc, so, ec, eo) => new StaticRange({ __proto__: null, startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo });
   Object.defineProperty(win, 'getSelection', { value: function getSelection() { return selection; }, writable: true, configurable: true, enumerable: true });
 })

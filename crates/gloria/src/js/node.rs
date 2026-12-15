@@ -1194,7 +1194,7 @@ fn inner_html(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 /// The fragment parsing algorithm (DOM Parsing): HTML for a context of an HTML document, and XML for a context
 /// of an XML document (`crate::xml::parse_fragment`). XML that is not well-formed throws a "SyntaxError". The
 /// scripts of the fragment do not run.
-fn parse_fragment_for(vm: &mut Vm, context: NodeId, text: &str) -> JsResult<NodeId> {
+pub(crate) fn parse_fragment_for(vm: &mut Vm, context: NodeId, text: &str) -> JsResult<NodeId> {
     let fragment = if vm.doc_data(vm.document_of(context)).html {
         crate::html::parse_fragment(vm, context, text, true)
     } else {
