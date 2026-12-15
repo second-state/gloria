@@ -839,6 +839,17 @@ impl FromSv for ClipPath<LP> {
     }
 }
 
+/// The value of `clip`: `None` is `auto`. The offsets of the top, right, bottom, and left edges of the clip are from
+/// the top left corner of the border box, and an offset without a value is the edge of the border box.
+pub type ClipRect = Option<[Option<f32>; 4]>;
+
+impl FromSv for ClipRect {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ClipRect> {
+        let Sv::ClipRect(rect) = sv else { return None };
+        Some(rect.as_ref().map(|edges| edges.each_ref().map(|e| e.as_ref().map(|l| l.to_lp(ctx).px))))
+    }
+}
+
 /// One function of a `transform` list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformOp<L> {
@@ -1248,6 +1259,7 @@ pub struct ComputedStyle {
     /// The shadows of the text. The spread is 0 and `inset` is false.
     pub text_shadow: Rc<[Shadow]>,
     pub clip_path: ClipPath<LP>,
+    pub clip: ClipRect,
     /// The lists of `filter` and `backdrop-filter`. An empty list is `none`.
     pub filter: Rc<[FilterFn<f32>]>,
     pub backdrop_filter: Rc<[FilterFn<f32>]>,
@@ -1610,6 +1622,7 @@ impl ComputedStyle {
             box_shadow: Rc::from(Vec::new()),
             text_shadow: Rc::from(Vec::new()),
             clip_path: ClipPath::None,
+            clip: None,
             filter: Rc::from(Vec::new()),
             backdrop_filter: Rc::from(Vec::new()),
             mix_blend_mode: crate::paint::BlendMode::Normal,
@@ -1778,7 +1791,7 @@ impl ComputedStyle {
             background_color background_image background_position background_size background_repeat background_origin
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color
-            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
+            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function transition_behavior

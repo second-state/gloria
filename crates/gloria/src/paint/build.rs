@@ -375,6 +375,15 @@ fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry])
     Some(DisplayItem::PushEffect { bounds, opacity: style.opacity, filters, blend, backdrop })
 }
 
+/// The clip of the `clip` property, which applies only to an absolutely positioned box (CSS Masking 1, section 9).
+/// `rect` is the border box.
+fn rect_clip(b: &BoxFrag, rect: Rect) -> Option<Rect> {
+    let [top, right, bottom, left] = b.style.clip.filter(|_| matches!(b.style.position, Position::Absolute | Position::Fixed))?;
+    let (x, y) = (left.unwrap_or(0.0), top.unwrap_or(0.0));
+    let (right, bottom) = (right.unwrap_or(rect.width), bottom.unwrap_or(rect.height));
+    Some(Rect::new(rect.x + x, rect.y + y, (right - x).max(0.0), (bottom - y).max(0.0)))
+}
+
 fn is_separate(b: &BoxFrag) -> bool {
     b.style.is_positioned() || b.style.stacks(b.inline)
 }
@@ -595,6 +604,10 @@ impl<'a> Builder<'a> {
                 None => self.items.push(DisplayItem::PushTransform { matrix }),
             }
         }
+        let rect_clip = rect_clip(b, rect);
+        if let Some(clip) = rect_clip {
+            self.push_clip(clip, Radii::default());
+        }
         let has_clip_path = group && style.clip_path != ClipPath::None;
         if has_clip_path {
             self.push_clip_path(&style.clip_path, rect);
@@ -630,6 +643,9 @@ impl<'a> Builder<'a> {
             self.items.push(DisplayItem::PopEffect);
         }
         if has_clip_path {
+            self.pop_clip();
+        }
+        if rect_clip.is_some() {
             self.pop_clip();
         }
         if has_transform {
@@ -676,7 +692,12 @@ impl<'a> Builder<'a> {
                         // The positioned boxes inside a positioned box without `z-index` belong to this context.
                         let o = c.origin();
                         let cpos = Point::new(off.x + o.x, off.y + o.y);
+                        let clip = rect_clip(b, Rect::new(cpos.x, cpos.y, c.rect.width, c.rect.height));
+                        clips.extend(clip.map(|c| (c, Radii::default())));
                         self.collect(c, cpos, clips, out);
+                        if clip.is_some() {
+                            clips.pop();
+                        }
                     }
                 }
                 _ => {

@@ -527,6 +527,38 @@ fn clip_path_makes_a_clip_and_the_hit_test_reads_it() {
 }
 
 #[test]
+fn the_clip_property_clips_a_positioned_box_and_its_descendants() {
+    let show = |style: &str| {
+        let mut p = page(&format!(
+            "{BASE}<div id=a style='left:10px;top:20px;width:200px;height:100px;background:red;{style}'><p id=in style='position:relative;margin:0;height:100px;width:150px;background:blue'></p></div>"
+        ));
+        let (mut clips, mut open) = (Vec::new(), 0);
+        for i in &p.display_list().items {
+            match i {
+                DisplayItem::PushClip { rect, .. } => {
+                    clips.push(*rect);
+                    open += 1;
+                }
+                DisplayItem::PopClip => open -= 1,
+                DisplayItem::Rect { color, .. } if color.a > 0 => assert!(open > 0 || style.contains("relative"), "each box has the clip"),
+                _ => {}
+            }
+        }
+        (p.eval("getComputedStyle(document.getElementById('a')).clip").unwrap(), clips, p)
+    };
+    let (text, clips, p) = show("position:absolute;clip:rect(5px, 60px, auto, 10px)");
+    assert_eq!(text, "rect(5px, 60px, auto, 10px)");
+    assert_eq!(clips, vec![Rect::new(20.0, 25.0, 50.0, 95.0); 2]);
+    assert_eq!((id_at(&p, 30.0, 40.0), id_at(&p, 15.0, 40.0), id_at(&p, 75.0, 40.0)), ("in".to_string(), "html".to_string(), "html".to_string()));
+    // The usual text for a screen reader: nothing shows.
+    let (_, clips, p) = show("position:fixed;clip:rect(0 0 0 0)");
+    assert!(clips.iter().all(|c| c.width == 0.0 && c.height == 0.0));
+    assert_eq!(id_at(&p, 11.0, 21.0), "html");
+    // The property has no effect on a box that is not absolutely positioned.
+    assert_eq!(show("position:relative;clip:rect(0 0 0 0)").1, Vec::<Rect>::new());
+}
+
+#[test]
 fn shadows_and_outlines_have_their_geometry() {
     let p = page(&format!(
         "{BASE}<div style='margin:20px;outline:2px solid #00f;outline-offset:5px;box-shadow:inset 1px 2px 3px 4px #f00, 5px 6px 7px 8px #0f0'></div>

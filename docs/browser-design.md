@@ -647,7 +647,7 @@ Round 1 (this round):
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
 `column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `filter`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
@@ -2555,6 +2555,9 @@ pub enum DisplayItem {
   border box. `inset()`, `circle()`, and `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle
   with radii of half its size. `polygon()` gives a `PushClipPolygon` with the points in page coordinates. `PopClip`
   ends the two kinds of clip. A box with a `clip-path` is a stacking context.
+- `clip: rect()` clips an absolutely positioned box and its descendants (`build::rect_clip`). It makes no stacking
+  context, so each positioned descendant that paints in another context gets the clip too. The text for a screen
+  reader of many pages uses it.
 - A stacking context with `filter`, `backdrop-filter`, or `mix-blend-mode` is a group: `PushEffect`, its items,
   `PopEffect` (section 6, "Filters and blend modes"). The host does these steps:
   1. It starts a new transparent layer.

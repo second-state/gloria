@@ -23,6 +23,8 @@ pub enum Sv {
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
     ClipPath(ClipPath<Len>),
+    /// `clip`: `auto`, or the four offsets of `rect()`. An offset without a value is `auto`.
+    ClipRect(Option<[Option<Len>; 4]>),
     Transform(Vec<TransformOp<Len>>),
     /// A list of filter functions. An empty list is `none`.
     Filters(Vec<FilterFn<Len>>),
@@ -160,6 +162,7 @@ pub enum Syn {
     /// `text-shadow`: shadows without a spread and without `inset`.
     TextShadows,
     ClipPath,
+    ClipRect,
     /// `filter` and `backdrop-filter`: `none` or a list of filter functions.
     Filter,
     Transform,
@@ -373,6 +376,7 @@ properties! {
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
     TextShadow, "text-shadow", text_shadow, true, Syn::TextShadows;
     ClipPath, "clip-path", clip_path, false, Syn::ClipPath;
+    Clip, "clip", clip, false, Syn::ClipRect;
     Filter, "filter", filter, false, Syn::Filter;
     BackdropFilter, "backdrop-filter", backdrop_filter, false, Syn::Filter;
     MixBlendMode, "mix-blend-mode", mix_blend_mode, false, Syn::Kw(|s| crate::paint::BlendMode::from_kw(s).is_some());
@@ -885,6 +889,7 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Shadows(list))
         }
         Syn::ClipPath => parse_clip_path(input).map(Sv::ClipPath),
+        Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
         Syn::Filter => parse_filters(input).map(Sv::Filters),
         Syn::Transform => parse_transform(input).map(Sv::Transform),
         Syn::Origin => {
@@ -1442,6 +1447,35 @@ fn parse_position_two(input: &mut Parser) -> PR<(Len, Len)> {
         (Part::Center, Some(Part::Center)) => (center.clone(), center),
         _ => return Err(()),
     })
+}
+
+/// Parses the value of `clip`: `auto` or `rect()` with four offsets. The commas between the offsets can be absent
+/// (CSS Masking 1, section 9).
+fn parse_clip_rect(input: &mut Parser, quirk: bool) -> PR<Option<[Option<Len>; 4]>> {
+    if ident_in(input, |s| s == "auto").is_ok() {
+        return Ok(None);
+    }
+    input.expect_function_matching("rect").map_err(|_| ())?;
+    input
+        .parse_nested_block(|i| {
+            let r: PR<_> = (|| {
+                let mut v = [const { None }; 4];
+                let mut commas = false;
+                for (k, offset) in v.iter_mut().enumerate() {
+                    if k == 1 {
+                        commas = i.try_parse(|i| i.expect_comma()).is_ok();
+                    } else if k > 1 && commas {
+                        i.expect_comma().map_err(|_| ())?;
+                    }
+                    if ident_in(i, |s| s == "auto").is_err() {
+                        *offset = Some(parse_len(i, false, quirk)?);
+                    }
+                }
+                Ok(Some(v))
+            })();
+            r.map_err(|()| i.new_custom_error::<_, ()>(()))
+        })
+        .map_err(|_| ())
 }
 
 /// Parses the value of `clip-path`: `none` or one basic shape. The reference box is always the border box.
