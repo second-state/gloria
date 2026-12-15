@@ -390,7 +390,8 @@ fn counter_and_counters_use_the_styles() {
          <ol><li>a<ol><li>b</li><li>c</li></ol></li><li>d</li></ol>"
     ));
     let out = texts(&h);
-    assert_eq!(out.join(" "), "* I p a */* I p b */** II q c ** II q d");
+    // UAX 14 has a break opportunity after the solidus, so `*/*` is two text fragments.
+    assert_eq!(out.join(" "), "* I p a */ * I p b */ ** II q c ** II q d");
 }
 
 #[test]
