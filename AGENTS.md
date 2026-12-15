@@ -308,14 +308,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
-  EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`). The host gives a network
+  EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network
   stream (`Network::open_stream`, `write_stream`; the default refuses it), and the page does the WebSocket protocol. An
   `EventSource` is a request of `fetching` in `net.js` with `stream: true`: it does not count for `Page::is_loading`
   (`js::net::fetching`). The two share the limit of 64 connections (`Sockets::connect`). A new path that ends a global scope must call `Core::close_sockets`.
 - The security policies are done: `Content-Security-Policy` (headers and `meta`), mixed content, the blocked ports,
   `X-Content-Type-Options: nosniff`, and `Cross-Origin-Resource-Policy` (`crates/gloria/src/csp.rs`, `policy.rs`;
   `docs/browser-design.md`, section 9, "The security policies"; tests: `tests/csp.rs`, `tests/csp_security.rs`,
-  `tests/mixed_content.rs`). Rust decides with the facts of `page::Core`. A new kind of request asks `Core::admit`
+  `tests/mixed_content.rs`, `tests/policy_review.rs`). Rust decides with the facts of `page::Core`. A new kind of request asks `Core::admit`
   before the request and before the request of each redirect (a load of the page: `Core::request_with`), and it has a `csp::Kind`. A new place that runs
   text of a page as code asks `policy::inline_ok`. The engine asks the page before a string becomes code
   (`Vm::set_compile_strings_hook`; the engine does not know the policies). Code that reads the `style` attribute for a style uses

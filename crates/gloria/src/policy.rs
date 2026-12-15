@@ -85,6 +85,12 @@ pub(crate) fn report_url(url: &str) -> String {
     text
 }
 
+/// The origin of a URL for a report to a document that does not know the URL. A URL of another scheme than HTTP
+/// gives its scheme.
+fn report_origin(url: &str) -> String {
+    Url::parse(url, None).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map_or_else(|| report_url(url), |u| u.origin().serialize())
+}
+
 /// The global scope whose policies a request must respect: the document that asked for a navigation.
 #[derive(Clone, Debug)]
 pub(crate) struct Client {
@@ -299,11 +305,15 @@ impl Core {
             return Ok(changed.then(|| target.href()));
         };
         let (csp, home) = (rec.parent_csp.clone(), rec.parent_home);
+        // A frame that navigates itself gives the document around it no URL of another origin: only the origin.
+        let around = Url::parse(&rec.parent_origin_url, None).ok();
+        let known = client.is_some_and(|c| c.home == home) || around.zip(Url::parse(first, None).ok()).is_some_and(|(a, u)| a.origin().same_origin(&u.origin()));
+        let blocked = if known { report_url(first) } else { report_origin(first) };
         let href = if changed { target.href() } else { url.to_string() };
         let ask = Ask { first, redirects, ..Ask::new(Kind::Frame, &href) };
         let answer = check(&csp, &ask, |_| self.around_is_secure());
         let violated = answer.hits.iter().any(|h| !h.policy.report_only);
-        self.report(home, answer.hits, &report_url(first), None, &format!("load {} into a frame", short(url)));
+        self.report(home, answer.hits, &blocked, None, &format!("load {} into a frame", short(url)));
         let because = |reason: String| if violated { "the Content Security Policy of the document around the frame does not permit it".to_string() } else { reason };
         Ok(answer.result.map_err(|reason| Stop::Frame(because(reason)))?.or_else(|| changed.then_some(href)))
     }

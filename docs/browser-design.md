@@ -4374,7 +4374,7 @@ More rules:
   that the element has when the document comes, with the flags of the document around the frame. Each path that
   installs a document calls it: a change of `src` or `srcdoc`, `location`, a `target`, and a reload.
   Without `allow-scripts` the document also does not refresh (`meta http-equiv=refresh` and the `Refresh` header;
-  the "sandboxed automatic features" flag).
+  the "sandboxed automatic features" flag). A refresh never runs a `javascript:` URL.
   `Page::hand_to_host` is the one function that gives a URL to the host (`PageEvent::OpenUrlRequest`), and it
   checks the sandbox of the document that asks. A new view (`window.open`) needs `allow-popups` and
   `allow-popups-to-escape-sandbox`: the host cannot give the sandbox to the new view. A URL of another scheme from
@@ -4850,7 +4850,7 @@ and the page does not dispatch the events there).
 The pure code is in `crates/gloria/src/csp.rs` (the parser and the match of Content Security Policy Level 3) and in
 `crates/gloria/src/policy.rs` (the decisions with the facts of `page::Core`, the reports, mixed content, the ports, and the checks of
 a response). The tests are `tests/csp.rs` (each place), `tests/csp_security.rs` (the attack tests),
-`tests/mixed_content.rs`, and `tests/sockets_security.rs`.
+`tests/mixed_content.rs`, `tests/sockets_security.rs`, and `tests/policy_review.rs` (the attack tests of an independent review).
 
 **One decision for each request.** `policy::check` has the order of the Fetch Standard ("main fetch"): the
 report-only policies, `upgrade-insecure-requests`, mixed content, and the policies. It can change `http` to
@@ -4929,7 +4929,8 @@ a change of a `meta` element has no effect. `page::Core` and the document in the
 - A document that the page makes around a response (an image, a text, an error) keeps only `sandbox`: the server wrote no HTML.
 - A violation gives a line in the console log and a `securitypolicyviolation` event in a task of its own: at the
   element of inline code, or at the document or the worker. The blocked URL is the URL before the redirects, so a
-  script does not learn the target. At most 200 events wait (`MAX_VIOLATIONS`).
+  script does not learn the target. If a frame navigates itself to another origin and `frame-src` of the document
+  around it refuses the URL, that document gets only the origin of the URL. At most 200 events wait (`MAX_VIOLATIONS`).
 
 **The checks of a response.** `X-Content-Type-Options: nosniff` refuses a script without a JavaScript MIME type and
 a style sheet without `text/css`. A worker always needs the JavaScript MIME type. `Cross-Origin-Resource-Policy` refuses a
@@ -5005,7 +5006,7 @@ site): a frame of the origin A in a frame of the origin B shares the channels of
 documents and for dedicated workers. The pure code is in `net/websocket.rs` and `net/event_stream.rs`. The
 records and the delivery of the sockets are in `crates/gloria/src/sockets.rs`, the native functions in `js/sockets.rs`,
 and the interfaces in `js/sockets.js`. The tests are `tests/websocket.rs`, `tests/event_source.rs`, and
-`tests/sockets_security.rs` (the attack tests).
+`tests/sockets_security.rs` and `tests/sockets_review.rs` (the attack tests).
 
 **The layer that does the WebSocket protocol.** The page does the handshake, the frames, and the limits over a network
 stream of the host (`Network::open_stream`, `write_stream`). The host does TCP and TLS. The reasons:

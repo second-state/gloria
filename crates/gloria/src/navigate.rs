@@ -1474,7 +1474,9 @@ impl Page {
             );
             self.commit(&html, &url, pending.kind, status);
         } else {
+            // The page keeps its document: the headers of this response are not for the next one.
             self.c.next_csp = None;
+            self.c.next_policy = None;
             self.events.push(PageEvent::UnsupportedContent { url: url.clone(), content_type: essence });
             self.events.push(PageEvent::NavigationAborted { url });
             return;
@@ -1495,6 +1497,10 @@ impl Page {
             Some(reference) => resolve(&self.c.url, reference),
             None => self.c.url.clone(),
         };
+        // A refresh runs no script (the same steps of the standard).
+        if Url::parse(&target, None).is_ok_and(|u| u.scheme() == "javascript") {
+            return;
+        }
         let due = self.c.hosts.clock.now() + refresh.delay_seconds.min(86_400 * 365) as f64 * 1000.0;
         self.nav.refresh = Some((due, target));
     }

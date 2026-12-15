@@ -925,6 +925,7 @@ impl Page {
             fallback_base: old.fallback_base.clone(),
             nav_state: old.nav_state.take(),
             referrer: std::mem::take(&mut old.referrer),
+            referrer_policy: old.referrer_policy,
             encoding: old.encoding,
             time_origin: self.c.time.now_ms(),
             phase: Phase::Parsing,
