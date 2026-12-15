@@ -1506,6 +1506,11 @@ impl<'a> Builder<'a> {
     /// Paints the background color and the background layers of a box. `rect` is the border box.
     fn background(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii) {
         let style = &b.style;
+        // Most boxes have no background. A mask shows in the color of the background.
+        if style.background_color.resolve(style.color).is_transparent() && style.background_image.0.iter().all(|i| matches!(i, BgImage::None)) {
+            self.text.fieldset = None;
+            return;
+        }
         let padding_box = rect.inset(&b.border);
         let padding_radii = radii.shrink(&b.border);
         let box_of = |kind: BgBox| match kind {

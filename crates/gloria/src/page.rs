@@ -8,7 +8,7 @@
 use crate::css::cascade::{Origin, RuleSet, Scopes};
 use crate::css::invalidate;
 use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
-use crate::css::ua::{QUIRKS_CSS, UA_CSS};
+use crate::css::ua::{self, QUIRKS_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::host::{Clock, Entropy, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
@@ -1852,15 +1852,18 @@ impl Core {
         }
         sheets.extend(author.into_iter().map(|s| (Origin::Author, s)));
         let device = self.device();
-        match &self.rules {
-            Some(r) if r.is_for(&sheets, device) => r.clone(),
-            _ => {
-                self.style_dirty = true;
-                let rules = Rc::new(RuleSet::new(&sheets, device));
-                self.rules = Some(rules.clone());
-                rules
+        if let Some(rules) = &self.rules {
+            if rules.is_for(&sheets, device) {
+                return rules.clone();
             }
         }
+        self.style_dirty = true;
+        // A new size of the viewport changes the lengths, and most sizes give no media query a new answer.
+        let mut rules = self.rules.take();
+        let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device));
+        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device)));
+        self.rules = Some(rules.clone());
+        rules
     }
 
     /// Puts the new styles of elements into the fragment tree, for styles that need no layout (`tree::patch_styles`).
@@ -2523,7 +2526,7 @@ impl Page {
             url: String::new(),
             base_url: String::new(),
             title: String::new(),
-            ua_sheet: Rc::new(parse_stylesheet(UA_CSS, false)),
+            ua_sheet: ua::sheet(),
             quirks: false,
             slots: Vec::new(),
             top_slots: Vec::new(),

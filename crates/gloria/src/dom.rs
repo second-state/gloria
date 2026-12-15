@@ -697,7 +697,7 @@ impl Node {
             NodeData::Fragment(None) => 0,
         };
         // Many nodes can have the same computed style: each node counts its part.
-        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK) / Rc::strong_count(s));
+        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.group_bytes()) / Rc::strong_count(s));
         let styles = style(&self.style) + self.pseudo_styles.iter().map(style).sum::<usize>();
         let js = self.js.as_ref().map_or(0, |js| {
             std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + (js.slots.capacity() + js.attrs.capacity()) * 8
@@ -1012,6 +1012,24 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
 fn node(vm: &Vm, n: NodeId) -> &Node {
     crate::work::node();
     vm.host_data::<Node>(n.value()).expect("the handle refers to a node")
+}
+
+/// Calls `visit` for each node below `n` in tree order. It reads each node one time.
+fn walk_below(vm: &Vm, n: NodeId, mut visit: impl FnMut(NodeId, &Node)) {
+    // The next siblings of the nodes from `n` to the current node.
+    let mut later = Vec::new();
+    let mut next = node(vm, n).first_child;
+    while let Some(c) = next {
+        let node = node(vm, c);
+        visit(c, node);
+        next = match node.first_child {
+            Some(first) => {
+                later.extend(node.next);
+                Some(first)
+            }
+            None => node.next.or_else(|| later.pop()),
+        };
+    }
 }
 
 #[inline]
@@ -2198,14 +2216,27 @@ pub trait DomTree {
     /// All nodes below `n` in tree order. `n` is not included.
     fn descendants(&self, n: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
-        let mut stack: Vec<NodeId> = self.children(n).collect();
-        stack.reverse();
-        while let Some(c) = stack.pop() {
-            out.push(c);
-            let at = stack.len();
-            stack.extend(self.children(c));
-            stack[at..].reverse();
+        walk_below(self.vm(), n, |c, _| out.push(c));
+        out
+    }
+
+    /// The elements of `composed_descendants` for which `keep` is true. The walk reads each node one time, so it
+    /// costs less than a filter of the list.
+    fn composed_elements(&self, n: NodeId, keep: impl Fn(&ElementData) -> bool) -> Vec<NodeId>
+    where
+        Self: Sized,
+    {
+        if self.has_shadow_trees() {
+            return self.composed_descendants(n).into_iter().filter(|c| self.element(*c).is_some_and(&keep)).collect();
         }
+        let mut out = Vec::new();
+        walk_below(self.vm(), n, |c, node| {
+            if let NodeData::Element(e) = &node.data {
+                if keep(e) {
+                    out.push(c);
+                }
+            }
+        });
         out
     }
 

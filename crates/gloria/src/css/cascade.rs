@@ -3,7 +3,7 @@
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
 use super::select::{Impl, Matcher};
-use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, Stylesheet};
+use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Stylesheet};
 use super::values::{CssColor, Ctx};
 use crate::animate::{Animator, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
@@ -92,6 +92,37 @@ fn rollback_bound(key: &Key, layer: bool) -> (LayerKey, Option<LayerKey>) {
     }
 }
 
+/// A value that a style sheet has, or a value that the cascade made. The lists of the cascade have one of these
+/// for each declaration that applies to an element: a place in a list is small, and most values are references.
+#[derive(Clone)]
+enum Found<'a, T> {
+    Sheet(&'a T),
+    Made(Box<T>),
+}
+
+impl<T> std::ops::Deref for Found<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match self {
+            Found::Sheet(value) => value,
+            Found::Made(value) => value,
+        }
+    }
+}
+
+/// The declarations that apply to an element, with their keys.
+type Matched<'a> = Vec<(Key, Found<'a, Declaration>)>;
+
+/// A longhand that a declaration sets (`Cx::apply_declarations`).
+struct Longhand<'a> {
+    prop: Prop,
+    /// The name of the declaration is flow-relative.
+    logical: bool,
+    /// The index of the declaration.
+    from: u32,
+    value: Found<'a, PValue>,
+}
+
 /// A declaration of the cascade, with its key. A declaration of a keyframe has no key.
 trait Cascaded {
     fn declaration(&self) -> &Declaration;
@@ -107,7 +138,7 @@ impl Cascaded for Declaration {
     }
 }
 
-impl Cascaded for (Key, Cow<'_, Declaration>) {
+impl Cascaded for (Key, Found<'_, Declaration>) {
     fn declaration(&self) -> &Declaration {
         &self.1
     }
@@ -316,17 +347,52 @@ fn index_key(name: &str) -> Cow<'_, str> {
     }
 }
 
+/// What an element must have to match a selector: the key of the selector in the index of the rule set.
+#[derive(Clone, Copy)]
+enum IndexKey<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Name(&'a str),
+    Attr(&'a str),
+}
+
+/// The better key of the two: the key that a compound selector has until now, and the key that one more component
+/// gives. The elements with an id are few, and the elements with a name are many.
+fn better_key<'a>(key: Option<IndexKey<'a>>, component: &'a Component<Impl>) -> Option<IndexKey<'a>> {
+    let new = match component {
+        Component::ID(i) => IndexKey::Id(&i.0),
+        Component::Class(c) => IndexKey::Class(&c.0),
+        Component::LocalName(n) => IndexKey::Name(&n.lower_name.0),
+        Component::AttributeInNoNamespaceExists { local_name_lower: a, .. } | Component::AttributeInNoNamespace { local_name: a, .. } => IndexKey::Attr(&a.0),
+        Component::AttributeOther(a) => IndexKey::Attr(&a.local_name_lower.0),
+        _ => return key,
+    };
+    let rank = |k: &IndexKey| match k {
+        IndexKey::Id(_) => 0,
+        IndexKey::Class(_) => 1,
+        IndexKey::Name(_) => 2,
+        IndexKey::Attr(_) => 3,
+    };
+    match key {
+        Some(old) if rank(&old) <= rank(&new) => Some(old),
+        _ => Some(new),
+    }
+}
+
 /// The selectors of the active rules of a set of style sheets, with an index.
 ///
 /// The index has each selector in one list. The list comes from the compound selector that matches the element
 /// itself (the rightmost one): the list of its id, or else of its first class, or else of its element name, or else
 /// the list `other`. An element can match only the selectors in the lists of its id, of its classes, and of its
-/// name, and the selectors in `other`.
+/// name, and the selectors in `other`. A compound selector without a name has the list of an attribute that it
+/// needs, or a place in the list of each alternative of its `:is()`: without this, each element would match the
+/// rules of the user agent for `[hidden]` and for the lists in lists.
 pub(crate) struct RuleSet {
     rules: Vec<Rule>,
     ids: HashMap<String, Vec<u32>>,
     classes: HashMap<String, Vec<u32>>,
     names: HashMap<String, Vec<u32>>,
+    attrs: HashMap<String, Vec<u32>>,
     other: Vec<u32>,
     /// The selectors whose subject is not in the tree of the style sheet. They are not in the index.
     host_rules: Vec<u32>,
@@ -378,6 +444,7 @@ impl RuleSet {
             ids: HashMap::new(),
             classes: HashMap::new(),
             names: HashMap::new(),
+            attrs: HashMap::new(),
             other: Vec::new(),
             host_rules: Vec::new(),
             slotted_rules: Vec::new(),
@@ -454,7 +521,7 @@ impl RuleSet {
                     }
                     let index = set.rules.len() as u32;
                     match subject(selector) {
-                        Subject::Tree => set.bucket(selector).push(index),
+                        Subject::Tree => set.add_to_index(selector, index),
                         Subject::Host => set.host_rules.push(index),
                         Subject::Slotted => set.slotted_rules.push(index),
                         Subject::Part => set.part_rules.push(index),
@@ -500,57 +567,111 @@ impl RuleSet {
         self.counter_styles.get(name).map(|(_, rule)| rule.clone())
     }
 
-    /// The list of the index for a selector.
-    fn bucket(&mut self, selector: &Selector<Impl>) -> &mut Vec<u32> {
+    /// Puts the number of a selector into the index.
+    fn add_to_index(&mut self, selector: &Selector<Impl>, index: u32) {
         let mut iter = selector.iter();
-        let (mut id, mut class, mut name) = (None, None, None);
+        let (mut key, mut lists) = (None, None);
         loop {
             for component in &mut iter {
-                match component {
-                    Component::ID(i) => id = id.or(Some(i)),
-                    Component::Class(c) => class = class.or(Some(c)),
-                    Component::LocalName(n) => name = name.or(Some(&n.lower_name)),
-                    _ => {}
+                key = better_key(key, component);
+                if let Component::Is(list) | Component::Where(list) = component {
+                    lists = lists.or(Some(list));
                 }
             }
             // The compound selector of a pseudo-element is at the right of the compound selector of its element.
-            if id.is_some() || class.is_some() || name.is_some() || iter.next_sequence() != Some(Combinator::PseudoElement) {
+            if key.is_some() || lists.is_some() || iter.next_sequence() != Some(Combinator::PseudoElement) {
                 break;
             }
         }
-        let key = |i: &super::select::Ident| index_key(&i.0).into_owned();
-        match (id, class, name) {
-            (Some(i), _, _) => self.ids.entry(key(i)).or_default(),
-            (None, Some(c), _) => self.classes.entry(key(c)).or_default(),
-            (None, None, Some(n)) => self.names.entry(key(n)).or_default(),
-            (None, None, None) => &mut self.other,
+        // The alternatives of `:is()`, if each of them has a key. An alternative can be a complex selector: its
+        // rightmost compound selector matches the element.
+        let alternatives = || -> Option<Vec<IndexKey>> { lists?.slice().iter().map(|s| s.iter().fold(None, better_key)).collect() };
+        let mut put = |key: IndexKey| {
+            let (map, name) = match key {
+                IndexKey::Id(i) => (&mut self.ids, i),
+                IndexKey::Class(c) => (&mut self.classes, c),
+                IndexKey::Name(n) => (&mut self.names, n),
+                IndexKey::Attr(a) => (&mut self.attrs, a),
+            };
+            let name = index_key(name);
+            match map.get_mut(&*name) {
+                Some(list) if list.last() == Some(&index) => {}
+                Some(list) => list.push(index),
+                None => {
+                    map.insert(name.into_owned(), vec![index]);
+                }
+            }
+        };
+        match key {
+            Some(key) => put(key),
+            None => match alternatives().filter(|keys| !keys.is_empty()) {
+                Some(keys) => keys.into_iter().for_each(put),
+                None => self.other.push(index),
+            },
         }
     }
 
-    /// Puts the numbers of the selectors that can match an element into `out`, in cascade order.
+    /// Puts the numbers of the selectors that can match an element into `out`. The list has no order, and a number
+    /// can be in it two times: the cascade sorts the declarations by their keys (`Cx::collect`), and a declaration
+    /// that applies two times has the same effect.
     fn candidates(&self, dom: &Dom, node: NodeId, out: &mut Vec<u32>) {
         out.clear();
         let Some(e) = dom.element(node) else { return };
         if let Some(list) = e.id().and_then(|id| self.ids.get(&*index_key(id))) {
             out.extend_from_slice(list);
         }
-        for c in e.classes() {
-            if let Some(list) = self.classes.get(&*index_key(c)) {
-                out.extend_from_slice(list);
+        if !self.classes.is_empty() {
+            for c in e.classes() {
+                if let Some(list) = self.classes.get(&*index_key(c)) {
+                    out.extend_from_slice(list);
+                }
             }
         }
         if let Some(list) = self.names.get(&*index_key(&e.name.local)) {
             out.extend_from_slice(list);
         }
+        if !self.attrs.is_empty() {
+            for a in &e.attrs {
+                if let Some(list) = self.attrs.get(&*index_key(&a.name.local)) {
+                    out.extend_from_slice(list);
+                }
+            }
+        }
         out.extend_from_slice(&self.other);
-        // The same class two times gives a list two times.
-        out.sort_unstable();
-        out.dedup();
+        // The same class many times gives its list many times.
+        if e.classes().len() > 8 {
+            out.sort_unstable();
+            out.dedup();
+        }
     }
 
     /// True if the rule set comes from these style sheets (the same objects) and this device.
     pub(crate) fn is_for(&self, sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> bool {
-        self.device == device && self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
+        self.device == device && self.has_sheets(sheets)
+    }
+
+    fn has_sheets(&self, sheets: &[(Origin, Rc<Stylesheet>)]) -> bool {
+        self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
+    }
+
+    /// Gives the rule set a new device, if the set comes from these style sheets and each media query has the same
+    /// answer for the two devices: the rules and the index are the same then. Returns false if the caller must make
+    /// a new rule set.
+    pub(crate) fn set_device(&mut self, sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> bool {
+        let old = self.device;
+        let same = |media: &[Rc<MediaList>]| media.iter().all(|m| m.matches(&old) == m.matches(&device));
+        let same_rules = |s: &Stylesheet| {
+            s.rules.iter().all(|r| same(&r.media))
+                && s.keyframes.iter().all(|k| same(&k.media))
+                && s.font_faces.iter().all(|f| same(&f.media))
+                && s.counter_styles.iter().all(|c| same(&c.media))
+                && s.layer_decls.iter().all(|d| same(&d.media))
+        };
+        let keep = self.has_sheets(sheets) && sheets.iter().all(|(_, s)| same_rules(s));
+        if keep {
+            self.device = device;
+        }
+        keep
     }
 
     fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, animator: Option<&'a mut Animator>, partial: Option<Partial>) -> Cx<'a> {
@@ -580,7 +701,9 @@ impl RuleSet {
             },
             initial: ComputedStyle::initial(),
             quirks: dom.quirks_mode() == QuirksMode::Quirks,
+            candidates: Candidates::default(),
             scratch: Vec::new(),
+            matched: Vec::new(),
             partial,
         }
     }
@@ -663,6 +786,16 @@ impl RuleSet {
     }
 }
 
+/// The selectors of the rule set of the document that can match one element (`RuleSet::candidates`). The element and
+/// its pseudo-elements use the same list.
+#[derive(Default)]
+struct Candidates {
+    node: Option<NodeId>,
+    list: Vec<u32>,
+    /// A bit for each pseudo-element that a selector of the list has.
+    pseudos: u32,
+}
+
 struct Cx<'a> {
     /// The transitions and the animations of the document, if the caller has them.
     animator: Option<&'a mut Animator>,
@@ -685,8 +818,13 @@ struct Cx<'a> {
     ctx: Ctx,
     initial: ComputedStyle,
     quirks: bool,
-    /// The list of `RuleSet::candidates`. The context keeps it, so that each element does not allocate it.
+    /// The candidates of the rule set of the document for one element.
+    candidates: Candidates,
+    /// The list of `RuleSet::candidates` for the rule set of a shadow tree. The context keeps it, so that each
+    /// element does not allocate it.
     scratch: Vec<u32>,
+    /// An empty list of `collect`, for the next element.
+    matched: Matched<'a>,
     /// `None` in a pass for the full document.
     partial: Option<Partial>,
 }
@@ -752,6 +890,7 @@ impl<'a> Cx<'a> {
         }
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, parent, is_root);
+        self.recycle(decls);
         if is_root {
             self.ctx.rem = style.font_size;
         }
@@ -773,6 +912,7 @@ impl<'a> Cx<'a> {
                     let decls = self.collect(dom, node, None);
                     self.starting = false;
                     let mut s = self.compute(&decls, parent, is_root);
+                    self.recycle(decls);
                     fix_display(&mut s, is_root, parent_display);
                     s
                 });
@@ -856,6 +996,7 @@ impl<'a> Cx<'a> {
                         _ => slot = Some(Rc::new(ps)),
                     }
                 }
+                self.recycle(decls);
             }
             // ==== The hook of the transitions and the animations of a pseudo-element ====
             // A pseudo-element without a box has no effects. A pseudo-element has no starting style.
@@ -963,7 +1104,7 @@ impl<'a> Cx<'a> {
         author: bool,
         how: How,
         rank: i32,
-        matched: &mut Vec<(Key, Cow<'a, Declaration>)>,
+        matched: &mut Matched<'a>,
     ) {
         for &i in list {
             let rule = &set.rules[i as usize];
@@ -985,7 +1126,7 @@ impl<'a> Cx<'a> {
                     (Origin::Author, false) => (AUTHOR, rank, 0, rule.layer, rule.specificity, rule.order),
                     (Origin::Author, true) => (AUTHOR_IMPORTANT, -rank, 0, !rule.layer, rule.specificity, rule.order),
                 };
-                matched.push((key, Cow::Borrowed(d)));
+                matched.push((key, Found::Sheet(d)));
             }
         }
     }
@@ -994,7 +1135,7 @@ impl<'a> Cx<'a> {
     /// `::slotted()` of the trees of its slots, and `::part()` of the trees around its tree. Also the rules of the
     /// shadow tree of the element.
     #[inline(never)]
-    fn collect_scoped(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, root: Option<NodeId>, matched: &mut Vec<(Key, Cow<'a, Declaration>)>) {
+    fn collect_scoped(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, root: Option<NodeId>, matched: &mut Matched<'a>) {
         let scopes: &'a HashMap<NodeId, Rc<RuleSet>> = self.scopes;
         let doc: &'a RuleSet = self.rules;
         let host_of = |r: NodeId| dom.shadow_host(r);
@@ -1044,28 +1185,38 @@ impl<'a> Cx<'a> {
 
     /// The declarations that apply to the element (or to its pseudo-element), in cascade order, with their keys.
     /// A declaration of a rule is a reference: the function does not copy it.
-    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Vec<(Key, Cow<'a, Declaration>)> {
-        let mut matched: Vec<(Key, Cow<'a, Declaration>)> = Vec::new();
+    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Matched<'a> {
         let rules: &'a RuleSet = self.rules;
+        // No pass changes the tree, so the list stays correct while the pass computes one element.
+        let mut candidates = std::mem::take(&mut self.candidates);
+        if candidates.node != Some(node) {
+            rules.candidates(dom, node, &mut candidates.list);
+            candidates.node = Some(node);
+            candidates.pseudos = candidates.list.iter().filter_map(|&i| rules.rules[i as usize].pseudo).fold(0, |bits, p| bits | 1 << p as u32);
+        }
+        // Most pseudo-elements of most elements have no rule.
+        if !self.shadow && pseudo.is_some_and(|p| candidates.pseudos & 1 << p as u32 == 0) {
+            self.candidates = candidates;
+            return Vec::new();
+        }
+        let mut matched = std::mem::take(&mut self.matched);
         // The shadow root of the tree of the element. The author rules of the document match only the elements
         // of the document tree.
         let root = if self.shadow { dom.containing_shadow_root(node) } else { None };
-        let mut candidates = std::mem::take(&mut self.scratch);
-        rules.candidates(dom, node, &mut candidates);
-        self.add_matches(rules, &candidates, dom, node, pseudo, root.is_none(), How::Document, 0, &mut matched);
-        self.scratch = candidates;
+        self.add_matches(rules, &candidates.list, dom, node, pseudo, root.is_none(), How::Document, 0, &mut matched);
+        self.candidates = candidates;
         if self.shadow {
             self.collect_scoped(dom, node, pseudo, root, &mut matched);
         }
         if pseudo.is_none() {
             for d in presentational_hints(dom, node, &rules.device) {
-                matched.push(((HINT, 0, 0, 0, 0, 0), Cow::Owned(d)));
+                matched.push(((HINT, 0, 0, 0, 0, 0), Found::Made(Box::new(d))));
             }
             if let Some(text) = dom.attr(node, "style") {
                 // The declarations of the attribute have no layer.
                 for d in parse_style_attribute(text, self.quirks) {
                     let key = if d.important { (AUTHOR_IMPORTANT, 0, 1, 0, 0, 0) } else { (AUTHOR, 0, 1, u32::MAX, 0, 0) };
-                    matched.push((key, Cow::Owned(d)));
+                    matched.push((key, Found::Made(Box::new(d))));
                 }
             }
         }
@@ -1073,9 +1224,17 @@ impl<'a> Cx<'a> {
         matched
     }
 
+    /// Keeps the memory of a list of `collect` for the next element.
+    fn recycle(&mut self, mut decls: Matched<'a>) {
+        decls.clear();
+        if decls.capacity() > self.matched.capacity() {
+            self.matched = decls;
+        }
+    }
+
     fn compute(
         &self,
-        decls: &[(Key, Cow<Declaration>)],
+        decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
     ) -> ComputedStyle {
@@ -1120,7 +1279,7 @@ impl<'a> Cx<'a> {
             style.custom = Rc::new(map);
         }
 
-        self.apply_declarations(&mut style, decls, parent, is_root);
+        self.apply_declarations(&mut style, decls, parent, is_root, None);
 
         // Step 5: the values that depend on other properties.
         let own = style.text_decoration_line;
@@ -1154,17 +1313,17 @@ impl<'a> Cx<'a> {
     }
 
     /// Applies the declarations that are not custom properties to a style, in order. `style` has its custom
-    /// properties. Returns the longhands that the declarations set.
-    fn apply_declarations<D: Cascaded>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
+    /// properties. `props` gets the longhands that the declarations set.
+    fn apply_declarations<D: Cascaded>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool, props: Option<&mut Vec<Prop>>) {
         // Step 2: the declarations with `var()` become longhands. Each longhand has the index of its declaration.
         // A longhand of a flow-relative name (`margin-inline-start`) is the longhand for `horizontal-tb` and
         // `ltr`: step 4 puts the physical longhand in its place.
-        let mut longhands: Vec<(Prop, Cow<PValue>)> = Vec::new();
-        let mut from: Vec<u32> = Vec::new();
-        let mut logical: Vec<bool> = Vec::new();
+        let mut longhands: Vec<Longhand> = Vec::with_capacity(decls.len());
         for (i, d) in decls.iter().enumerate() {
+            let (from, logical) = (i as u32, d.declaration().logical);
+            let made = |prop: Prop, value: PValue| Longhand { prop, logical, from, value: Found::Made(Box::new(value)) };
             match &d.declaration().decl {
-                Decl::Longhand(p, v) => longhands.push((*p, Cow::Borrowed(v))),
+                Decl::Longhand(p, v) => longhands.push(Longhand { prop: *p, logical, from, value: Found::Sheet(v) }),
                 Decl::WithVar(name, text, base) => {
                     let mut out = Vec::new();
                     let ok = substitute(text, &|n| style.custom.get(n).cloned())
@@ -1177,26 +1336,25 @@ impl<'a> Cx<'a> {
                                 }
                             }
                         }
-                        longhands.extend(out.into_iter().map(|(p, v)| (p, Cow::Owned(v))));
+                        longhands.extend(out.into_iter().map(|(p, v)| made(p, v)));
                     } else {
                         // The declaration is not valid at computed-value time: the properties behave as `unset`.
                         let props = super::properties::shorthand(name)
                             .unwrap_or_else(|| Prop::from_name(name).into_iter().collect());
-                        longhands.extend(props.into_iter().map(|p| (p, Cow::Owned(PValue::Unset))));
+                        longhands.extend(props.into_iter().map(|p| made(p, PValue::Unset)));
                     }
                 }
                 Decl::Custom(..) => {}
             }
-            from.resize(longhands.len(), i as u32);
-            logical.resize(longhands.len(), d.declaration().logical);
         }
         // The rollback of the properties that step 3 reads. The rollback of the other properties is after the
         // change of the flow-relative longhands: a `revert` of `margin-left` finds a declaration of
         // `margin-inline-start` only if that is the left side for the element.
         let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode);
-        let reverts = longhands.iter().any(|(_, v)| matches!(**v, PValue::Revert | PValue::RevertLayer));
+        let reverts = longhands.iter().any(|l| matches!(*l.value, PValue::Revert | PValue::RevertLayer));
+        let key = |l: &Longhand| decls[l.from as usize].key().copied();
         if reverts {
-            roll_back_longhands(&mut longhands, |i| decls[from[i] as usize].key().copied(), first);
+            roll_back_longhands(&mut longhands, key, first);
         }
 
         // Step 3: the font size, the font weight, the direction, and the writing mode first. Other lengths in
@@ -1206,8 +1364,8 @@ impl<'a> Cx<'a> {
         if is_root {
             ctx.rem = self.initial.font_size;
         }
-        for (p, v) in &longhands {
-            match (p, &**v) {
+        for l in &longhands {
+            match (&l.prop, &*l.value) {
                 (Prop::FontSize, PValue::Value(sv)) => {
                     style.font_size = font_size(sv, parent.font_size, &ctx)
                 }
@@ -1218,7 +1376,7 @@ impl<'a> Cx<'a> {
                     style.font_weight = lighter(parent.font_weight)
                 }
                 (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode, v) => {
-                    self.apply(style, *p, v, parent, &ctx)
+                    self.apply(style, l.prop, v, parent, &ctx)
                 }
                 _ => {}
             }
@@ -1226,15 +1384,13 @@ impl<'a> Cx<'a> {
         // The flow-relative longhands, for the writing mode and the direction of the element.
         let mode = crate::writing::Mode::of(style.writing_mode);
         if style.direction == crate::style::Direction::Rtl || mode.is_vertical() {
-            for ((p, _), logical) in longhands.iter_mut().zip(&logical) {
-                if *logical {
-                    *p = p.physical(mode, style.direction);
-                }
+            for l in longhands.iter_mut().filter(|l| l.logical) {
+                l.prop = l.prop.physical(mode, style.direction);
             }
         }
 
         if reverts {
-            roll_back_longhands(&mut longhands, |i| decls[from[i] as usize].key().copied(), |p| !first(p));
+            roll_back_longhands(&mut longhands, key, |p| !first(p));
         }
 
         // Step 4: the other properties in cascade order.
@@ -1242,9 +1398,9 @@ impl<'a> Cx<'a> {
         if is_root {
             ctx.rem = style.font_size;
         }
-        for (p, v) in &longhands {
-            if !matches!(p, Prop::FontSize | Prop::FontWeight) {
-                self.apply(style, *p, v, parent, &ctx);
+        for l in &longhands {
+            if !matches!(l.prop, Prop::FontSize | Prop::FontWeight) {
+                self.apply(style, l.prop, &l.value, parent, &ctx);
             }
         }
         // An inline box with another writing mode than its parent is an inline-block (CSS Writing Modes 4,
@@ -1252,7 +1408,9 @@ impl<'a> Cx<'a> {
         if style.display == Display::Inline && crate::writing::Mode::of(parent.writing_mode) != mode {
             style.display = Display::InlineBlock;
         }
-        longhands.into_iter().map(|(p, _)| p).collect()
+        if let Some(props) = props {
+            props.extend(longhands.iter().map(|l| l.prop));
+        }
     }
 
     fn apply(
@@ -1264,18 +1422,24 @@ impl<'a> Cx<'a> {
         ctx: &Ctx,
     ) {
         if p == Prop::Color {
-            // `color` has two fields: the sRGB color, and the color with its color space.
+            // `color` has two fields: the sRGB color, and the color with its color space. Most colors have no
+            // color space: the style shares the group of its parent then.
+            let set_wide = |style: &mut ComputedStyle, wide| {
+                if style.inherited.color_wide != wide {
+                    style.inherited.color_wide = wide;
+                }
+            };
             let from = match v {
                 PValue::Value(Sv::Color(c)) => {
                     // `currentColor` in the value of `color` is the inherited color.
                     let wide = match c {
-                        CssColor::Current => parent.color_wide,
+                        CssColor::Current => parent.inherited.color_wide,
                         CssColor::Rgba(_) => None,
                         CssColor::Abs(c) => Some(*c),
-                        CssColor::Expr(node) => Some(node.eval(parent.color_wide.unwrap_or(parent.color.into()))),
+                        CssColor::Expr(node) => Some(node.eval(parent.inherited.color_wide.unwrap_or(parent.color.into()))),
                     };
                     style.color = c.resolve(parent.color);
-                    style.color_wide = wide;
+                    set_wide(style, wide);
                     return;
                 }
                 PValue::Value(_) => return,
@@ -1283,7 +1447,7 @@ impl<'a> Cx<'a> {
                 PValue::Inherit | PValue::Unset | PValue::Revert | PValue::RevertLayer => parent,
             };
             style.color = from.color;
-            style.color_wide = from.color_wide;
+            set_wide(style, from.inherited.color_wide);
             return;
         }
         match v {
@@ -1319,7 +1483,8 @@ impl KeyframeSource for Cx<'_> {
 
     fn keyframe_style(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> (ComputedStyle, Vec<Prop>) {
         let mut style = base.clone();
-        let props = self.apply_declarations(&mut style, decls, parent, false);
+        let mut props = Vec::new();
+        self.apply_declarations(&mut style, decls, parent, false, Some(&mut props));
         (style, props)
     }
 }
@@ -1328,15 +1493,16 @@ impl KeyframeSource for Cx<'_> {
 /// cascade rolls back to (`roll_back`), or with `unset` if no value remains, for the longhands that `wanted`
 /// names. `key` gives the key of the
 /// declaration of a longhand; a declaration of a keyframe has none, and there the keyword stays (`Cx::apply`).
-fn roll_back_longhands(longhands: &mut [(Prop, Cow<PValue>)], key: impl Fn(usize) -> Option<Key>, wanted: impl Fn(Prop) -> bool) {
+fn roll_back_longhands(longhands: &mut [Longhand], key_of: impl Fn(&Longhand) -> Option<Key>, wanted: impl Fn(Prop) -> bool) {
     let mut last: HashMap<Prop, usize> = HashMap::new();
-    for (i, (p, _)) in longhands.iter().enumerate() {
-        if wanted(*p) {
-            last.insert(*p, i);
+    for (i, l) in longhands.iter().enumerate() {
+        if wanted(l.prop) {
+            last.insert(l.prop, i);
         }
     }
     for (p, i) in last {
-        let revert = |j: usize| match *longhands[j].1 {
+        let key = |j: usize| key_of(&longhands[j]);
+        let revert = |j: usize| match *longhands[j].value {
             PValue::Revert => Some(false),
             PValue::RevertLayer => Some(true),
             _ => None,
@@ -1344,11 +1510,11 @@ fn roll_back_longhands(longhands: &mut [(Prop, Cow<PValue>)], key: impl Fn(usize
         if revert(i).is_none() || key(i).is_none() {
             continue;
         }
-        let value = match roll_back(i, &key, revert, |j| longhands[j].0 == p) {
-            Some(j) => longhands[j].1.clone(),
-            None => Cow::Owned(PValue::Unset),
+        let value = match roll_back(i, key, revert, |j| longhands[j].prop == p) {
+            Some(j) => longhands[j].value.clone(),
+            None => Found::Sheet(&PValue::Unset),
         };
-        longhands[i].1 = value;
+        longhands[i].value = value;
     }
 }
 

@@ -193,6 +193,24 @@ fn the_step_budget_ends_a_script_that_moves_a_tree_into_a_deep_tree() {
     assert!(nodes < BUDGET * 8, "the task read {nodes} nodes with a budget of {BUDGET} steps");
 }
 
+/// One change of a class in a page without frames and without form controls. The page walks the tree to find the
+/// frames and the controls, and each walk reads each node one time. The paint also reads the nodes of the boxes.
+#[test]
+fn a_change_of_a_class_reads_each_node_a_few_times() {
+    const N: u64 = 2000;
+    let mut h = harness("<!doctype html><style>.k { color: red }</style><body></body>");
+    h.page.eval(&format!("document.body.innerHTML = '<p>text</p>'.repeat({N}); 0")).unwrap();
+    h.settle();
+    h.page.eval("var p = document.querySelectorAll('p')[1000]; 0").unwrap();
+    h.settle();
+    let nodes = gloria::work::nodes();
+    h.page.eval("p.className = 'k'; 0").unwrap();
+    h.settle();
+    let nodes = gloria::work::nodes() - nodes;
+    // A paragraph and its text are two nodes.
+    assert!(nodes < 2 * N * 5, "the change read {nodes} nodes of {}", 2 * N);
+}
+
 fn eval(h: &mut Harness, code: &str) -> String {
     h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
 }

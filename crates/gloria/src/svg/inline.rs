@@ -87,8 +87,8 @@ fn spec_of(dom: &Dom, node: NodeId, el: &ElementData, root: bool) -> Spec {
     let parent: Option<&ComputedStyle> = if root { None } else { dom.parent(node).and_then(|p| dom.style(p)).map(|p| &**p) };
     macro_rules! text {
         ($($field:ident $name:literal)*) => {
-            $(if let Some(value) = &s.$field.0 {
-                if parent.is_none_or(|p| p.$field != s.$field) {
+            $(if let Some(value) = &s.inherited.$field.0 {
+                if parent.is_none_or(|p| p.inherited.$field != s.inherited.$field) {
                     spec.set($name, value);
                 }
             })*

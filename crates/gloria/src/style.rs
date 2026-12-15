@@ -1294,7 +1294,62 @@ impl FromSv for DecorLines {
     }
 }
 
+/// A group of properties that more than one style can own. The styles share the group until one of them changes
+/// a property of it: that style gets its own copy then. A read costs one step more than the read of a field.
+///
+/// An assignment makes the copy also if the new value is the old one. A place that can assign the same value for
+/// many elements compares the two first (`Prop::apply`, `Prop::copy`).
+#[derive(Debug)]
+pub struct Shared<T>(Rc<T>);
+
+impl<T> Shared<T> {
+    fn new(value: T) -> Shared<T> {
+        Shared(Rc::new(value))
+    }
+
+    /// The part of the group that one owner counts (`ComputedStyle::list_bytes`). `lists` gives the bytes that
+    /// the group owns outside of the structure.
+    fn bytes(&self, initial: &Shared<T>, lists: impl FnOnce(&T) -> usize) -> usize {
+        if Rc::ptr_eq(&self.0, &initial.0) {
+            return 0;
+        }
+        part(&self.0, std::mem::size_of::<T>() + crate::layout::meter::BLOCK + lists(&self.0))
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Shared<T> {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Shared<T>) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
 /// The computed values of all properties.
+///
+/// The cascade makes one style for each element, and the box tree makes more, so the fields of this structure are
+/// the properties that most elements set or that the layout reads for each box. The other properties are in
+/// groups that the styles share (`Shared`): a page has the copies of a group only for the elements that set a
+/// property of the group. `style.name` reads and writes the properties of `RareStyle` and `RarerStyle` too
+/// (`Deref`). A new property belongs in a group, unless it is a byte or most elements set it: the test
+/// `a_style_is_small` has the limit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
@@ -1335,130 +1390,30 @@ pub struct ComputedStyle {
     pub border_right_color: CssColor,
     pub border_bottom_color: CssColor,
     pub border_left_color: CssColor,
-    pub border_top_left_radius: [LP; 2],
-    pub border_top_right_radius: [LP; 2],
-    pub border_bottom_right_radius: [LP; 2],
-    pub border_bottom_left_radius: [LP; 2],
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
     pub z_index: Option<i32>,
     pub opacity: f32,
     pub background_color: CssColor,
-    /// The background layers. The first image is the top layer. The other lists repeat to the number of images.
-    pub background_image: Layers<BgImage>,
-    pub background_position: Layers<[LP; 2]>,
-    pub background_size: Layers<BgSize>,
-    pub background_repeat: Layers<BgRepeat>,
-    pub background_origin: Layers<BgBox>,
-    pub background_clip: Layers<BgBox>,
-    pub background_attachment: Layers<BgAttachment>,
-    pub border_image_source: BgImage,
-    pub border_image_slice: BorderSlice,
-    pub border_image_width: [BorderImageEdge; 4],
-    pub border_image_outset: [BorderImageEdge; 4],
-    pub border_image_repeat: (BorderRepeat, BorderRepeat),
-    /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
-    pub mask_image: Layers<BgImage>,
-    pub mask_position: Layers<[LP; 2]>,
-    pub mask_size: Layers<BgSize>,
-    pub mask_repeat: Layers<BgRepeat>,
     pub text_decoration_line: DecorLines,
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
     pub text_overflow: TextOverflow,
     pub scrollbar_width: ScrollbarWidth,
-    pub flex_direction: FlexDirection,
-    pub flex_wrap: FlexWrap,
-    pub flex_grow: f32,
-    pub flex_shrink: f32,
-    pub flex_basis: Size,
-    pub justify_content: JustifyContent,
-    pub align_items: AlignItems,
-    pub align_self: AlignSelf,
-    pub align_content: AlignContent,
-    pub row_gap: LP,
-    pub column_gap: LP,
-    /// `column-count`. `None` is `auto`.
-    pub column_count: Option<i32>,
-    /// `column-width`: `auto` or a length.
-    pub column_width: Size,
-    pub column_rule_width: f32,
-    pub column_rule_style: BorderStyle,
-    pub column_rule_color: CssColor,
     pub column_span: ColumnSpan,
-    pub column_fill: ColumnFill,
     pub break_before: BreakBetween,
     pub break_after: BreakBetween,
     pub break_inside: BreakInside,
-    pub order: i32,
-    pub justify_items: JustifyItems,
-    pub justify_self: JustifySelf,
-    pub grid_template_columns: Rc<TrackList<LP>>,
-    pub grid_template_rows: Rc<TrackList<LP>>,
-    pub grid_template_areas: Rc<GridAreas>,
-    pub grid_auto_columns: Rc<[TrackSize<LP>]>,
-    pub grid_auto_rows: Rc<[TrackSize<LP>]>,
-    pub grid_auto_flow: GridAutoFlow,
-    pub grid_row_start: GridLine,
-    pub grid_row_end: GridLine,
-    pub grid_column_start: GridLine,
-    pub grid_column_end: GridLine,
     pub table_layout: TableLayout,
-    pub outline_width: f32,
-    pub outline_style: BorderStyle,
-    pub outline_color: CssColor,
-    pub outline_offset: f32,
-    pub box_shadow: Rc<[Shadow]>,
     /// The shadows of the text. The spread is 0 and `inset` is false.
     pub text_shadow: Rc<[Shadow]>,
-    pub clip_path: ClipPath<LP>,
-    pub clip: ClipRect,
-    /// The lists of `filter` and `backdrop-filter`. An empty list is `none`.
-    pub filter: Rc<[FilterFn<f32>]>,
-    pub backdrop_filter: Rc<[FilterFn<f32>]>,
-    pub mix_blend_mode: crate::paint::BlendMode,
-    pub isolation: Isolation,
     pub interpolate_size: InterpolateSize,
-    pub transform: Rc<[TransformOp<LP>]>,
-    pub transform_origin: [LP; 2],
-    /// The property `translate`.
-    pub translate: [LP; 2],
-    /// The property `rotate`, in degrees.
-    pub rotate: f32,
-    /// The property `scale`.
-    pub scale: [f32; 2],
-    pub content: Content,
-    pub counter_reset: CounterList,
-    pub counter_increment: CounterList,
-    pub counter_set: CounterList,
-    pub object_fit: ObjectFit,
     pub image_rendering: ImageRendering,
-    pub object_position: [LP; 2],
     pub aspect_ratio: AspectRatio,
-    /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
-    /// The times are in milliseconds.
-    pub transition_property: Layers<TransitionProperty>,
-    pub transition_duration: Layers<f32>,
-    pub transition_delay: Layers<f32>,
-    pub transition_timing_function: Layers<Easing>,
-    pub transition_behavior: Layers<TransitionBehavior>,
-    /// The lists of the animation properties. A list that is shorter than `animation_name` repeats (`get`).
-    pub animation_name: Layers<Option<Rc<str>>>,
-    pub animation_duration: Layers<f32>,
-    pub animation_delay: Layers<f32>,
-    pub animation_timing_function: Layers<Easing>,
-    /// The number of iterations. `infinite` is `f32::INFINITY`.
-    pub animation_iteration_count: Layers<f32>,
-    pub animation_direction: Layers<AnimationDirection>,
-    pub animation_fill_mode: Layers<AnimationFillMode>,
-    pub animation_play_state: Layers<AnimationPlayState>,
     pub unicode_bidi: UnicodeBidi,
 
     // Inherited properties.
     pub color: Color,
-    /// The value of `color` with its color space, if the value is not an sRGB color of the old forms
-    /// (`color: oklch(...)`). `color` is this color in sRGB. Only the serialization reads this field.
-    pub color_wide: Option<crate::css::color::AbsColor>,
     pub font_family: Rc<[String]>,
     pub font_size: f32,
     pub font_weight: u16,
@@ -1472,12 +1427,6 @@ pub struct ComputedStyle {
     pub text_combine_upright: TextCombine,
     pub ruby_position: RubyPosition,
     pub ruby_align: RubyAlign,
-    pub text_emphasis_style: TextEmphasisStyle,
-    pub text_emphasis_color: CssColor,
-    /// `-webkit-text-fill-color`: the color of the glyphs.
-    pub text_fill_color: CssColor,
-    /// `accent-color`. `auto` is `None`.
-    pub accent_color: Option<CssColor>,
     pub appearance: Appearance,
     pub text_emphasis_position: TextEmphasisPosition,
     pub text_underline_position: TextUnderlinePosition,
@@ -1504,21 +1453,6 @@ pub struct ComputedStyle {
     pub pointer_events: PointerEvents,
     /// `user-select`. The used value is `crate::editing::user_select`.
     pub user_select: UserSelect,
-    // The presentation properties of SVG elements (`crate::svg::inline`).
-    pub fill: SvgValue,
-    pub stroke: SvgValue,
-    pub fill_opacity: SvgValue,
-    pub stroke_opacity: SvgValue,
-    pub stroke_width: SvgValue,
-    pub stroke_linecap: SvgValue,
-    pub stroke_linejoin: SvgValue,
-    pub stroke_miterlimit: SvgValue,
-    pub stroke_dasharray: SvgValue,
-    pub stroke_dashoffset: SvgValue,
-    pub fill_rule: SvgValue,
-    pub clip_rule: SvgValue,
-    pub stop_color: SvgValue,
-    pub stop_opacity: SvgValue,
 
     /// The custom properties (`--name`), inherited.
     pub custom: Rc<HashMap<String, String>>,
@@ -1532,6 +1466,175 @@ pub struct ComputedStyle {
     pub space: crate::writing::Mode,
     /// For a copy that `crate::writing::logical_style` made: the style of the cascade.
     pub physical: Option<Rc<ComputedStyle>>,
+    /// The inherited properties that few pages set.
+    pub inherited: Shared<InheritedStyle>,
+    /// The properties that are not inherited and that few elements set.
+    pub rare: Shared<RareStyle>,
+}
+
+impl std::ops::Deref for ComputedStyle {
+    type Target = RareStyle;
+    fn deref(&self) -> &RareStyle {
+        &self.rare
+    }
+}
+
+impl std::ops::DerefMut for ComputedStyle {
+    fn deref_mut(&mut self) -> &mut RareStyle {
+        &mut self.rare
+    }
+}
+
+/// The inherited properties of `ComputedStyle` that few pages set. Each property of this group is inherited: a
+/// style shares the group of its parent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InheritedStyle {
+    /// The value of `color` with its color space, if the value is not an sRGB color of the old forms
+    /// (`color: oklch(...)`). `color` is this color in sRGB. Only the serialization reads this field.
+    pub color_wide: Option<crate::css::color::AbsColor>,
+    pub text_emphasis_style: TextEmphasisStyle,
+    pub text_emphasis_color: CssColor,
+    /// `-webkit-text-fill-color`: the color of the glyphs.
+    pub text_fill_color: CssColor,
+    /// `accent-color`. `auto` is `None`.
+    pub accent_color: Option<CssColor>,
+    // The presentation properties of SVG elements (`crate::svg::inline`).
+    pub fill: SvgValue,
+    pub stroke: SvgValue,
+    pub fill_opacity: SvgValue,
+    pub stroke_opacity: SvgValue,
+    pub stroke_width: SvgValue,
+    pub stroke_linecap: SvgValue,
+    pub stroke_linejoin: SvgValue,
+    pub stroke_miterlimit: SvgValue,
+    pub stroke_dasharray: SvgValue,
+    pub stroke_dashoffset: SvgValue,
+    pub fill_rule: SvgValue,
+    pub clip_rule: SvgValue,
+}
+
+/// The properties of `ComputedStyle` that few elements set. No property of this group is inherited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RareStyle {
+    pub border_top_left_radius: [LP; 2],
+    pub border_top_right_radius: [LP; 2],
+    pub border_bottom_right_radius: [LP; 2],
+    pub border_bottom_left_radius: [LP; 2],
+    /// The background layers. The first image is the top layer. The other lists repeat to the number of images.
+    pub background_image: Layers<BgImage>,
+    pub background_position: Layers<[LP; 2]>,
+    pub background_size: Layers<BgSize>,
+    pub background_repeat: Layers<BgRepeat>,
+    pub background_origin: Layers<BgBox>,
+    pub background_clip: Layers<BgBox>,
+    pub background_attachment: Layers<BgAttachment>,
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: Size,
+    pub justify_content: JustifyContent,
+    pub align_items: AlignItems,
+    pub align_self: AlignSelf,
+    pub align_content: AlignContent,
+    pub row_gap: LP,
+    pub column_gap: LP,
+    pub order: i32,
+    pub justify_items: JustifyItems,
+    pub justify_self: JustifySelf,
+    pub outline_width: f32,
+    pub outline_style: BorderStyle,
+    pub outline_color: CssColor,
+    pub outline_offset: f32,
+    pub box_shadow: Rc<[Shadow]>,
+    /// The lists of `filter` and `backdrop-filter`. An empty list is `none`.
+    pub filter: Rc<[FilterFn<f32>]>,
+    pub backdrop_filter: Rc<[FilterFn<f32>]>,
+    pub mix_blend_mode: crate::paint::BlendMode,
+    pub isolation: Isolation,
+    pub transform: Rc<[TransformOp<LP>]>,
+    pub transform_origin: [LP; 2],
+    /// The property `translate`.
+    pub translate: [LP; 2],
+    /// The property `rotate`, in degrees.
+    pub rotate: f32,
+    /// The property `scale`.
+    pub scale: [f32; 2],
+    pub content: Content,
+    pub object_fit: ObjectFit,
+    pub object_position: [LP; 2],
+    /// The properties that still fewer elements set.
+    pub rarer: Shared<RarerStyle>,
+}
+
+impl std::ops::Deref for RareStyle {
+    type Target = RarerStyle;
+    fn deref(&self) -> &RarerStyle {
+        &self.rarer
+    }
+}
+
+impl std::ops::DerefMut for RareStyle {
+    fn deref_mut(&mut self) -> &mut RarerStyle {
+        &mut self.rarer
+    }
+}
+
+/// The properties of `RareStyle` that fewer elements set. No property of this group is inherited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RarerStyle {
+    pub border_image_source: BgImage,
+    pub border_image_slice: BorderSlice,
+    pub border_image_width: [BorderImageEdge; 4],
+    pub border_image_outset: [BorderImageEdge; 4],
+    pub border_image_repeat: (BorderRepeat, BorderRepeat),
+    /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
+    pub mask_image: Layers<BgImage>,
+    pub mask_position: Layers<[LP; 2]>,
+    pub mask_size: Layers<BgSize>,
+    pub mask_repeat: Layers<BgRepeat>,
+    /// `column-count`. `None` is `auto`.
+    pub column_count: Option<i32>,
+    /// `column-width`: `auto` or a length.
+    pub column_width: Size,
+    pub column_rule_width: f32,
+    pub column_rule_style: BorderStyle,
+    pub column_rule_color: CssColor,
+    pub column_fill: ColumnFill,
+    pub grid_template_columns: Rc<TrackList<LP>>,
+    pub grid_template_rows: Rc<TrackList<LP>>,
+    pub grid_template_areas: Rc<GridAreas>,
+    pub grid_auto_columns: Rc<[TrackSize<LP>]>,
+    pub grid_auto_rows: Rc<[TrackSize<LP>]>,
+    pub grid_auto_flow: GridAutoFlow,
+    pub grid_row_start: GridLine,
+    pub grid_row_end: GridLine,
+    pub grid_column_start: GridLine,
+    pub grid_column_end: GridLine,
+    pub clip_path: ClipPath<LP>,
+    pub clip: ClipRect,
+    pub counter_reset: CounterList,
+    pub counter_increment: CounterList,
+    pub counter_set: CounterList,
+    /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
+    /// The times are in milliseconds.
+    pub transition_property: Layers<TransitionProperty>,
+    pub transition_duration: Layers<f32>,
+    pub transition_delay: Layers<f32>,
+    pub transition_timing_function: Layers<Easing>,
+    pub transition_behavior: Layers<TransitionBehavior>,
+    /// The lists of the animation properties. A list that is shorter than `animation_name` repeats (`get`).
+    pub animation_name: Layers<Option<Rc<str>>>,
+    pub animation_duration: Layers<f32>,
+    pub animation_delay: Layers<f32>,
+    pub animation_timing_function: Layers<Easing>,
+    /// The number of iterations. `infinite` is `f32::INFINITY`.
+    pub animation_iteration_count: Layers<f32>,
+    pub animation_direction: Layers<AnimationDirection>,
+    pub animation_fill_mode: Layers<AnimationFillMode>,
+    pub animation_play_state: Layers<AnimationPlayState>,
+    pub stop_color: SvgValue,
+    pub stop_opacity: SvgValue,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -1577,18 +1680,24 @@ fn tracks_bytes(list: &[crate::css::grid::TrackEntry<LP>]) -> usize {
     std::mem::size_of_val(list) + inner
 }
 
-impl ComputedStyle {
-    /// The bytes of the lists and of the strings that this style owns, as an estimate. The layout limit of the
-    /// page counts them (`layout::meter`). A value that more than one style has (an inherited value, an initial
-    /// value) counts as one part for each owner. A style sheet controls the size of each list, and the cascade
-    /// makes a copy of most lists for each element.
-    pub fn list_bytes(&self) -> usize {
-        let line = |l: &GridLine| match l {
-            GridLine::Ident(s) | GridLine::Line(_, Some(s)) | GridLine::Span(_, Some(s)) => s.capacity(),
+thread_local! {
+    static INITIAL: ComputedStyle = ComputedStyle::new_initial();
+}
+
+impl InheritedStyle {
+    fn list_bytes(&self) -> usize {
+        let svg = |v: &SvgValue| v.0.as_ref().map_or(0, |s| part(s, s.len()));
+        let emphasis = match &self.text_emphasis_style {
+            TextEmphasisStyle::Str(s) => part(s, s.len()),
             _ => 0,
         };
-        let counters = |l: &CounterList| part(l, l.iter().map(|(n, _)| std::mem::size_of::<(String, i32)>() + n.capacity()).sum());
-        let svg = |v: &SvgValue| v.0.as_ref().map_or(0, |s| part(s, s.len()));
+        emphasis + svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray)
+    }
+}
+
+impl RareStyle {
+    /// The bytes of the lists of this group, without the group `rarer`.
+    fn list_bytes(&self) -> usize {
         let content = match &self.content {
             Content::Items(items) => {
                 let text: usize = items
@@ -1605,26 +1714,7 @@ impl ComputedStyle {
             }
             _ => 0,
         };
-        let quotes = match &self.quotes {
-            Quotes::Pairs(p) => part(p, p.iter().map(|(a, b)| std::mem::size_of::<(String, String)>() + a.capacity() + b.capacity()).sum()),
-            _ => 0,
-        };
-        let clip = match &self.clip_path {
-            ClipPath::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
-            _ => 0,
-        };
-        let areas = &self.grid_template_areas;
-        let list_type = match &self.list_style_type {
-            ListStyleType::None => 0,
-            ListStyleType::Style(style) => style.bytes(),
-            ListStyleType::Str(s) => part(s, s.len()),
-        };
-        let emphasis = match &self.text_emphasis_style {
-            TextEmphasisStyle::Str(s) => part(s, s.len()),
-            _ => 0,
-        };
-        list_type
-            + emphasis
+        content
             + images_bytes(&self.background_image)
             + layers_bytes(&self.background_position)
             + layers_bytes(&self.background_size)
@@ -1632,10 +1722,31 @@ impl ComputedStyle {
             + layers_bytes(&self.background_origin)
             + layers_bytes(&self.background_clip)
             + layers_bytes(&self.background_attachment)
+            + part(&self.box_shadow, std::mem::size_of_val(&*self.box_shadow))
+            + filters_bytes(&self.filter)
+            + filters_bytes(&self.backdrop_filter)
+            + part(&self.transform, std::mem::size_of_val(&*self.transform))
+    }
+}
+
+impl RarerStyle {
+    fn list_bytes(&self) -> usize {
+        let line = |l: &GridLine| match l {
+            GridLine::Ident(s) | GridLine::Line(_, Some(s)) | GridLine::Span(_, Some(s)) => s.capacity(),
+            _ => 0,
+        };
+        let counters = |l: &CounterList| part(l, l.iter().map(|(n, _)| std::mem::size_of::<(String, i32)>() + n.capacity()).sum());
+        let clip = match &self.clip_path {
+            ClipPath::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
+            _ => 0,
+        };
+        let areas = &self.grid_template_areas;
+        clip
             + images_bytes(&self.mask_image)
             + layers_bytes(&self.mask_position)
             + layers_bytes(&self.mask_size)
             + layers_bytes(&self.mask_repeat)
+            + image_bytes(&self.border_image_source)
             + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
             + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
             + part(areas, areas.areas.iter().map(|a| std::mem::size_of::<crate::css::grid::Area>() + a.name.capacity()).sum())
@@ -1645,13 +1756,6 @@ impl ComputedStyle {
             + line(&self.grid_row_end)
             + line(&self.grid_column_start)
             + line(&self.grid_column_end)
-            + part(&self.box_shadow, std::mem::size_of_val(&*self.box_shadow))
-            + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
-            + clip
-            + filters_bytes(&self.filter)
-            + filters_bytes(&self.backdrop_filter)
-            + part(&self.transform, std::mem::size_of_val(&*self.transform))
-            + content
             + counters(&self.counter_reset)
             + counters(&self.counter_increment)
             + counters(&self.counter_set)
@@ -1668,26 +1772,164 @@ impl ComputedStyle {
             + layers_bytes(&self.animation_direction)
             + layers_bytes(&self.animation_fill_mode)
             + layers_bytes(&self.animation_play_state)
+    }
+}
+
+impl ComputedStyle {
+    /// The bytes of one copy of each shared group.
+    pub(crate) const GROUPS: usize =
+        std::mem::size_of::<InheritedStyle>() + std::mem::size_of::<RareStyle>() + std::mem::size_of::<RarerStyle>() + 3 * crate::layout::meter::BLOCK;
+
+    /// The bytes of the lists, of the strings, and of the shared groups that this style owns, as an estimate. The
+    /// layout limit of the page counts them (`layout::meter`). A value that more than one style has (an inherited
+    /// value, an initial value) counts as one part for each owner. A style sheet controls the size of each list,
+    /// and the cascade makes a copy of most lists for each element.
+    pub fn list_bytes(&self) -> usize {
+        let quotes = match &self.quotes {
+            Quotes::Pairs(p) => part(p, p.iter().map(|(a, b)| std::mem::size_of::<(String, String)>() + a.capacity() + b.capacity()).sum()),
+            _ => 0,
+        };
+        let list_type = match &self.list_style_type {
+            ListStyleType::None => 0,
+            ListStyleType::Style(style) => style.bytes(),
+            ListStyleType::Str(s) => part(s, s.len()),
+        };
+        list_type
+            + quotes
+            + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
-            + image_bytes(&self.border_image_source)
-            + quotes
-            + svg(&self.fill)
-            + svg(&self.stroke)
-            + svg(&self.stroke_dasharray)
             + part(&self.custom, self.custom.iter().map(|(k, v)| 2 * std::mem::size_of::<String>() + k.capacity() + v.capacity()).sum())
+            + self.group_bytes()
+    }
+
+    /// The part of the shared groups in `list_bytes`. The groups with the initial values count nothing: each style
+    /// of the thread has them.
+    pub(crate) fn group_bytes(&self) -> usize {
+        INITIAL.with(|initial| {
+            self.inherited.bytes(&initial.inherited, InheritedStyle::list_bytes)
+                + self.rare.bytes(&initial.rare, |rare| rare.list_bytes() + rare.rarer.bytes(&initial.rarer, RarerStyle::list_bytes))
+        })
     }
 
     /// The initial value of each property. The lists of the result are shared with each other result on the
     /// thread: the function allocates nothing after the first call.
     pub fn initial() -> ComputedStyle {
-        thread_local! {
-            static INITIAL: ComputedStyle = ComputedStyle::new_initial();
-        }
         INITIAL.with(ComputedStyle::clone)
     }
 
     fn new_initial() -> ComputedStyle {
+        let rarer = RarerStyle {
+            border_image_source: BgImage::None,
+            border_image_slice: BorderSlice { edges: [BorderImageEdge::Lp(LP::percent(1.0)); 4], fill: false },
+            border_image_width: [BorderImageEdge::Number(1.0); 4],
+            border_image_outset: [BorderImageEdge::Number(0.0); 4],
+            border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
+            mask_image: Layers::one(BgImage::None),
+            mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
+            mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
+            mask_repeat: Layers::one(BgRepeat::REPEAT),
+            column_count: None,
+            column_width: Size::Auto,
+            column_rule_width: 3.0,
+            column_rule_style: BorderStyle::None,
+            column_rule_color: CssColor::Current,
+            column_fill: ColumnFill::Balance,
+            grid_template_columns: Rc::new(Vec::new()),
+            grid_template_rows: Rc::new(Vec::new()),
+            grid_template_areas: Rc::new(GridAreas::default()),
+            grid_auto_columns: Rc::from(vec![TrackSize::auto()]),
+            grid_auto_rows: Rc::from(vec![TrackSize::auto()]),
+            grid_auto_flow: GridAutoFlow { column: false, dense: false },
+            grid_row_start: GridLine::Auto,
+            grid_row_end: GridLine::Auto,
+            grid_column_start: GridLine::Auto,
+            grid_column_end: GridLine::Auto,
+            clip_path: ClipPath::None,
+            clip: None,
+            counter_reset: Rc::from(Vec::new()),
+            counter_increment: Rc::from(Vec::new()),
+            counter_set: Rc::from(Vec::new()),
+            transition_property: Layers::one(TransitionProperty::All),
+            transition_duration: Layers::one(0.0),
+            transition_delay: Layers::one(0.0),
+            transition_timing_function: Layers::one(Easing::EASE),
+            transition_behavior: Layers::one(TransitionBehavior::Normal),
+            animation_name: Layers::one(None),
+            animation_duration: Layers::one(0.0),
+            animation_delay: Layers::one(0.0),
+            animation_timing_function: Layers::one(Easing::EASE),
+            animation_iteration_count: Layers::one(1.0),
+            animation_direction: Layers::one(AnimationDirection::Normal),
+            animation_fill_mode: Layers::one(AnimationFillMode::None),
+            animation_play_state: Layers::one(AnimationPlayState::Running),
+            stop_color: SvgValue::default(),
+            stop_opacity: SvgValue::default(),
+        };
+        let rare = RareStyle {
+            border_top_left_radius: [LP::ZERO; 2],
+            border_top_right_radius: [LP::ZERO; 2],
+            border_bottom_right_radius: [LP::ZERO; 2],
+            border_bottom_left_radius: [LP::ZERO; 2],
+            background_image: Layers::one(BgImage::None),
+            background_position: Layers::one([LP::ZERO_PERCENT; 2]),
+            background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
+            background_repeat: Layers::one(BgRepeat::REPEAT),
+            background_origin: Layers::one(BgBox::PaddingBox),
+            background_clip: Layers::one(BgBox::BorderBox),
+            background_attachment: Layers::one(BgAttachment::Scroll),
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Nowrap,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Size::Auto,
+            justify_content: JustifyContent::Normal,
+            align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
+            align_content: AlignContent::Stretch,
+            row_gap: LP::NORMAL,
+            column_gap: LP::NORMAL,
+            order: 0,
+            justify_items: JustifyItems::Normal,
+            justify_self: JustifySelf::Auto,
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: CssColor::Current,
+            outline_offset: 0.0,
+            box_shadow: Rc::from(Vec::new()),
+            filter: Rc::from(Vec::new()),
+            backdrop_filter: Rc::from(Vec::new()),
+            mix_blend_mode: crate::paint::BlendMode::Normal,
+            isolation: Isolation::Auto,
+            transform: Rc::from(Vec::new()),
+            transform_origin: [LP::percent(0.5); 2],
+            translate: [LP::ZERO; 2],
+            rotate: 0.0,
+            scale: [1.0; 2],
+            content: Content::Normal,
+            object_fit: ObjectFit::Fill,
+            object_position: [LP::percent(0.5); 2],
+            rarer: Shared::new(rarer),
+        };
+        let inherited = InheritedStyle {
+            color_wide: None,
+            text_emphasis_style: TextEmphasisStyle::None,
+            text_emphasis_color: CssColor::Current,
+            text_fill_color: CssColor::Current,
+            accent_color: None,
+            fill: SvgValue::default(),
+            stroke: SvgValue::default(),
+            fill_opacity: SvgValue::default(),
+            stroke_opacity: SvgValue::default(),
+            stroke_width: SvgValue::default(),
+            stroke_linecap: SvgValue::default(),
+            stroke_linejoin: SvgValue::default(),
+            stroke_miterlimit: SvgValue::default(),
+            stroke_dasharray: SvgValue::default(),
+            stroke_dashoffset: SvgValue::default(),
+            fill_rule: SvgValue::default(),
+            clip_rule: SvgValue::default(),
+        };
         ComputedStyle {
             display: Display::Inline,
             was_inline: false,
@@ -1725,113 +1967,27 @@ impl ComputedStyle {
             border_right_color: CssColor::Current,
             border_bottom_color: CssColor::Current,
             border_left_color: CssColor::Current,
-            border_top_left_radius: [LP::ZERO; 2],
-            border_top_right_radius: [LP::ZERO; 2],
-            border_bottom_right_radius: [LP::ZERO; 2],
-            border_bottom_left_radius: [LP::ZERO; 2],
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             z_index: None,
             opacity: 1.0,
             background_color: CssColor::Rgba(Color::TRANSPARENT),
-            background_image: Layers::one(BgImage::None),
-            background_position: Layers::one([LP::ZERO_PERCENT; 2]),
-            background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
-            background_repeat: Layers::one(BgRepeat::REPEAT),
-            background_origin: Layers::one(BgBox::PaddingBox),
-            background_clip: Layers::one(BgBox::BorderBox),
-            background_attachment: Layers::one(BgAttachment::Scroll),
-            border_image_source: BgImage::None,
-            border_image_slice: BorderSlice { edges: [BorderImageEdge::Lp(LP::percent(1.0)); 4], fill: false },
-            border_image_width: [BorderImageEdge::Number(1.0); 4],
-            border_image_outset: [BorderImageEdge::Number(0.0); 4],
-            border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
-            mask_image: Layers::one(BgImage::None),
-            mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
-            mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
-            mask_repeat: Layers::one(BgRepeat::REPEAT),
             text_decoration_line: DecorLines(0),
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
             text_overflow: TextOverflow::Clip,
             scrollbar_width: ScrollbarWidth::Auto,
-            flex_direction: FlexDirection::Row,
-            flex_wrap: FlexWrap::Nowrap,
-            flex_grow: 0.0,
-            flex_shrink: 1.0,
-            flex_basis: Size::Auto,
-            justify_content: JustifyContent::Normal,
-            align_items: AlignItems::Stretch,
-            align_self: AlignSelf::Auto,
-            align_content: AlignContent::Stretch,
-            row_gap: LP::NORMAL,
-            column_gap: LP::NORMAL,
-            column_count: None,
-            column_width: Size::Auto,
-            column_rule_width: 3.0,
-            column_rule_style: BorderStyle::None,
-            column_rule_color: CssColor::Current,
             column_span: ColumnSpan::None,
-            column_fill: ColumnFill::Balance,
             break_before: BreakBetween::Auto,
             break_after: BreakBetween::Auto,
             break_inside: BreakInside::Auto,
-            order: 0,
-            justify_items: JustifyItems::Normal,
-            justify_self: JustifySelf::Auto,
-            grid_template_columns: Rc::new(Vec::new()),
-            grid_template_rows: Rc::new(Vec::new()),
-            grid_template_areas: Rc::new(GridAreas::default()),
-            grid_auto_columns: Rc::from(vec![TrackSize::auto()]),
-            grid_auto_rows: Rc::from(vec![TrackSize::auto()]),
-            grid_auto_flow: GridAutoFlow { column: false, dense: false },
-            grid_row_start: GridLine::Auto,
-            grid_row_end: GridLine::Auto,
-            grid_column_start: GridLine::Auto,
-            grid_column_end: GridLine::Auto,
             table_layout: TableLayout::Auto,
-            outline_width: 3.0,
-            outline_style: BorderStyle::None,
-            outline_color: CssColor::Current,
-            outline_offset: 0.0,
-            box_shadow: Rc::from(Vec::new()),
             text_shadow: Rc::from(Vec::new()),
-            clip_path: ClipPath::None,
-            clip: None,
-            filter: Rc::from(Vec::new()),
-            backdrop_filter: Rc::from(Vec::new()),
-            mix_blend_mode: crate::paint::BlendMode::Normal,
-            isolation: Isolation::Auto,
             interpolate_size: InterpolateSize::NumericOnly,
-            transform: Rc::from(Vec::new()),
-            transform_origin: [LP::percent(0.5); 2],
-            translate: [LP::ZERO; 2],
-            rotate: 0.0,
-            scale: [1.0; 2],
-            content: Content::Normal,
-            counter_reset: Rc::from(Vec::new()),
-            counter_increment: Rc::from(Vec::new()),
-            counter_set: Rc::from(Vec::new()),
-            object_fit: ObjectFit::Fill,
             image_rendering: ImageRendering::Auto,
-            object_position: [LP::percent(0.5); 2],
             aspect_ratio: AspectRatio { auto: true, ratio: None },
-            transition_property: Layers::one(TransitionProperty::All),
-            transition_duration: Layers::one(0.0),
-            transition_delay: Layers::one(0.0),
-            transition_timing_function: Layers::one(Easing::EASE),
-            transition_behavior: Layers::one(TransitionBehavior::Normal),
-            animation_name: Layers::one(None),
-            animation_duration: Layers::one(0.0),
-            animation_delay: Layers::one(0.0),
-            animation_timing_function: Layers::one(Easing::EASE),
-            animation_iteration_count: Layers::one(1.0),
-            animation_direction: Layers::one(AnimationDirection::Normal),
-            animation_fill_mode: Layers::one(AnimationFillMode::None),
-            animation_play_state: Layers::one(AnimationPlayState::Running),
             unicode_bidi: UnicodeBidi::Normal,
             color: Color::BLACK,
-            color_wide: None,
             font_family: Rc::from(vec!["serif".to_string()]),
             font_size: 16.0,
             font_weight: 400,
@@ -1844,10 +2000,6 @@ impl ComputedStyle {
             text_combine_upright: TextCombine::None,
             ruby_position: RubyPosition::Alternate,
             ruby_align: RubyAlign::SpaceAround,
-            text_emphasis_style: TextEmphasisStyle::None,
-            text_emphasis_color: CssColor::Current,
-            text_fill_color: CssColor::Current,
-            accent_color: None,
             appearance: Appearance::None,
             text_emphasis_position: TextEmphasisPosition::OverRight,
             text_underline_position: TextUnderlinePosition::Auto,
@@ -1873,25 +2025,13 @@ impl ComputedStyle {
             hyphens: Hyphens::Manual,
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
-            fill: SvgValue::default(),
-            stroke: SvgValue::default(),
-            fill_opacity: SvgValue::default(),
-            stroke_opacity: SvgValue::default(),
-            stroke_width: SvgValue::default(),
-            stroke_linecap: SvgValue::default(),
-            stroke_linejoin: SvgValue::default(),
-            stroke_miterlimit: SvgValue::default(),
-            stroke_dasharray: SvgValue::default(),
-            stroke_dashoffset: SvgValue::default(),
-            fill_rule: SvgValue::default(),
-            clip_rule: SvgValue::default(),
-            stop_color: SvgValue::default(),
-            stop_opacity: SvgValue::default(),
             custom: Rc::new(HashMap::new()),
             decor_lines: DecorLines(0),
             decor_color: Color::BLACK,
             space: crate::writing::Mode::Htb,
             physical: None,
+            inherited: Shared::new(inherited),
+            rare: Shared::new(rare),
         }
     }
 
@@ -1900,7 +2040,6 @@ impl ComputedStyle {
     pub fn inherit(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             color: parent.color,
-            color_wide: parent.color_wide,
             text_shadow: parent.text_shadow.clone(),
             image_rendering: parent.image_rendering,
             font_family: parent.font_family.clone(),
@@ -1915,10 +2054,6 @@ impl ComputedStyle {
             text_combine_upright: parent.text_combine_upright,
             ruby_position: parent.ruby_position,
             ruby_align: parent.ruby_align,
-            text_emphasis_style: parent.text_emphasis_style.clone(),
-            text_emphasis_color: parent.text_emphasis_color.clone(),
-            text_fill_color: parent.text_fill_color.clone(),
-            accent_color: parent.accent_color.clone(),
             text_emphasis_position: parent.text_emphasis_position,
             text_underline_position: parent.text_underline_position,
             text_transform: parent.text_transform,
@@ -1944,21 +2079,10 @@ impl ComputedStyle {
             hyphens: parent.hyphens,
             pointer_events: parent.pointer_events,
             user_select: UserSelect::Auto,
-            fill: parent.fill.clone(),
-            stroke: parent.stroke.clone(),
-            fill_opacity: parent.fill_opacity.clone(),
-            stroke_opacity: parent.stroke_opacity.clone(),
-            stroke_width: parent.stroke_width.clone(),
-            stroke_linecap: parent.stroke_linecap.clone(),
-            stroke_linejoin: parent.stroke_linejoin.clone(),
-            stroke_miterlimit: parent.stroke_miterlimit.clone(),
-            stroke_dasharray: parent.stroke_dasharray.clone(),
-            stroke_dashoffset: parent.stroke_dashoffset.clone(),
-            fill_rule: parent.fill_rule.clone(),
-            clip_rule: parent.clip_rule.clone(),
             custom: parent.custom.clone(),
             decor_lines: parent.decor_lines,
             decor_color: parent.decor_color,
+            inherited: parent.inherited.clone(),
             ..ComputedStyle::initial()
         }
     }
@@ -1973,43 +2097,60 @@ impl ComputedStyle {
             return false;
         }
         // The layout makes the style of the emphasis marks from the style of the text (`layout::ruby::Mark`).
-        if self.text_emphasis_style != TextEmphasisStyle::None && self != new {
+        if self.inherited.text_emphasis_style != TextEmphasisStyle::None && self != new {
             return false;
         }
         let mut s = self.clone();
         macro_rules! copy {
-            ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };
+            ($to:ident $from:ident $($field:ident)*) => { $($to.$field = $from.$field.clone();)* };
         }
-        copy!(
-            color color_wide visibility cursor pointer_events user_select opacity z_index
-            border_top_color border_right_color border_bottom_color border_left_color
-            border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
-            background_color background_image background_position background_size background_repeat background_origin
-            background_clip background_attachment mask_image mask_position mask_size mask_repeat
-            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color text_fill_color
-            accent_color appearance
-            border_image_slice border_image_width border_image_outset border_image_repeat
-            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
-            column_rule_width column_rule_style column_rule_color
-            mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
-            transition_property transition_duration transition_delay transition_timing_function transition_behavior
-            animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
-            animation_direction animation_fill_mode animation_play_state
-            fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
-            stroke_linejoin stroke_miterlimit stroke_dasharray stroke_dashoffset fill_rule clip_rule stop_color stop_opacity
+        copy!(s new
+            color visibility cursor pointer_events user_select opacity z_index
+            border_top_color border_right_color border_bottom_color border_left_color background_color
+            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position
+            appearance text_shadow interpolate_size image_rendering
         );
-        // A filter is a paint property, but `none` and a list give different containing blocks. The same is true for
-        // a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for the boxes.
-        if self.filter.is_empty() == new.filter.is_empty() {
-            s.filter = new.filter.clone();
+        // The layout reads one property of this group. The others are properties of paint.
+        if s.inherited.text_emphasis_style != new.inherited.text_emphasis_style {
+            return false;
         }
-        // The fragments of an inline box with an image have their place in the full box (`Slice`).
-        let image = |s: &ComputedStyle| s.display == Display::Inline && s.border_image_source != BgImage::None;
-        if image(self) == image(new) {
-            s.border_image_source = new.border_image_source.clone();
+        s.inherited = new.inherited.clone();
+        // The copy of a group is not necessary if the two styles share it.
+        if s.rare != new.rare {
+            let (to, from) = (&mut *s.rare, &*new.rare);
+            copy!(to from
+                border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
+                background_image background_position background_size background_repeat background_origin
+                background_clip background_attachment
+                outline_width outline_style outline_color outline_offset box_shadow
+                mix_blend_mode isolation transform transform_origin translate rotate scale object_position
+            );
+            // A filter is a paint property, but `none` and a list give different containing blocks. The same is true
+            // for a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for
+            // the boxes.
+            if to.filter.is_empty() == from.filter.is_empty() {
+                to.filter = from.filter.clone();
+            }
+            if to.backdrop_filter.is_empty() == from.backdrop_filter.is_empty() {
+                to.backdrop_filter = from.backdrop_filter.clone();
+            }
         }
-        if self.backdrop_filter.is_empty() == new.backdrop_filter.is_empty() {
-            s.backdrop_filter = new.backdrop_filter.clone();
+        if s.rarer != new.rarer {
+            // The fragments of an inline box with an image have their place in the full box (`Slice`).
+            let image = |s: &ComputedStyle| s.display == Display::Inline && s.border_image_source != BgImage::None;
+            let same_image = image(self) == image(new);
+            let (to, from) = (&mut *s.rare.rarer, &*new.rarer);
+            copy!(to from
+                mask_image mask_position mask_size mask_repeat clip_path clip
+                border_image_slice border_image_width border_image_outset border_image_repeat
+                column_rule_width column_rule_style column_rule_color
+                transition_property transition_duration transition_delay transition_timing_function transition_behavior
+                animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
+                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
+            );
+            if same_image {
+                to.border_image_source = from.border_image_source.clone();
+            }
         }
         s == *new
     }
@@ -2066,7 +2207,7 @@ impl ComputedStyle {
 
     /// The color of the glyphs of the text.
     pub fn glyph_color(&self) -> Color {
-        self.text_fill_color.resolve(self.color)
+        self.inherited.text_fill_color.resolve(self.color)
     }
 
     /// The used border widths. A border with style `none` or `hidden` has no width.
@@ -2162,7 +2303,7 @@ impl ComputedStyle {
     pub(crate) fn stacks(&self, inline: bool) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
-            || self.clip_path != ClipPath::None
+            || !matches!(self.clip_path, ClipPath::None)
             || (self.has_transform() && !inline)
             || self.position == Position::Fixed
             || self.has_filter()
@@ -2183,5 +2324,36 @@ impl ComputedStyle {
     /// section 6; Filter Effects 2, section 2).
     pub fn has_filter(&self) -> bool {
         !self.filter.is_empty() || !self.backdrop_filter.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn a_style_is_small() {
+        use std::mem::size_of;
+        // Each element, each text box, and each anonymous box makes a style. A new property that most elements do not
+        // set goes into a group (`InheritedStyle`, `RareStyle`, `RarerStyle`): it costs nothing there.
+        assert!(size_of::<ComputedStyle>() <= 864, "{}", size_of::<ComputedStyle>());
+        assert!(size_of::<InheritedStyle>() <= 320, "{}", size_of::<InheritedStyle>());
+        assert!(size_of::<RareStyle>() <= 576, "{}", size_of::<RareStyle>());
+    }
+
+    #[test]
+    fn a_child_shares_the_groups() {
+        let mut parent = ComputedStyle::initial();
+        parent.inherited.accent_color = Some(CssColor::Current);
+        parent.order = 1;
+        let child = ComputedStyle::inherit(&parent);
+        // The inherited group is the one of the parent, and the other groups are the ones of the initial values.
+        assert!(Rc::ptr_eq(&child.inherited.0, &parent.inherited.0));
+        assert!(Rc::ptr_eq(&child.rare.0, &ComputedStyle::initial().rare.0));
+        // A change makes a copy of one group, and not of the group below it.
+        let mut changed = child.clone();
+        changed.order = 2;
+        assert!(!Rc::ptr_eq(&changed.rare.0, &child.rare.0) && Rc::ptr_eq(&changed.rarer.0, &child.rarer.0));
+        assert_eq!(child.order, 0);
     }
 }

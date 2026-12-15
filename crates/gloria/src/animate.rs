@@ -268,14 +268,14 @@ impl Animate for Rc<[FilterFn<f32>]> {
 }
 
 macro_rules! animatable {
-    ($($prop:ident => $field:ident,)*) => {
+    ($($prop:ident => $($field:ident).+,)*) => {
         /// The properties that have a `Value`. A transition is possible only for them.
         pub(crate) const ANIMATABLE: &[Prop] = &[$(Prop::$prop),*];
 
         /// The value of a property in a style, or `None` for a property that is not in `ANIMATABLE`.
         pub(crate) fn get(p: Prop, s: &ComputedStyle) -> Option<Value> {
             let v = match p {
-                $(Prop::$prop => s.$field.value(s),)*
+                $(Prop::$prop => s.$($field).+.value(s),)*
                 _ => return None,
             };
             Some(keyword_size(p, s, v))
@@ -283,7 +283,7 @@ macro_rules! animatable {
 
         fn set_field(p: Prop, s: &mut ComputedStyle, v: &Value) {
             match p {
-                $(Prop::$prop => if let Some(x) = Animate::from_value(v) { s.$field = x; },)*
+                $(Prop::$prop => if let Some(x) = Animate::from_value(v) { s.$($field).+ = x; },)*
                 _ => {}
             }
         }
@@ -327,8 +327,8 @@ animatable! {
     OutlineWidth => outline_width,
     OutlineOffset => outline_offset,
     TextDecorationColor => text_decoration_color,
-    TextEmphasisColor => text_emphasis_color,
-    TextFillColor => text_fill_color,
+    TextEmphasisColor => inherited.text_emphasis_color,
+    TextFillColor => inherited.text_fill_color,
     FlexGrow => flex_grow,
     FlexShrink => flex_shrink,
     FlexBasis => flex_basis,
@@ -952,8 +952,9 @@ pub(crate) type AnimId = u64;
 pub(crate) const MAX_SCRIPT_ANIMATIONS: usize = 65536;
 /// The largest number of keyframes of one effect of a script.
 pub(crate) const MAX_KEYFRAMES: usize = 4096;
-/// The bytes that one keyframe of a script holds for its element: its computed values.
-pub(crate) const KEYFRAME_BYTES: usize = std::mem::size_of::<ComputedStyle>() + 256;
+/// The bytes that one keyframe of a script holds for its element: its computed values, with a copy of each group
+/// of the style.
+pub(crate) const KEYFRAME_BYTES: usize = std::mem::size_of::<ComputedStyle>() + ComputedStyle::GROUPS + 256;
 
 /// `CompositeOperation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

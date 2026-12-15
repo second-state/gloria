@@ -459,9 +459,12 @@ There is no user style sheet.
   one layer. `CSS.supports('at-rule(@layer)')` is false: `at-rule()` is not implemented.
 
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
-sheet or a number that a media query reads changes. Each selector is in one list of the rule set: the list of the
-id, of the first class, or of the element name of its rightmost compound selector, or the list of the other
-selectors. An element tests only the lists of its id, of its classes, and of its name, and the other selectors.
+sheet changes or a media query has a new answer (`RuleSet::set_device`). Each selector is in a list of the rule set: the list of the
+id, of the first class, of the element name, or of the first attribute of its rightmost compound selector. A
+compound selector without one of these, and with an `:is()` or a `:where()`, is in the list of each alternative,
+if each alternative has one of these. All other selectors are in the list of the other selectors. An element
+tests only the lists of its id, of its classes, of its name, and of its attributes, and the other selectors. Its
+pseudo-elements use the same candidates. The documents of a thread share one parsed user agent sheet (`ua::sheet`).
 The matcher has a Bloom filter with the names, the ids, and the classes of the ancestors of the element, and it
 rejects a selector that needs an ancestor that is not in the filter (not in quirks mode). There is no style
 sharing: two elements with the same rules and the same parent style each compute their style.
@@ -475,6 +478,16 @@ For each element the cascade:
 5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here, and `revert` and
    `revert-layer` roll back first (the section "Cascade layers"). `font-size` is applied first, because `em`
    lengths of other properties need it.
+
+**The groups of a style.** Each element, each text box, and each anonymous box makes a `ComputedStyle`, so its size
+is a cost of each page. The properties that most elements do not set are in three groups: `InheritedStyle`
+(`style.inherited`), `RareStyle` (`style.rare`), and `RarerStyle` (`style.rare.rarer`, for the properties that almost
+no element sets). A group is a `Shared` value: the styles share it until one of them changes a property, and that
+style gets a copy then. A child shares the inherited group of its parent. The properties of the last two groups
+read and write as fields of the style. A new property that most elements do not set goes into a group: into the
+structure, into its `list_bytes` if it has a list or a string, and into its part of `same_layout`. Code that
+writes a property of a group in a loop compares the values first, because each write makes the copy
+(`Prop::apply` does this). The test `a_style_is_small` has the limits of the sizes.
 
 ### The style sheets of shadow trees
 
@@ -3961,7 +3974,7 @@ local file of the reference backend, a `data:` URL): `Page::navigate_with` and t
 
 A script controls how many elements a document has, and one node of the DOM tree gives more bytes of style and
 of layout than it has bytes in the heap. So the heap limit alone does not bound the memory of a page. Measured
-before this limit, with `gloria-ref` on macOS (the resident memory after each stage, for a document with
+before this limit and before the groups of a style (section 5), with `gloria-ref` on macOS (the resident memory after each stage, for a document with
 100 000 `p` elements that a script made; the heap had 1.1 KiB for each element):
 
 | Stage | Resident memory for each `p` element |
@@ -3983,7 +3996,8 @@ are `crates/gloria/tests/layout_memory.rs`.
   and their largest value. The limit is a `budget::Budget`, as for the canvases, the messages, and the Blob
   objects: the document of the page and the documents of its frames have the limit together, and each document
   owns a `Charge` for its results.
-- **What counts.** The computed styles of the elements and of their pseudo-elements; the styles that the tree
+- **What counts.** The computed styles of the elements and of their pseudo-elements, with the groups that each
+  style owns (a group with the initial values counts nothing); the styles that the tree
   builder makes for the boxes without an element (`tree::Derived`: one for each text box); the boxes; the
   fragments with their text; the units of the inline layout (one for each word and each space); the table of
   the widths of words; the copies of fragments that `layout_box` keeps; the display items with their text and
@@ -4031,7 +4045,7 @@ are `crates/gloria/tests/layout_memory.rs`.
 What the count does not have, and why the resident memory is above the sum of the limits:
 
 - The count is an estimate from the sizes of the types. The system allocator rounds up (a computed style: 2128
-  bytes to 2560 on macOS), keeps free blocks, and a list keeps room for elements that it does not have.
+  bytes to 2560 on macOS, before the groups of a style), keeps free blocks, and a list keeps room for elements that it does not have.
 - The lists of the cascade for one element (the declarations that match), and the lists of the layout for one
   container (the flex items, the tracks of a grid, the cells of a table). Their size follows the number of
   the children, which the boxes bound.

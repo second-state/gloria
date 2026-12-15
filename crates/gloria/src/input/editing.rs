@@ -619,12 +619,11 @@ impl Page {
         true
     }
 
-    /// Makes the display items of all text controls: the selection, the text or the placeholder, the line under
+    /// Makes the display items of the text controls in `controls`: the selection, the text or the placeholder, the line under
     /// a composition, and the caret. The coordinates are relative to the content box of each control.
-    pub(crate) fn paint_text_controls(&mut self) -> HashMap<NodeId, Vec<DisplayItem>> {
-        let boxes = self.boxes();
+    pub(crate) fn paint_text_controls(&mut self, controls: &[NodeId], boxes: &HashMap<NodeId, BoxGeom>) -> HashMap<NodeId, Vec<DisplayItem>> {
         let mut out = HashMap::new();
-        for n in self.dom.composed_descendants(self.dom.document()) {
+        for &n in controls {
             let Some(kind) = text_control_kind(&self.dom, n) else { continue };
             let Some(geom) = boxes.get(&n).copied() else { continue };
             let Some(style) = self.dom.style(n).cloned() else { continue };
@@ -643,7 +642,7 @@ impl Page {
                     let paint = TextPaint {
                         color: match &own {
                             Some(own) => own.glyph_color(),
-                            None if style.text_fill_color == crate::css::values::CssColor::Current => text::PLACEHOLDER,
+                            None if style.inherited.text_fill_color == crate::css::values::CssColor::Current => text::PLACEHOLDER,
                             None => style.glyph_color(),
                         },
                         selection: None,

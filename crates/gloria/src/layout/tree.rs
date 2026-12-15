@@ -306,7 +306,7 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
         copies
             .entry((Rc::as_ptr(style), mode))
             .or_insert_with(|| {
-                super::meter::add(std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK);
+                super::meter::add(super::meter::STYLE);
                 crate::writing::logical_style(style, mode)
             })
             .clone()
@@ -337,9 +337,11 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             cell.text_indent = LP::ZERO;
             cell.writing_mode = WritingMode::HorizontalTb;
             // The cell gets one mark from the line (`layout::inline::emphasis`).
-            cell.text_emphasis_style = TextEmphasisStyle::None;
+            if cell.inherited.text_emphasis_style != TextEmphasisStyle::None {
+                cell.inherited.text_emphasis_style = TextEmphasisStyle::None;
+            }
             let cell = Rc::new(cell);
-            super::meter::add(3 * (std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK));
+            super::meter::add(3 * super::meter::STYLE + cell.group_bytes());
             let outer_style = logical(&Rc::new(ComputedStyle::anonymous(&style, Display::InlineBlock)), outer);
             let mut text = std::mem::replace(b, LayoutBox::new(outer_style, None, BoxKind::Orthogonal));
             text.style = Rc::new(ComputedStyle::anonymous(&cell, Display::Inline));
@@ -354,7 +356,7 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             // The table reads the cell. The content of the cell is the orthogonal flow.
             b.style = logical(&style, outer);
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
-            super::meter::add(std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK);
+            super::meter::add(super::meter::STYLE);
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
             inner.children = std::mem::take(&mut b.children);
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
@@ -810,7 +812,9 @@ impl Builder<'_> {
     fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> Rc<ComputedStyle> {
         let style = Rc::new(Derived::make(from, display, &marker, fieldset));
         // The page keeps the style and its record with the fragment tree.
-        super::meter::add(std::mem::size_of::<ComputedStyle>() + std::mem::size_of::<Derived>() + super::meter::BLOCK);
+        // The style has the groups of `from`, and the box of a `fieldset` has copies of them.
+        let groups = if fieldset { style.group_bytes() } else { 0 };
+        super::meter::add(super::meter::STYLE + std::mem::size_of::<Derived>() + groups);
         self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, fieldset });
         style
     }
@@ -822,7 +826,11 @@ impl Builder<'_> {
 
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
         // A text box has the inherited properties of its parent and no box properties.
-        let s = self.anonymous(style, Display::Inline);
+        self.text_box_with(self.anonymous(style, Display::Inline), style, node, text)
+    }
+
+    /// A text box in a box with the style `style`. `s` is the style of the text box (`anonymous`).
+    fn text_box_with(&self, s: Rc<ComputedStyle>, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
         let mut b = LayoutBox::new(s, node, BoxKind::Text(transform_text(text, style.text_transform)));
         b.cjk = self.is_cjk(style, node, text);
         b
@@ -887,11 +895,11 @@ impl Builder<'_> {
             return Start::Done(Vec::new());
         }
         let html = dom.element(node).is_some_and(|e| e.name.ns == html5ever::ns!(html));
-        let name = dom.local_name(node).map(|n| n.to_string()).unwrap_or_default();
-        let list_item = self.list_item_counter(node, &style, html, &name);
+        let name: &str = dom.local_name(node).map(|n| &**n).unwrap_or_default();
+        let list_item = self.list_item_counter(node, &style, html, name);
         self.counters.borrow_mut().apply(&style, list_item);
         if html {
-            if let Some(b) = self.special(node, &name, &style) {
+            if let Some(b) = self.special(node, name, &style) {
                 return Start::Done(vec![b]);
             }
         } else if crate::svg::inline::is_svg(dom, node, "svg") {
@@ -1115,6 +1123,8 @@ impl Builder<'_> {
         // A `details` element shows its summary first, and its other content only if it is open.
         let order = if dom.is_html(node, "details") { Some(self.details_children(node, style, &mut out)) } else { None };
         let flat = if order.is_none() { Some(dom.flat_children(node)) } else { None };
+        // The text boxes of one element have one style: an element can have many text nodes.
+        let mut text_style: Option<Rc<ComputedStyle>> = None;
         for c in order.into_iter().flatten().chain(flat.into_iter().flatten()) {
             if super::meter::over() {
                 break;
@@ -1124,7 +1134,8 @@ impl Builder<'_> {
                 NodeKind::Text => {
                     let text = dom.text(c).unwrap_or("");
                     if !text.is_empty() {
-                        out.push(self.text_box(style, Some(c), text));
+                        let s = text_style.get_or_insert_with(|| self.anonymous(style, Display::Inline)).clone();
+                        out.push(self.text_box_with(s, style, Some(c), text));
                     }
                 }
                 _ => {}

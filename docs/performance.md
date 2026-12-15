@@ -491,6 +491,58 @@ The numbers are the full update, the pointer move, and the class with colors on 
 - A change that needs layout runs layout for the full document: 10.9 ms on the generated page.
 - A change that needs only paint builds the display list of the full document again (2.0 ms on the generated page).
 
+### The size of a style, and the work for features that a page does not use
+
+2026-12-16. Apple M2 Ultra. From `71d955b` to `1bad255` the engine got ruby, vertical writing, border images, balanced
+lines, and other features, and each update of a page became slower. `71d955b` is the first commit, "before" is
+`1bad255`, and "after" is this work. `update_time` ran 6 times for each build, the three binaries in turns; the table
+shows the best run in microseconds. The machine had other work at the time (a load average of 25), so a difference
+below 3 % is not a result.
+
+| Page | `full`, `71d955b` | before | after | `class`, `71d955b` | before | after | `hover`, `71d955b` | before | after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `article.html` | 445 | 519 | 341 | 286 | 320 | 260 | 37 | 38 | 30 |
+| `chinese.html` | 358 | 420 | 277 | 225 | 270 | 227 | 34 | 34 | 28 |
+| `login.html` | 417 | 483 | 338 | 238 | 267 | 226 | 40 | 40 | 32 |
+| `grid.html` | 426 | 491 | 352 | 251 | 277 | 238 | 35 | 36 | 29 |
+| `features.html` | 420 | 497 | 313 | 232 | 279 | 218 | 45 | 46 | 36 |
+| `paint.html` | 337 | 389 | 195 | 137 | 156 | 102 | 42 | 44 | 34 |
+| `spinner.html` | 195 | 240 | 146 | 92 | 106 | 86 | 31 | 33 | 26 |
+| The generated page | 36265 | 41872 | 22695 | 2631 | 3508 | 1214 | 4743 | 5300 | 2232 |
+
+`class (pad)` on the generated page: 14439 at `71d955b`, 17826 before, 10644 after.
+
+The load of the machine changes a time, and it changes the number of instructions much less. Instructions for one
+operation in thousands (`/usr/bin/time -l`, "instructions retired": a run with many operations minus a run with
+none). `load` is a new page and the first update:
+
+| Operation | `71d955b` | Before | After |
+|---|---:|---:|---:|
+| `article.html`, `full` | 6413 | 7188 | 4717 |
+| `chinese.html`, `full` | 5300 | 6172 | 4139 |
+| `spinner.html`, `full` | 2806 | 3245 | 2124 |
+| The generated page, `full` | 494852 | 543384 | 344325 |
+| The generated page, `class` | 29728 | 32499 | 13936 |
+| The generated page, `class (pad)` | 167620 | 193905 | 137326 |
+| The generated page, `hover` | 40720 | 43684 | 24479 |
+| `article.html`, `load` | 730613 | 755556 | 748723 |
+| The generated page, `load` | 1793136 | 1912814 | 1523113 |
+
+The causes, in the order of the commits:
+
+1. `ComputedStyle` had 2728 bytes. Each element, each text box, and each anonymous box makes one. The rare
+   properties are in three shared groups now, and the style has 848 bytes.
+2. The user agent sheet has more rules, and each element tried the rules without a name. They are in the lists of
+   their attribute and of the alternatives of `:is()` now. The lists of the cascade hold references.
+3. Each update read each node many times to look for frames and for form controls (58274 reads for 4000 nodes after
+   the change of one class, and 16169 after this work). The paint did the work for layers that a box does not have.
+4. A new size of the viewport made the rule set again. The page keeps the rules and the index if no media query has
+   a new answer.
+
+The `load` of `article.html` stays 2.5 % above `71d955b`. 94 % of it makes the engine of the page, which
+compiles and runs the bindings (`js/*.js`), and their text grew from 542901 to 564109 bytes. The style and the
+layout are not the cause.
+
 ### The count of the arguments without the arguments object
 
 2026-12-13. Apple M2 Ultra, rustc 1.98.0. The constructors of the events check the count of their arguments
