@@ -260,6 +260,9 @@ onmessage = async (e) => {
     say('blob clone ' + wfc.name + ' ' + wfc.type + ' ' + wfc.lastModified + ' ' + (await wfc.text()));
     const stream = new ReadableStream(D({ start(c) { c.enqueue('a'); c.close(); } }));
     say('read ' + (await stream.getReader().read()).value);
+    const bytes = new ReadableStream(D({ type: 'bytes', start(c) { c.enqueue(new Uint8Array([7, 8])); c.close(); } }));
+    const byob = (await bytes.getReader(D({ mode: 'byob' })).read(new Uint16Array(1))).value;
+    say('byob ' + byob[0] + ' ' + (await new Blob(L('q')).stream().getReader(D({ mode: 'byob' })).read(new Uint8Array(4))).value[0]);
     const packed = new Blob(L('zzzzzzzzzz')).stream().pipeThrough(pair(new CompressionStream('gzip'))).pipeThrough(pair(new DecompressionStream('gzip')));
     say('gzip ' + (await new Response(packed).text()));
     const url = new URL('/p?a=1', location.href);
@@ -707,6 +710,34 @@ try {
   const rs3 = own(new ReadableStream(D({ start: P((c) => { c.enqueue('t'); c.close(); }) })));
   const reader3 = own(rs3.getReader());
   reader3.read().then(P((x) => { say('own read ' + x.value); reader3.releaseLock(); }));
+  // Byte streams: the views, the controller, the request, and the readers have own members.
+  const bs = own(new ReadableStream(D({ type: 'bytes', pull: P((c) => {
+    own(c);
+    const q = own(c.byobRequest);
+    own(q.view);
+    q.view[0] = 104;
+    q.view[1] = 105;
+    q.respond(2);
+    c.enqueue(own(new Uint8Array([33])));
+    c.close();
+  }) })));
+  const br = own(bs.getReader(D({ mode: 'byob' })));
+  br.read(own(new Uint8Array(4)), D({ min: 2 })).then(P((x) => {
+    say('own byob ' + x.value[0] + ' ' + x.value[1] + ' ' + x.done);
+    return br.read(own(new DataView(new ArrayBuffer(2))));
+  })).then(P((x) => { say('own byob2 ' + x.value.getUint8(0) + ' ' + x.value.byteLength); return br.read(own(new Uint8Array(1))); }))
+    .then(P((x) => { say('own byob3 ' + x.done + ' ' + x.value.byteLength); br.releaseLock(); }));
+  const bs2 = own(new ReadableStream(D({ type: 'bytes', autoAllocateChunkSize: 8, pull: P((c) => {
+    const q = own(c.byobRequest);
+    const v = own(new Uint8Array(q.view.buffer, q.view.byteOffset, 1));
+    v[0] = 107;
+    q.respondWithNewView(v);
+    c.close();
+  }) })));
+  own(bs2.getReader()).read().then(P((x) => say('own auto ' + x.value[0] + ' ' + x.value.byteLength)));
+  const [bt1, bt2] = own(new Blob(L('ab')).stream()).tee();
+  new Response(own(bt1)).text().then(P((t) => say('own byte tee ' + t)));
+  own(own(bt2).getReader(D({ mode: 'byob' }))).read(own(new Uint8Array(1))).then(P((x) => say('own byte tee2 ' + x.value[0])));
   const mc = new MessageChannel(), mc2 = new MessageChannel();
   own(mc.port1);
   own(mc.port2);
@@ -989,6 +1020,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
+        "own byob 104 105 false", "own byob2 33 1", "own byob3 true 0", "own auto 107 1", "own byte tee ab", "own byte tee2 97",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
@@ -1142,7 +1174,7 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let (hits, plain) = run(false);
     assert_eq!(hits, "");
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "blob el", "blob clone w.txt a/b 2 wf"] {
+    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "byob 2055 113", "blob el", "blob clone w.txt a/b 2 wf"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = run(true);
