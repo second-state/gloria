@@ -104,6 +104,9 @@ pub enum DisplayItem {
         inset: bool,
     },
     /// One run of text on one line. `origin` is the left end of the baseline. `width` is the width that layout used.
+    /// The text is in logical order and has one direction. With `rtl`, the host draws its glyphs from right to
+    /// left, and it uses the mirrored glyphs of the characters with the property Bidi_Mirrored (rule L4 of the
+    /// Unicode Bidirectional Algorithm): the first character of the text is at the right end.
     Text {
         origin: Point,
         text: String,
@@ -113,6 +116,7 @@ pub enum DisplayItem {
         letter_spacing: f32,
         word_spacing: f32,
         width: f32,
+        rtl: bool,
     },
     /// A straight line, for text decorations.
     Line {

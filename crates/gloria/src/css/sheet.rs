@@ -490,9 +490,11 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
         return Some(vec![Declaration {
             decl: Decl::Custom(name.to_string(), value.to_string()),
             important,
+            logical: false,
         }]);
     }
     let name = name.to_ascii_lowercase();
+    let logical = super::properties::is_inline_logical(&name);
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
     if has_var(&mut parser) {
@@ -505,6 +507,7 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
         return Some(vec![Declaration {
             decl: Decl::WithVar(canonical.to_string(), value.to_string()),
             important,
+            logical,
         }]);
     }
     let mut input = ParserInput::new(value);
@@ -516,6 +519,7 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
             .map(|(p, v)| Declaration {
                 decl: Decl::Longhand(p, v),
                 important,
+                logical,
             })
             .collect(),
     )

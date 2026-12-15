@@ -52,13 +52,13 @@ h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; }
 :is(article, aside, nav, section) h1 { font-size: 1.5em; margin: 0.83em 0; }
 :is(article, aside, nav, section) :is(article, aside, nav, section) h1 { font-size: 1.17em; margin: 1em 0; }
 
-dir, menu, ul { list-style-type: disc; margin: 1em 0; padding-left: 40px; }
-ol { list-style-type: decimal; margin: 1em 0; padding-left: 40px; }
+dir, menu, ul { list-style-type: disc; margin: 1em 0; padding-inline-start: 40px; }
+ol { list-style-type: decimal; margin: 1em 0; padding-inline-start: 40px; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) { margin-top: 0; margin-bottom: 0; }
 :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
 li { display: list-item; }
-dd { margin-left: 40px; }
+dd { margin-inline-start: 40px; }
 summary { cursor: pointer; }
 details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }

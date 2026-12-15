@@ -90,6 +90,42 @@ pub enum Decl {
 pub struct Declaration {
     pub decl: Decl,
     pub important: bool,
+    /// The name is a name of the inline axis (`margin-inline-start`, `padding-inline`). The parser gives the
+    /// longhands for `direction: ltr`; the cascade puts the right longhand in the place of the left one for
+    /// `direction: rtl` (`Prop::mirrored`).
+    pub logical: bool,
+}
+
+/// True for the names of properties of the inline axis whose longhands depend on `direction`.
+pub fn is_inline_logical(name: &str) -> bool {
+    matches!(
+        name,
+        "margin-inline-start"
+            | "margin-inline-end"
+            | "-webkit-margin-start"
+            | "-webkit-margin-end"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "-webkit-padding-start"
+            | "-webkit-padding-end"
+            | "inset-inline-start"
+            | "inset-inline-end"
+            | "margin-inline"
+            | "padding-inline"
+            | "inset-inline"
+            | "border-inline"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-inline-width"
+            | "border-inline-style"
+            | "border-inline-color"
+            | "border-inline-start-width"
+            | "border-inline-start-style"
+            | "border-inline-start-color"
+            | "border-inline-end-width"
+            | "border-inline-end-style"
+            | "border-inline-end-color"
+    )
 }
 
 /// The syntax of the value of a longhand.
@@ -163,6 +199,25 @@ macro_rules! properties {
 
         impl Prop {
             pub const ALL: &'static [Prop] = &[$(Prop::$var),*];
+
+            /// The longhand on the other side of the inline axis: `margin-right` for `margin-left`.
+            pub fn mirrored(self) -> Prop {
+                match self {
+                    Prop::MarginLeft => Prop::MarginRight,
+                    Prop::MarginRight => Prop::MarginLeft,
+                    Prop::PaddingLeft => Prop::PaddingRight,
+                    Prop::PaddingRight => Prop::PaddingLeft,
+                    Prop::Left => Prop::Right,
+                    Prop::Right => Prop::Left,
+                    Prop::BorderLeftWidth => Prop::BorderRightWidth,
+                    Prop::BorderRightWidth => Prop::BorderLeftWidth,
+                    Prop::BorderLeftStyle => Prop::BorderRightStyle,
+                    Prop::BorderRightStyle => Prop::BorderLeftStyle,
+                    Prop::BorderLeftColor => Prop::BorderRightColor,
+                    Prop::BorderRightColor => Prop::BorderLeftColor,
+                    other => other,
+                }
+            }
 
             pub fn from_name(name: &str) -> Option<Prop> {
                 match name { $($name => Some(Prop::$var),)* _ => None }

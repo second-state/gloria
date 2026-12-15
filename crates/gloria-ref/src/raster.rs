@@ -86,7 +86,7 @@ impl Renderer<'_, '_> {
             DisplayItem::Shadow { rect, radii, offset, blur, spread, color, inset } => {
                 self.shadow(*rect, radii, *offset, *blur, *spread, *color, *inset)
             }
-            DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width: _ } => {
+            DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width: _, rtl } => {
                 let run = TextRun {
                     origin: *origin,
                     text,
@@ -95,6 +95,7 @@ impl Renderer<'_, '_> {
                     color: *color,
                     letter_spacing: *letter_spacing,
                     word_spacing: *word_spacing,
+                    rtl: *rtl,
                 };
                 let transform = self.transform();
                 let layer = self.layers.last_mut().expect("a layer");

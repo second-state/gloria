@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bidirectional text</title>
+<style>
+  body { margin: 20px; font: 16px/1.5 sans-serif; background: #f4f1ea; color: #1f2933; }
+  h2 { font-size: 15px; margin: 16px 0 6px; }
+  .box { background: white; border: 1px solid #9aa5b1; padding: 6px 10px; margin: 0 0 8px; }
+  .em { border: 2px solid #2463eb; border-right-color: #c2410c; background: #e0ecff; padding: 0 4px; }
+  .row { display: flex; gap: 8px; }
+  .row div { background: #2463eb; color: white; padding: 4px 10px; }
+  table { border-collapse: collapse; }
+  td { border: 1px solid #9aa5b1; padding: 2px 8px; }
+</style>
+</head>
+<body>
+<h2>A paragraph from right to left</h2>
+<p class="box" dir="rtl" lang="he">שלום עולם, זהו טקסט בעברית עם המספר 2026 ומילה English באמצע.</p>
+<p class="box" dir="rtl" lang="ar">مرحبا بالعالم (نص عربي) مع الرقم ١٢٣ وكلمة Gloria.</p>
+
+<h2>dir=auto, bdi, and bdo</h2>
+<p class="box" dir="auto">עברית first, so this line goes from right to left.</p>
+<p class="box">User <bdi>אורי</bdi>: 3 posts. User <bdi>Dana</bdi>: 5 posts.</p>
+<p class="box">Override: <bdo dir="rtl">abcdef</bdo></p>
+
+<h2>An inline box that the order splits</h2>
+<p class="box" dir="rtl">טקסט <span class="em">English words אחר כך עברית</span> סוף.</p>
+
+<h2>A flex row, a table, and a list from right to left</h2>
+<div class="row" dir="rtl"><div>א</div><div>ב</div><div>ג</div></div>
+<table dir="rtl"><tr><td>ראשון</td><td>שני</td><td>3</td></tr></table>
+<ol dir="rtl"><li>פריט ראשון</li><li>פריט שני</li></ol>
+
+<h2>A text field</h2>
+<input dir="rtl" value="שם משתמש user" style="width: 220px">
+</body>
+</html>

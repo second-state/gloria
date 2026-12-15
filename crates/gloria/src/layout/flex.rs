@@ -136,7 +136,13 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let style = &b.style;
     let dims = cx.dims(style, cb.width);
     let row = is_row(style);
-    let reverse = matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+    // The inline axis goes from right to left with `direction: rtl`: a row starts at the right, and the cross
+    // axis of a column starts at the right.
+    let rtl = style.direction == Direction::Rtl;
+    let reverse = matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) != (row && rtl);
+    // The main-start margin of an item in a row that starts at the right is its right margin.
+    let flipped_row = row && reverse;
+    let cross_flipped = (style.flex_wrap == FlexWrap::WrapReverse) != (!row && rtl);
     let wrap = style.flex_wrap != FlexWrap::Nowrap;
     let definite_h = forced_height.or_else(|| {
         cx.definite_height(style, cb.height, &dims).map(|h| cx.clamp_height(style, h, cb.height, &dims))
@@ -443,7 +449,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             .iter()
             .map(|i| {
                 let cs = &i.b.style;
-                let (a, z) = if row { (cs.margin_left, cs.margin_right) } else { (cs.margin_top, cs.margin_bottom) };
+                let (a, z) = match (row, flipped_row) {
+                    (true, false) => (cs.margin_left, cs.margin_right),
+                    (true, true) => (cs.margin_right, cs.margin_left),
+                    _ => (cs.margin_top, cs.margin_bottom),
+                };
                 a.is_auto() as usize + z.is_auto() as usize
             })
             .sum();
@@ -452,7 +462,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             let each = free / auto_count as f32;
             for item in line.iter_mut() {
                 let cs = &item.b.style;
-                let (a, z) = if row { (cs.margin_left, cs.margin_right) } else { (cs.margin_top, cs.margin_bottom) };
+                let (a, z) = match (row, flipped_row) {
+                    (true, false) => (cs.margin_left, cs.margin_right),
+                    (true, true) => (cs.margin_right, cs.margin_left),
+                    _ => (cs.margin_top, cs.margin_bottom),
+                };
                 if a.is_auto() {
                     item.auto_margins[0] = each;
                 }
@@ -489,7 +503,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             }
         }
         for item in line.iter_mut() {
-            let margin_start = if row { item.dims.margin.left } else { item.dims.margin.top };
+            let margin_start = match (row, flipped_row) {
+                (true, false) => item.dims.margin.left,
+                (true, true) => item.dims.margin.right,
+                _ => item.dims.margin.top,
+            };
             pos += item.auto_margins[0];
             item.main_pos = pos + margin_start;
             pos += item.outer_main(row) + item.auto_margins[1] + main_gap + between;
@@ -542,7 +560,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             let (m_start, m_end, a_start, a_end) = if row {
                 (item.dims.margin.top, item.dims.margin.bottom, cs.margin_top.is_auto(), cs.margin_bottom.is_auto())
             } else {
-                (item.dims.margin.left, item.dims.margin.right, cs.margin_left.is_auto(), cs.margin_right.is_auto())
+                if rtl {
+                    (item.dims.margin.right, item.dims.margin.left, cs.margin_right.is_auto(), cs.margin_left.is_auto())
+                } else {
+                    (item.dims.margin.left, item.dims.margin.right, cs.margin_left.is_auto(), cs.margin_right.is_auto())
+                }
             };
             let free = lc - item.cross - m_start - m_end;
             let offset = if a_start || a_end {
@@ -566,7 +588,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 }
             };
             item.cross_pos = line_pos + offset + m_start;
-            if style.flex_wrap == FlexWrap::WrapReverse {
+            if cross_flipped {
                 item.cross_pos = cross_size - item.cross_pos - item.cross;
             }
         }
