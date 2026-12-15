@@ -82,6 +82,9 @@ impl Page {
                 if let Some(form) = forms::form_owner(dom, n) {
                     self.reset_form(form);
                 }
+            } else {
+                // A date field and a color well ask the host for a picker.
+                self.request_picker(n);
             }
             return true;
         }
@@ -419,7 +422,7 @@ impl Page {
                 self.fire_input_change(n);
             }
             return true;
-        } else if ((forms::is_button(dom, n) || is_details_summary(dom, n)) && press)
+        } else if ((forms::is_button(dom, n) || is_details_summary(dom, n) || forms::input_type(dom, n) == "color" && dom.is_html(n, "input")) && press)
             || ((dom.is_html(n, "a") || dom.is_html(n, "area")) && *key == Key::Enter)
         {
             self.click_element(n);

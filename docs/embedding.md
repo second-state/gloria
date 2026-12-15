@@ -677,6 +677,35 @@ Other functions for a host that has its own editing UI: `Page::focused`, `focus_
 `focus_next(backward)`, `insert_text`, `select_all`, `copy`, `cut`, `paste`,
 `set_text_selection(node, anchor, focus)` (byte offsets).
 
+### 4.5 The pickers for dates and colors
+
+```rust
+impl Page { pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool; }
+
+pub enum PickerKind { Date, Month, Week, Time, DateTimeLocal, Color }
+```
+
+The page has no picker of its own. A date or time control is a text field: the user can type `2024-02-29` or
+`13:45`. A color control shows its color, and only a picker changes it. A host without a picker ignores the event.
+
+How to show a picker:
+
+1. Read `PageEvent::PickerRequested { node, kind, value, rect }` from `take_events`. The event comes after a
+   click of the user on the control. A script alone cannot cause it.
+2. Show the picker of the host for `kind` near `rect`, with `value` as the start value. `page.dom().attr(node, "min")`,
+   `"max"`, and `"step"` give the limits of the page, in the format of the value.
+3. When the user accepts, call `page.set_picked_value(node, value)`. The formats: `2024-02-29` (date), `2024-02`
+   (month), `2024-W09` (week), `13:45` or `13:45:30` (time), `2024-02-29T13:45` (local date and time), `#rrggbb`
+   (color). An empty value clears a date or time control.
+4. The result is false, and nothing changes, if the control went away or is disabled, or if the value has
+   another format. When the user cancels, call nothing.
+
+A date or time control also gives a `TextInputState` of the kind `Text` while it has the focus. A host that shows
+a picker for it can leave its keyboard hidden for that control.
+
+A file control is not connected to the host: the page has no files (docs/browser-design.md, section 12, has the
+proposal).
+
 ## 5. Scrolling
 
 ```rust
@@ -725,6 +754,7 @@ impl Page {
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder (`replacement`, `x-user-defined`). The page read it as windows-1252. GBK, Big5, Shift_JIS, and the other encodings of the Encoding Standard have a decoder. | Nothing. |
 | `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
 | `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
+| `PickerRequested { node, kind, value, rect }` | The user activated a date field or a color well. `kind` is `Date`, `Month`, `Week`, `Time`, `DateTimeLocal`, or `Color`; `value` is the value of the control; `rect` is its border box in the viewport. | Section 4.5, or nothing. |
 
 <!-- minimal_host: events -->
 ```rust

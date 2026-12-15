@@ -179,6 +179,8 @@ impl Page {
         if text_control_kind(&self.dom, n).is_none() {
             return;
         }
+        // The text of a date field becomes its value now.
+        self.commit_date_text(n);
         let value = self.dom.control_value(n);
         if self.input.focus_value.as_deref().is_some_and(|v| v != value) {
             self.input.focus_value = Some(value);

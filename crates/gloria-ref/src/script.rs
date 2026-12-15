@@ -7,6 +7,7 @@
 //! - `type TEXT`: committed text. The text is the rest of the step, so it cannot contain `;`.
 //! - `compose TEXT`: the text that an input method composes. `compose` without text ends the composition.
 //! - `key NAME`: a key with its modifiers, for example `Tab`, `Shift+Tab`, `Ctrl+a`, `Enter`.
+//! - `pick VALUE`: the value of a picker of the host for the control with the focus (`Page::set_picked_value`).
 //! - `wheel X,Y DY`: the wheel at a place. A positive number scrolls down.
 //! - `wait MS`: moves the clock.
 //! - `back`, `forward`, `reload`: the session history.
@@ -96,6 +97,12 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 let (key, modifiers) = parse_key(rest).ok_or_else(|| format!("`{step}` does not name a key"))?;
                 page.handle_event(InputEvent::KeyDown { key: key.clone(), modifiers });
                 page.handle_event(InputEvent::KeyUp { key, modifiers });
+            }
+            "pick" => {
+                let node = page.focused().ok_or_else(|| format!("`{step}`: no control has the focus"))?;
+                if !page.set_picked_value(node, rest) {
+                    return Err(format!("`{step}`: the control does not take the value"));
+                }
             }
             "wheel" => {
                 let (x, y) = point(words.next(), step)?;

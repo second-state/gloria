@@ -1853,6 +1853,7 @@ impl Page {
     pub fn cut(&mut self) -> bool; pub fn paste(&mut self) -> bool;
     pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
     pub fn validation_message(&self) -> Option<(NodeId, &str)>;
+    pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool;   // the value of a picker of the host
     // Navigation.
     pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
     pub fn can_go_back(&self) -> bool; pub fn can_go_forward(&self) -> bool;
@@ -1893,6 +1894,7 @@ pub enum PageEvent {
     OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },   // the first problem of the control
+    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color
 }
 ```
 
@@ -3162,7 +3164,7 @@ site): a frame of the origin A in a frame of the origin B shares the channels of
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `compose TEXT`, `key NAME`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
 - The command loads the page with a `file:` URL through `FileNetwork`. `FileNetwork` ignores the method and the query of a
@@ -3617,6 +3619,24 @@ Implemented:
   - Not implemented: a vertical slider, a slider from right to left, and the ticks of a `datalist`.
 - Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
   `details` and `summary` (see below), `disabled` on a control and on a `fieldset`.
+- The date and time types (`date`, `month`, `week`, `time`, `datetime-local`) are text fields
+  (`input/picker.rs`; tests: `crates/gloria/tests/interaction_pickers.rs`).
+  - The user types the value in the format of the standard (`2024-02-29`, `13:45`). While the text is not a value
+    of the type, the value of the control is empty and `validity.badInput` is true. At the commit (the control
+    loses the focus), the text becomes the value: text that is not a value goes away, and a local date and time
+    gets its normalized form.
+  - The Up key and the Down key step the part of the value at the caret by one. A part goes around in its range,
+    and a new year or month keeps the day in the month. The year does not go around. The keys do not read `min`,
+    `max`, and `step`: the validation shows a value outside of them.
+- The color well of `input type=color` shows its value as a swatch. The user changes the value only with a picker of the host.
+- The picker of the host. Gloria is a library and has no picker. When the user activates a date field or a color
+  well (a click, or the Space key or the Enter key on a color well), and no listener canceled the `click` event, the
+  host gets `PageEvent::PickerRequested { node, kind, value, rect }`. `rect` is in the viewport of the page, also
+  for a control in a frame. The host gives the result to `Page::set_picked_value(node, value)`: the page runs the
+  value sanitization algorithm, sets the value, and fires `input` and `change`. The function changes nothing and
+  returns false for a control that went away, that is disabled, or that is `readonly`, and for a value that is not
+  a value of the type. The request needs a user activation of the document in the last 5 seconds, so `click()`
+  of a script alone opens no picker. `showPicker()` is not implemented.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
   - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
     children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
@@ -3691,14 +3711,35 @@ Not implemented:
 
 - Undo. `text-align` in a text control. Labels of `optgroup` in the drop-down list. The suggestions of a `datalist`.
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
-- Editors for the types `range`, `color`, `date`, `time`, and `file`: `range`, `color`, and `file` are boxes without input, and the
-  date and time types are text fields. `contenteditable`.
+- A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
+  empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
+  `contenteditable`.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
 - Reload and history traversal of an entry that came from a POST send a GET. The values of a form are not restored.
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.
+
+### The files of a file control: a proposal
+
+Not implemented. This is the design that fits the picker request, for a decision of the owner.
+
+- The request: `PageEvent::PickerRequested` with the new kind `PickerKind::Files { multiple: bool, accept: String }`,
+  after a user activation of the control.
+- The answer: `Page::set_picked_files(node, files: Vec<PickedFile>) -> bool`, with
+  `PickedFile { name: String, mime_type: String, last_modified: f64, bytes: Vec<u8> }`. The host reads the files. The
+  engine gets bytes, and it never gets a path.
+- What a script sees: `input.files` (a `FileList` of `File` objects), `input.value` as `C:\fakepath\name`, and the
+  `input` and `change` events. `name` must be a file name without a directory: the page removes each part before
+  the last `/` or `\`. No interface gives a script a path of the device.
+- Memory: the bytes belong to the budget of the Blob objects of the document (`budget.rs`), so a foreign document
+  holds at most its half. A call above the budget returns false.
+- The entry list gives each file as a file entry; `multipart/form-data` sends the bytes. The other encoding types
+  send the name.
+- The work that this needs: the `FileList` interface, the files in `dom::ElementData` with a `budget::Charge`,
+  the entries of `forms::entry_list`, a reset that clears the files, and an attack test that no member gives a path.
+  The size of this work is the reason why it is not in this round.
 
 ## 13. Open choices
 

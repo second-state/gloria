@@ -204,7 +204,8 @@ fn is_leap(year: u64) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
-fn days_in_month(year: u64, month: u32) -> u32 {
+/// The number of days of a month of the proleptic Gregorian calendar.
+pub fn days_in_month(year: u64, month: u32) -> u32 {
     match month {
         2 if is_leap(year) => 29,
         2 => 28,

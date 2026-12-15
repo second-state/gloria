@@ -421,11 +421,16 @@ fn range_value(dom: &Dom, n: NodeId, value: &str) -> String {
 /// The value of a color control: the CSS color of the value as `#rrggbb`, or `#000000` if the value is not a
 /// color. The alpha is ignored and `currentcolor` is black (HTML Standard, "update a color well control color").
 fn color_value(value: &str) -> String {
+    color_of(value).unwrap_or_else(|| "#000000".to_string())
+}
+
+/// The CSS color of a text as `#rrggbb`, or `None` if the text is not a color.
+pub(crate) fn color_of(value: &str) -> Option<String> {
     let mut input = cssparser::ParserInput::new(value);
     let mut parser = cssparser::Parser::new(&mut input);
-    let color = crate::css::values::parse_color(&mut parser).ok().filter(|_| parser.expect_exhausted().is_ok());
-    let c = color.map_or(crate::geom::Color::BLACK, |c| c.resolve(crate::geom::Color::BLACK));
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+    let color = crate::css::values::parse_color(&mut parser).ok().filter(|_| parser.expect_exhausted().is_ok())?;
+    let c = color.resolve(crate::geom::Color::BLACK);
+    Some(format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b))
 }
 
 /// The mode of the `value` IDL attribute of a type of `input` (HTML Standard, section 4.10.5.4).

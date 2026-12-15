@@ -7,6 +7,7 @@
 //! - [`text`]: the lines, the caret, and the display items of the text of a control.
 //! - `focus`: the focusable areas, sequential focus navigation, labels, and the state for the on-screen keyboard.
 //! - `editing`: the edit operations of the page on the control that has the focus.
+//! - `picker`: the date fields, and the request for a picker of the host.
 //! - `slider`: the slider of a range control and the swatch of a color control.
 //! - `controls`: the activation of check boxes, buttons, `select`, and `details`, and the overlay of the page.
 
@@ -16,9 +17,11 @@ pub mod text;
 mod controls;
 mod editing;
 pub(crate) mod focus;
+mod picker;
 mod slider;
 
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
+pub use picker::PickerKind;
 
 use crate::dom::{DomTree, Dom, NodeId};
 use crate::geom::{Edges, Point, Rect};
@@ -217,7 +220,7 @@ const DOUBLE_CLICK_TIME: f64 = 500.0;
 const DOUBLE_CLICK_DISTANCE: f32 = 6.0;
 
 /// The kind of the text control of an element, or `None` if the element is not a text control.
-/// The date and time types are text controls: Gloria has no pickers for them.
+/// The date and time types are text controls: Gloria has no pickers for them (`picker`).
 pub fn text_control_kind(dom: &Dom, n: NodeId) -> Option<TextInputKind> {
     if dom.is_html(n, "textarea") {
         return Some(TextInputKind::Multiline);
@@ -465,7 +468,9 @@ impl Page {
         }
         if let Some(n) = self.dom.document_data().focus {
             if !crate::forms::is_disabled(&self.dom, n) {
-                let used = if text_control_kind(&self.dom, n).is_some() {
+                let used = if matches!(key, Key::ArrowUp | Key::ArrowDown) && self.date_key(n, *key == Key::ArrowUp) {
+                    true
+                } else if text_control_kind(&self.dom, n).is_some() {
                     self.text_key(n, key, modifiers)
                 } else {
                     self.control_key(n, key, modifiers)

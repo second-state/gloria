@@ -65,6 +65,10 @@ pub enum PageEvent {
     StorageChanged { origin: String },
     /// A form submission stopped because a control is not valid.
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
+    /// The user activated a date field or a color well. A host that has a picker shows it and gives the value
+    /// to `Page::set_picked_value`. `value` is the value of the control, and `rect` is its border box in the
+    /// viewport of the page. A host without a picker ignores the event: the user types a date as text.
+    PickerRequested { node: NodeId, kind: crate::input::PickerKind, value: String, rect: crate::geom::Rect },
     /// The page did not load a document into a frame, and the frame shows nothing: the URL has a scheme that a
     /// frame does not show, the page has too many frames, or a header of the response forbids a frame. A frame
     /// of another origin loads. `url` is the URL of the document and `reason` is a text for a person
