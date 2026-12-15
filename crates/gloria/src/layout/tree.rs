@@ -55,6 +55,8 @@ pub enum Replaced {
     },
     /// An element without content in this round (`canvas`, `video`, `iframe`). The size is the intrinsic size.
     Empty(f32, f32),
+    /// A form control that the page paints (a slider, a color well): a default size without a ratio.
+    Control(f32, f32),
 }
 
 /// A form control that is a block container with a special size.
@@ -945,8 +947,8 @@ impl Builder<'_> {
                         replaced(Replaced::Image { info, density: 1.0 })
                     }
                     "file" => block_with_text("Choose File", Control::Button, style),
-                    "range" => replaced(Replaced::Empty(129.0, 16.0)),
-                    "color" => replaced(Replaced::Empty(44.0, 23.0)),
+                    "range" => replaced(Replaced::Control(129.0, 16.0)),
+                    "color" => replaced(Replaced::Control(44.0, 23.0)),
                     _ => {
                         // The page paints the text of a text control (`crate::input::text`). The text child gives
                         // the box its baseline: a zero-width space does this for an empty value.

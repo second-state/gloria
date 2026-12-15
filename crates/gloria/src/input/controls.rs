@@ -368,6 +368,9 @@ impl Page {
 
     /// The default action of a key for a control that is not a text control. Returns true if the control used the key.
     pub(crate) fn control_key(&mut self, n: NodeId, key: &Key, m: Modifiers) -> bool {
+        if self.slider_key(n, key) {
+            return true;
+        }
         let dom = &self.dom;
         let press = matches!(key, Key::Enter | Key::Space);
         if forms::is_checkbox(dom, n) {

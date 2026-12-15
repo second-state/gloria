@@ -1535,6 +1535,8 @@ Form controls are drawn by Gloria, not by the host. The user-agent style sheet g
 | `checkbox`, `radio` | a box of 13 by 13 pixels | a box or a circle, with a mark when `checked` |
 | `select` | inline-block, the width comes from the widest option | the selected option and an arrow |
 | `textarea` | inline-block, the size comes from `cols` and `rows` | the text, with `white-space: pre-wrap` |
+| `range` | a replaced box of 129 by 16 pixels without a ratio | a track, its part below the value, and a round thumb (`input/slider.rs`) |
+| `color` | a replaced box of 44 by 23 pixels without a ratio | a swatch with the color of the value |
 | `label` | an inline box | none |
 
 Editing (the caret, selection, the input method), the list of a `select`, and form submission are not in this round.
@@ -3602,6 +3604,17 @@ Implemented:
   the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
   copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
   one-line field, vertical scroll in a text area, a caret that blinks, and Enter as implicit submission.
+- The slider of `input type=range` (`input/slider.rs`; tests: `crates/gloria/tests/interaction_range.rs`). The page
+  paints a track and a thumb into the content box, so the size, the margin, and the border of the author apply.
+  - A press of the primary button puts the thumb below the pointer and starts a drag. The drag follows the pointer
+    also outside of the box. Each change of the value fires an `input` event. The release fires a `change` event if
+    the value is not the value at the press.
+  - The keys: the arrows move by one step, Page Up and Page Down by the larger of one step and one tenth of the
+    range, Home and End go to the limits. A key that changes the value fires `input` and `change`. A slider with
+    `step=any` moves by one hundredth of its range.
+  - The value sanitization algorithm puts each new value into the range and on a step. The default actions run
+    after the listeners of `mousedown` and `keydown`, and a listener can cancel them.
+  - Not implemented: a vertical slider, a slider from right to left, and the ticks of a `datalist`.
 - Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
   `details` and `summary` (see below), `disabled` on a control and on a `fieldset`.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
