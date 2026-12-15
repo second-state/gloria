@@ -978,7 +978,7 @@ fn computed_value(vm: &mut Vm, el: NodeId, pseudo: Option<crate::dom::Pseudo>, n
     };
     let Some(style) = style else { return String::new() };
     // The used values of `width` and `height` are the values of the box of the element.
-    computed_text(vm, Some(el).filter(|_| pseudo.is_none()), &style, name).unwrap_or_default()
+    computed_text(vm, pseudo.is_none().then_some(el), &style, name).unwrap_or_default()
 }
 
 // ---- The hooks ----

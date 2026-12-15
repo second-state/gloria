@@ -264,7 +264,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`Page::set_http_cache`); a page without one sends each request to the host. The layer of the cache is in
   `page::SharedNetwork`, the one way to the Network interface: a stored response comes to the page as the events of
   a network response, so each check of a response runs for it too. The key is (the partition, the method, the URL);
-  the partition is the origin of the document of the top frame, because Gloria has no public suffix list. Rust
+  a key has one stored response for each set of values of the request headers that `Vary` names, and at most 8
+  (`MAX_VARIANTS`). The cache stores only full responses: it answers one byte range from a fresh full response,
+  and it never stores a 206 response. The partition is the origin of the document of the top frame, because Gloria has no public suffix list. Rust
   reads the partition from `Core` (`Core::cache_use`). A new place that starts a request gives
   `SharedNetwork::start` a `CacheUse` from `Core::cache_use` or `Page::resource_cache_use`, never a partition
   from a script. The cache reads `Clock::unix_time`. Its bytes are not in the budgets of a page; the responses of
