@@ -649,7 +649,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -690,7 +690,7 @@ product of `translate`, `rotate`, `scale`, and the list of `transform`, in this 
 A percentage in a translation and in `transform-origin` is a part of the border box.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` and `::selection` (on `input` and `textarea`), `::first-letter`, and `::-webkit-scrollbar` (only to
+`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, and `::-webkit-scrollbar` (only to
 hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
@@ -1979,6 +1979,71 @@ test follows stacking contexts, `z-index`, positioned boxes, and floats exactly 
 `Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
 scroll containers that are ancestors of the result in the fragment tree.
 
+### The selection of a document
+
+The user selects text of a document outside of the text controls (`crates/gloria/src/editing/`, `input/select.rs`;
+tests: `crates/gloria/tests/selection_user.rs`). The state is in Rust: each document has an anchor and a focus
+(`DocumentData.selection`), and each is a boundary point (a node and an offset). `window.getSelection()` is a view
+of that state: a change by the user shows in the object, and a change by a script shows on the screen. A document
+has one selection, and a selection has at most one range. A change of the tree moves the two boundary points as it
+moves the boundary points of a live range.
+
+`editing::geom::Map` connects the boundary points to the fragment tree. It is temporary: the page builds it for one
+question, and it is not in the layout meter. A text fragment knows the bytes of its text node (`TextFrag.src`), and
+a forced line break makes an empty text fragment that marks the end of its line.
+
+- A point gives a boundary point (`Map::position_at`): the line whose vertical range is nearest to the point in the
+  nearest block, then the place in the line whose edge is nearest. In a run from right to left the offset grows to
+  the left. A point in the left half of a replaced box is the place before the box. A block that breaks between
+  columns has one fragment for each column, and the map reads each of them.
+- A range gives rectangles (`Map::range_parts`): one part for each text fragment that the range touches, and one
+  part for each replaced box in the range. The parts of a line that wraps are in each of its lines.
+- The keys move the focus of the selection in logical order: by a character, by a word, to the edge of the line,
+  and to the line above or below at the same horizontal place. The line below the last line of a column is the
+  first line of the next column.
+
+The input of the user:
+
+| Input | Result |
+|---|---|
+| A press of the primary button | A collapsed selection at the point. The `selectstart` event comes first; if a listener cancels it, the selection does not change. |
+| A press with the Shift key (`Page::set_modifiers`) | The focus of the selection moves to the point. |
+| A move while the button is down | The focus moves to the point. The anchor stays. |
+| Two presses, three presses | The word at the point, the block at the point. A drag after that selects by words or by blocks. |
+| Shift with an arrow key, Home, or End | The focus moves. Ctrl or Alt moves by a word. |
+| Ctrl+A or Meta+A, `Page::select_all` | All of the document, or all of the editing host or text control with the focus. |
+
+A press in a text control, on a label, or on an element with `user-select: none` starts no selection. A press in a
+text control collapses the selection of the document. A drag does not leave the document of the press: the frames
+of a page have their own selections.
+
+`user-select`: `none` starts no selection in the element, paints no highlight on it, and leaves its text out of
+the text that the host reads. `all` makes the element one piece: a press selects all of it. `contain` keeps a
+selection that starts in the element in the element; an editing host has this value. `text` and `auto` select as
+usual. `auto` takes the used value of the parent. The property is not inherited. The names `-webkit-user-select`,
+`-moz-user-select`, and `-ms-user-select` are aliases.
+
+Paint: the page gives the builder of the display list the selected part of each text fragment
+(`paint::build::SelectionPaint`). The highlight is a `Rect` item behind the text. If a `::selection` rule gives a
+color for the text, the builder adds a clip of the selected part and the same text item again in that color. The
+background color of `::selection` replaces the color of the highlight. A selected replaced box has a `Rect` item
+with a transparent color above it. No new kind of display item exists. A change of the selection asks for paint
+only.
+
+Events: `selectstart` at the node of the start (it bubbles, and a script can cancel it). `selectionchange` at the
+document, one time in the `pump` after one or more changes, also for a change by a script.
+
+The clipboard: `Page::copy`, `cut`, and `paste` (and Ctrl+C, Ctrl+X, Ctrl+V) act in the document that gets the keys.
+Each dispatches a `ClipboardEvent` (`copy`, `cut`, `paste`) at the element with the focus or at the body, with a
+`DataTransfer` (`js/editing.js`). The data has `text/plain` and `text/html`. If no listener cancels a `copy` event,
+the text and the HTML of the selection go to the clipboard; if a listener cancels it, the data that the listener
+put into the `DataTransfer` goes to the clipboard. The `DataTransfer` of a `paste` event is read-only. After the
+dispatch the object gives no data. A script cannot start one of these events with data of the clipboard: the
+events come only from the functions of `Page` that the host calls for the user, and `navigator.clipboard` is not
+defined. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
+The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
+`script` element.
+
 ## 8. The host interfaces
 
 There are five host interfaces. Locale data is an interface of the engine (`gloria_js::LocaleData`); the page passes it on.
@@ -2090,6 +2155,8 @@ The page puts that clock on the grid of 0.1 ms of the page after the setup (sect
 - `Clock::unix_time` gives the wall time in seconds. Cookies use it. It has a default implementation.
 - `Clipboard` is an interface that a host can give with `Page::set_clipboard`: `read_text` and `write_text`.
   Without it, the page keeps the text of a copy in the page, so copy and paste work in one page.
+  `read_html` and `write_html` have default implementations (no HTML): a host that keeps formats implements them.
+  The page calls `write_text` and then `write_html` for one copy.
 - The page makes timers now: the caret of a text control changes each 530 ms, and a `Refresh` waits for its time.
   `Pump::next_timer` gives the next of these times.
 - The page follows redirects itself. A host that follows redirects gives the last URL in `NetworkEvent::Response`; the page
@@ -2178,8 +2245,14 @@ impl Page {
     pub fn reset_form(&mut self, form: NodeId);
     pub fn follow_link(&mut self, link: NodeId);
     pub fn insert_text(&mut self, text: &str);
-    pub fn select_all(&mut self) -> bool; pub fn copy(&mut self) -> bool;   // false: no text control has the focus
-    pub fn cut(&mut self) -> bool; pub fn paste(&mut self) -> bool;
+    pub fn select_all(&mut self) -> bool; pub fn copy(&mut self) -> bool;   // false: nothing was selected or copied
+    pub fn cut(&mut self) -> bool; pub fn paste(&mut self) -> bool;         // false: no text control or editing host took it
+    // The selection of the document that gets the keys (section 7, "The selection of a document").
+    pub fn selected_text(&mut self) -> String; pub fn selected_html(&mut self) -> String;
+    pub fn clear_selection(&mut self);
+    pub fn set_modifiers(&mut self, modifiers: Modifiers);       // the modifier keys for the pointer events that come next
+    pub fn document_selection(&self) -> Option<(Pos, Pos)>;      // the anchor and the focus in the document of the page
+    pub fn set_document_selection(&mut self, selection: Option<(Pos, Pos)>);
     pub fn undo(&mut self) -> bool; pub fn redo(&mut self) -> bool;         // false: the history has no edit
     pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
     pub fn validation_message(&self) -> Option<(NodeId, &str)>;
@@ -3628,7 +3701,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
 - An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
-- `::first-line`. `::selection` outside of a text control. `::marker` uses only the color, the font properties, and `content`.
+- `::first-line`. `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `@counter-style` and the counter styles that are not in the list of section 5. `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
@@ -3840,8 +3913,8 @@ Not implemented:
 - `Range` is not live: a change of the tree does not move the boundary points of a range that exists, except
   the changes that the range makes. The box of a range has the full box of each text node that the range
   touches: the offsets in a text node do not make it smaller.
-- `Selection`: the page does not paint the selection of the document, and no input of the user changes it
-  (no `selectionchange` event). The selection of a text control stays separate (`selectionStart`).
+- `Selection`: the selection has at most one range. The selection of a text control stays separate
+  (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is not implemented.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
 - `structuredClone`, the state of `history.pushState`, and each `postMessage` use one implementation of the
   structured clone algorithm (`serialize` and `deserialize` in `js/prelude.js`). It copies primitive values, plain
@@ -3937,7 +4010,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts") | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
@@ -3993,6 +4066,9 @@ Implemented:
 - The focus: the focusable areas, the order of Tab and Shift+Tab with `tabindex`, the focus by a pointer press on the nearest
   focusable ancestor, `autofocus`, labels (`for` and nesting), `:focus`, `:focus-visible`, `:focus-within`, a focus ring in
   the user agent sheet, and the scroll of the viewport that shows the element.
+- The selection of a document by the user, `user-select`, `::selection`, the `selectstart` and `selectionchange`
+  events, and the `copy`, `cut`, and `paste` events (section 7, "The selection of a document"; tests:
+  `crates/gloria/tests/selection_user.rs`).
 - Text controls: committed text, composition, the caret by grapheme cluster and by word, Home and End, lines in a text area,
   the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
   copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a

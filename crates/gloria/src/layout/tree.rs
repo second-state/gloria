@@ -120,6 +120,9 @@ pub struct LayoutBox {
     /// `colspan` and `rowspan` of a table cell; the `span` of a column. A `rowspan` of 0 is a cell that grows
     /// downward to the end of its row group.
     pub span: (u32, u32),
+    /// For a text box: the byte offset of its text in the text of its node. The box of a first letter and the
+    /// box after it are parts of one text node.
+    pub text_start: u32,
 }
 
 impl Drop for LayoutBox {
@@ -135,7 +138,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1) };
+        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1), text_start: 0 };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -589,17 +592,24 @@ impl Builder<'_> {
                         }
                     }
                     let (space, first, tail) = (t[..start].to_string(), rest[..end].to_string(), rest[end..].to_string());
-                    let text = |text: String| LayoutBox::new(c.style.clone(), c.node, BoxKind::Text(text));
+                    let base = c.text_start;
+                    let text = |text: String, at: usize| {
+                        let mut b = LayoutBox::new(c.style.clone(), c.node, BoxKind::Text(text));
+                        b.text_start = base + at as u32;
+                        b
+                    };
                     let mut new = Vec::new();
                     if !space.is_empty() {
-                        new.push(text(space));
+                        new.push(text(space, 0));
                     }
                     let mut b = LayoutBox::new(style.clone(), None, kind_for(style.display));
                     let inner = self.anonymous(style, Display::Inline);
-                    b.children.push(LayoutBox::new(inner, c.node, BoxKind::Text(transform_text(&first, style.text_transform))));
+                    let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(transform_text(&first, style.text_transform)));
+                    letter.text_start = base + start as u32;
+                    b.children.push(letter);
                     new.push(b);
                     if !tail.is_empty() {
-                        new.push(text(tail));
+                        new.push(text(tail, start + end));
                     }
                     boxes.splice(i..=i, new);
                     return true;

@@ -269,6 +269,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("layout-deep-mixed", js("var d=document.body;var s=['display:flex','display:grid','display:table','float:left','display:inline-block','position:absolute','','display:table-cell','display:inline'];for(var i=0;i<9000;i++){var c=document.createElement(i%9==8?'span':'div');c.style.cssText=s[i%9];d.appendChild(c);d=c} d.textContent='x';d.getBoundingClientRect().width".to_string())),
         ("layout-deep-restyle", js(deep("div", "", "d.getBoundingClientRect();document.body.firstChild.style.color='red';document.body.firstChild.className='a';var st=document.createElement('style');st.textContent='.a div{color:blue} div div div{margin:0}';document.head.appendChild(st);getComputedStyle(d).color.length"))),
         ("layout-deep-transition", js(deep("div", "transition:opacity 1s", "d.getBoundingClientRect();document.body.firstChild.style.opacity='.5';d.style.opacity='.5';getComputedStyle(d).opacity.length"))),
+        ("selection-deep-inline", js(deep("span", "", "getSelection().selectAllChildren(document.body);getSelection().toString().length"))),
+        ("selection-deep-block", js(deep("div", "user-select:text", "getSelection().selectAllChildren(document.body);getSelection().toString().length"))),
         ("layout-deep-table-html", format!("html:{}x", rep("<table><tbody><tr><td>", 300))),
         ("layout-deep-select-html", format!("html:{}x", rep("<select><option><optgroup>", 5000))),
         ("layout-deep-button-html", format!("html:{}x", rep("<button><fieldset><legend><details><summary>", 2000))),

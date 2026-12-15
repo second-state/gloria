@@ -94,12 +94,12 @@ impl Page {
     /// Takes back the last edit of the text control with the focus. Returns false if no text control that the
     /// user can change has the focus, or if its history has no edit.
     pub fn undo(&mut self) -> bool {
-        self.history_step(false)
+        self.in_key_frame(|page| page.history_step(false))
     }
 
     /// Does again the edit that `undo` took back last.
     pub fn redo(&mut self) -> bool {
-        self.history_step(true)
+        self.in_key_frame(|page| page.history_step(true))
     }
 
     fn history_step(&mut self, redo: bool) -> bool {
@@ -166,22 +166,37 @@ impl Page {
         }
     }
 
-    fn write_clipboard(&mut self, text: &str) {
+    pub(crate) fn write_clipboard(&mut self, text: &str) {
         match &mut self.input.clipboard {
             Some(c) => c.write_text(text),
-            None => self.input.own_clipboard = text.to_string(),
+            None => self.input.own_clipboard = (text.to_string(), String::new()),
         }
     }
 
-    fn read_clipboard(&mut self) -> Option<String> {
+    pub(crate) fn read_clipboard(&mut self) -> Option<String> {
         match &mut self.input.clipboard {
             Some(c) => c.read_text(),
-            None => Some(self.input.own_clipboard.clone()).filter(|t| !t.is_empty()),
+            None => Some(self.input.own_clipboard.0.clone()).filter(|t| !t.is_empty()),
+        }
+    }
+
+    /// Gives the HTML of a copy to the clipboard. `write_clipboard` comes first.
+    pub(crate) fn write_clipboard_html(&mut self, html: &str) {
+        match &mut self.input.clipboard {
+            Some(c) => c.write_html(html),
+            None => self.input.own_clipboard.1 = html.to_string(),
+        }
+    }
+
+    pub(crate) fn read_clipboard_html(&mut self) -> Option<String> {
+        match &mut self.input.clipboard {
+            Some(c) => c.read_html(),
+            None => Some(self.input.own_clipboard.1.clone()).filter(|t| !t.is_empty()),
         }
     }
 
     /// Copies the selection of the text control with the focus. A password field does not give its text.
-    pub fn copy(&mut self) -> bool {
+    pub(crate) fn copy_control(&mut self) -> bool {
         let Some(n) = self.dom.document_data().focus.filter(|n| text_control_kind(&self.dom, *n).is_some_and(|k| k != TextInputKind::Password)) else {
             return false;
         };
@@ -195,9 +210,9 @@ impl Page {
     }
 
     /// Copies the selection, then removes it from the value.
-    pub fn cut(&mut self) -> bool {
+    pub(crate) fn cut_control(&mut self) -> bool {
         let Some(n) = self.editable_focus() else { return false };
-        if !self.copy() {
+        if !self.copy_control() {
             return false;
         }
         let mut buffer = self.buffer(n);
@@ -207,12 +222,12 @@ impl Page {
         true
     }
 
-    /// Replaces the selection with the text of the clipboard.
-    pub fn paste(&mut self) -> bool {
+    /// Replaces the selection of the text control with the focus with text of the clipboard.
+    pub(crate) fn paste_control(&mut self, text: Option<String>) -> bool {
         if self.editable_focus().is_none() {
             return false;
         }
-        match self.read_clipboard() {
+        match text {
             Some(text) => {
                 self.input.input_type = Some("insertFromPaste");
                 self.insert_text(&text);
@@ -223,7 +238,7 @@ impl Page {
     }
 
     /// Selects all the text of the text control with the focus.
-    pub fn select_all(&mut self) -> bool {
+    pub(crate) fn select_all_control(&mut self) -> bool {
         let Some(n) = self.dom.document_data().focus.filter(|n| text_control_kind(&self.dom, *n).is_some()) else { return false };
         let mut buffer = self.buffer(n);
         buffer.select_all();

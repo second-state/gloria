@@ -20,7 +20,7 @@ fn eval(h: &mut Harness, code: &str) -> String {
 const FUNCTIONS: &str = "
     Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent PointerEvent WheelEvent
     MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent
-    TransitionEvent AnimationEvent
+    TransitionEvent AnimationEvent ClipboardEvent DataTransfer
     EventTarget AbortController AbortSignal DOMException
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement

@@ -16,8 +16,8 @@ use crate::style::{ComputedStyle, Direction, FontStyle, TextAlign, UnicodeBidi};
 const BULLET: char = '\u{2022}';
 
 /// The color of the selection in a control with the focus, and in a control without it.
-const SELECTION: Color = Color { r: 0xb3, g: 0xd4, b: 0xfc, a: 0xff };
-const SELECTION_INACTIVE: Color = Color { r: 0xdc, g: 0xdc, b: 0xdc, a: 0xff };
+pub(crate) const SELECTION: Color = Color { r: 0xb3, g: 0xd4, b: 0xfc, a: 0xff };
+pub(crate) const SELECTION_INACTIVE: Color = Color { r: 0xdc, g: 0xdc, b: 0xdc, a: 0xff };
 pub(crate) const PLACEHOLDER: Color = Color { r: 117, g: 117, b: 117, a: 255 };
 
 /// What a text control shows.

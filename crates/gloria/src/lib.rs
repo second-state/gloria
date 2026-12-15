@@ -15,6 +15,7 @@ pub mod css;
 pub mod deflate;
 pub mod direction;
 pub mod dom;
+mod editing;
 pub mod filter;
 pub mod font;
 pub mod forms;

@@ -8,6 +8,7 @@
 //! - `focus`: the focusable areas, sequential focus navigation, labels, and the state for the on-screen keyboard.
 //! - `editing`: the edit operations of the page on the control that has the focus.
 //! - `history`: the history of the edits of a text control, for undo and redo.
+//! - `select`: the selection of the document by the user, and its paint.
 //! - `picker`: the date fields, and the request for a picker of the host.
 //! - `slider`: the slider of a range control and the swatch of a color control.
 //! - `controls`: the activation of check boxes, buttons, `select`, and `details`, and the overlay of the page.
@@ -20,6 +21,8 @@ mod editing;
 pub(crate) mod focus;
 mod history;
 mod picker;
+mod rich;
+pub(crate) mod select;
 mod slider;
 
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
@@ -118,6 +121,12 @@ pub(crate) struct InputState {
     /// The next layout scrolls the page so that the element with the focus shows.
     pub reveal_focus: bool,
     pub drag: Option<Drag>,
+    /// The selection that the pointer drags in the document.
+    pub doc_drag: Option<select::DocDrag>,
+    /// The modifier keys that are down for the pointer events (`Page::set_modifiers`).
+    pub modifiers: Modifiers,
+    /// The epoch of the selection of the document for which the page dispatched `selectionchange`.
+    pub selection_seen: u64,
     /// The histories of the edits of the text controls, for undo and redo.
     pub histories: HashMap<NodeId, history::History>,
     /// The slider that the pointer drags.
@@ -131,7 +140,8 @@ pub(crate) struct InputState {
     pub validation: Option<(NodeId, String)>,
     pub clipboard: Option<Box<dyn Clipboard>>,
     /// The text of cut and copy when the host gives no clipboard.
-    pub own_clipboard: String,
+    /// The text and the HTML of cut and copy when the host gives no clipboard.
+    pub own_clipboard: (String, String),
     /// The state that the host saw last.
     pub text_input: Option<TextInputState>,
     /// The document asks for the focus of its first `autofocus` element after the first layout.
@@ -153,6 +163,9 @@ impl InputState {
             reveal_caret: false,
             reveal_focus: false,
             drag: None,
+            doc_drag: None,
+            modifiers: Modifiers::default(),
+            selection_seen: 0,
             slider: None,
             histories: HashMap::new(),
             last_down: None,
@@ -161,7 +174,7 @@ impl InputState {
             popup: None,
             validation: None,
             clipboard: None,
-            own_clipboard: String::new(),
+            own_clipboard: Default::default(),
             text_input: None,
             autofocus: false,
             focus_seen: None,
@@ -174,6 +187,10 @@ impl InputState {
         let mut out: Vec<NodeId> = self.scrolls.keys().copied().collect();
         out.extend(self.composition.as_ref().map(|c| c.node));
         out.extend(self.drag.as_ref().map(|d| d.node));
+        if let Some(d) = &self.doc_drag {
+            out.extend([d.base.0.node, d.base.1.node]);
+            out.extend(d.root);
+        }
         out.extend(self.slider.as_ref().map(|d| d.node));
         out.extend(self.histories.keys().copied());
         out.extend(self.popup.as_ref().map(|p| p.select));
@@ -191,6 +208,9 @@ impl InputState {
         }
         if self.drag.as_ref().is_some_and(|d| gone(&d.node)) {
             self.drag = None;
+        }
+        if self.doc_drag.as_ref().is_some_and(|d| gone(&d.base.0.node) || gone(&d.base.1.node) || d.root.as_ref().is_some_and(gone)) {
+            self.doc_drag = None;
         }
         if self.slider.as_ref().is_some_and(|d| gone(&d.node)) {
             self.slider = None;
@@ -212,7 +232,9 @@ impl InputState {
         let clipboard = self.clipboard.take();
         let own = std::mem::take(&mut self.own_clipboard);
         let text_input = self.text_input.take();
+        let modifiers = self.modifiers;
         *self = InputState::new();
+        self.modifiers = modifiers;
         self.clipboard = clipboard;
         self.own_clipboard = own;
         // The host learns that the text control went away from the difference to this state.
@@ -386,6 +408,9 @@ impl Page {
         if self.input.drag.is_some() {
             self.drag_selection(x, y);
         }
+        if self.input.doc_drag.is_some() {
+            self.document_drag(x, y);
+        }
         self.slider_pointer_move(x);
     }
 
@@ -423,10 +448,14 @@ impl Page {
             let ring = target.is_some_and(|n| text_control_kind(&self.dom, n).is_some());
             self.focus_element(target, ring);
         }
-        if let Some(n) = target {
-            if text_control_kind(&self.dom, n).is_some() {
+        match target.filter(|n| text_control_kind(&self.dom, *n).is_some()) {
+            Some(n) => {
+                // The selection is in the control now: the document shows none, as in other browsers.
+                self.input.doc_drag = None;
+                self.set_user_selection(None);
                 self.begin_selection(n, x, y, count);
             }
+            None => self.document_pointer_down(x, y, count, to),
         }
         if let Some(n) = to {
             if !self.slider_pointer_down(n, x) {
@@ -442,6 +471,7 @@ impl Page {
             return None;
         }
         self.input.drag = None;
+        self.input.doc_drag = None;
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -455,6 +485,7 @@ impl Page {
     /// The default action of a pointer cancel: the press ends and nothing is clicked.
     pub fn pointer_cancel_default(&mut self) {
         self.input.drag = None;
+        self.input.doc_drag = None;
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -472,6 +503,11 @@ impl Page {
         self.clear_validation();
         if *key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
             return self.focus_next(modifiers.shift);
+        }
+        // The keys of the selection of the document and of an editing host.
+        let in_control = self.dom.document_data().focus.is_some_and(|n| text_control_kind(&self.dom, n).is_some());
+        if !in_control && self.document_key(key, modifiers) {
+            return true;
         }
         if let Some(n) = self.dom.document_data().focus {
             if !crate::forms::is_disabled(&self.dom, n) {
@@ -492,8 +528,9 @@ impl Page {
 
     /// The work of `pump` before style and layout: the caret changes between shown and not shown.
     pub(crate) fn input_before_update(&mut self) {
+        self.selection_before_update();
         // The caret shows only in the frame that gets the keys.
-        let on = match self.editable_focus() {
+        let on = match self.editable_focus().or_else(|| self.editing_focus()) {
             Some(_) if self.c.has_focus => (((self.c.hosts.clock.now() - self.input.blink_start) / BLINK).floor() as i64) % 2 == 0,
             _ => false,
         };
@@ -543,7 +580,7 @@ impl Page {
 
     /// The time of the next change of the caret, if a caret shows.
     pub(crate) fn input_next_timer(&self) -> Option<f64> {
-        self.editable_focus()?;
+        self.editable_focus().or_else(|| self.editing_focus())?;
         let now = self.c.hosts.clock.now();
         let periods = ((now - self.input.blink_start) / BLINK).floor() + 1.0;
         Some(self.input.blink_start + periods * BLINK)

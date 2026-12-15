@@ -434,6 +434,7 @@ impl<'a> LayoutCx<'a> {
                             ascent: m.ascent,
                             justify: 0.0,
                             rtl: false,
+                            src: (0, 0),
                         })),
                         Vec::new(),
                     )

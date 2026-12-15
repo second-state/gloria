@@ -107,6 +107,9 @@ pub struct Seg {
     pub text: String,
     /// True if a line can break before this segment.
     pub break_before: bool,
+    /// The byte range of the segment in the text that `segments` got. The white space that collapsed into a
+    /// space is not in the range of that space.
+    pub at: (usize, usize),
 }
 
 /// The state that goes from one text box to the next in the same inline formatting context.
@@ -127,23 +130,26 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
     let mut word = String::new();
     let mut word_break_before = false;
     let mut prev: Option<char> = state.last_char;
-    let mut chars = text.chars().peekable();
+    let mut chars = text.char_indices().peekable();
+    // The byte range of the word in work.
+    let mut word_at = (0usize, 0usize);
 
-    fn flush(word: &mut String, break_before: bool, out: &mut Vec<Seg>) {
+    fn flush(word: &mut String, break_before: bool, at: (usize, usize), out: &mut Vec<Seg>) {
         if !word.is_empty() {
-            out.push(Seg { kind: SegKind::Word, text: std::mem::take(word), break_before });
+            out.push(Seg { kind: SegKind::Word, text: std::mem::take(word), break_before, at });
         }
     }
 
-    while let Some(c) = chars.next() {
+    while let Some((index, c)) = chars.next() {
+        let here = (index, index + c.len_utf8());
         let is_space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C');
         if is_space {
-            flush(&mut word, word_break_before, &mut out);
+            flush(&mut word, word_break_before, word_at, &mut out);
             prev = None;
-            if c == '\r' && (chars.peek() == Some(&'\n') || !mode.keep_newlines) {
+            if c == '\r' && (chars.peek().is_some_and(|p| p.1 == '\n') || !mode.keep_newlines) {
                 if !mode.keep_newlines && !state.after_space && mode.collapse {
                     // A lone carriage return is white space.
-                    out.push(Seg { kind: SegKind::Space, text: " ".to_string(), break_before: false });
+                    out.push(Seg { kind: SegKind::Space, text: " ".to_string(), break_before: false, at: here });
                     state.after_space = true;
                     state.space_wraps = Some(mode.wrap);
                 }
@@ -156,14 +162,14 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
                         out.pop();
                     }
                 }
-                out.push(Seg { kind: SegKind::Newline, text: String::new(), break_before: false });
+                out.push(Seg { kind: SegKind::Newline, text: String::new(), break_before: false, at: here });
                 state.after_space = true;
                 state.space_wraps = None;
                 continue;
             }
             if mode.collapse {
                 if !state.after_space {
-                    out.push(Seg { kind: SegKind::Space, text: " ".to_string(), break_before: false });
+                    out.push(Seg { kind: SegKind::Space, text: " ".to_string(), break_before: false, at: here });
                     state.after_space = true;
                     state.space_wraps = Some(mode.wrap);
                 }
@@ -171,8 +177,11 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
                 // Preserved white space. A tab is eight spaces: tab stops are not implemented.
                 let piece = if c == '\t' { "        " } else { " " };
                 match out.last_mut() {
-                    Some(s) if s.kind == SegKind::Space => s.text.push_str(piece),
-                    _ => out.push(Seg { kind: SegKind::Space, text: piece.to_string(), break_before: false }),
+                    Some(s) if s.kind == SegKind::Space => {
+                        s.text.push_str(piece);
+                        s.at.1 = here.1;
+                    }
+                    _ => out.push(Seg { kind: SegKind::Space, text: piece.to_string(), break_before: false, at: here }),
                 }
                 state.after_space = false;
                 state.space_wraps = Some(mode.wrap);
@@ -183,7 +192,7 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
         match prev {
             Some(p) => {
                 if mode.wrap && can_break_between(p, c, break_all) {
-                    flush(&mut word, word_break_before, &mut out);
+                    flush(&mut word, word_break_before, word_at, &mut out);
                     word_break_before = true;
                 } else if word.is_empty() {
                     // The first character continues a word of the text box before this one.
@@ -198,11 +207,15 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
         }
         // A soft hyphen is a break opportunity. It is not drawn.
         if c != '\u{00AD}' {
+            if word.is_empty() {
+                word_at.0 = here.0;
+            }
             word.push(c);
         }
+        word_at.1 = here.1;
         prev = Some(c);
     }
-    flush(&mut word, word_break_before, &mut out);
+    flush(&mut word, word_break_before, word_at, &mut out);
     state.last_char = prev;
     out
 }

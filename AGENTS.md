@@ -326,6 +326,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- The selection of a document by the user is done (`crates/gloria/src/editing/`, `input/select.rs`;
+  `docs/browser-design.md`, section 7, "The selection of a document"; tests: `crates/gloria/tests/selection_user.rs`).
+  The state is in Rust (`DomTree::doc_selection`, `set_doc_selection`); the `Selection` object of `js/documents.js`
+  is a view of it. `editing::geom::Map` maps a point to a boundary point and a range to rectangles; it reads
+  `TextFrag.src`, so a new place that makes a text fragment must give the bytes of its text node. The highlight
+  is in `paint::build::SelectionPaint`. `user-select` and `::selection` are done. The `copy`, `cut`, and `paste`
+  events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
+  A selection belongs to one document: a new path that reads a selection reads the one of the document of the caller.
 - The form controls (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation"):
   - Constraint validation is in Rust (`forms::problems`; `forms/number.rs` has the numbers, the dates, and the steps
     of each input type). The validity selectors, the bindings, and the submission read that one result. A script

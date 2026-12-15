@@ -2039,6 +2039,7 @@ impl Core {
             controls: &self.control_items,
             frames: &HashMap::new(),
             scrollbars: false,
+            selection: &Default::default(),
         };
         let path = crate::paint::build::hit_test(root, &input, x, y);
         path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), max_scroll: crate::paint::build::max_scroll(f) }).collect()
@@ -3796,6 +3797,7 @@ impl Page {
         self.c.paint_dirty = false;
         self.c.update_sticky(&self.dom);
         self.c.control_items = self.paint_controls();
+        let selection = self.paint_selection();
         let frames = self.child_lists();
         let top = self.frame == 0;
         // The items of this document are in the list of this frame, in the copy that the frame of the parent
@@ -3836,6 +3838,7 @@ impl Page {
                     controls: &core.control_items,
                     frames: &frames,
                     scrollbars: core.scrollbars,
+                    selection: &selection,
                 };
                 match build_within(f, &input, room) {
                     Some((mut list, bytes)) => {

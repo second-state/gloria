@@ -115,7 +115,7 @@ pub enum Pseudo {
     Marker,
     /// The placeholder text of a text control.
     Placeholder,
-    /// The selected text of a text control.
+    /// The selected text of an element.
     Selection,
     FirstLetter,
     /// `::-webkit-scrollbar`: a page hides the scroll bars of a box with it.
@@ -385,6 +385,47 @@ pub struct DocumentData {
     /// The elements of the tree of the document that have a `form` attribute, by the value. The same rules as for
     /// `ids` apply. `form.elements` reads this table.
     form_refs: Index,
+    /// The selection of the document: the anchor and the focus. The nodes are roots. Each node is connected:
+    /// `remove` moves an end that is in a tree that leaves the document.
+    selection: Option<(Boundary, Boundary)>,
+    /// The number of the changes of the selection. The page reads it for the `selectionchange` event and for paint.
+    pub(crate) selection_epoch: u64,
+    /// A script has the Range object of the selection (`js/editing.rs`, `sel_watch`).
+    pub(crate) selection_watch: bool,
+    /// `document.designMode` is `on`.
+    pub(crate) design_mode: bool,
+}
+
+/// One end of the selection of a document. The form of each end follows the changes of the tree as a boundary
+/// point of a live range does (DOM Standard, section 5.5), and no change of the tree walks a list of siblings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Boundary {
+    /// A place in the text of a text node, of a comment, or of a processing instruction: a byte offset.
+    Data(NodeId, usize),
+    /// A place between the children of a node: after the child `after`, or before the first child (`None`).
+    Child(NodeId, Option<NodeId>),
+}
+
+impl Boundary {
+    fn node(&self) -> NodeId {
+        match *self {
+            Boundary::Data(n, _) | Boundary::Child(n, _) => n,
+        }
+    }
+}
+
+/// A boundary point of the DOM Standard: a node and an offset. The offset is a byte offset in the text of a
+/// text node, a comment, or a processing instruction, and the number of a child for each other node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pos {
+    pub node: NodeId,
+    pub offset: usize,
+}
+
+impl Pos {
+    pub fn new(node: NodeId, offset: usize) -> Pos {
+        Pos { node, offset }
+    }
 }
 
 /// A table of a document: the elements by the value of an attribute. A set for each value: many elements can
@@ -679,6 +720,12 @@ impl HostObject for Node {
                 for (n, _) in &d.details_toggles {
                     tracer.mark(n.value());
                 }
+                for b in d.selection.iter().flat_map(|(a, f)| [a, f]) {
+                    tracer.mark(b.node().value());
+                    if let Boundary::Child(_, Some(after)) = b {
+                        tracer.mark(after.value());
+                    }
+                }
             }
             _ => {}
         }
@@ -779,6 +826,10 @@ impl DocumentData {
             ids: std::collections::HashMap::new(),
             names: std::collections::HashMap::new(),
             form_refs: std::collections::HashMap::new(),
+            selection: None,
+            selection_epoch: 0,
+            selection_watch: false,
+            design_mode: false,
         }
     }
 }
@@ -942,6 +993,61 @@ fn changes_mut(vm: &mut Vm) -> &mut Option<Vec<Change>> {
     match &mut node_mut(vm, document).data {
         NodeData::Document(d) => &mut d.changes,
         _ => unreachable!("the document handle refers to a document"),
+    }
+}
+
+/// The selection of a document after the node `n` left its parent: an end that was in `n` or after `n` is now
+/// at the place where `n` was (DOM Standard, "remove": the live ranges).
+fn selection_after_remove(vm: &mut Vm, document: NodeId, n: NodeId, parent: NodeId, prev: Option<NodeId>) {
+    let NodeData::Document(d) = &node(vm, document).data else { return };
+    let Some((anchor, focus)) = d.selection else { return };
+    let fix = |vm: &Vm, b: Boundary| match b {
+        Boundary::Child(p, Some(after)) if after == n && p == parent => Boundary::Child(parent, prev),
+        b if !node(vm, b.node()).connected => Boundary::Child(parent, prev),
+        b => b,
+    };
+    let new = (fix(vm, anchor), fix(vm, focus));
+    if new != (anchor, focus) {
+        // An end goes to the parent only if the parent is in the document.
+        let connected = node(vm, parent).connected;
+        if let NodeData::Document(d) = &mut node_mut(vm, document).data {
+            d.selection = connected.then_some(new);
+            d.selection_epoch += 1;
+        }
+    }
+}
+
+/// The selection of a document after the text of `n` changed. The change is one replacement: the part between
+/// the longest common start and the longest common end of the two texts (DOM Standard, "replace data").
+fn selection_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str) {
+    let Some(document) = node(vm, n).document else { return };
+    let NodeData::Document(d) = &node(vm, document).data else { return };
+    let Some((anchor, focus)) = d.selection else { return };
+    if anchor.node() != n && focus.node() != n {
+        return;
+    }
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    while !old.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut tail = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    while !old.is_char_boundary(old.len() - tail) {
+        tail -= 1;
+    }
+    let (removed, added) = (old.len() - start - tail, new.len() - start - tail);
+    let fix = |b: Boundary| match b {
+        Boundary::Data(node, offset) if node == n && offset > start => {
+            Boundary::Data(node, if offset <= start + removed { start } else { offset - removed + added })
+        }
+        b => b,
+    };
+    let fixed = (fix(anchor), fix(focus));
+    if fixed != (anchor, focus) {
+        if let NodeData::Document(d) = &mut node_mut(vm, document).data {
+            d.selection = Some(fixed);
+            d.selection_epoch += 1;
+        }
     }
 }
 
@@ -1893,6 +1999,76 @@ pub trait DomTree {
     }
 
     /// True if `other` is `n` or a descendant of `n`.
+    /// The number of a node in the list of the children of its parent.
+    fn index_of(&self, n: NodeId) -> usize {
+        let mut i = 0;
+        let mut cur = self.prev_sibling(n);
+        while let Some(p) = cur {
+            i += 1;
+            cur = self.prev_sibling(p);
+        }
+        i
+    }
+
+    /// The child with the number `index`.
+    fn child_at(&self, n: NodeId, index: usize) -> Option<NodeId> {
+        self.children(n).nth(index)
+    }
+
+    /// The length of a node (DOM Standard): the bytes of its text, or the number of its children.
+    fn node_length(&self, n: NodeId) -> usize {
+        match self.text(n) {
+            Some(t) => t.len(),
+            None => self.children(n).count(),
+        }
+    }
+
+    /// The selection of a document: the anchor and the focus. Each node is connected.
+    fn selection_of(&self, doc: NodeId) -> Option<(Pos, Pos)> {
+        let (anchor, focus) = self.doc_data(doc).selection?;
+        let pos = |b: Boundary| match b {
+            Boundary::Data(n, offset) => {
+                let text = self.text(n).unwrap_or("");
+                let mut offset = offset.min(text.len());
+                while !text.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                Pos { node: n, offset }
+            }
+            Boundary::Child(n, after) => Pos { node: n, offset: after.filter(|a| self.parent(*a) == Some(n)).map_or(0, |a| self.index_of(a) + 1) },
+        };
+        Some((pos(anchor), pos(focus)))
+    }
+
+    /// The selection of the document that the page shows.
+    fn doc_selection(&self) -> Option<(Pos, Pos)> {
+        self.selection_of(self.document())
+    }
+
+    /// Sets the selection of a document, or removes it (`None`). An end in a node that is not connected to this
+    /// document removes the selection. Returns true if the selection changed.
+    fn set_selection_of(&mut self, doc: NodeId, to: Option<(Pos, Pos)>) -> bool {
+        let old = self.selection_of(doc);
+        let to = to.filter(|(a, f)| [a, f].iter().all(|p| self.is_connected(p.node) && self.document_of(p.node) == doc));
+        let boundary = |p: Pos| match self.text(p.node) {
+            Some(_) => Boundary::Data(p.node, p.offset),
+            None => Boundary::Child(p.node, p.offset.checked_sub(1).and_then(|i| self.child_at(p.node, i).or(self.last_child(p.node)))),
+        };
+        let new = to.map(|(a, f)| (boundary(a), boundary(f)));
+        let d = self.doc_data_mut(doc);
+        d.selection = new;
+        let changed = self.selection_of(doc) != old;
+        if changed {
+            self.doc_data_mut(doc).selection_epoch += 1;
+        }
+        changed
+    }
+
+    fn set_doc_selection(&mut self, to: Option<(Pos, Pos)>) -> bool {
+        let doc = self.document();
+        self.set_selection_of(doc, to)
+    }
+
     fn contains(&self, n: NodeId, other: NodeId) -> bool {
         let mut cur = Some(other);
         while let Some(c) = cur {
@@ -2422,10 +2598,10 @@ pub trait DomTree {
     /// Sets the text of a text node or of a comment.
     fn set_text(&mut self, n: NodeId, text: &str) {
         if let NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } = &mut node_mut(self.vm_mut(), n).data {
-            t.clear();
-            t.push_str(text);
+            let old = std::mem::replace(t, text.to_string());
             self.vm_mut().note_host_bytes(text.len());
             note(self.vm_mut(), Change::Text(n));
+            selection_after_text(self.vm_mut(), n, &old, text);
         }
     }
 
@@ -2522,7 +2698,11 @@ pub trait DomTree {
         node.prev = None;
         node.next = None;
         let element = matches!(node.data, NodeData::Element(_));
+        let document = node.document;
         set_tree_flags(vm, n, false, false);
+        if let Some(document) = document {
+            selection_after_remove(vm, document, n, parent, prev);
+        }
         note(vm, Change::Remove { parent, element });
         state_mut(vm).structure_version += 1;
         names_after_move(vm, n);

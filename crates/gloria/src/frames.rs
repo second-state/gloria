@@ -496,6 +496,7 @@ impl Page {
         // The clipboard and the state for the on-screen keyboard belong to the page.
         self.input.clipboard = input.clipboard.take();
         self.input.own_clipboard = std::mem::take(&mut input.own_clipboard);
+        self.input.modifiers = input.modifiers;
         self.input.text_input = input.text_input.take();
         self.sides.insert(from, (input, nav));
     }

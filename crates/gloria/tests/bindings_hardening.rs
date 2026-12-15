@@ -1029,6 +1029,18 @@ try {
     la.relList.length + ' ' + nl[1].pathname + ' ' + nl[1].relList.length + ' ' + String(nl[1]) + ' ' + nl[2].relList.length + ' ' + la.text);
   la.text = 'b';
   say('link text ' + la.text);
+  const dt = own(new DataTransfer());
+  dt.setData('text', 'p');
+  dt.setData('text/html', '<b>h</b>');
+  dt.dropEffect = 'copy';
+  dt.effectAllowed = 'all';
+  const ce = own(new ClipboardEvent('copy', D({ clipboardData: dt, bubbles: true })));
+  say('clipboard ' + dt.types.length + ' ' + dt.types[1] + ' ' + dt.getData('text/plain') + ' ' + ce.clipboardData.getData('text/html') + ' ' + dt.dropEffect + ' ' + dt.effectAllowed + ' ' + (ce.clipboardData === dt) + ' ' + ce.bubbles);
+  dt.clearData('text/html');
+  dt.setDragImage(document.body, 0, 0);
+  say('clipboard2 ' + dt.types.length + ' ' + dt.types[0]);
+  dt.clearData();
+  say('clipboard3 ' + dt.types.length + ' ' + new ClipboardEvent('paste').clipboardData);
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -1070,7 +1082,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
-        "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
+        "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);

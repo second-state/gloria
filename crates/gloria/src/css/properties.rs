@@ -416,6 +416,7 @@ properties! {
     WordBreak, "word-break", word_break, true, kw!(WordBreak);
     OverflowWrap, "overflow-wrap", overflow_wrap, true, kw!(OverflowWrap);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
+    UserSelect, "user-select", user_select, false, kw!(UserSelect);
     Fill, "fill", fill, true, Syn::Svg("fill");
     Stroke, "stroke", stroke, true, Syn::Svg("stroke");
     FillOpacity, "fill-opacity", fill_opacity, true, Syn::Svg("fill-opacity");
@@ -570,6 +571,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
 pub fn canonical_name(name: &str) -> &str {
     let name = match name {
         "word-wrap" => "overflow-wrap",
+        "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => "user-select",
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",

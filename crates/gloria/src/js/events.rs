@@ -1003,6 +1003,15 @@ pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str,
     dispatch(vm, target, event, checkpoint)
 }
 
+/// Dispatches an event that a hook of the bindings made, as an event of the user agent.
+pub(crate) fn fire_made(vm: &mut Vm, target: Value, event: Value, checkpoint: bool) -> JsResult<bool> {
+    with_event(vm, event, |e| {
+        e.trusted = true;
+        e.composed = true;
+    });
+    dispatch(vm, target, event, checkpoint)
+}
+
 fn dispatch_event(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let target = target_of(vm, this)?;
     let event = arg(args, 0);

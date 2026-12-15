@@ -1444,3 +1444,69 @@ fn attack_68_the_frame_changes_each_built_in_function_before_it_reads_the_page()
     assert_eq!(eval_frame(&mut h, 0, "return [gotList.length, messages.length, messages.length ? foreign(messages[0].source) || foreign(messages[0].data) || foreign(messages[0].data.list) : null]"), "[0,1,false]");
     assert_page_clean(&mut h);
 }
+
+// ---- The selection of the user and the clipboard events ----
+
+#[test]
+fn attack_the_frame_reads_the_selection_of_the_page() {
+    // The user selects text of the page and copies it. The frame of the other origin tries to read the selection
+    // and to get the clipboard events of the page.
+    let watch = "<script>var seen = []; for (const type of ['selectionchange', 'selectstart', 'copy', 'cut', 'paste']) { document.addEventListener(type, (e) => seen.push(type)); addEventListener(type, (e) => seen.push(type)); }</script>";
+    let mut h = page(
+        &format!("{PLAIN}<p id=own style='margin:0'>the text of a</p><iframe id=f src='{B}/frame' style='border:0;width:300px;height:100px;display:block'></iframe>"),
+        &[(&format!("{B}/frame"), other(&format!("{PLAIN}{watch}<p id=text style='margin:0'>the text of b</p>")))],
+    );
+    h.clock.advance(1000.0);
+    h.down(0.0, 10.0);
+    h.moved(80.0, 10.0);
+    h.up(80.0, 10.0);
+    assert_eq!(h.page.selected_text(), "the text");
+    assert!(h.page.copy());
+    settle(&mut h);
+    for attempt in ["parent.getSelection()", "top.getSelection", "parent.document.getSelection()", "parent.getSelection.call(window)", "Selection.prototype.toString.call(parent)", "parent.document.execCommand('copy')", "frameElement"] {
+        let got = frame_try(&mut h, 0, attempt);
+        assert!(got == "throws SecurityError" || got == "undefined:undefined" || got == "null" || got == "throws TypeError", "{attempt}: {got}");
+    }
+    // The function of the frame does not read its `this`: it gives the selection of the frame.
+    assert_eq!(eval_frame(&mut h, 0, "return getSelection.call(parent) === getSelection()"), "true");
+    // The selection of the frame is the selection of its own document: it has nothing of the page.
+    assert_eq!(eval_frame(&mut h, 0, "const s = getSelection(); return [String(s), s.rangeCount, s.anchorNode, seen, document.execCommand('copy'), document.execCommand('paste'), typeof navigator.clipboard]"), r#"["",0,null,[],false,false,"undefined"]"#);
+    // A script of the frame selects in its document. The selection of the page does not change, and the host
+    // still reads the selection of the document that has the keys.
+    eval_frame(&mut h, 0, "getSelection().selectAllChildren(document.getElementById('text')); return 0");
+    settle(&mut h);
+    assert_eq!(h.page.selected_text(), "the text");
+    assert_eq!(eval(&mut h, "const s = getSelection(); return [String(s), foreign(s.anchorNode), foreign(s.getRangeAt(0))]"), r#"["the text",false,false]"#);
+    assert_page_clean(&mut h);
+}
+
+#[test]
+fn attack_the_page_reads_the_selection_of_the_frame() {
+    // The user selects text in the frame of the other origin. The page tries to read it.
+    let mut h = page(
+        &format!("{PLAIN}<script>var seen = []; for (const type of ['selectionchange', 'selectstart', 'copy']) document.addEventListener(type, (e) => seen.push(type + ' ' + foreign(e.target)));</script><iframe id=f src='{B}/frame' style='border:0;width:300px;height:100px;display:block'></iframe><p id=own style='margin:0'>the text of a</p>"),
+        &[(&format!("{B}/frame"), other(&format!("{PLAIN}<p id=text style='margin:0'>the text of b</p>")))],
+    );
+    h.clock.advance(1000.0);
+    h.down(0.0, 10.0);
+    h.moved(80.0, 10.0);
+    h.up(80.0, 10.0);
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return String(getSelection())"), "\"the text\"");
+    // The host reads the selection of the frame that has the focus, and it copies it.
+    assert_eq!(h.page.selected_text(), "the text");
+    assert!(h.page.copy());
+    for attempt in ["frames[0].getSelection()", "frames[0].getSelection", "frames[0].document", "document.getSelection.call(frames[0].document)", "document.getElementById('f').contentDocument"] {
+        let got = top_try(&mut h, attempt);
+        assert!(got == "throws SecurityError" || got == "undefined:undefined" || got == "null" || got == "throws TypeError", "{attempt}: {got}");
+    }
+    assert_eq!(eval(&mut h, "const s = getSelection(); return [getSelection.call(frames[0]) === s, String(s), s.rangeCount, seen, document.body.innerText.includes('of b')]"), r#"[true,"",0,[],false]"#);
+    // The user selects all in the page: the selection has no text of the frame.
+    h.clock.advance(1000.0);
+    h.click(10.0, 110.0);
+    h.page.select_all();
+    settle(&mut h);
+    assert_eq!(h.page.selected_text(), "the text of a");
+    assert_eq!(h.page.selected_html().contains("of b"), false);
+    assert_page_clean(&mut h);
+}

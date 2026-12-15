@@ -57,11 +57,13 @@ impl IBox<'_> {
 /// A part of the inline content. `level` is the embedding level of the Unicode Bidirectional Algorithm
 /// (`resolve_bidi`): a word or a space has one level.
 enum Unit<'a> {
-    Word { text: String, width: f32, run: usize, break_before: bool, level: u8 },
+    Word { text: String, width: f32, run: usize, break_before: bool, level: u8, src: (u32, u32) },
     /// White space. `collapsible` space goes away at the two ends of a line.
-    Space { text: String, width: f32, run: usize, collapsible: bool, level: u8 },
-    /// A forced line break. A `br` element with `clear` moves the next line below the floats.
-    Newline(Clear),
+    Space { text: String, width: f32, run: usize, collapsible: bool, level: u8, src: (u32, u32) },
+    /// A forced line break. A `br` element with `clear` moves the next line below the floats. The second part
+    /// is the place of the break in the document: the run of the text or of the `br` element, and the byte
+    /// offset in the text. The line gets an empty text fragment for it, so that the place has a rectangle.
+    Newline(Clear, Option<(usize, u32)>),
     Open(usize),
     Close(usize),
     Atomic { b: &'a LayoutBox, frag: Option<Fragment>, dims: Dims, break_before: bool, abs: (usize, usize), level: u8 },
@@ -126,7 +128,19 @@ impl<'a> Collector<'a, '_> {
             match &c.kind {
                 BoxKind::Text(text) => self.text(c, text),
                 BoxKind::Br => {
-                    self.push(Unit::Newline(c.style.clear));
+                    let mark = c.node.map(|_| {
+                        self.runs.push(Run {
+                            style: c.style.clone(),
+                            node: c.node,
+                            font: self.cx.font(&c.style),
+                            metrics: self.cx.metrics(&c.style),
+                            break_anywhere: false,
+                        });
+                        super::meter::add(std::mem::size_of::<Run>());
+                        self.bytes += std::mem::size_of::<Run>();
+                        (self.runs.len() - 1, 0)
+                    });
+                    self.push(Unit::Newline(c.style.clear, mark));
                     self.state = SegState { after_space: true, last_char: None, space_wraps: None };
                 }
                 BoxKind::Marker(_) => {}
@@ -165,6 +179,8 @@ impl<'a> Collector<'a, '_> {
         let break_all = style.word_break == WordBreak::BreakAll;
         let mut run = None;
         let mut rest = text;
+        // The offset of `rest` in the text of the node.
+        let mut base = c.text_start as usize;
         while !rest.is_empty() && !super::meter::over() {
             // A long text goes in parts. A part can end in a word: the two parts of the word are two units
             // with no break between them, so the lines are the same.
@@ -174,6 +190,8 @@ impl<'a> Collector<'a, '_> {
             }
             let (part, tail) = rest.split_at(cut);
             rest = tail;
+            let part_base = base;
+            base += cut;
             let segs = segments(part, mode, break_all, &mut self.state);
             if segs.is_empty() {
                 continue;
@@ -193,16 +211,17 @@ impl<'a> Collector<'a, '_> {
                 }
             };
             for seg in segs {
+                let src = ((part_base + seg.at.0) as u32, (part_base + seg.at.1) as u32);
                 match seg.kind {
                     SegKind::Word => {
                         let width = self.cx.measure(style, &seg.text);
-                        self.push(Unit::Word { text: seg.text, width, run, break_before: seg.break_before, level: 0 });
+                        self.push(Unit::Word { text: seg.text, width, run, break_before: seg.break_before, level: 0, src });
                     }
                     SegKind::Space => {
                         let width = self.cx.measure(style, &seg.text);
-                        self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, level: 0 });
+                        self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, level: 0, src });
                     }
-                    SegKind::Newline => self.push(Unit::Newline(Clear::None)),
+                    SegKind::Newline => self.push(Unit::Newline(Clear::None, Some((run, src.0)))),
                 }
             }
         }
@@ -260,7 +279,7 @@ fn resolve_bidi<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, runs: &[Ru
         _ => Some(u8::from(style.direction == Direction::Rtl)),
     };
     if !needs_bidi(units, boxes, style) {
-        let paragraphs = 1 + units.iter().filter(|u| matches!(u, Unit::Newline(_))).count();
+        let paragraphs = 1 + units.iter().filter(|u| matches!(u, Unit::Newline(..))).count();
         return (vec![0; paragraphs], 0);
     }
     // An override on the block container applies to all its inline content.
@@ -278,7 +297,7 @@ fn resolve_bidi<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, runs: &[Ru
     loop {
         let next = rest.next();
         match next {
-            Some(Unit::Newline(_)) | None => {}
+            Some(Unit::Newline(..)) | None => {}
             Some(u) => {
                 paragraph.push(u);
                 continue;
@@ -362,7 +381,7 @@ fn resolve_paragraph<'a>(
     let levels = resolved.levels;
     for (u, start) in paragraph.drain(..).zip(starts) {
         match u {
-            Unit::Word { text, width, run, break_before, .. } => {
+            Unit::Word { text, width, run, break_before, src, .. } => {
                 // The parts of the word with one level.
                 let mut parts: Vec<(usize, u8)> = Vec::new();
                 for (i, (at, _)) in text.char_indices().enumerate() {
@@ -373,7 +392,7 @@ fn resolve_paragraph<'a>(
                 }
                 if parts.len() <= 1 {
                     let level = parts.first().map_or(resolved.level, |p| p.1);
-                    out.push(Unit::Word { text, width, run, break_before, level });
+                    out.push(Unit::Word { text, width, run, break_before, level, src });
                     continue;
                 }
                 for (n, &(at, level)) in parts.iter().enumerate() {
@@ -383,12 +402,13 @@ fn resolve_paragraph<'a>(
                     let size = 2 * std::mem::size_of::<Unit>() + part.capacity().max(super::meter::BLOCK);
                     super::meter::add(size);
                     *bytes += size;
-                    out.push(Unit::Word { text: part, width, run, break_before: break_before && n == 0, level });
+                    let part_src = (src_at(src, text.len(), at), src_at(src, text.len(), end));
+                    out.push(Unit::Word { text: part, width, run, break_before: break_before && n == 0, level, src: part_src });
                 }
             }
-            Unit::Space { text, width, run, collapsible, .. } => {
+            Unit::Space { text, width, run, collapsible, src, .. } => {
                 let level = levels.get(start).copied().unwrap_or(resolved.level);
-                out.push(Unit::Space { text, width, run, collapsible, level });
+                out.push(Unit::Space { text, width, run, collapsible, level, src });
             }
             Unit::Atomic { b, frag, dims, break_before, abs, .. } => {
                 out.push(Unit::Atomic { b, frag, dims, break_before, abs, level: levels[start] });
@@ -398,6 +418,17 @@ fn resolve_paragraph<'a>(
     }
     super::meter::sub(work);
     resolved.level
+}
+
+/// The offset in the text of the node of the byte offset `at` in the text of a unit. `src` is the range of the
+/// unit, and `len` is the length of its text. The two lengths are different after `text-transform`, and for a
+/// word with a soft hyphen: then the place is near, not exact.
+fn src_at(src: (u32, u32), len: usize, at: usize) -> u32 {
+    if at >= len {
+        src.1
+    } else {
+        (src.0 + at as u32).min(src.1)
+    }
 }
 
 /// The ascent and the descent of an inline box with the half-leading (CSS 2.2 section 10.8.1).
@@ -464,6 +495,8 @@ enum LeafKind<'a> {
     Abs { b: &'a LayoutBox, block_level: bool, sy: f32 },
     /// An inline box without content on the line.
     Empty,
+    /// The place of the forced line break at the end of the line.
+    Mark { run: usize, at: u32 },
 }
 
 /// Lays out the inline-level children of a block container in lines.
@@ -531,7 +564,7 @@ pub fn layout_inline<'a>(
         while j < units.len() {
             let avail = right - left;
             match &units[j] {
-                Unit::Newline(clear) => {
+                Unit::Newline(clear, _) => {
                     line_clear = *clear;
                     end = j + 1;
                     forced = true;
@@ -607,8 +640,8 @@ pub fn layout_inline<'a>(
                         }
                         if splittable && (!has_content || last_break.is_none()) {
                             // A long word breaks between two characters.
-                            let Unit::Word { text, run, break_before, level, .. } = &units[j] else { unreachable!() };
-                            let (run, break_before, level) = (*run, *break_before, *level);
+                            let Unit::Word { text, run, break_before, level, src, .. } = &units[j] else { unreachable!() };
+                            let (run, break_before, level, src) = (*run, *break_before, *level, *src);
                             let text = text.clone();
                             let st = runs[run].style.clone();
                             let room = avail - w;
@@ -634,8 +667,9 @@ pub fn layout_inline<'a>(
                                 let tail = text[cut..].to_string();
                                 let hw = cx.measure(&st, &head);
                                 let tw = cx.measure(&st, &tail);
-                                units[j] = Unit::Word { text: head, width: hw, run, break_before, level };
-                                units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true, level });
+                                let middle = src_at(src, text.len(), cut);
+                                units[j] = Unit::Word { text: head, width: hw, run, break_before, level, src: (src.0, middle) };
+                                units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true, level, src: (middle, src.1) });
                                 end = j + 1;
                                 break;
                             }
@@ -959,7 +993,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: false }, width: *width, level: *level, node };
                 add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
             }
-            Unit::Space { text, width, run, collapsible, level } => {
+            Unit::Space { text, width, run, collapsible, level, .. } => {
                 let inside = seen && last_content.is_some_and(|l| idx < l);
                 if !*collapsible || inside {
                     let w = *width + if inside { justify * text.len() as f32 } else { 0.0 };
@@ -1011,7 +1045,13 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let leaf = Leaf { kind: LeafKind::Abs { b: ab, block_level, sy }, width: 0.0, level: prev_level, node };
                 add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
             }
-            Unit::Newline(_) | Unit::Float(_) | Unit::Done => {}
+            Unit::Newline(_, mark) => {
+                if let Some((run, at)) = *mark {
+                    let leaf = Leaf { kind: LeafKind::Mark { run, at }, width: 0.0, level: para_level, node };
+                    add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+                }
+            }
+            Unit::Float(_) | Unit::Done => {}
         }
     }
     // The inline boxes that are still open continue on the next line. One without content has an empty leaf.
@@ -1029,7 +1069,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     // Rule L1: the white space at the end of the line has the level of the paragraph.
     for leaf in leaves.iter_mut().rev() {
         match leaf.kind {
-            LeafKind::Text { space: true, .. } | LeafKind::Empty | LeafKind::Abs { .. } => leaf.level = para_level,
+            LeafKind::Text { space: true, .. } | LeafKind::Empty | LeafKind::Abs { .. } | LeafKind::Mark { .. } => leaf.level = para_level,
             _ => break,
         }
     }
@@ -1050,6 +1090,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         x: f32,
         text: String,
         width: f32,
+        src: (u32, u32),
     }
     let mut pending: Option<Pending> = None;
     let flush = |pending: &mut Option<Pending>, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>| {
@@ -1066,6 +1107,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     ascent: run.metrics.ascent,
                     justify,
                     rtl: p.level % 2 == 1,
+                    src: p.src,
                 })),
                 Vec::new(),
             );
@@ -1181,7 +1223,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let leaf = &mut leaves[li];
         match &mut leaf.kind {
             LeafKind::Text { unit, run, .. } => {
-                let (Unit::Word { text, .. } | Unit::Space { text, .. }) = &units[*unit] else { unreachable!() };
+                let (Unit::Word { text, src, .. } | Unit::Space { text, src, .. }) = &units[*unit] else { unreachable!() };
+                let src = *src;
                 match &mut pending {
                     Some(p) if p.run == *run && p.level == leaf.level => {
                         // In a run from right to left, the visual order is the reverse of the logical order.
@@ -1191,10 +1234,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                             p.text.push_str(text);
                         }
                         p.width += leaf.width;
+                        p.src = (p.src.0.min(src.0), p.src.1.max(src.1));
                     }
                     _ => {
                         flush(&mut pending, &mut frames, &mut line_children);
-                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width });
+                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src });
                     }
                 }
                 x += leaf.width;
@@ -1227,6 +1271,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let sx = if *block_level { left } else { x };
                 cx.push_abs(ab, Point::new(sx, *sy));
             }
+            LeafKind::Mark { run, at } => {
+                flush(&mut pending, &mut frames, &mut line_children);
+                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at) });
+                flush(&mut pending, &mut frames, &mut line_children);
+            }
             LeafKind::Empty => {}
         }
     }
@@ -1258,6 +1307,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     ascent: strut.ascent,
                     justify: 0.0,
                     rtl: false,
+                    src: (0, 0),
                 })),
                 Vec::new(),
             ));

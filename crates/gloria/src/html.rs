@@ -553,6 +553,52 @@ const VOID: &[&str] = &[
 ];
 const RAW_TEXT: &[&str] = &["style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext", "noscript"];
 
+/// Writes text with the character references of the serializer.
+pub(crate) fn escape_text(text: &str, out: &mut String) {
+    escape(text, false, out);
+}
+
+/// Writes the start tag of an element with its attributes.
+pub(crate) fn open_tag(dom: &Dom, n: NodeId, out: &mut String) {
+    let Some(e) = dom.element(n) else { return };
+    let name: &str = &e.name.local;
+    out.push('<');
+    out.push_str(name);
+    for a in &e.attrs {
+        out.push(' ');
+        // The serialized name of an attribute (HTML, section 13.3, "serializing HTML fragments").
+        let prefix = match &*a.name.ns {
+            "" => None,
+            XML_NS => Some("xml"),
+            XMLNS_NS if &*a.name.local == "xmlns" => None,
+            XMLNS_NS => Some("xmlns"),
+            XLINK_NS => Some("xlink"),
+            _ => a.name.prefix.as_deref(),
+        };
+        if let Some(p) = prefix {
+            out.push_str(p);
+            out.push(':');
+        }
+        out.push_str(&a.name.local);
+        out.push_str("=\"");
+        escape(&a.value, true, out);
+        out.push('"');
+    }
+    out.push('>');
+}
+
+/// Writes the end tag of an element. A void element has none.
+pub(crate) fn close_tag(dom: &Dom, n: NodeId, out: &mut String) {
+    let Some(e) = dom.element(n) else { return };
+    let name: &str = &e.name.local;
+    if e.name.ns == html5ever::ns!(html) && VOID.contains(&name) {
+        return;
+    }
+    out.push_str("</");
+    out.push_str(name);
+    out.push('>');
+}
+
 /// One item of the work list of the serializer. The serializer does not recurse: a tree has no depth limit.
 enum Work {
     /// A node. The flag is true for a child of an element whose text is raw (`script`, `style`).
@@ -640,29 +686,7 @@ fn serialize_work(dom: &Dom, mut work: Vec<Work>, out: &mut String, shadow: Opti
             NodeKind::Element => {
                 let e = dom.element(n).expect("an element");
                 let name: &str = &e.name.local;
-                out.push('<');
-                out.push_str(name);
-                for a in &e.attrs {
-                    out.push(' ');
-                    // The serialized name of an attribute (HTML, section 13.3, "serializing HTML fragments").
-                    let prefix = match &*a.name.ns {
-                        "" => None,
-                        XML_NS => Some("xml"),
-                        XMLNS_NS if &*a.name.local == "xmlns" => None,
-                        XMLNS_NS => Some("xmlns"),
-                        XLINK_NS => Some("xlink"),
-                        _ => a.name.prefix.as_deref(),
-                    };
-                    if let Some(p) = prefix {
-                        out.push_str(p);
-                        out.push(':');
-                    }
-                    out.push_str(&a.name.local);
-                    out.push_str("=\"");
-                    escape(&a.value, true, out);
-                    out.push('"');
-                }
-                out.push('>');
+                open_tag(dom, n, out);
                 if e.name.ns == html5ever::ns!(html) && VOID.contains(&name) {
                     continue;
                 }
