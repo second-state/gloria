@@ -1593,6 +1593,11 @@ The tests are `crates/gloria/tests/vertical.rs`, the unit tests of `writing/mod.
   Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
   The static position of a block-level box after the content of a line is below that line; the static position
   of an inline-level box is after the content, on the line.
+- An inline box that is positioned or that has a filter is a containing block too (`inline::place_contained`). The
+  block goes from the start of the first fragment of the inline box to the end of its last fragment, and its size is
+  not less than zero. The boxes out of flow are children of the first fragment. An inline box without a line is an
+  empty box at the static position. If a block breaks the inline box into parts, the part with the box out of flow
+  counts.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
 - A box with a transform (`transform`, `translate`, `rotate`, or `scale`) or with `filter` or `backdrop-filter`
   (not `none`) is the containing block of its `absolute` and `fixed` descendants, as a positioned box is (CSS
@@ -4797,7 +4802,6 @@ Not implemented. The style system ignores the declaration, or the stage does the
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
 - `::first-line`. `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).

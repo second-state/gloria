@@ -1945,8 +1945,9 @@ impl ComputedStyle {
     /// True if a box with this style is the containing block of its descendants with `position: absolute` and
     /// `fixed` that no box between them contains. `root` is true for the box of the root element: a filter of the
     /// root element does not make a containing block, and a transform does (CSS Transforms 1, section 2).
-    pub(crate) fn contains_fixed(&self, root: bool) -> bool {
-        self.has_transform() || (self.has_filter() && !root)
+    /// `inline` is true for an inline box: a transform has no effect on it.
+    pub(crate) fn contains_fixed(&self, root: bool, inline: bool) -> bool {
+        (self.has_transform() && !inline) || (self.has_filter() && !root)
     }
 
     /// True if `filter` or `backdrop-filter` is not `none`. Such a box is the containing block of its

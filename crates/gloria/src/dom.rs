@@ -2253,6 +2253,11 @@ pub trait DomTree {
         node.layout_rect = rect;
         node.inline_box = inline;
     }
+    /// True if the box of a node is the containing block of the fixed boxes in it (`ComputedStyle::contains_fixed`).
+    fn contains_fixed(&self, n: NodeId) -> bool {
+        let root = self.root_element() == Some(n);
+        self.style(n).is_some_and(|s| s.contains_fixed(root, node(self.vm(), n).inline_box))
+    }
     /// The style of a node whose box can have a transform: each box that is not an inline box (CSS Transforms 1,
     /// "transformable element").
     fn transformable_style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>> {

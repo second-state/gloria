@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<title>A positioned inline box is a containing block</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px} div{width:100px;margin-bottom:8px} i{position:absolute;width:4px;height:4px}
+.r{position:relative}</style>
+<!-- The padding box of one fragment. -->
+<div id=one>ab<span class=r style="padding:0 5px;border:1px solid">cdef<i style="top:0;left:0"></i><i style="bottom:0;right:0"></i><i style="width:50%;height:100%;top:0;left:50%"></i></span></div>
+<!-- From the first fragment to the last one. -->
+<div id=lines>abcd<span class=r>efgh ijklmnopqrstu vwxyz abcdefghijk<i style="top:0;left:0"></i><i style="bottom:0;right:0"></i></span></div>
+<!-- The boxes in an atomic inline and in an inner box. The nearest containing block counts. -->
+<div id=nested>ab<span class=r>cd<b>ef<i style="top:-2px;left:0"></i></b><b class=r>gh<i style="top:-2px;left:0"></i></b><b style="display:inline-block">ij<i style="top:-2px;left:0"></i></b></span></div>
+<!-- The offset of the inline box moves the static position too. -->
+<div id=static>ab<span class=r style="left:10px;top:3px">cd<i></i></span></div>
+<!-- An inline box without content. -->
+<div id=empty><span class=r><i style="top:1px;left:2px"></i></span></div>
+<div id=rtl dir=rtl>ab<span class=r>efgh ijklmnopqrstu vwxyz<i style="top:0;left:0"></i><i style="bottom:0;right:0"></i></span></div>
+<!-- A filter makes a containing block of the fixed boxes. A transform has no effect on an inline box. -->
+<div id=fixed>ab<span style="filter:blur(1px)">cd<i style="position:fixed;top:1px;left:2px"></i></span><span class=r style="transform:translateX(9px)">ef<i style="position:fixed;top:1px;left:2px"></i></span></div>

@@ -840,7 +840,7 @@ impl<'a> LayoutCx<'a> {
     /// the absolutely positioned boxes (a positioned box), and `Some(true)` also for the fixed boxes (a box with
     /// a transform or a filter, `ComputedStyle::contains_fixed`).
     pub(super) fn abs_container(&self, b: &LayoutBox) -> Option<bool> {
-        let fixed = b.style.contains_fixed(std::ptr::eq(b, self.root));
+        let fixed = b.style.contains_fixed(std::ptr::eq(b, self.root), b.kind == BoxKind::Inline);
         (b.style.is_positioned() || fixed).then_some(fixed)
     }
 
@@ -1247,7 +1247,7 @@ pub(crate) fn transform_moves_boxes(dom: &crate::dom::Dom, n: crate::dom::NodeId
             if moves(s) {
                 return true;
             }
-            if !s.contains_fixed(false) {
+            if !s.contains_fixed(false, true) {
                 work.push((c, absolute && !s.is_positioned()));
             }
         }

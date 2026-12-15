@@ -207,7 +207,6 @@ impl Place {
 /// `scroll` is the scroll offset of the viewport, and `sticky` has the offsets of the boxes with `position: sticky`.
 pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<NodeId, Point>) -> JsResult<Place> {
     super::node::count_ancestors(vm, n)?;
-    let root = vm.root_element();
     // The node and its containing blocks, from the node to the viewport. The last box of the list with
     // `position: fixed` and no containing block does not scroll with the viewport.
     let mut chain = vec![n];
@@ -219,7 +218,7 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
         while let Some(p) = cur {
             let found = match position {
                 Position::Fixed | Position::Absolute => {
-                    vm.transformable_style(p).is_some_and(|s| s.contains_fixed(Some(p) == root))
+                    vm.contains_fixed(p)
                         || position == Position::Absolute && vm.style(p).is_some_and(|s| s.is_positioned())
                 }
                 _ => true,
@@ -284,8 +283,7 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn contains_fixed(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     with_core(vm, |vm, c| c.update_layout(vm));
-    let root = Some(el) == vm.root_element();
-    Ok(Value::bool(vm.transformable_style(el).is_some_and(|s| s.contains_fixed(root))))
+    Ok(Value::bool(vm.contains_fixed(el)))
 }
 
 /// The range of the scroll offset of an element, for the current layout. An element that is not a scroll
