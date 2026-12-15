@@ -16,7 +16,7 @@
 
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment};
-use super::tree::{BoxKind, LayoutBox};
+use super::tree::{BoxKind, Fieldset, LayoutBox};
 use super::{meter, Cb, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
@@ -31,7 +31,7 @@ const BALANCE_STEPS: usize = 16;
 
 /// True if the box is a multi-column container.
 pub(super) fn applies(b: &LayoutBox) -> bool {
-    b.kind == BoxKind::Block && b.control.is_none() && b.style.is_multicol()
+    b.kind == BoxKind::Block && b.control.is_none() && b.fieldset != Fieldset::Legend && b.style.is_multicol()
 }
 
 /// The used gap between two columns. `normal` is 1em.

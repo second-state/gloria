@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<title>The rendered legend of a fieldset</title>
+<style>
+  html,body{margin:0;font-size:10px;line-height:12px}
+  fieldset{width:200px;margin:0 0 10px;padding:5px 8px;border:2px solid}
+  legend{width:50px;height:20px;padding:0} p{margin:0}
+</style>
+<!-- HTML Standard, section 15.3.13. The legend is on the border at the block start, and the content is below it. -->
+<fieldset id=usual>text<legend>a</legend><p>b</p></fieldset>
+<fieldset id=auto><legend style="width:auto;height:auto">a legend</legend><p>b</p></fieldset>
+<fieldset id=wrap style="width:60px"><legend style="width:auto;height:auto">a legend with more lines</legend><p>b</p></fieldset>
+<fieldset id=after style="margin-top:30px"><legend style="margin-bottom:10px">a</legend><p>b</p></fieldset>
+<fieldset id=thick style="border-top-width:50px"><legend>a</legend><p>b</p></fieldset>
+<fieldset id=thick-after style="border-top-width:50px"><legend style="margin-bottom:20px">a</legend><p>b</p></fieldset>
+<fieldset id=height style="height:60px"><legend>a</legend><p style="height:50%">b</p></fieldset>
+<fieldset id=low style="height:10px"><legend>a</legend><p>b</p></fieldset>
+<fieldset id=rtl dir=rtl><legend>a</legend><p>b</p></fieldset>
+<fieldset id=margin><legend style="margin-left:auto">a</legend><p>b</p></fieldset>
+<fieldset id=center><legend align=center>a</legend><p>b</p></fieldset>
+<fieldset id=right><legend align=right>a</legend><p>b</p></fieldset>
+<fieldset id=flex style="display:flex;gap:5px;justify-content:end"><legend>a</legend><p>b</p><p>c</p></fieldset>
+<fieldset id=grid style="display:grid;grid-template-columns:30px 40px"><legend>a</legend><p>b</p><p>c</p></fieldset>
+<fieldset id=columns style="column-count:2;column-gap:10px"><legend>a</legend><p>b</p><p>c</p></fieldset>
+<fieldset id=second><p>b</p><legend style="float:left">a</legend><legend>c</legend><legend>d</legend></fieldset>
+<fieldset id=none><p style="margin-top:7px">no legend: the margin stays in the fieldset</p></fieldset>
+<div><fieldset id=shrink style="width:auto;float:left"><legend style="width:80px">a</legend><p>b</p></fieldset></div>
+<fieldset id=inline style="display:inline;width:auto"><legend>a</legend>b</fieldset>
+<fieldset id=abs style="position:relative"><legend>a</legend><i style="position:absolute;top:0;left:0;width:5px;height:5px"></i></fieldset>
+<div style="writing-mode:vertical-rl"><fieldset id=vertical style="width:auto;height:100px"><legend style="width:20px;height:40px">a</legend><p>b</p></fieldset></div>

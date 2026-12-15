@@ -198,8 +198,8 @@ keywords!(JustifyItems {
     End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
 });
 keywords!(JustifySelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start" | "left",
-    End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
+    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start",
+    End = "end" | "self-end" | "flex-end", Left = "left", Right = "right", Center = "center", Baseline = "baseline",
 });
 keywords!(AlignItems {
     Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
@@ -1944,6 +1944,23 @@ impl ComputedStyle {
         if display == Display::RubyBase {
             s.unicode_bidi = UnicodeBidi::Isolate;
         }
+        s
+    }
+
+    /// The style of the anonymous box for the content of a `fieldset` with a rendered legend: it has the properties
+    /// that lay out the content (HTML Standard, section 15.3.13). The box of the `fieldset` keeps the padding and
+    /// the overflow.
+    pub fn fieldset_content(parent: &ComputedStyle, display: Display) -> ComputedStyle {
+        let mut s = ComputedStyle::anonymous(parent, display);
+        macro_rules! copy {
+            ($($field:ident)*) => { $(s.$field = parent.$field.clone();)* };
+        }
+        copy!(
+            align_content align_items justify_content justify_items flex_direction flex_wrap row_gap column_gap
+            grid_template_columns grid_template_rows grid_template_areas grid_auto_columns grid_auto_rows grid_auto_flow
+            column_count column_width column_fill column_rule_width column_rule_style column_rule_color
+            text_overflow unicode_bidi
+        );
         s
     }
 

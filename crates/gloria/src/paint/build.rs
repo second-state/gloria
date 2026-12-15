@@ -384,6 +384,46 @@ fn rect_clip(b: &BoxFrag, rect: Rect) -> Option<Rect> {
     Some(Rect::new(rect.x + x, rect.y + y, (right - x).max(0.0), (bottom - y).max(0.0)))
 }
 
+/// True for the fragment of a `fieldset` with a rendered legend: the legend is its first child.
+fn is_fieldset(f: &Fragment) -> bool {
+    f.as_box().is_some_and(|b| matches!(b.content, BoxContent::Fieldset(_)))
+}
+
+/// The box that the decorations of a `fieldset` paint, and its place in the fragment: it starts where the middle of
+/// its border is in the middle of the legend, and it has the border widths of the style.
+fn fieldset_box(f: &Fragment, b: &BoxFrag, legend: Rect) -> (Fragment, Point) {
+    use crate::writing::Mode;
+    let widths = b.style.border_widths();
+    let mode = Mode::of(b.style.writing_mode);
+    let (width, size) = match mode {
+        Mode::Htb => (widths.top, legend.height),
+        Mode::Vrl => (widths.right, legend.width),
+        Mode::Vlr | Mode::Slr => (widths.left, legend.width),
+    };
+    let shift = ((size - width) / 2.0).max(0.0);
+    let (w, h) = (f.rect.width, f.rect.height);
+    let (rect, gap) = match mode {
+        Mode::Htb => (Rect::new(0.0, shift, w, (h - shift).max(0.0)), Rect::new(legend.x, 0.0, legend.width, width)),
+        Mode::Vrl => {
+            let w = (w - shift).max(0.0);
+            (Rect::new(0.0, 0.0, w, h), Rect::new(w - width, legend.y, width, legend.height))
+        }
+        Mode::Vlr | Mode::Slr => (Rect::new(shift, 0.0, (w - shift).max(0.0), h), Rect::new(0.0, legend.y, width, legend.height)),
+    };
+    let own = BoxFrag { border: widths, content: BoxContent::BorderGap(gap), ..b.clone() };
+    (Fragment::new_box(rect, own), Point::new(rect.x, rect.y))
+}
+
+/// A clip that keeps `rect` without `gap`: one polygon that goes around the two rectangles (the even-odd rule).
+fn clip_around(rect: Rect, gap: Rect) -> DisplayItem {
+    let around = |r: Rect| {
+        let (x, y, right, bottom) = (r.x, r.y, r.right(), r.bottom());
+        [Point::new(x, y), Point::new(right, y), Point::new(right, bottom), Point::new(x, bottom), Point::new(x, y)]
+    };
+    let points = around(rect).into_iter().chain(around(gap)).collect();
+    DisplayItem::PushClipPolygon { points, even_odd: true }
+}
+
 fn is_separate(b: &BoxFrag) -> bool {
     b.style.is_positioned() || b.style.stacks(b.inline)
 }
@@ -680,7 +720,22 @@ impl<'a> Builder<'a> {
         let scroll = self.scroll_of(f);
         let viewport = f.as_box().is_some_and(|b| b.role == "viewport");
         let child_off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
-        for c in &f.children {
+        let (above, children) = f.children.split_at(if clip.is_some() && is_fieldset(f) { 1 } else { 0 });
+        if !above.is_empty() {
+            // The legend of a `fieldset` is in the border: the box does not clip it and does not scroll it.
+            clips.pop();
+            self.collect_list(above, pos, pos, viewport, clips, out);
+            clips.extend(clip);
+        }
+        self.collect_list(children, pos, child_off, viewport, clips, out);
+        if clip.is_some() {
+            clips.pop();
+        }
+    }
+
+    #[inline(always)] // `collect` calls itself through this function for each level of the tree.
+    fn collect_list<'f>(&self, children: &'f [Fragment], pos: Point, child_off: Point, viewport: bool, clips: &mut Vec<(Rect, Radii)>, out: &mut Vec<Entry<'f>>) {
+        for c in children {
             match c.as_box() {
                 Some(b) if is_separate(b) => {
                     // A fixed box does not scroll with the viewport.
@@ -707,9 +762,6 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if clip.is_some() {
-            clips.pop();
-        }
     }
 
     /// Paints the children of `f` for one phase. `pos` is the page position of `f`.
@@ -735,12 +787,24 @@ impl<'a> Builder<'a> {
             return;
         }
         let clip = self.clip_of(f, pos);
+        // The legend of a `fieldset` is in the border: the clip of the box is for the other child.
+        let (above, children) = f.children.split_at(if clip.is_some() && is_fieldset(f) { 1 } else { 0 });
+        self.list(above, pos, phase);
         if let Some((rect, radii)) = clip {
             self.push_clip(rect, radii);
         }
         let scroll = self.scroll_of(f);
         let off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
-        for c in &f.children {
+        self.list(children, off, phase);
+        if clip.is_some() {
+            self.pop_clip();
+        }
+    }
+
+    /// Paints children of a box for one phase. `off` is the page position of the origin of the box.
+    #[inline(always)] // `children` calls itself through this function for each level of the tree.
+    fn list(&mut self, children: &[Fragment], off: Point, phase: Phase) {
+        for c in children {
             let o = c.origin();
             let cpos = Point::new(off.x + o.x, off.y + o.y);
             match &c.kind {
@@ -774,9 +838,6 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-        }
-        if clip.is_some() {
-            self.pop_clip();
         }
     }
 
@@ -1135,6 +1196,10 @@ impl<'a> Builder<'a> {
                 return self.box_decorations(&own, pos);
             }
         }
+        if let BoxContent::Fieldset(legend) = b.content {
+            let (own, at) = fieldset_box(f, b, legend);
+            return self.box_decorations(&own, Point::new(pos.x + at.x, pos.y + at.y));
+        }
         for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect,
@@ -1160,6 +1225,13 @@ impl<'a> Builder<'a> {
             });
         }
         if !b.border.is_zero() {
+            let gap = match b.content {
+                BoxContent::BorderGap(gap) => Some(gap.translate(pos.x, pos.y)),
+                _ => None,
+            };
+            if let Some(gap) = gap {
+                self.items.push(clip_around(rect, gap));
+            }
             let c = |v: &CssColor| v.resolve(style.color);
             self.items.push(DisplayItem::Border {
                 rect,
@@ -1178,6 +1250,9 @@ impl<'a> Builder<'a> {
                 ],
                 radii,
             });
+            if gap.is_some() {
+                self.items.push(DisplayItem::PopClip);
+            }
         }
         if b.role == "multicol" {
             self.column_rules(f, b, pos);
@@ -1236,6 +1311,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) => {}
             BoxContent::SelectArrow if style.appearance == Appearance::None => {}
             BoxContent::SelectArrow => {
                 // A small arrow at the right side of the padding box.

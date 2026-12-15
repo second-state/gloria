@@ -10,3 +10,10 @@
 <div class=row style="accent-color:#c2185b"><progress value=.7></progress><input type=range value=70><input type=checkbox checked><input type=radio checked><span style="accent-color:#ffe082"><input type=checkbox checked><input type=radio checked></span></div>
 <div class=row><meter max=100 low=30 high=70 optimum=90 value=20></meter><meter max=100 low=30 high=70 optimum=90 value=50></meter><meter max=100 low=30 high=70 optimum=90 value=90></meter><meter value=.6></meter></div>
 <div class=row><progress value=.4 style="appearance:none;height:8px;border-radius:4px;background:#cfd8dc;accent-color:#00796b;flex:1"></progress><select style="appearance:none"><option>No arrow</select><select><option>Arrow</select></div>
+<h2>fieldset and legend</h2>
+<div class=row style="align-items:stretch">
+  <fieldset style="flex:1;background:#f1f8e9"><legend>Groove</legend>usual</fieldset>
+  <fieldset style="flex:1;border:3px solid #5c6bc0;border-radius:10px;display:flex;gap:6px"><legend align=center>Flex</legend><span>a</span><span>b</span></fieldset>
+  <fieldset dir=rtl style="flex:1;border:8px double #ef6c00"><legend>rtl</legend>content</fieldset>
+  <fieldset style="writing-mode:vertical-rl;border:2px solid teal"><legend>vrl</legend>text</fieldset>
+</div>

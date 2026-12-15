@@ -83,6 +83,11 @@ pub enum BoxContent {
     SelectArrow,
     /// A bullet of a list item.
     Bullet(Bullet),
+    /// A `fieldset` with a rendered legend. `BoxFrag::border` has the space of the legend at the block start. The
+    /// rectangle is the border box of the legend without its relative offset, relative to the fragment.
+    Fieldset(Rect),
+    /// The paint of the box of a `fieldset` (`paint::build`): no border shows behind the rectangle.
+    BorderGap(Rect),
 }
 
 /// The place of a fragment of an inline box in the full box, for a box with a background image and with more than

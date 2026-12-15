@@ -1667,6 +1667,26 @@ The limits:
 The tests are `crates/gloria/tests/ruby.rs`, the pages `tests/pages/ruby-*.html` and `emphasis.html`, the cases
 `layout-deep-ruby*` of the stack probe, and `crates/gloria-ref/pages/ruby.html`.
 
+### Fieldset and legend
+
+A `fieldset` makes a block formatting context, and an inline `fieldset` has the layout of an inline-block. Its
+rendered legend is the first `legend` child that does not float and is in the flow (HTML Standard, section 15.3.13;
+`layout/fieldset.rs`; tests: `tests/pages/fieldset-legend.html`, `crates/gloria/tests/fieldset.rs`).
+
+- The tree builder gives the box two children: the legend, and an anonymous box with the other content. The anonymous
+  box is a flex container, a grid, or a multi-column container if the `fieldset` is one. It has the properties of
+  `ComputedStyle::fieldset_content`; a new property of a container that the layout reads must be in that list.
+- The legend shrinks to fit the content width. `auto` margins and `justify-self` (the `align` attribute) move it.
+  Its middle is at the middle of the border at the block start, but it does not go out of the box. The border area
+  grows to the height of the legend and its margin after it. The margin before it has no effect, as in Chromium.
+- A height of the style includes the part of the legend that is below the border.
+- `BoxFrag::border` has the space of the legend, so `clientTop` and the containing block of absolute boxes start
+  below it. `BoxContent::Fieldset` has the place of the legend.
+- The paint (`fieldset_box` in `paint/build.rs`) starts the shadow, the background, and the border in the middle of the
+  legend. A `PushClipPolygon` item gives the border its gap. The outline and the hit test use the full box.
+- `overflow` clips the content and not the legend. Limit: the place of the legend in `getBoundingClientRect`
+  moves when the content of the `fieldset` scrolls.
+
 ### Table layout
 
 - The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.

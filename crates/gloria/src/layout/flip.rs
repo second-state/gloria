@@ -4,7 +4,7 @@
 //! the inline axis, and y is the block axis (`crate::writing`). `reframe` puts such a tree into the physical
 //! space, or into the logical space of the formatting context around an orthogonal flow.
 
-use super::fragment::{FragKind, Fragment, Slice};
+use super::fragment::{BoxContent, FragKind, Fragment, Slice};
 use crate::geom::Size;
 use crate::writing::Mode;
 
@@ -38,6 +38,9 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
         let over_right = in_line(f);
         match &mut f.kind {
             FragKind::Box(b) => {
+                if let BoxContent::Fieldset(legend) = &mut b.content {
+                    *legend = if out { mode.rect_out(*legend, size, false) } else { mode.rect_in(*legend, size, false) };
+                }
                 if out {
                     b.border = mode.edges_out(b.border);
                     b.padding = mode.edges_out(b.padding);

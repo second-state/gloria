@@ -1,6 +1,7 @@
 //! Layout: from the box tree to the fragment tree.
 
 pub mod block;
+mod fieldset;
 pub mod flex;
 pub mod flip;
 pub mod float;
@@ -23,7 +24,7 @@ use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
 use std::collections::HashMap;
 use crate::writing::Mode;
 use std::rc::Rc;
-use tree::{BoxKind, Control, LayoutBox, Replaced};
+use tree::{BoxKind, Control, Fieldset, LayoutBox, Replaced};
 
 /// The containing block: the width, and the height if it is definite.
 #[derive(Clone, Copy, Debug)]
@@ -638,6 +639,10 @@ impl<'a> LayoutCx<'a> {
             BoxKind::Grid => grid::intrinsic(self, b),
             BoxKind::Table => table::intrinsic(self, b),
             BoxKind::Text(_) | BoxKind::Br | BoxKind::Marker(_) => (0.0, 0.0),
+            _ if b.fieldset == Fieldset::Legend => b.children.iter().fold((0.0, 0.0), |(min, max), c| {
+                let (cmin, cmax) = self.outer_intrinsic(c);
+                (min.max(cmin), max.max(cmax))
+            }),
             _ if multicol::applies(b) => {
                 let content = self.flow_intrinsic(b);
                 multicol::intrinsic(&b.style, content)
@@ -872,6 +877,7 @@ impl<'a> LayoutCx<'a> {
             BoxKind::Flex => flex::layout(self, b, content_w, cb, forced_height),
             BoxKind::Grid => grid::layout(self, b, content_w, cb, forced_height),
             BoxKind::Table => table::layout(self, b, content_w, cb),
+            _ if b.fieldset == Fieldset::Legend => fieldset::layout(self, b, content_w, cb, forced_height),
             _ if multicol::applies(b) => multicol::layout(self, b, content_w, cb, forced_height),
             _ => self.layout_block_root(b, content_w, cb, forced_height),
         };
