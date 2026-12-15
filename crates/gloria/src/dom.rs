@@ -2850,6 +2850,11 @@ pub trait DomTree {
                     c.policy = policy;
                     c.state.0 = (c.state.0 & !ElementState::CHECKED.0) | (state.0 & ElementState::CHECKED.0);
                 }
+                // A script that ran, or that must not run, does not run in its copy (HTML Standard, "already started").
+                use crate::js::node::{set_slot, slot, SLOT_STARTED};
+                if self.is_html(n, "script") && slot(self.vm(), n.value(), SLOT_STARTED) == Value::TRUE {
+                    set_slot(self.vm_mut(), copy.value(), SLOT_STARTED, Value::TRUE);
+                }
                 copy
             }
             Source::Text(t) => self.create_text_in(doc, &t),

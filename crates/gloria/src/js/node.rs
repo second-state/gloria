@@ -1219,12 +1219,22 @@ pub(crate) fn parse_fragment_for(vm: &mut Vm, context: NodeId, text: &str) -> Js
             }
         }
     };
-    for s in vm.descendants(fragment) {
-        if vm.is_html(s, "script") {
-            set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
+    stop_scripts(vm, fragment);
+    Ok(fragment)
+}
+
+/// The scripts of a fragment that the parser made from a text do not run, also in the contents of its `template`
+/// elements and in its shadow trees (HTML Standard: the fragment parser makes them "already started").
+pub(crate) fn stop_scripts(vm: &mut Vm, fragment: NodeId) {
+    let mut roots = vec![fragment];
+    while let Some(root) = roots.pop() {
+        for n in vm.composed_descendants(root) {
+            roots.extend(vm.template_contents(n));
+            if vm.is_html(n, "script") {
+                set_slot(vm, n.value(), SLOT_STARTED, Value::TRUE);
+            }
         }
     }
-    Ok(fragment)
 }
 
 fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {

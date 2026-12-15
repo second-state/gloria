@@ -365,6 +365,9 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   parser owns (`std::mem::swap`), and swaps them back after the step. The page makes the second VM one time.
 - `html::parse_into` parses text into a document that the page does not show (`DOMParser`). Its scripts are
   marked as started: they do not run when a script moves them into the document of the page.
+- The scripts of a fragment (`innerHTML` and the functions like it) are marked as started too, also in the contents
+  of `template` elements (`js::node::stop_scripts`). A copy of a script has the mark of the script
+  (`DomTree::clone_one`). Thus a copy does not run a script that its source must not run.
 - XML: `xml::parse_into` is a parser that does not validate. It reads elements, attributes, text, CDATA sections
   (as text nodes), comments, processing instructions, the five predefined entities, numeric character
   references, and namespaces by prefix. It skips the internal subset of a document type declaration. It keeps

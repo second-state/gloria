@@ -167,11 +167,7 @@ fn set_html_unsafe(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let text = string_or_empty(vm, arg(args, 1))?;
     let context = vm.shadow_host(n).unwrap_or(n);
     let fragment = crate::html::parse_fragment_with(vm, context, &text, true, true);
-    for s in vm.composed_descendants(fragment) {
-        if vm.is_html(s, "script") {
-            super::node::set_slot(vm, s.value(), super::node::SLOT_STARTED, Value::TRUE);
-        }
-    }
+    super::node::stop_scripts(vm, fragment);
     let target = vm.template_contents(n).unwrap_or(n);
     super::node::replace_all(vm, target, Some(fragment))?;
     Ok(Value::UNDEFINED)

@@ -36,14 +36,14 @@ fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if html {
         let shadow = vm.to_boolean(arg(args, 2));
         crate::html::parse_into_with(&text, vm, doc, shadow);
-        // A script of this document does not run when a script moves it into the document of the page.
-        for s in vm.composed_descendants(doc) {
-            if vm.is_html(s, "script") {
-                set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
-            }
-        }
     } else if let Err(e) = crate::xml::parse_or_error_document(vm, doc, &text) {
         error = vm.str(&e.message);
+    }
+    // A script of this document does not run when a script moves it into the document of the page.
+    for s in vm.composed_descendants(doc) {
+        if vm.is_html(s, "script") {
+            set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
+        }
     }
     Ok(Value::obj(vm.new_array(vec![doc.value(), error])))
 }
