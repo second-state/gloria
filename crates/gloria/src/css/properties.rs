@@ -171,6 +171,14 @@ pub enum Syn {
     Content,
     VAlign,
     DecorLine,
+    /// `ruby-position`: `alternate || [over | under]`.
+    RubyPosition,
+    /// `text-emphasis-style`.
+    Emphasis,
+    /// `text-emphasis-position`: `[over | under] && [right | left]?`.
+    EmphasisPosition,
+    /// `text-underline-position`: `auto | [under || [left | right]]`.
+    UnderlinePosition,
     Gap,
     /// `column-count`: `auto` or an integer that is 1 or more.
     ColumnCount,
@@ -416,6 +424,12 @@ properties! {
     WritingMode, "writing-mode", writing_mode, true, kw!(WritingMode);
     TextOrientation, "text-orientation", text_orientation, true, kw!(TextOrientation);
     TextCombineUpright, "text-combine-upright", text_combine_upright, true, kw!(TextCombine);
+    RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
+    RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
+    TextEmphasisStyle, "text-emphasis-style", text_emphasis_style, true, Syn::Emphasis;
+    TextEmphasisColor, "text-emphasis-color", text_emphasis_color, true, Syn::Color;
+    TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
+    TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
     TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
     WhiteSpaceCollapse, "white-space-collapse", white_space_collapse, true, kw!(WhiteSpaceCollapse);
     TextWrapMode, "text-wrap-mode", text_wrap_mode, true, kw!(TextWrapMode);
@@ -585,6 +599,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
+        "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
         _ => return None,
@@ -597,6 +612,10 @@ pub fn canonical_name(name: &str) -> &str {
         "word-wrap" => "overflow-wrap",
         "-webkit-hyphens" | "-moz-hyphens" | "-ms-hyphens" => "hyphens",
         "-webkit-line-break" => "line-break",
+        "-webkit-text-emphasis" => "text-emphasis",
+        "-webkit-text-emphasis-style" => "text-emphasis-style",
+        "-webkit-text-emphasis-color" => "text-emphasis-color",
+        "-webkit-text-emphasis-position" => "text-emphasis-position",
         "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => "user-select",
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
@@ -1007,6 +1026,70 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 return Err(());
             }
             Ok(Sv::DecorLines(bits))
+        }
+        Syn::RubyPosition => {
+            let (mut alternate, mut side) = (false, None);
+            while let Ok(s) = ident_in(input, |s| matches!(s, "alternate" | "over" | "under")) {
+                match s.as_str() {
+                    "alternate" if !alternate => alternate = true,
+                    "over" | "under" if side.is_none() => side = Some(s),
+                    _ => return Err(()),
+                }
+            }
+            match (alternate, side.as_deref()) {
+                (false, None) => Err(()),
+                (false, Some(side)) => Ok(kwv(side)),
+                (true, Some("under")) => Ok(kwv("alternate under")),
+                (true, _) => Ok(kwv("alternate")),
+            }
+        }
+        Syn::Emphasis => {
+            if let Ok(s) = input.try_parse(|i| i.expect_string().map(|s| s.to_string())) {
+                return Ok(Sv::Str(s));
+            }
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(kwv("none"));
+            }
+            let (mut fill, mut shape) = (None, None);
+            while let Ok(s) = ident_in(input, |s| matches!(s, "filled" | "open") || EmphasisShape::from_kw(s).is_some()) {
+                let slot = if matches!(s.as_str(), "filled" | "open") { &mut fill } else { &mut shape };
+                if slot.replace(s).is_some() {
+                    return Err(());
+                }
+            }
+            match (fill, shape) {
+                (None, None) => Err(()),
+                (None, Some(one)) | (Some(one), None) => Ok(Sv::Kw(one)),
+                (Some(fill), Some(shape)) => Ok(Sv::Kw(format!("{fill} {shape}"))),
+            }
+        }
+        Syn::EmphasisPosition => {
+            let (mut side, mut vertical) = (None, None);
+            while let Ok(s) = ident_in(input, |s| matches!(s, "over" | "under" | "left" | "right")) {
+                let slot = if matches!(s.as_str(), "over" | "under") { &mut side } else { &mut vertical };
+                if slot.replace(s).is_some() {
+                    return Err(());
+                }
+            }
+            let side = side.ok_or(())?;
+            Ok(Sv::Kw(if vertical.as_deref() == Some("left") { format!("{side} left") } else { side }))
+        }
+        Syn::UnderlinePosition => {
+            if ident_in(input, |s| s == "auto").is_ok() {
+                return Ok(kwv("auto"));
+            }
+            let (mut under, mut side) = (None, None);
+            while let Ok(s) = ident_in(input, |s| matches!(s, "under" | "left" | "right")) {
+                let slot = if s == "under" { &mut under } else { &mut side };
+                if slot.replace(s).is_some() {
+                    return Err(());
+                }
+            }
+            match (under, side) {
+                (None, None) => Err(()),
+                (None, Some(one)) | (Some(one), None) => Ok(Sv::Kw(one)),
+                (Some(under), Some(side)) => Ok(Sv::Kw(format!("{under} {side}"))),
+            }
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
         Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| match input.expect_integer() {
@@ -2455,6 +2538,30 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             out.push((P::ListStyleImage, image.unwrap_or(Sv::Image(BgImage::None))));
             Ok(())
         }
+        "text-emphasis" => {
+            let (mut style, mut color) = (None, None);
+            loop {
+                if style.is_none() {
+                    style = input.try_parse(|i| parse_longhand(Syn::Emphasis, i, false)).ok();
+                    if style.is_some() {
+                        continue;
+                    }
+                }
+                if color.is_none() {
+                    color = input.try_parse(|i| parse_longhand(Syn::Color, i, false)).ok();
+                    if color.is_some() {
+                        continue;
+                    }
+                }
+                break;
+            }
+            if style.is_none() && color.is_none() {
+                return Err(());
+            }
+            out.push((P::TextEmphasisStyle, style.unwrap_or(kwv("none"))));
+            out.push((P::TextEmphasisColor, color.unwrap_or(Sv::Color(CssColor::Current))));
+            Ok(())
+        }
         "text-decoration" => {
             let (mut line, mut color) = (None, None);
             let mut any = false;
@@ -2761,7 +2868,7 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         }
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
-            (P::Display, "ruby" | "-webkit-box")
+            (P::Display, "-webkit-box")
                 // The layout of each value of `text-wrap-style` is the layout of `auto`.
                 | (P::TextWrapStyle, "balance" | "stable" | "pretty")
                 // There is no dictionary for hyphenation.

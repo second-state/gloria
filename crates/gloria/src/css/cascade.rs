@@ -808,7 +808,7 @@ impl<'a> Cx<'a> {
         let text_control = dom.is_html(node, "input") || dom.is_html(node, "textarea");
         let block_container = matches!(
             style.display,
-            Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption
+            Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption | Display::BlockRuby
         );
         let scrolls = style.clips_overflow() || is_root || dom.is_html(node, "body");
         for pseudo in [
@@ -1128,8 +1128,17 @@ impl<'a> Cx<'a> {
             || style.is_out_of_flow()
             || matches!(
                 style.display,
-                Display::InlineBlock | Display::InlineTable | Display::InlineFlex | Display::InlineGrid
+                // The decorations of the base do not go to its annotation (CSS Ruby 1, section 4.4).
+                Display::InlineBlock | Display::InlineTable | Display::InlineFlex | Display::InlineGrid | Display::RubyText | Display::RubyTextContainer
             ));
+        // Each ruby box is isolated (CSS Ruby 1, section 3.5).
+        if style.display == Display::Ruby || style.display.is_ruby_internal() {
+            style.unicode_bidi = match style.unicode_bidi {
+                UnicodeBidi::Normal | UnicodeBidi::Embed => UnicodeBidi::Isolate,
+                UnicodeBidi::BidiOverride => UnicodeBidi::IsolateOverride,
+                other => other,
+            };
+        }
         if own.0 != 0 {
             style.decor_color = style.text_decoration_color.resolve(style.color);
             style.decor_lines =
@@ -1425,14 +1434,14 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
     );
     if is_root || style.is_out_of_flow() || style.float != Float::None || flex_item {
         style.was_inline =
-            matches!(
-                style.display,
-                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
-            );
+            style.display.is_inline_box()
+                || matches!(style.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable);
         style.display = match style.display {
             Display::Inline | Display::InlineBlock | Display::Contents if is_root => Display::Block,
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::Ruby => Display::BlockRuby,
+            d if d.is_ruby_internal() => Display::Block,
             Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
@@ -1443,6 +1452,16 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
             | Display::TableColumn
             | Display::TableColumnGroup
             | Display::TableCaption => Display::Block,
+            d => d,
+        };
+    } else if parent_display.is_some_and(|d| d == Display::Ruby || d == Display::BlockRuby || d.is_ruby_internal()) {
+        // The content of a ruby box is inline-level (CSS Ruby 1, section 2.1.2).
+        style.display = match style.display {
+            Display::Block | Display::ListItem | Display::FlowRoot => Display::InlineBlock,
+            Display::BlockRuby => Display::Ruby,
+            Display::Flex => Display::InlineFlex,
+            Display::Grid => Display::InlineGrid,
+            Display::Table => Display::InlineTable,
             d => d,
         };
     }

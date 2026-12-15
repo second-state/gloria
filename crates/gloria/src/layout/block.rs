@@ -60,7 +60,7 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
     b.kind != BoxKind::Block
         || s.clips_overflow()
         || b.control.is_some()
-        || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption)
+        || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption | Display::RubyText)
         || s.is_floating()
         || s.is_out_of_flow()
         || s.is_multicol()
@@ -394,6 +394,7 @@ impl<'a> LayoutCx<'a> {
             BoxKind::Cell => "cell",
             BoxKind::Caption => "caption",
             _ if b.control.is_some() => "control",
+            _ if b.style.display == Display::RubyText => "ruby-text",
             _ => "block",
         };
         let mut frag = self.make_box(b, content, dims, role);

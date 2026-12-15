@@ -110,6 +110,9 @@ pub enum BoxKind {
     ColumnGroup,
     /// The marker of a list item with `list-style-position: outside`.
     Marker(Marker),
+    /// A ruby base with its annotations (`super::ruby`): the first child is the base, and the other children are
+    /// the annotations in the order of their levels. For each annotation: true if it is under the base.
+    RubyPair(Vec<bool>),
     /// A box whose writing mode is not the writing mode of its formatting context (an orthogonal flow). Its
     /// style is the style for that formatting context, and its one child is the box itself with the style for
     /// its own writing mode (`modes`, `LayoutCx::layout_orthogonal`).
@@ -155,13 +158,17 @@ impl LayoutBox {
 
     /// The bytes of the box without its children: its place in the list of its parent, and its text.
     fn own_bytes(&self) -> usize {
-        std::mem::size_of::<LayoutBox>() + if let BoxKind::Text(t) = &self.kind { t.capacity() } else { 0 }
+        std::mem::size_of::<LayoutBox>() + match &self.kind {
+            BoxKind::Text(t) => t.capacity(),
+            BoxKind::RubyPair(sides) => sides.capacity(),
+            _ => 0,
+        }
     }
 
     /// True for a box that takes part in an inline formatting context.
     pub fn is_inline_level(&self) -> bool {
         match self.kind {
-            BoxKind::Text(_) | BoxKind::Br | BoxKind::Inline => true,
+            BoxKind::Text(_) | BoxKind::Br | BoxKind::Inline | BoxKind::RubyPair(_) => true,
             BoxKind::Marker(_) => false,
             _ => matches!(
                 self.style.display,
@@ -190,7 +197,7 @@ impl LayoutBox {
         )
     }
 
-    fn is_collapsible_space(&self) -> bool {
+    pub(super) fn is_collapsible_space(&self) -> bool {
         match &self.kind {
             BoxKind::Text(t) => {
                 !self.style.keeps_spaces()
@@ -295,6 +302,8 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             cell.letter_spacing = 0.0;
             cell.text_indent = LP::ZERO;
             cell.writing_mode = WritingMode::HorizontalTb;
+            // The cell gets one mark from the line (`layout::inline::emphasis`).
+            cell.text_emphasis_style = TextEmphasisStyle::None;
             let cell = Rc::new(cell);
             super::meter::add(3 * (std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK));
             let outer_style = logical(&Rc::new(ComputedStyle::anonymous(&style, Display::InlineBlock)), outer);
@@ -443,7 +452,7 @@ fn transform_text(text: &str, transform: TextTransform) -> String {
 
 fn kind_for(display: Display) -> BoxKind {
     match display {
-        Display::Inline => BoxKind::Inline,
+        Display::Inline | Display::Ruby | Display::RubyBase | Display::RubyBaseContainer => BoxKind::Inline,
         Display::Flex | Display::InlineFlex => BoxKind::Flex,
         Display::Grid | Display::InlineGrid => BoxKind::Grid,
         Display::Table | Display::InlineTable => BoxKind::Table,
@@ -740,6 +749,12 @@ impl Builder<'_> {
                         return true;
                     }
                 }
+                // The letter is in the base, not in an annotation.
+                BoxKind::RubyPair(_) => {
+                    if self.first_letter(&mut c.children[0].children, style) {
+                        return true;
+                    }
+                }
                 BoxKind::Block if c.control.is_none() && !c.is_inline_level() => {
                     if self.first_letter(&mut c.children, style) {
                         return true;
@@ -909,11 +924,31 @@ impl Builder<'_> {
                 }
             }
         }
+        children = self.ruby_parts(&b, children);
         if b.kind == BoxKind::Inline {
             return self.split_inline(b, children);
         }
         b.children = self.fix_children(&b, children);
         vec![b]
+    }
+
+    /// Puts the ruby boxes of the children of a box into pairs (`super::ruby`).
+    fn ruby_parts(&self, b: &LayoutBox, mut children: Vec<LayoutBox>) -> Vec<LayoutBox> {
+        let style = &b.style;
+        let anonymous = |from: &Rc<ComputedStyle>, display: Display| self.anonymous(from, display);
+        match style.display {
+            Display::Ruby => super::ruby::pairs(style, self.wrap_table_parts(style, children), &anonymous),
+            Display::BlockRuby => {
+                let ruby = self.anonymous(style, Display::Ruby);
+                let marker = children.first().is_some_and(|c| matches!(c.kind, BoxKind::Marker(_))).then(|| children.remove(0));
+                let mut inner = LayoutBox::new(ruby.clone(), None, BoxKind::Inline);
+                inner.children = super::ruby::pairs(&ruby, self.wrap_table_parts(style, children), &anonymous);
+                marker.into_iter().chain([inner]).collect()
+            }
+            // The parent of the container makes the pairs.
+            Display::RubyBaseContainer | Display::RubyTextContainer => children,
+            _ => super::ruby::wrap_parts(style, children, &anonymous),
+        }
     }
 
     /// An inline box with a block-level child is split around the child (CSS 2.2 section 9.2.1.1).

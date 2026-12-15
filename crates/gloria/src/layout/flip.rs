@@ -8,12 +8,13 @@ use super::fragment::{FragKind, Fragment};
 use crate::geom::Size;
 use crate::writing::Mode;
 
-/// True if the children of the fragment are the content of a line: a line box, or the fragment of an inline box.
+/// True if the children of the fragment are the content of a line: a line box, the fragment of an inline box, or
+/// a text with emphasis marks.
 fn in_line(f: &Fragment) -> bool {
     match &f.kind {
         FragKind::Line => true,
         FragKind::Box(b) => b.inline,
-        FragKind::Text(_) => false,
+        FragKind::Text(_) => true,
     }
 }
 

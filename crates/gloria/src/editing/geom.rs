@@ -57,6 +57,8 @@ pub(crate) struct Line {
     pub mode: Mode,
     /// The nearest box with a node around the line.
     pub block: Option<NodeId>,
+    /// For a line of a ruby annotation: the block of the line that has the base.
+    pub base: Option<Option<NodeId>>,
     pub leaves: Vec<Leaf>,
 }
 
@@ -262,6 +264,8 @@ impl TextLeaf {
 struct Walk<'a> {
     dom: &'a Dom,
     viewport_scroll: Point,
+    /// For the content of a ruby annotation: `Line::base`.
+    base: Option<Option<NodeId>>,
     map: Map,
 }
 
@@ -275,9 +279,10 @@ impl Walk<'_> {
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let mut scroll = Point::default();
         let (mut line, mut block, mut mode) = (line, block, mode);
+        let base = self.base;
         match &f.kind {
             FragKind::Line => {
-                self.map.lines.push(Line { rect, mode, block, leaves: Vec::new() });
+                self.map.lines.push(Line { rect, mode, block, base, leaves: Vec::new() });
                 line = Some(self.map.lines.len() - 1);
             }
             FragKind::Text(t) => {
@@ -300,6 +305,9 @@ impl Walk<'_> {
                 }
             }
             FragKind::Box(b) => {
+                if b.role == "ruby-text" {
+                    self.base = Some(block);
+                }
                 if let Some(n) = b.node {
                     let content = rect.inset(&b.border).inset(&b.padding);
                     let inline = b.inline || line.is_some();
@@ -329,6 +337,7 @@ impl Walk<'_> {
             let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
             self.walk(c, child_off, false, line, block, mode);
         }
+        self.base = base;
     }
 }
 
@@ -342,7 +351,7 @@ impl Map {
     /// Makes the map of the fragment tree of a document. `scroll` is the scroll offset of the viewport.
     pub(crate) fn build(dom: &Dom, root: &Fragment, scroll: Point) -> Map {
         let map = Map { lines: Vec::new(), by_node: HashMap::new(), boxes: HashMap::new() };
-        let mut walk = Walk { dom, viewport_scroll: scroll, map };
+        let mut walk = Walk { dom, viewport_scroll: scroll, base: None, map };
         walk.walk(root, Point::default(), true, None, None, Mode::Htb);
         walk.map
     }
@@ -507,7 +516,12 @@ impl Map {
                 .filter(|i| !self.lines[*i].leaves.is_empty())
                 .filter(|i| match (root, self.lines[*i].block) {
                     (None, _) => true,
-                    (Some(r), Some(b)) => dom.composed_contains(r, b),
+                    // An element that has a base and its annotation, and not the block around them, is inline: its
+                    // lines are the lines of that block.
+                    (Some(r), Some(b)) => {
+                        dom.composed_contains(r, b)
+                            && self.lines[*i].base.is_none_or(|around| dom.composed_contains(b, r) || around.is_none_or(|a| dom.composed_contains(r, a)))
+                    }
                     (Some(_), None) => false,
                 })
                 .collect();
@@ -533,7 +547,8 @@ impl Map {
                 (dy, dx)
             };
             let (da, db) = (d(a), d(b));
-            da.0.total_cmp(&db.0).then(da.1.total_cmp(&db.1))
+            // A point in the line of a ruby annotation is in the line of the base too.
+            da.0.total_cmp(&db.0).then(da.1.total_cmp(&db.1)).then(self.lines[*a].base.is_none().cmp(&self.lines[*b].base.is_none()))
         });
         match line {
             Some(line) => self.line_pos(dom, host, line, point(line).x).map(|p| self.canon(dom, host, p)),
@@ -705,7 +720,12 @@ impl Map {
         let forward = right != Self::is_rtl(dom, self.lines[line].block);
         let lines = self.lines_in(dom, Some(root), true);
         let at = lines.iter().position(|i| *i == line)?;
-        let next = if forward { lines.get(at + 1).copied() } else { at.checked_sub(1).map(|i| lines[i]) }?;
+        if self.lines[line].base.is_some() {
+            // The text after an annotation is on the line of the base.
+            return self.step(dom, host, pos, forward, root);
+        }
+        let text = |i: &&usize| self.lines[**i].base.is_none();
+        let next = if forward { lines[at + 1..].iter().find(text) } else { lines[..at].iter().rev().find(text) }.copied()?;
         // The move comes into the other line at its start in the order of the text, or at its end.
         let stops = self.line_stops(dom, host, next, root).into_iter().map(|s| s.1);
         let to = if forward { stops.min_by(|a, b| compare(dom, *a, *b)) } else { stops.max_by(|a, b| compare(dom, *a, *b)) }?;

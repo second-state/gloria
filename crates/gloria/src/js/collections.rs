@@ -830,6 +830,19 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
     parts.join(" ")
 }
 
+/// The computed value of `text-emphasis-style` as text. `filled` is the default, so it is not in the text.
+fn emphasis_text(s: &ComputedStyle) -> String {
+    use crate::style::TextEmphasisStyle as T;
+    match &s.text_emphasis_style {
+        T::None => "none".to_string(),
+        T::Shape { open, shape } => {
+            let shape = kebab(&format!("{:?}", T::used_shape(*shape, s.writing_mode)));
+            if *open { format!("open {shape}") } else { shape }
+        }
+        T::Str(text) => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
+    }
+}
+
 /// The computed value of a property as text. The used value is given for `width` and `height` when `el` is an
 /// element that has a box.
 pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name: &str) -> Option<String> {
@@ -845,6 +858,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
     let pad = |lp: crate::css::values::LP| lp.px;
     let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };
     Some(match name {
+        "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
         "display" => return kw(&s.display),
         "transition-behavior" => s.transition_behavior.0.iter().map(|b| kebab(&format!("{b:?}"))).collect::<Vec<_>>().join(", "),
         "position" => return kw(&s.position),
@@ -951,7 +965,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
                 (s.height, pad(s.padding_top) + pad(s.padding_bottom) + border(s.border_top_style, s.border_top_width) + border(s.border_bottom_style, s.border_bottom_width))
             };
             match rect {
-                Some(r) if s.display != crate::style::Display::Inline => {
+                Some(r) if !s.display.is_inline_box() => {
                     let outer = if name == "width" { r.width } else { r.height };
                     px(if s.box_sizing == crate::style::BoxSizing::BorderBox { outer } else { (outer - extra).max(0.0) })
                 }
@@ -985,6 +999,22 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "outline-width" => px(border(s.outline_style, s.outline_width)),
         "outline-color" => color(&s.outline_color, s),
         "outline-offset" => px(s.outline_offset),
+        "ruby-position" => return kw(&s.ruby_position).map(|v| v.replace("alternate-under", "alternate under")),
+        "ruby-align" => return kw(&s.ruby_align),
+        "text-emphasis-style" => emphasis_text(s),
+        "text-emphasis-color" => color(&s.text_emphasis_color, s),
+        "text-emphasis" => format!("{} {}", emphasis_text(s), color(&s.text_emphasis_color, s)),
+        "text-emphasis-position" => {
+            use crate::style::TextEmphasisPosition as T;
+            match s.text_emphasis_position {
+                T::OverRight => "over",
+                T::OverLeft => "over left",
+                T::UnderRight => "under",
+                T::UnderLeft => "under left",
+            }
+            .to_string()
+        }
+        "text-underline-position" => return kw(&s.text_underline_position).map(|v| v.replace('-', " ")),
         "text-decoration-color" => color(&s.text_decoration_color, s),
         "text-indent" => lp_text(s.text_indent),
         "row-gap" if s.row_gap.is_normal() => "normal".to_string(),

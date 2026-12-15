@@ -10,6 +10,7 @@ pub mod inline;
 pub mod linebreak;
 pub(crate) mod meter;
 pub mod multicol;
+mod ruby;
 pub mod sticky;
 pub mod table;
 pub mod tree;

@@ -437,7 +437,7 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     use crate::style::Display;
     let n = node_arg(vm, arg(args, 0))?;
     with_core(vm, |vm, c| c.update_layout(vm));
-    let block = |d: Display| !matches!(d, Display::Inline | Display::InlineBlock | Display::Contents);
+    let block = |d: Display| !d.is_inline_box() && !matches!(d, Display::InlineBlock | Display::Contents);
     // The page shows the element if it and each element around it in the flat tree has a box.
     let mut shown = vm.is_connected(n);
     let mut at = Some(n);

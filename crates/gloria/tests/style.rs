@@ -410,6 +410,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("backdrop-filter", "blur(4px) saturate(180%)"),
         ("mix-blend-mode", "color-dodge"),
         ("isolation", "isolate"),
+        ("display", "ruby"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
@@ -422,7 +423,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("grid-template-columns", "subgrid repeat(2, 1fr)"),
         ("grid-template-columns", "subgrid repeat(auto-fit, [a])"),
         ("grid-auto-columns", "subgrid"),
-        ("display", "ruby"),
         ("display", "-webkit-box"),
         ("text-wrap", "balance"),
         ("hyphens", "auto"),
@@ -478,7 +478,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
     ] {
         assert!(!supports_declaration(name, value), "{name}: {value}");
     }
-    assert!(supports_text("(display: grid) and (not (display: ruby))"));
+    assert!(supports_text("(display: grid) and (not (ruby-merge: merge))"));
     assert!(supports_text("(display: grid) and (grid-template-columns: subgrid)"));
     assert!(!supports_text("(display: grid) and (grid-template-columns: subgrid 1fr)"));
 }

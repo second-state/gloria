@@ -933,6 +933,12 @@ impl<'a> Builder<'a> {
             }
         }
         self.text_items(f, t, pos, None);
+        // The emphasis marks.
+        for c in &f.children {
+            if let FragKind::Text(m) = &c.kind {
+                self.text(c, m, Point::new(pos.x + c.rect.x, pos.y + c.rect.y));
+            }
+        }
         if let Some((a, b, color)) = mark.and_then(|m| m.underline) {
             // The same line as under the composition of a text control (`input::text`).
             let r = part(a, b);
@@ -1001,6 +1007,29 @@ impl<'a> Builder<'a> {
                 TextFlow::Sideways => ((baseline - size * 0.12).round() - thickness / 2.0, pos.x + w - thickness / 2.0, (baseline + size * 0.28).round() - thickness / 2.0),
                 TextFlow::SidewaysLeft => ((baseline + size * 0.12).round() + thickness / 2.0, pos.x + thickness / 2.0, (baseline - size * 0.28).round() + thickness / 2.0),
                 TextFlow::Upright => ((baseline - size * 0.5).round() + thickness / 2.0, (baseline + size * 0.5).round() - thickness / 2.0, baseline.round()),
+            };
+            use TextUnderlinePosition as U;
+            let position = style.text_underline_position;
+            let (under, over) = if matches!(style.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr) && vertical {
+                // The two sides of the characters of vertical text. A line under the text at the right side moves
+                // the line above the text to the left side.
+                let middle = pos.x + w / 2.0;
+                let (left, right) = ((middle - size * 0.5).round() + thickness / 2.0, (middle + size * 0.5).round() - thickness / 2.0);
+                match position {
+                    U::Auto => (under, over),
+                    U::Right | U::UnderRight => (right, left),
+                    _ => (left, right),
+                }
+            } else if matches!(position, U::Under | U::UnderLeft | U::UnderRight) {
+                // The line is below the descenders.
+                let under = match t.flow {
+                    TextFlow::Horizontal => (pos.y + h).round() + thickness / 2.0,
+                    TextFlow::SidewaysLeft => (pos.x + w).round() + thickness / 2.0,
+                    _ => pos.x.round() - thickness / 2.0,
+                };
+                (under, over)
+            } else {
+                (under, over)
             };
             if lines & DecorLines::UNDERLINE != 0 {
                 line(under);

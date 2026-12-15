@@ -82,6 +82,12 @@ pub fn is_alphanumeric(c: char) -> bool {
     has_property("Alphabetic", c as u32) || has_property("N", c as u32)
 }
 
+/// True if the general category of a character is `category`: the short name of a category (`Cf`), or of a group
+/// of categories (`P`).
+pub fn in_category(category: &str, c: char) -> bool {
+    has_property(category, c as u32)
+}
+
 /// The value of a range table of `case_tables.rs` for `c`. A code point outside of the ranges maps to itself.
 fn map_range(table: &[(u32, u32, u8, i32)], c: u32) -> u32 {
     let i = table.partition_point(|r| r.0 <= c);

@@ -29,7 +29,15 @@ q::before { content: open-quote; }
 q::after { content: close-quote; }
 br { display: inline; }
 wbr { display: inline; }
-ruby, rt { display: inline; }
+ruby { display: ruby; }
+rb { display: ruby-base; white-space: nowrap; }
+rt { display: ruby-text; }
+rtc { display: ruby-text-container; }
+ruby, rb, rt, rtc { unicode-bidi: isolate; }
+rtc, rt { text-emphasis: none; white-space: nowrap; line-height: 1; }
+rtc, :not(rtc) > rt { font-size: 50%; }
+[lang|=zh] { text-emphasis-position: under right; }
+[lang|=ja], [lang|=ko] { text-emphasis-position: over right; }
 
 [dir]:dir(ltr), bdi:dir(ltr), input[type=tel i]:dir(ltr) { direction: ltr; }
 [dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }

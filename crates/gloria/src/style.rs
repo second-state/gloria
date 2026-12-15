@@ -31,14 +31,29 @@ macro_rules! keywords {
 }
 
 keywords!(Display {
-    None = "none", Block = "block", Inline = "inline" | "ruby", InlineBlock = "inline-block",
+    None = "none", Block = "block", Inline = "inline", InlineBlock = "inline-block",
     Flex = "flex" | "-webkit-box" | "-webkit-flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
     ListItem = "list-item", FlowRoot = "flow-root", Contents = "contents",
     Table = "table", InlineTable = "inline-table", TableRowGroup = "table-row-group",
     TableHeaderGroup = "table-header-group", TableFooterGroup = "table-footer-group", TableRow = "table-row",
     TableCell = "table-cell", TableColumn = "table-column", TableColumnGroup = "table-column-group",
-    TableCaption = "table-caption",
+    TableCaption = "table-caption", Ruby = "ruby", RubyBase = "ruby-base", RubyText = "ruby-text",
+    RubyBaseContainer = "ruby-base-container", RubyTextContainer = "ruby-text-container",
+    // The block container of a `ruby` box that is a float, an item of a flex container, and so on.
+    BlockRuby = "block ruby",
 });
+
+impl Display {
+    /// True for a ruby box that is in a `ruby` container: a base, an annotation, and their containers.
+    pub fn is_ruby_internal(self) -> bool {
+        matches!(self, Display::RubyBase | Display::RubyText | Display::RubyBaseContainer | Display::RubyTextContainer)
+    }
+
+    /// True for `inline`, `ruby`, and the boxes in a `ruby` container.
+    pub fn is_inline_box(self) -> bool {
+        matches!(self, Display::Inline | Display::Ruby) || self.is_ruby_internal()
+    }
+}
 keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
 keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
 keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
@@ -56,6 +71,55 @@ keywords!(WritingMode {
 });
 keywords!(TextOrientation { Mixed = "mixed", Upright = "upright", Sideways = "sideways" | "sideways-right" });
 keywords!(TextCombine { None = "none", All = "all" });
+// The parser gives the text of these values in the order of the keywords that the names have here.
+keywords!(RubyPosition { Alternate = "alternate", AlternateUnder = "alternate under", Over = "over", Under = "under" });
+keywords!(RubyAlign { SpaceAround = "space-around", SpaceBetween = "space-between", Center = "center", Start = "start" });
+keywords!(TextEmphasisPosition { OverRight = "over", OverLeft = "over left", UnderRight = "under", UnderLeft = "under left" });
+keywords!(TextUnderlinePosition {
+    Auto = "auto", Under = "under", Left = "left", Right = "right", UnderLeft = "under left", UnderRight = "under right",
+});
+keywords!(EmphasisShape { Dot = "dot", Circle = "circle", DoubleCircle = "double-circle", Triangle = "triangle", Sesame = "sesame" });
+
+/// The value of `text-emphasis-style` (CSS Text Decoration 3, section 3.1).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextEmphasisStyle {
+    None,
+    /// The shape is `None` if the value has only `filled` or `open`: the writing mode gives it.
+    Shape { open: bool, shape: Option<EmphasisShape> },
+    /// The first typographic character unit of the string is the mark.
+    Str(Rc<str>),
+}
+
+impl FromSv for TextEmphasisStyle {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TextEmphasisStyle> {
+        match sv {
+            Sv::Kw(s) if s == "none" => Some(TextEmphasisStyle::None),
+            Sv::Kw(s) => {
+                let mut open = false;
+                let mut shape = None;
+                for word in s.split(' ') {
+                    match word {
+                        "filled" => {}
+                        "open" => open = true,
+                        word => shape = Some(EmphasisShape::from_kw(word)?),
+                    }
+                }
+                Some(TextEmphasisStyle::Shape { open, shape })
+            }
+            Sv::Str(s) => Some(TextEmphasisStyle::Str(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
+
+impl TextEmphasisStyle {
+    /// The shape that the style shows in a writing mode.
+    pub fn used_shape(shape: Option<EmphasisShape>, writing_mode: WritingMode) -> EmphasisShape {
+        let vertical = matches!(writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr);
+        shape.unwrap_or(if vertical { EmphasisShape::Sesame } else { EmphasisShape::Circle })
+    }
+}
+
 keywords!(UnicodeBidi {
     Normal = "normal", Embed = "embed", Isolate = "isolate" | "-webkit-isolate", BidiOverride = "bidi-override",
     IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
@@ -1305,6 +1369,12 @@ pub struct ComputedStyle {
     pub writing_mode: WritingMode,
     pub text_orientation: TextOrientation,
     pub text_combine_upright: TextCombine,
+    pub ruby_position: RubyPosition,
+    pub ruby_align: RubyAlign,
+    pub text_emphasis_style: TextEmphasisStyle,
+    pub text_emphasis_color: CssColor,
+    pub text_emphasis_position: TextEmphasisPosition,
+    pub text_underline_position: TextUnderlinePosition,
     pub text_transform: TextTransform,
     pub white_space_collapse: WhiteSpaceCollapse,
     pub text_wrap_mode: TextWrapMode,
@@ -1443,7 +1513,12 @@ impl ComputedStyle {
             ListStyleType::Style(style) => style.bytes(),
             ListStyleType::Str(s) => part(s, s.len()),
         };
+        let emphasis = match &self.text_emphasis_style {
+            TextEmphasisStyle::Str(s) => part(s, s.len()),
+            _ => 0,
+        };
         list_type
+            + emphasis
             + images_bytes(&self.background_image)
             + layers_bytes(&self.background_position)
             + layers_bytes(&self.background_size)
@@ -1654,6 +1729,12 @@ impl ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             text_orientation: TextOrientation::Mixed,
             text_combine_upright: TextCombine::None,
+            ruby_position: RubyPosition::Alternate,
+            ruby_align: RubyAlign::SpaceAround,
+            text_emphasis_style: TextEmphasisStyle::None,
+            text_emphasis_color: CssColor::Current,
+            text_emphasis_position: TextEmphasisPosition::OverRight,
+            text_underline_position: TextUnderlinePosition::Auto,
             text_transform: TextTransform::None,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
@@ -1716,6 +1797,12 @@ impl ComputedStyle {
             writing_mode: parent.writing_mode,
             text_orientation: parent.text_orientation,
             text_combine_upright: parent.text_combine_upright,
+            ruby_position: parent.ruby_position,
+            ruby_align: parent.ruby_align,
+            text_emphasis_style: parent.text_emphasis_style.clone(),
+            text_emphasis_color: parent.text_emphasis_color.clone(),
+            text_emphasis_position: parent.text_emphasis_position,
+            text_underline_position: parent.text_underline_position,
             text_transform: parent.text_transform,
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
@@ -1767,6 +1854,10 @@ impl ComputedStyle {
         if self.text_combine_upright == TextCombine::All && self != new {
             return false;
         }
+        // The layout makes the style of the emphasis marks from the style of the text (`layout::ruby::Mark`).
+        if self.text_emphasis_style != TextEmphasisStyle::None && self != new {
+            return false;
+        }
         let mut s = self.clone();
         macro_rules! copy {
             ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };
@@ -1777,7 +1868,7 @@ impl ComputedStyle {
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
-            text_decoration_line text_decoration_color decor_lines decor_color
+            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
@@ -1801,6 +1892,9 @@ impl ComputedStyle {
     pub fn anonymous(parent: &ComputedStyle, display: Display) -> ComputedStyle {
         let mut s = ComputedStyle::inherit(parent);
         s.display = display;
+        if display == Display::RubyBase {
+            s.unicode_bidi = UnicodeBidi::Isolate;
+        }
         s
     }
 
