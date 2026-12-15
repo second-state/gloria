@@ -566,6 +566,8 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
                         node: None,
                         border: Edges::default(),
                         padding: Edges::default(),
+                        margin: Edges::default(),
+                        inset: Edges::default(),
                         content: BoxContent::None,
                         inline: false,
                         first_baseline: None,

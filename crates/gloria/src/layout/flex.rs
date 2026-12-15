@@ -641,6 +641,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                     }
                 }
             };
+            (item.auto_margins[2], item.auto_margins[3]) = match (a_start, a_end) {
+                (true, true) => (offset, offset),
+                (true, false) => (offset, 0.0),
+                (false, true) => (0.0, free.max(0.0)),
+                (false, false) => (0.0, 0.0),
+            };
             item.cross_pos = line_pos + offset + m_start;
             if cross_flipped {
                 item.cross_pos = cross_size - item.cross_pos - item.cross;
@@ -657,7 +663,21 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for item in items {
         let Some(mut f) = item.frag else { continue };
         let (x, y) = if row { (item.main_pos, item.cross_pos) } else { (item.cross_pos, item.main_pos) };
-        let (rx, ry) = cx.relative_offset(&item.b.style, item_cb, rtl);
+        if let Some(bf) = f.as_box_mut() {
+            // The used values of the `auto` margins.
+            let [a, z, c, d] = item.auto_margins;
+            let (m, across, down) = match (row, if row { flipped_row } else { rtl }) {
+                (true, false) => (&mut bf.margin, [a, z], [c, d]),
+                (true, true) => (&mut bf.margin, [z, a], [c, d]),
+                (false, false) => (&mut bf.margin, [c, d], [a, z]),
+                (false, true) => (&mut bf.margin, [d, c], [a, z]),
+            };
+            m.left += across[0];
+            m.right += across[1];
+            m.top += down[0];
+            m.bottom += down[1];
+        }
+        let (rx, ry) = cx.relative(&mut f, &item.b.style, item_cb, rtl);
         f.rect.x = ox + x + rx;
         f.rect.y = oy + y + ry;
         if first_baseline.is_none() {

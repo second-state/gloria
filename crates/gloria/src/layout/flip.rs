@@ -41,6 +41,8 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
                 if out {
                     b.border = mode.edges_out(b.border);
                     b.padding = mode.edges_out(b.padding);
+                    b.margin = mode.edges_out(b.margin);
+                    b.inset = mode.edges_out(b.inset);
                     if let Some(s) = &mut b.slice {
                         **s = Slice { outside: mode.edges_out(s.outside), border: mode.edges_out(s.border), padding: mode.edges_out(s.padding) };
                     }
@@ -54,6 +56,8 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
                 } else {
                     b.border = mode.edges_in(b.border);
                     b.padding = mode.edges_in(b.padding);
+                    b.margin = mode.edges_in(b.margin);
+                    b.inset = mode.edges_in(b.inset);
                     if let Some(s) = &mut b.slice {
                         **s = Slice { outside: mode.edges_in(s.outside), border: mode.edges_in(s.border), padding: mode.edges_in(s.padding) };
                     }

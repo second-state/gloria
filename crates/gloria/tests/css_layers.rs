@@ -255,7 +255,7 @@ fn a_change_of_the_layer_order_restyles() {
 #[test]
 fn the_rule_classes_of_the_cssom() {
     let mut h = empty();
-    h.net.respond("GET", &format!("{ORIGIN}/x.css"), ScriptedResponse::new(200, "text/css", b"p { color: red }"));
+    h.net.respond("GET", &format!("{ORIGIN}/x.css"), ScriptedResponse::new(200, "text/css", b"p { color: red; }"));
     h.page.load_html(
         "<style id=s>@import url(x.css) layer(base.x);
                 @import url(x.css) layer;
@@ -281,7 +281,7 @@ fn the_rule_classes_of_the_cssom() {
     );
     assert_eq!(
         out,
-        r#"[true,"base.x","",null,true,["a","b.c"],true,true,true,"a",2,"p { color: red }",true,"inner","i","",true,"[object CSSLayerBlockRule]"]"#
+        r#"[true,"base.x","",null,true,["a","b.c"],true,true,true,"a",2,"p { color: red; }",true,"inner","i","",true,"[object CSSLayerBlockRule]"]"#
     );
     let out = eval(&mut h, "try { new CSSLayerBlockRule(); return 'made'; } catch (e) { return e.name; }");
     assert_eq!(out, r#""TypeError""#);

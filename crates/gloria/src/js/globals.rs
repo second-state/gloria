@@ -78,6 +78,14 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(ok))
 }
 
+/// `$.selectorValid(text)`: true if the text is a list of selectors for a style rule.
+fn selector_valid(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let mut input = cssparser::ParserInput::new(&text);
+    let ok = crate::css::select::parse_selectors(&mut cssparser::Parser::new(&mut input)).is_ok();
+    Ok(Value::bool(ok))
+}
+
 /// `$.counterRule(text)`: the text of an `@counter-style` rule with its valid descriptors, or `null` if the text
 /// is not such a rule.
 fn counter_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -210,7 +218,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 1, selector_valid), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

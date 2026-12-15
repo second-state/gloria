@@ -344,7 +344,7 @@
     mix(P(name), iterable);
     Object.defineProperty(P(name), Symbol.iterator, { value: P(name).values, writable: true, configurable: true });
   }
-  for (const name of ['HTMLCollection', 'NamedNodeMap']) {
+  for (const name of ['HTMLCollection', 'NamedNodeMap', 'CSSStyleDeclaration']) {
     Object.defineProperty(P(name), Symbol.iterator, { value: iterable.values, writable: true, configurable: true });
   }
 

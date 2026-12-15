@@ -270,7 +270,7 @@ impl<'a> LayoutCx<'a> {
         let mw = frag.rect.width + dims.margin.horizontal();
         let mh = frag.rect.height + dims.margin.vertical();
         let p = floats.place(c.style.float, mw, mh.max(0.0), origin.y + fy, origin.x, origin.x + cb.width);
-        let (rx, ry) = self.relative_offset(&c.style, cb, false);
+        let (rx, ry) = self.relative(&mut frag, &c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;
         frag.rect.y = p.y - origin.y + dims.margin.top + ry;
         self.shift_abs(mark, frag.rect.x, frag.rect.y);
@@ -382,7 +382,16 @@ impl<'a> LayoutCx<'a> {
             }
             frag
         };
-        let (rx, ry) = self.relative_offset(style, cb, parent.is_some_and(|p| p.direction == Direction::Rtl));
+        if let Some(bf) = frag.as_box_mut() {
+            // The used values of the `auto` margins.
+            (bf.margin.left, bf.margin.right) = match (auto_l, auto_r) {
+                (true, true) => (ml, ml),
+                (true, false) => (ml, dims.margin.right),
+                (false, true) => (dims.margin.left, free.max(0.0)),
+                (false, false) => (dims.margin.left, dims.margin.right),
+            };
+        }
+        let (rx, ry) = self.relative(&mut frag, style, cb, parent.is_some_and(|p| p.direction == Direction::Rtl));
         frag.rect.x = x + rx;
         frag.rect.y = cy + ry;
         self.shift_abs(mark, frag.rect.x, frag.rect.y);
@@ -482,6 +491,8 @@ impl<'a> LayoutCx<'a> {
                             node: None,
                             border: Edges::default(),
                             padding: Edges::default(),
+                            margin: Edges::default(),
+                            inset: Edges::default(),
                             content: BoxContent::Image(info.id, 1.0),
                             inline: false,
                             first_baseline: None,
@@ -508,6 +519,8 @@ impl<'a> LayoutCx<'a> {
                             node: None,
                             border: Edges::default(),
                             padding: Edges::default(),
+                            margin: Edges::default(),
+                            inset: Edges::default(),
                             content: BoxContent::Bullet(*ty),
                             inline: false,
                             first_baseline: None,

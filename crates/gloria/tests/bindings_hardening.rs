@@ -827,6 +827,18 @@ try {
   document.adoptedStyleSheets = L(sh);
   say('own sheet ' + sh.cssRules.length + ' ' + document.adoptedStyleSheets.length + ' ' + sh.cssRules[0].cssText);
   document.adoptedStyleSheets = L();
+  const ruleSheet = own(new CSSStyleSheet());
+  ruleSheet.replaceSync('b, i { color: red; margin: 1px 2px; @starting-style { color: blue } }');
+  const styleRule = own(ruleSheet.cssRules[0]), blockStyle = own(styleRule.style);
+  blockStyle.color = 'blue';
+  blockStyle.setProperty('padding', '1px', 'important');
+  blockStyle.removeProperty('margin-top');
+  styleRule.selectorText = 'u';
+  say('own style rule ' + styleRule.selectorText + ' ' + styleRule.cssText + ' ' + blockStyle.length + ' ' + blockStyle[0] + ' ' + [...blockStyle].length + ' ' + blockStyle.item(1) + ' ' + blockStyle.getPropertyPriority('padding') + ' ' +
+    (blockStyle.parentRule === styleRule));
+  styleRule.style = 'border: 1px solid red';
+  say('own style rule2 ' + blockStyle.cssText + ' ' + blockStyle.borderTop + ' ' + blockStyle.webkitTransform + blockStyle.cssFloat);
+  say('own computed ' + (computed.length > 100) + ' ' + computed[0] + ' ' + computed.item(1) + ' ' + computed.margin + ' ' + computed.borderTop + ' ' + computed.getPropertyValue('inset') + ' ' + computed.marginInlineStart);
   const lsh = own(new CSSStyleSheet());
   lsh.replaceSync('@import url(x.css) layer(i); @layer a, b; @layer a { p { color: red } }');
   const lb = own(lsh.cssRules[1]);
@@ -1273,7 +1285,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
-        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
+        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue } } 8 color 8 margin-right important true",
+        "own style rule2 border: 1px solid red; 1px solid red ", "own computed true align-content align-items 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own byob 104 105 false", "own byob2 33 1", "own byob3 true 0", "own auto 107 1", "own byte tee ab", "own byte tee2 97",

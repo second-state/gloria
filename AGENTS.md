@@ -426,6 +426,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Who::style` and `Who::set_style`, not `dom.style`. `getComputedStyle` reads the slot of these three
   pseudo-elements. `ScrollTimeline`, `ViewTimeline`, and the group effects are not defined.
   `linear()` is a timing function (`Easing::LinearStops`), so `Easing` is not `Copy`.
+- The style objects of CSSOM are done: `element.style`, the `style` of a `CSSStyleRule`, and `getComputedStyle`
+  (`css/declarations.rs`, `css/serialize.rs`, `js/collections.rs`; `docs/browser-design.md`, section 5, "The style
+  objects of the CSSOM"; tests: `crates/gloria/tests/cssom_style.rs`). A declaration block has only longhands. A new
+  shorthand must be in `properties::SHORTHANDS` and in `serialize::shorthand_text`. A new longhand must have a text in
+  `computed_text` or in `serialize::Computed`. A layout mode that gives space to `auto` margins writes the used
+  margins into `BoxFrag::margin`, and it places a relative box with `LayoutCx::relative`, which writes `BoxFrag::inset`.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
   its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree

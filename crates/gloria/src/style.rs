@@ -49,6 +49,11 @@ impl Display {
         matches!(self, Display::RubyBase | Display::RubyText | Display::RubyBaseContainer | Display::RubyTextContainer)
     }
 
+    /// True for a row and a row group of a table: they have no margin and no padding.
+    pub fn is_table_row_or_group(self) -> bool {
+        matches!(self, Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup)
+    }
+
     /// True for `inline`, `ruby`, and the boxes in a `ruby` container.
     pub fn is_inline_box(self) -> bool {
         matches!(self, Display::Inline | Display::Ruby) || self.is_ruby_internal()
@@ -1650,14 +1655,14 @@ impl ComputedStyle {
             opacity: 1.0,
             background_color: CssColor::Rgba(Color::TRANSPARENT),
             background_image: Layers::one(BgImage::None),
-            background_position: Layers::one([LP::ZERO; 2]),
+            background_position: Layers::one([LP::ZERO_PERCENT; 2]),
             background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             background_repeat: Layers::one(BgRepeat::REPEAT),
             background_origin: Layers::one(BgBox::PaddingBox),
             background_clip: Layers::one(BgBox::BorderBox),
             background_attachment: Layers::one(BgAttachment::Scroll),
             mask_image: Layers::one(BgImage::None),
-            mask_position: Layers::one([LP::ZERO; 2]),
+            mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
             mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             mask_repeat: Layers::one(BgRepeat::REPEAT),
             text_decoration_line: DecorLines(0),

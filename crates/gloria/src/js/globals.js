@@ -554,7 +554,7 @@
   //
   // A script can read and change the rules of a `style` element (`insertRule`, `deleteRule`, `cssRules`): the
   // libraries that write CSS from scripts use this. The sheet of a `link` element has no object. A rule has its
-  // text; it has no `style` object. A sheet that a script made with `new CSSStyleSheet()` gives its rules to the
+  // text. The `style` object of a style rule reads the declarations from the text and writes them into it. A sheet that a script made with `new CSSStyleSheet()` gives its rules to the
   // documents and the shadow roots that have it in `adoptedStyleSheets`.
 
   // The rules at the top level of a sheet.
@@ -617,7 +617,28 @@
     get parentStyleSheet() { return this.#sheet; }
     get parentRule() { return this.#parent; }
     get type() { const at = /^@([-\w]+)/.exec(this.#text); return at === null ? 1 : ruleTypes[at[1].toLowerCase()] ?? 0; }
-    get selectorText() { return this.#text.startsWith('@') ? undefined : trimAscii(this.#text.slice(0, this.#text.indexOf('{'))); }
+  }
+  // A style rule. Its `style` object reads the declarations from the text of the rule and writes them into it
+  // (`hooks.ruleBlock`, `hooks.setRuleBlock`). The rules in the block (`@starting-style`) stay, after the
+  // declarations.
+  const ruleSelector = (text) => trimAscii(text.slice(0, text.indexOf('{')));
+  const ruleBody = (text) => text.slice(text.indexOf('{') + 1, text.length - 1);
+  const styleRuleText = (selector, block, text) =>
+    [selector, '{', block, ...splitRules(ruleBody(text)).filter((t) => t.startsWith('@') && t.endsWith('}')), '}'].filter((t) => t !== '').join(' ');
+  hooks.ruleBlock = (r) => ruleBody(ruleText(r));
+  hooks.setRuleBlock = (r, block) => { setRuleText(r, styleRuleText(ruleSelector(ruleText(r)), block, ruleText(r))); };
+  class CSSStyleRule extends CSSRule {
+    #style = null;
+    #block() { return this.#style ??= $.collection(this, 'ruleStyle'); }
+    get selectorText() { this.#style; return ruleSelector(ruleText(this)); }
+    set selectorText(v) {
+      const block = $.styleText(this.#block());
+      v = trimAscii(str(v));
+      if ($.selectorValid(v)) setRuleText(this, styleRuleText(v, block, ruleText(this)));
+    }
+    get style() { return this.#block(); }
+    set style(v) { $.setStyleText(this.#block(), str(v)); }
+    get cssText() { return styleRuleText(ruleSelector(ruleText(this)), $.styleText(this.#block()), ruleText(this)); }
   }
   // The rules of cascade layers (CSS Cascade 5, section 6.4.6). The text after `@layer` has the names.
   const layerText = (text) => text.slice(6, text.endsWith('}') ? text.indexOf('{') : text.length - 1);
@@ -697,7 +718,8 @@
       const counter = $.counterRule(text);
       if (counter !== null) return new CSSCounterStyleRule(secret, counter, sheet, parent);
     }
-    return new (name === 'import' ? CSSImportRule : CSSRule)(secret, text, sheet, parent);
+    const isStyle = at === null && text.includes('{') && text.endsWith('}');
+    return new (name === 'import' ? CSSImportRule : isStyle ? CSSStyleRule : CSSRule)(secret, text, sheet, parent);
   };
   const sheets = new WeakMap();
   // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).
@@ -849,7 +871,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule]) { tag(C, C.name); expose(C.name, C); }
   Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
   for (const name of ['Document', 'ShadowRoot']) {

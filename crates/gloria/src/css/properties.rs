@@ -610,6 +610,115 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
     })
 }
 
+/// The shorthands, in lexicographical order. `shorthand` gives the longhands of each.
+pub const SHORTHANDS: [&str; 55] = [
+    "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
+    "border-block-style", "border-block-width", "border-bottom", "border-color", "border-inline", "border-inline-color",
+    "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
+    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "flex", "flex-flow", "font", "gap",
+    "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
+    "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "padding", "padding-block", "padding-inline",
+    "place-content", "place-items", "place-self", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
+];
+
+/// The flow-relative longhands. `canonical_name` gives the longhand of each for `horizontal-tb` and `ltr`.
+pub const LOGICAL_LONGHANDS: [&str; 36] = [
+    "block-size", "border-block-end-color", "border-block-end-style", "border-block-end-width", "border-block-start-color",
+    "border-block-start-style", "border-block-start-width", "border-end-end-radius", "border-end-start-radius",
+    "border-inline-end-color", "border-inline-end-style", "border-inline-end-width", "border-inline-start-color",
+    "border-inline-start-style", "border-inline-start-width", "border-start-end-radius", "border-start-start-radius",
+    "inline-size", "inset-block-end", "inset-block-start", "inset-inline-end", "inset-inline-start", "margin-block-end",
+    "margin-block-start", "margin-inline-end", "margin-inline-start", "max-block-size", "max-inline-size", "min-block-size",
+    "min-inline-size", "overflow-block", "overflow-inline", "padding-block-end", "padding-block-start", "padding-inline-end",
+    "padding-inline-start",
+];
+
+/// The flow-relative name of a longhand, or `None` if the longhand has none.
+fn logical_name(prop: Prop) -> Option<&'static str> {
+    LOGICAL_LONGHANDS.iter().copied().find(|n| canonical_name(n) == prop.name())
+}
+
+/// The names of the longhands of a shorthand, in the order of `shorthand`. The longhands of a flow-relative
+/// shorthand have flow-relative names.
+pub fn longhand_names(name: &str) -> Option<Vec<&'static str>> {
+    let logical = is_logical(name);
+    Some(shorthand(name)?.into_iter().map(|p| if logical { logical_name(p).unwrap_or(p.name()) } else { p.name() }).collect())
+}
+
+/// The name of a property in a declaration block: an alias has its standard name, and a flow-relative name stays.
+/// `None` if the engine does not know the property. `name` is in lower case, unless it is a custom property.
+pub fn standard_name(name: &str) -> Option<String> {
+    if name.starts_with("--") {
+        return Some(name.to_string());
+    }
+    let name = match name {
+        "-webkit-margin-start" => "margin-inline-start",
+        "-webkit-margin-end" => "margin-inline-end",
+        "-webkit-margin-before" => "margin-block-start",
+        "-webkit-margin-after" => "margin-block-end",
+        "-webkit-padding-start" => "padding-inline-start",
+        "-webkit-padding-end" => "padding-inline-end",
+        name if LOGICAL_LONGHANDS.contains(&name) => name,
+        name => canonical_name(name),
+    };
+    let known = LOGICAL_LONGHANDS.contains(&name) || Prop::from_name(name).is_some() || shorthand(name).is_some();
+    known.then(|| name.to_string())
+}
+
+/// The group of a longhand that has a flow-relative form (CSS Logical 1, "logical property group"), as a number.
+pub fn logical_group(name: &str) -> Option<usize> {
+    let prop = Prop::from_name(canonical_name(name))?;
+    let groups: [&[Prop]; 11] = [
+        &MARGIN,
+        &PADDING,
+        &INSET,
+        &BORDER_WIDTH,
+        &BORDER_STYLE,
+        &BORDER_COLOR,
+        &RADIUS,
+        &[P::Width, P::Height],
+        &[P::MinWidth, P::MinHeight],
+        &[P::MaxWidth, P::MaxHeight],
+        &[P::OverflowX, P::OverflowY],
+    ];
+    groups.iter().position(|g| g.contains(&prop))
+}
+
+thread_local! {
+    /// The components of a declaration and their text in the source, while `with_sources` runs.
+    static SOURCES: std::cell::RefCell<Option<Vec<(Sv, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the parser of a component. In `with_sources`, the component and its text go into the list: the serialization
+/// of a specified value keeps the units and the names of colors, and `Sv` does not have them.
+pub(super) fn sourced(input: &mut Parser, parse: impl FnOnce(&mut Parser) -> PR<Sv>) -> PR<Sv> {
+    if SOURCES.with(|s| s.borrow().is_none()) {
+        return parse(input);
+    }
+    let start = input.position();
+    let value = parse(input)?;
+    let text = input.slice_from(start).trim_ascii().to_string();
+    SOURCES.with(|s| {
+        if let Some(list) = s.borrow_mut().as_mut() {
+            list.push((value.clone(), text));
+        }
+    });
+    Ok(value)
+}
+
+/// The components of a declaration with the text that each has in the source.
+pub type Sources = Vec<(Sv, String)>;
+
+/// The longhands of a declaration, with the components that the parser found and their text in the source.
+/// `None` if the value is not valid for the property. `text` has no `var()`.
+pub fn parse_with_sources(name: &str, text: &str) -> Option<(Vec<(Prop, PValue)>, Sources)> {
+    SOURCES.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let mut out = Vec::new();
+    let ok = parse_property_text(name, text, &mut out).is_ok();
+    let sources = SOURCES.with(|s| s.borrow_mut().take()).unwrap_or_default();
+    ok.then_some((out, sources))
+}
+
 /// Changes an alias or a name with a vendor prefix to the standard name.
 pub fn canonical_name(name: &str) -> &str {
     let name = match name {
@@ -688,6 +797,10 @@ fn ident_in(input: &mut Parser, ok: impl Fn(&str) -> bool) -> PR<String> {
 
 /// Parses the value of one longhand. The function does not check that the input is at its end.
 pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
+    sourced(input, |i| parse_longhand_value(syn, i, quirk))
+}
+
+fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
     let kw =
         |input: &mut Parser, words: &[&str]| ident_in(input, |s| words.contains(&s)).map(Sv::Kw);
     match syn {
@@ -1234,6 +1347,10 @@ fn parse_families(input: &mut Parser) -> PR<Vec<String>> {
 
 /// Parses the value of one layer of a background property.
 fn parse_layer(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
+    sourced(input, |i| parse_layer_value(layer, i))
+}
+
+fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
     match layer {
         LayerSyn::Image => parse_image(input).map(Sv::Image),
         LayerSyn::Position => parse_position(input, 4).map(|(x, y)| Sv::Pair(x, y)),
@@ -2027,6 +2144,10 @@ fn is_wide_keyword(s: &str) -> bool {
 
 /// Parses one item of a transition or animation property.
 fn parse_item(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
+    sourced(input, |i| parse_item_value(item, i))
+}
+
+fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
     let non_negative = |n: f32| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) };
     match item {
         ItemSyn::Time => parse_time(input).map(Sv::Num),
@@ -2069,19 +2190,19 @@ fn parse_transition(input: &mut Parser, out: &mut Out) -> PR<()> {
         let mut found = false;
         loop {
             if item[2].is_none() {
-                if let Ok(e) = input.try_parse(parse_easing) {
-                    item[2] = Some(Sv::Easing(e));
+                if let Ok(e) = input.try_parse(|i| parse_item(ItemSyn::Easing, i)) {
+                    item[2] = Some(e);
                     found = true;
                     continue;
                 }
             }
             if item[3].is_none() {
-                if let Ok(t) = input.try_parse(parse_time) {
+                if let Ok(t) = input.try_parse(|i| parse_item(ItemSyn::Time, i)) {
                     let at = if item[1].is_none() { 1 } else { 3 };
-                    if at == 1 && t < 0.0 {
+                    if at == 1 && matches!(t, Sv::Num(t) if t < 0.0) {
                         return Err(());
                     }
-                    item[at] = Some(Sv::Num(t));
+                    item[at] = Some(t);
                     found = true;
                     continue;
                 }
@@ -2133,12 +2254,12 @@ fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
         let mut found = false;
         'parts: loop {
             if item[DELAY].is_none() {
-                if let Ok(t) = input.try_parse(parse_time) {
+                if let Ok(t) = input.try_parse(|i| parse_item(ItemSyn::Time, i)) {
                     let at = if item[DURATION].is_none() { DURATION } else { DELAY };
-                    if at == DURATION && t < 0.0 {
+                    if at == DURATION && matches!(t, Sv::Num(t) if t < 0.0) {
                         return Err(());
                     }
-                    item[at] = Some(Sv::Num(t));
+                    item[at] = Some(t);
                     found = true;
                     continue;
                 }
@@ -2334,7 +2455,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         }
         "border-radius" => {
             let lens = |v: [Sv; 4]| v.map(|s| if let Sv::Len(l) = s { l } else { Len::ZERO });
-            let one = |i: &mut Parser| parse_len_nonneg(i, true).map(Sv::Len);
+            let one = |i: &mut Parser| sourced(i, |i| parse_len_nonneg(i, true).map(Sv::Len));
             let four = |input: &mut Parser| -> PR<[Sv; 4]> {
                 let a = one(input)?;
                 let Ok(b) = input.try_parse(one) else {
@@ -2556,8 +2677,8 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                     }
                 }
                 if image.is_none() {
-                    if let Ok(v) = input.try_parse(parse_image) {
-                        image = Some(Sv::Image(v));
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i, false)) {
+                        image = Some(v);
                         any = true;
                         continue;
                     }

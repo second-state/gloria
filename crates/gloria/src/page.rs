@@ -742,6 +742,7 @@ frame_core! {
     fragment: Option<Fragment> = None,
     derived: Vec<tree::Derived> = Vec::new(),
     layout_charge: Option<crate::budget::Charge> = None,
+    boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)> = std::cell::OnceCell::new(),
     list_charge: Option<crate::budget::Charge> = None,
     layout_refused: bool = false,
     list_refused: bool = false,
@@ -1025,6 +1026,8 @@ pub(crate) struct Core {
     derived: Vec<tree::Derived>,
     /// The bytes of `fragment` and `derived`, and the bytes of `list`, in the budget of the layout.
     layout_charge: Option<crate::budget::Charge>,
+    /// The boxes of the elements in `fragment`, after the first read of a script (`Core::boxes`).
+    boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)>,
     list_charge: Option<crate::budget::Charge>,
     /// True if the last layout pass, or the last display list, needed more memory than the layout limit.
     layout_refused: bool,
@@ -2111,6 +2114,7 @@ impl Core {
         self.fragment = None;
         self.derived = Vec::new();
         self.layout_charge = None;
+        self.boxes.take();
     }
 
     /// Records the range of the scroll offset of each box below `f` whose content overflows.
@@ -2178,6 +2182,18 @@ impl Core {
     /// nodes that the GC collected.
     pub(crate) fn current_fragment(&self, dom: &Dom) -> Option<&Fragment> {
         self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
+    }
+
+    /// The fragments of the box of an element, for the current layout.
+    pub(crate) fn boxes(&self, dom: &Dom, n: NodeId) -> &[crate::layout::boxes::ElementBox] {
+        let Some(root) = self.current_fragment(dom) else { return &[] };
+        let (boxes, _) = self.boxes.get_or_init(|| {
+            let boxes = crate::layout::boxes::Boxes::new(root);
+            let foreign = crate::frames::foreign_core(dom, self);
+            let charge = crate::budget::Charge::force(&self.layout_held, boxes.bytes(), foreign);
+            (boxes, charge)
+        });
+        boxes.of(n)
     }
 
     /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
@@ -2511,6 +2527,7 @@ impl Page {
             fragment: None,
             derived: Vec::new(),
             layout_charge: None,
+            boxes: std::cell::OnceCell::new(),
             list_charge: None,
             layout_refused: false,
             list_refused: false,

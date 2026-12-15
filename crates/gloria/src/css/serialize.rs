@@ -1,0 +1,1119 @@
+//! The serialization of CSS values (CSSOM, section 6.7): the text of a specified value, of a computed value, and
+//! of a shorthand from its longhands.
+
+use super::counter::{quoted, style_text};
+use super::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackSize};
+use super::properties::{longhand_names, ItemSyn, LayerSyn, Prop, Sv, Syn};
+use super::values::{parse_color, CssColor, Ctx, Len, LP};
+use crate::geom::Color;
+use crate::style::*;
+use cssparser::{Parser, ParserInput, Token};
+
+/// A number with at most 6 digits after the point. There is no negative zero.
+pub fn number(v: f32) -> String {
+    if !v.is_finite() {
+        return if v > 0.0 { "infinite".to_string() } else { "0".to_string() };
+    }
+    // The shortest text that gives the same `f32`: `0.1`, not `0.10000000149`.
+    let text = v.to_string();
+    let digits = text.split_once('.').map_or(0, |(_, d)| d.len());
+    if digits <= 6 {
+        return if v == 0.0 { "0".to_string() } else { text };
+    }
+    let r = (f64::from(v) * 1.0e6).round() / 1.0e6;
+    (r + 0.0).to_string()
+}
+
+// ---- Specified values ----
+
+/// The unit that a zero without a unit gets.
+#[derive(Clone, Copy, PartialEq)]
+enum Zero {
+    Number,
+    Px,
+    Deg,
+}
+
+/// How the text of a value serializes.
+#[derive(Clone, Copy)]
+struct Rules {
+    zero: Zero,
+    /// The identifiers keep their case: names of fonts, of animations, and of counters.
+    names: bool,
+}
+
+/// The unit of a zero in the arguments of a function.
+fn zero_of(function: &str) -> Zero {
+    match function {
+        "rotate" | "rotatex" | "rotatey" | "rotatez" | "skew" | "skewx" | "skewy" | "hue-rotate" | "conic-gradient" | "repeating-conic-gradient" => Zero::Deg,
+        "translate" | "translatex" | "translatey" | "translatez" | "translate3d" | "perspective" | "blur" | "drop-shadow" | "inset" | "circle"
+        | "ellipse" | "polygon" | "rect" | "xywh" | "minmax" | "fit-content" | "linear-gradient" | "repeating-linear-gradient"
+        | "-webkit-linear-gradient" | "radial-gradient" | "repeating-radial-gradient" => Zero::Px,
+        _ => Zero::Number,
+    }
+}
+
+fn syntax_rules(syn: Syn) -> Rules {
+    let zero = match syn {
+        Syn::Len
+        | Syn::Lp
+        | Syn::LpNN
+        | Syn::Size
+        | Syn::BoxSize
+        | Syn::Margin
+        | Syn::FontSize
+        | Syn::BorderWidth
+        | Syn::Spacing
+        | Syn::Layers(LayerSyn::Position | LayerSyn::Size)
+        | Syn::Position2
+        | Syn::BgSize
+        | Syn::Radius
+        | Syn::BorderSpacing
+        | Syn::Shadows
+        | Syn::TextShadows
+        | Syn::Origin
+        | Syn::Translate
+        | Syn::VAlign
+        | Syn::Gap
+        | Syn::ColumnWidth
+        | Syn::Tracks
+        | Syn::AutoTracks => Zero::Px,
+        Syn::Rotate => Zero::Deg,
+        _ => Zero::Number,
+    };
+    Rules { zero, names: matches!(syn, Syn::Families | Syn::Items(ItemSyn::AnimationName)) }
+}
+
+/// Writes the tokens of a value up to the end of the input. The value nests at most `MAX_NESTING` levels: the
+/// parser accepted it.
+fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
+    if crate::guard::stack_low() {
+        return;
+    }
+    let mut space = false;
+    loop {
+        // A color is one component: the hex form and `rgb()` have one serialization.
+        let before = input.state();
+        let color_start = match input.next_including_whitespace_and_comments() {
+            Ok(Token::Hash(_) | Token::IDHash(_)) => true,
+            Ok(Token::Function(name)) => ["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color"].iter().any(|n| name.eq_ignore_ascii_case(n)),
+            _ => false,
+        };
+        input.reset(&before);
+        if color_start {
+            let text = match input.try_parse(parse_color) {
+                Ok(CssColor::Rgba(c)) => Some(super::color::legacy_text(c)),
+                Ok(CssColor::Abs(c)) => Some(c.text()),
+                _ => None,
+            };
+            if let Some(text) = text {
+                if space {
+                    out.push(' ');
+                }
+                space = false;
+                out.push_str(&text);
+                continue;
+            }
+            input.reset(&before);
+        }
+        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else { return };
+        if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
+            space |= !out.is_empty() && !out.ends_with([' ', '(', '[']);
+            continue;
+        }
+        if matches!(token, Token::Comma) {
+            out.push_str(", ");
+            space = false;
+            continue;
+        }
+        if let Token::Delim(c @ ('/' | '*' | '+' | '-')) = token {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            out.push(c);
+            out.push(' ');
+            space = false;
+            // The white space after the operator is in the text.
+            while input.try_parse(|i| i.expect_whitespace().map(|_| ())).is_ok() {}
+            continue;
+        }
+        if space && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        space = false;
+        match token {
+            Token::Ident(ref name) if rules.names => cssparser::serialize_identifier(name, out).unwrap_or_default(),
+            Token::Ident(ref name) => cssparser::serialize_identifier(&name.to_ascii_lowercase(), out).unwrap_or_default(),
+            Token::QuotedString(ref s) => out.push_str(&quoted(s)),
+            Token::UnquotedUrl(ref url) => {
+                out.push_str("url(");
+                out.push_str(&quoted(url));
+                out.push(')');
+            }
+            Token::Number { value, .. } => {
+                out.push_str(&number(value));
+                if value == 0.0 {
+                    out.push_str(match rules.zero {
+                        Zero::Number => "",
+                        Zero::Px => "px",
+                        Zero::Deg => "deg",
+                    });
+                }
+            }
+            Token::Percentage { unit_value, .. } => {
+                out.push_str(&number((f64::from(unit_value) * 1.0e8).round() as f32 / 1.0e6));
+                out.push('%');
+            }
+            Token::Dimension { value, ref unit, .. } => {
+                out.push_str(&number(value));
+                out.push_str(&unit.to_ascii_lowercase());
+            }
+            Token::Function(ref name) => {
+                let lower = name.to_ascii_lowercase();
+                out.push_str(&lower);
+                out.push('(');
+                // The arguments of `repeat()` are tracks. The others have the unit of the function.
+                let zero = if lower == "repeat" { rules.zero } else { zero_of(&lower) };
+                write_block(input, Rules { zero, ..rules }, out);
+                out.push(')');
+            }
+            Token::ParenthesisBlock => {
+                out.push('(');
+                write_block(input, rules, out);
+                out.push(')');
+            }
+            Token::SquareBracketBlock => {
+                // The names of grid lines.
+                out.push('[');
+                write_block(input, Rules { names: true, ..rules }, out);
+                out.push(']');
+            }
+            other => {
+                use cssparser::ToCss;
+                let _ = other.to_css(out);
+            }
+        }
+    }
+}
+
+fn write_block(input: &mut Parser, rules: Rules, out: &mut String) {
+    let mut inner = String::new();
+    let _: Result<(), cssparser::ParseError<()>> = input.parse_nested_block(|i| {
+        write_tokens(i, rules, &mut inner);
+        Ok(())
+    });
+    out.push_str(&inner);
+}
+
+/// The normal form of the text of a value that is valid for the syntax.
+fn normal(source: &str, rules: Rules) -> String {
+    let mut input = ParserInput::new(source);
+    let mut parser = Parser::new(&mut input);
+    let mut out = String::new();
+    write_tokens(&mut parser, rules, &mut out);
+    out
+}
+
+/// The parts of a text between the characters that `split` accepts, out of brackets and strings.
+fn split_top(text: &str, split: impl Fn(char) -> bool) -> Vec<&str> {
+    let (mut depth, mut quote, mut escaped, mut from) = (0i32, None, false, 0);
+    let mut out = Vec::new();
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (_, '\\') => escaped = true,
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, c) if depth == 0 && split(c) => {
+                out.push(text[from..i].trim_ascii());
+                from = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(text[from..].trim_ascii());
+    out
+}
+
+/// The items of a list with commas.
+fn items(text: &str) -> Vec<&str> {
+    split_top(text, |c| c == ',')
+}
+
+/// The components of a value with spaces.
+fn components(text: &str) -> Vec<&str> {
+    split_top(text, |c| c == ' ').into_iter().filter(|p| !p.is_empty()).collect()
+}
+
+/// The text of one specified value (or of one item of a list) from its text in the source.
+fn specified(syn: Syn, value: &Sv, source: &str) -> String {
+    // A value with one form only: its text does not depend on the source.
+    if let Some(text) = plain_text(value) {
+        return text;
+    }
+    let text = normal(source, syntax_rules(syn));
+    match syn {
+        // The color is first, and `inset` is last.
+        Syn::Shadows | Syn::TextShadows => items(&text)
+            .into_iter()
+            .map(|shadow| {
+                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || ["calc(", "min(", "max(", "clamp("].iter().any(|f| p.starts_with(f));
+                let (lengths, rest): (Vec<&str>, Vec<&str>) = components(shadow).into_iter().partition(|p| is_length(p));
+                let (inset, color): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|p| *p == "inset");
+                [color, lengths, inset].concat().join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(|size| size.strip_suffix(" auto").unwrap_or(size)).collect::<Vec<_>>().join(", "),
+        Syn::Radius | Syn::BorderSpacing => match components(&text)[..] {
+            [a, b] if a == b => a.to_string(),
+            _ => text,
+        },
+        _ => text,
+    }
+}
+
+/// The text of a value that has one form only, or `None`.
+fn plain_text(value: &Sv) -> Option<String> {
+    Some(match value {
+        Sv::Kw(s) => s.clone(),
+        Sv::Color(CssColor::Current) => "currentcolor".to_string(),
+        Sv::Image(BgImage::None) => "none".to_string(),
+        Sv::DecorLines(bits) => decor_text(DecorLines(*bits)),
+        Sv::AutoFlow(flow) => auto_flow_text(*flow),
+        Sv::GridLine(line) => grid_line_text(line),
+        Sv::Repeat(x, y) => repeat_text(*x, *y),
+        Sv::Areas(areas) => areas_text(areas),
+        Sv::CounterStyle(style) => style_text(style),
+        Sv::Counters(list) => counters_text(list),
+        Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
+        Sv::Quotes(pairs) => quotes_text(pairs),
+        Sv::Tracks(list) if list.is_empty() => "none".to_string(),
+        _ => return None,
+    })
+}
+
+/// The text of a component that the source does not have: a longhand that a shorthand sets to its initial value.
+fn initial_text(prop: Prop, value: &Sv) -> String {
+    if let Some(text) = plain_text(value) {
+        return text;
+    }
+    match value {
+        Sv::Num(v) if matches!(prop, Prop::TransitionDuration | Prop::TransitionDelay | Prop::AnimationDuration | Prop::AnimationDelay) => format!("{}s", number(v / 1000.0)),
+        Sv::Num(v) => number(*v),
+        Sv::Len(l) => len_text(l),
+        Sv::Pair(a, b) => format!("{} {}", len_text(a), len_text(b)),
+        Sv::Color(CssColor::Rgba(Color::TRANSPARENT)) => "transparent".to_string(),
+        Sv::Color(c) => c.used_text(Color::TRANSPARENT.into(), "currentcolor"),
+        Sv::Easing(e) => e.text(),
+        Sv::SizePair(a, _) => initial_text(prop, a),
+        Sv::AutoTracks(list) => list.iter().map(|t| track_text(t, &len_text)).collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    }
+}
+
+/// A length that the parser made from a keyword. A length of the source has its own text.
+fn len_text(l: &Len) -> String {
+    let unit = |v: f32, unit: &str| format!("{}{unit}", number(v));
+    match l {
+        Len::Px(v) => unit(*v, "px"),
+        Len::Em(v) => unit(*v, "em"),
+        Len::Rem(v) => unit(*v, "rem"),
+        Len::Vw(v) => unit(*v, "vw"),
+        Len::Vh(v) => unit(*v, "vh"),
+        Len::Vmin(v) => unit(*v, "vmin"),
+        Len::Vmax(v) => unit(*v, "vmax"),
+        Len::Pct(v) => percent(*v),
+        Len::Calc(_) => String::new(),
+    }
+}
+
+fn percent(v: f32) -> String {
+    format!("{}%", number((f64::from(v) * 1.0e8).round() as f32 / 1.0e6))
+}
+
+/// The texts of the longhands of a declaration without `var()`: each longhand with its specified value.
+/// `None` if the value is not valid for the property.
+pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
+    use super::properties::PValue;
+    let (values, sources) = super::properties::parse_with_sources(name, text)?;
+    let source = |value: &Sv| sources.iter().rev().find(|(v, _)| v == value).map(|(_, text)| text.as_str());
+    let one = |prop: Prop, value: &Sv| match source(value) {
+        Some(text) => specified(prop.syntax(), value, text),
+        None => initial_text(prop, value),
+    };
+    let len = |l: &Len| match source(&Sv::Len(l.clone())) {
+        Some(text) => normal(text, syntax_rules(Syn::Lp)),
+        None => len_text(l),
+    };
+    Some(
+        values
+            .into_iter()
+            .map(|(prop, value)| {
+                let text = match &value {
+                    PValue::Inherit => "inherit".to_string(),
+                    PValue::Initial => "initial".to_string(),
+                    PValue::Unset => "unset".to_string(),
+                    PValue::Revert => "revert".to_string(),
+                    PValue::RevertLayer => "revert-layer".to_string(),
+                    PValue::Value(Sv::List(list)) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(", "),
+                    PValue::Value(v) if source(v).is_some() => one(prop, v),
+                    // The shorthand `border-radius` gives each corner one length of each axis.
+                    PValue::Value(Sv::Pair(h, v)) if matches!(prop.syntax(), Syn::Radius) => {
+                        let (h, v) = (len(h), len(v));
+                        if h == v { h } else { format!("{h} {v}") }
+                    }
+                    PValue::Value(Sv::Tracks(list)) => tracks_text(list, &len),
+                    PValue::Value(Sv::AutoTracks(list)) if !list.is_empty() => list.iter().map(|t| track_text(t, &len)).collect::<Vec<_>>().join(" "),
+                    PValue::Value(v) => one(prop, v),
+                };
+                (prop, text)
+            })
+            .collect(),
+    )
+}
+
+// ---- Shorthands ----
+
+/// The text of a shorthand from the texts of its longhands, in the order of `longhand_names`. `None` if the
+/// shorthand cannot represent the longhands. The texts have the normal form of this module.
+/// `current` is the color of the element for a computed style, and `None` for a specified value.
+pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Option<String> {
+    let names = longhand_names(name)?;
+    if names.len() != values.len() || values.iter().any(|v| v.is_empty()) {
+        return None;
+    }
+    // A CSS-wide keyword is the value of all longhands or of none.
+    let wide = |v: &str| matches!(v, "inherit" | "initial" | "unset" | "revert" | "revert-layer");
+    if values.iter().any(|v| wide(v)) {
+        return values.iter().all(|v| v == &values[0]).then(|| values[0].to_string());
+    }
+    let v = values;
+    // The components that are not initial, or `none_text` if all are.
+    let join = |parts: &[(&str, &str)], none_text: &str| {
+        let shown: Vec<&str> = parts.iter().filter(|(v, initial)| v != initial).map(|(v, _)| *v).collect();
+        if shown.is_empty() { none_text.to_string() } else { shown.join(" ") }
+    };
+    Some(match name {
+        "margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color" => sides(v),
+        "border-radius" => {
+            let corners: Vec<Vec<&str>> = v.iter().map(|c| components(c)).collect();
+            let h: Vec<&str> = corners.iter().filter_map(|c| c.first().copied()).collect();
+            let w: Vec<&str> = corners.iter().filter_map(|c| c.last().copied()).collect();
+            if h.len() != 4 {
+                return None;
+            }
+            let (h, w) = (sides(&h), sides(&w));
+            if h == w { h } else { format!("{h} / {w}") }
+        }
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" | "border-inline-width"
+        | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" | "gap"
+        | "overflow" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start"
+        | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule" => {
+            // The sides have one width, one style, and one color.
+            let part = |suffix: &str| {
+                let mut of_part = names.iter().zip(v).filter(|(n, _)| n.ends_with(suffix)).map(|(_, v)| *v);
+                let first = of_part.next()?;
+                of_part.all(|v| v == first).then_some(first)
+            };
+            let (width, style, color) = (part("-width")?, part("-style")?, part("-color")?);
+            let (first, last) = if name == "outline" { ((color, "currentcolor"), (width, "medium")) } else { ((width, "medium"), (color, "currentcolor")) };
+            match current {
+                Some(_) => format!("{} {style} {}", first.0, last.0),
+                None => join(&[first, (style, "none"), last], "none"),
+            }
+        }
+        "background" | "mask" => return layers(v, name == "mask"),
+        "font" => {
+            let (style, weight, size, line_height, family) = (v[0], v[1], v[2], v[3], v[4]);
+            let weight = if weight == "400" { "normal" } else { weight };
+            let mut out: Vec<&str> = [style, weight].into_iter().filter(|v| *v != "normal").collect();
+            out.push(size);
+            if line_height != "normal" {
+                out.extend(["/", line_height]);
+            }
+            out.push(family);
+            out.join(" ")
+        }
+        "flex" => v.join(" "),
+        "flex-flow" => join(&[(v[0], "row"), (v[1], "nowrap")], "row"),
+        "grid-row" | "grid-column" => grid_lines(v),
+        "grid-area" => grid_lines(&[v[0], v[1], v[2], v[3]]),
+        "grid-template" => return grid_template(v[0], v[1], v[2]),
+        "grid" => {
+            let (rows, columns, areas, auto_rows, auto_columns, flow) = (v[0], v[1], v[2], v[3], v[4], v[5]);
+            if auto_rows == "auto" && auto_columns == "auto" && flow == "row" {
+                return grid_template(rows, columns, areas);
+            }
+            if areas != "none" {
+                return None;
+            }
+            let auto = |flow: &str, tracks: &str| {
+                let mut out = "auto-flow".to_string();
+                if flow.ends_with("dense") {
+                    out.push_str(" dense");
+                }
+                if tracks != "auto" {
+                    out.push(' ');
+                    out.push_str(tracks);
+                }
+                out
+            };
+            if flow.starts_with("column") {
+                if columns != "none" || auto_rows != "auto" {
+                    return None;
+                }
+                format!("{rows} / {}", auto(flow, auto_columns))
+            } else {
+                if rows != "none" || auto_columns != "auto" {
+                    return None;
+                }
+                format!("{} / {columns}", auto(flow, auto_rows))
+            }
+        }
+        "white-space" => match (v[0], v[1]) {
+            ("collapse", "wrap") => "normal".to_string(),
+            ("preserve", "nowrap") => "pre".to_string(),
+            ("preserve", "wrap") => "pre-wrap".to_string(),
+            ("preserve-breaks", "wrap") => "pre-line".to_string(),
+            (collapse, mode) => join(&[(collapse, "collapse"), (mode, "wrap")], "normal"),
+        },
+        "text-wrap" => join(&[(v[0], "wrap"), (v[1], "auto")], "wrap"),
+        "list-style" => {
+            let (ty, position, image) = (v[0], v[1], v[2]);
+            // `none` is the type and the image.
+            if ty == "none" && image == "none" {
+                join(&[(position, "outside"), ("none", "")], "none")
+            } else {
+                join(&[(position, "outside"), (image, "none"), (ty, "disc")], "disc")
+            }
+        }
+        "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
+        "text-decoration" => join(&[(v[0], "none"), (v[1], current.unwrap_or("currentcolor"))], "none"),
+        "text-emphasis" if current.is_some() => v.join(" "),
+        "text-emphasis" => join(&[(v[0], "none"), (v[1], "currentcolor")], "none"),
+        "transition" => return transition(v),
+        "animation" => return animation(v),
+        _ => return None,
+    })
+}
+
+/// The shortest text of two values.
+fn pair(a: &str, b: &str) -> String {
+    if a == b { a.to_string() } else { format!("{a} {b}") }
+}
+
+/// The shortest text of the values of the four sides in the order top, right, bottom, left.
+fn sides(v: &[&str]) -> String {
+    let n = match (v[1] == v[3], v[0] == v[2], v[0] == v[1]) {
+        (true, true, true) => 1,
+        (true, true, false) => 2,
+        (true, false, _) => 3,
+        _ => 4,
+    };
+    v[..n].join(" ")
+}
+
+/// The text of `grid-row`, `grid-column`, and `grid-area`: a line that the parser makes from the line before it is
+/// not in the text.
+fn grid_lines(v: &[&str]) -> String {
+    // The line that an absent line is, for the line `v[i]`.
+    let implied = |from: &str| {
+        let name = from != "auto" && !from.contains(' ') && !from.starts_with(|c: char| c.is_ascii_digit() || c == '-' && from[1..].starts_with(|c: char| c.is_ascii_digit()));
+        if name { from.to_string() } else { "auto".to_string() }
+    };
+    let mut n = v.len();
+    while n > 1 {
+        // The third line of `grid-area` is the end of the first; the other lines follow the line of their axis.
+        let from = if v.len() == 4 && n > 2 { n - 3 } else { 0 };
+        if v[n - 1] != implied(v[from]) {
+            break;
+        }
+        n -= 1;
+    }
+    v[..n].join(" / ")
+}
+
+fn grid_template(rows: &str, columns: &str, areas: &str) -> Option<String> {
+    if areas == "none" {
+        return Some(if rows == "none" && columns == "none" { "none".to_string() } else { format!("{rows} / {columns}") });
+    }
+    // The form with one string for each row: each row is one track without a repetition.
+    let strings = components(areas);
+    let fits = |list: &str| components(list).iter().all(|t| !t.starts_with("repeat(") && *t != "subgrid");
+    if !fits(rows) || !fits(columns) || rows == "none" {
+        return None;
+    }
+    let mut out: Vec<&str> = Vec::new();
+    let mut next = strings.iter();
+    for track in components(rows) {
+        if track.starts_with('[') {
+            out.push(track);
+            continue;
+        }
+        out.push(next.next()?);
+        if track != "auto" {
+            out.push(track);
+        }
+    }
+    if next.next().is_some() {
+        return None;
+    }
+    let mut text = out.join(" ");
+    if columns != "none" {
+        text.push_str(" / ");
+        text.push_str(columns);
+    }
+    Some(text)
+}
+
+/// The text of `background` or `mask`. The lists of the layers must have one length.
+fn layers(v: &[&str], mask: bool) -> Option<String> {
+    let (color, lists) = if mask { (None, v) } else { (Some(v[0]), &v[1..]) };
+    let lists: Vec<Vec<&str>> = lists.iter().map(|l| items(l)).collect();
+    let count = lists[0].len();
+    if lists.iter().any(|l| l.len() != count) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let get = |k: usize| lists.get(k).map_or("", |l| l[i]);
+        let mut parts = Vec::new();
+        if get(0) != "none" {
+            parts.push(get(0).to_string());
+        }
+        let (position, size) = (get(1), get(2));
+        if size != "auto" {
+            parts.push(format!("{position} / {size}"));
+        } else if !matches!(position, "0% 0%" | "0px 0px" | "left top") {
+            parts.push(position.to_string());
+        }
+        if get(3) != "repeat" {
+            parts.push(get(3).to_string());
+        }
+        if !mask {
+            let (origin, clip, attachment) = (get(4), get(5), get(6));
+            if attachment != "scroll" {
+                parts.push(attachment.to_string());
+            }
+            if origin == clip {
+                parts.push(origin.to_string());
+            } else if (origin, clip) != ("padding-box", "border-box") {
+                parts.push(format!("{origin} {clip}"));
+            }
+            if i + 1 == count {
+                parts.extend(color.filter(|c| *c != "transparent").map(str::to_string));
+            }
+        }
+        out.push(if parts.is_empty() { "none".to_string() } else { parts.join(" ") });
+    }
+    Some(out.join(", "))
+}
+
+fn transition(v: &[&str]) -> Option<String> {
+    let lists: Vec<Vec<&str>> = v.iter().map(|l| items(l)).collect();
+    let count = lists[0].len();
+    if lists.iter().any(|l| l.len() != count) || (count > 1 && lists[0].contains(&"none")) {
+        return None;
+    }
+    let one = |i: usize| {
+        let (property, duration, easing, delay, behavior) = (lists[0][i], lists[1][i], lists[2][i], lists[3][i], lists[4][i]);
+        let mut out = Vec::new();
+        if property != "all" {
+            out.push(property);
+        }
+        // The first time is the duration.
+        if !zero_time(duration) || !zero_time(delay) {
+            out.push(duration);
+        }
+        if easing != "ease" {
+            out.push(easing);
+        }
+        if !zero_time(delay) {
+            out.push(delay);
+        }
+        if behavior != "normal" {
+            out.push(behavior);
+        }
+        if out.is_empty() { "all".to_string() } else { out.join(" ") }
+    };
+    Some((0..count).map(one).collect::<Vec<_>>().join(", "))
+}
+
+fn zero_time(text: &str) -> bool {
+    matches!(text, "0s" | "0ms")
+}
+
+fn animation(v: &[&str]) -> Option<String> {
+    let lists: Vec<Vec<&str>> = v.iter().map(|l| items(l)).collect();
+    let count = lists[0].len();
+    if lists.iter().any(|l| l.len() != count) {
+        return None;
+    }
+    const INITIAL: [&str; 7] = ["0s", "ease", "0s", "1", "normal", "none", "running"];
+    let one = |i: usize| {
+        let name = lists[7][i];
+        // A name that is a keyword of another part: each part is in the text, so that the name stays the name.
+        let like_keyword = AnimationDirection::from_kw(name).is_some()
+            || AnimationPlayState::from_kw(name).is_some()
+            || (name != "none" && AnimationFillMode::from_kw(name).is_some())
+            || name == "infinite"
+            || super::properties::easing_from_text(name).is_some();
+        let delay = !zero_time(lists[2][i]);
+        let mut out = Vec::new();
+        for (k, initial) in INITIAL.iter().enumerate() {
+            let value = lists[k][i];
+            let shown = match k {
+                0 => !zero_time(value) || delay,
+                2 => delay,
+                _ => value != *initial,
+            };
+            if shown || like_keyword {
+                out.push(value);
+            }
+        }
+        if name != "none" {
+            out.push(name);
+        }
+        if out.is_empty() { "none".to_string() } else { out.join(" ") }
+    };
+    Some((0..count).map(one).collect::<Vec<_>>().join(", "))
+}
+
+// ---- The values that a specified value and a computed value write in the same way ----
+
+fn decor_text(lines: DecorLines) -> String {
+    let names = [(DecorLines::UNDERLINE, "underline"), (DecorLines::OVERLINE, "overline"), (DecorLines::LINE_THROUGH, "line-through")];
+    let list: Vec<&str> = names.iter().filter(|(bit, _)| lines.0 & bit != 0).map(|(_, n)| *n).collect();
+    if list.is_empty() { "none".to_string() } else { list.join(" ") }
+}
+
+fn auto_flow_text(flow: GridAutoFlow) -> String {
+    match (flow.column, flow.dense) {
+        (false, false) => "row",
+        (false, true) => "dense",
+        (true, false) => "column",
+        (true, true) => "column dense",
+    }
+    .to_string()
+}
+
+fn ident(name: &str) -> String {
+    let mut out = String::new();
+    let _ = cssparser::serialize_identifier(name, &mut out);
+    out
+}
+
+fn grid_line_text(line: &GridLine) -> String {
+    match line {
+        GridLine::Auto => "auto".to_string(),
+        GridLine::Ident(name) => ident(name),
+        GridLine::Line(n, None) => n.to_string(),
+        GridLine::Line(n, Some(name)) => format!("{n} {}", ident(name)),
+        GridLine::Span(n, None) => format!("span {n}"),
+        GridLine::Span(1, Some(name)) => format!("span {}", ident(name)),
+        GridLine::Span(n, Some(name)) => format!("span {n} {}", ident(name)),
+    }
+}
+
+fn repeat_text(x: RepeatMode, y: RepeatMode) -> String {
+    let word = |m: RepeatMode| match m {
+        RepeatMode::Repeat => "repeat",
+        RepeatMode::Space => "space",
+        RepeatMode::Round => "round",
+        RepeatMode::NoRepeat => "no-repeat",
+    };
+    match (x, y) {
+        (RepeatMode::Repeat, RepeatMode::NoRepeat) => "repeat-x".to_string(),
+        (RepeatMode::NoRepeat, RepeatMode::Repeat) => "repeat-y".to_string(),
+        (x, y) => pair(word(x), word(y)),
+    }
+}
+
+fn areas_text(areas: &GridAreas) -> String {
+    if areas.rows == 0 {
+        return "none".to_string();
+    }
+    let mut cells = vec![vec!["."; areas.columns]; areas.rows];
+    for a in &areas.areas {
+        for row in &mut cells[a.rows.0..a.rows.1] {
+            row[a.columns.0..a.columns.1].fill(&a.name);
+        }
+    }
+    cells.iter().map(|row| quoted(&row.join(" "))).collect::<Vec<_>>().join(" ")
+}
+
+fn counters_text(list: &[(String, i32)]) -> String {
+    if list.is_empty() {
+        return "none".to_string();
+    }
+    list.iter().map(|(name, n)| format!("{} {n}", ident(name))).collect::<Vec<_>>().join(" ")
+}
+
+fn quotes_text(pairs: &[(String, String)]) -> String {
+    pairs.iter().map(|(a, b)| format!("{} {}", quoted(a), quoted(b))).collect::<Vec<_>>().join(" ")
+}
+
+fn content_list_text(list: &[ContentItem], url: &dyn Fn(&str) -> String) -> String {
+    // `decimal` is the style of a counter without a style.
+    let style = |s: &CounterStyle| match style_text(s) {
+        s if s == "decimal" => String::new(),
+        s => format!(", {s}"),
+    };
+    list.iter()
+        .map(|item| match item {
+            ContentItem::Text(s) => quoted(s),
+            ContentItem::Attr(name, fallback) if fallback.is_empty() => format!("attr({})", ident(name)),
+            ContentItem::Attr(name, fallback) => format!("attr({}, {})", ident(name), quoted(fallback)),
+            ContentItem::Counter(name, s) => format!("counter({}{})", ident(name), style(s)),
+            ContentItem::Counters(name, separator, s) => format!("counters({}, {}{})", ident(name), quoted(separator), style(s)),
+            ContentItem::OpenQuote => "open-quote".to_string(),
+            ContentItem::CloseQuote => "close-quote".to_string(),
+            ContentItem::NoOpenQuote => "no-open-quote".to_string(),
+            ContentItem::NoCloseQuote => "no-close-quote".to_string(),
+            ContentItem::Image(u) => format!("url({})", quoted(&url(u))),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn breadth_text<L>(b: &Breadth<L>, len: &dyn Fn(&L) -> String) -> String {
+    match b {
+        Breadth::Len(l) => len(l),
+        Breadth::Fr(f) => format!("{}fr", number(*f)),
+        Breadth::MinContent => "min-content".to_string(),
+        Breadth::MaxContent => "max-content".to_string(),
+        Breadth::Auto => "auto".to_string(),
+        Breadth::FitContent(l) => format!("fit-content({})", len(l)),
+    }
+}
+
+fn track_text<L>(t: &TrackSize<L>, len: &dyn Fn(&L) -> String) -> String {
+    let (min, max) = (breadth_text(&t.min, len), breadth_text(&t.max, len));
+    if min == max || (min == "auto" && matches!(t.max, Breadth::Fr(_) | Breadth::FitContent(_))) {
+        max
+    } else {
+        format!("minmax({min}, {max})")
+    }
+}
+
+fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String {
+    if list.is_empty() {
+        return "none".to_string();
+    }
+    let names = |n: &[String]| format!("[{}]", n.iter().map(|n| ident(n)).collect::<Vec<_>>().join(" "));
+    list.iter()
+        .map(|e| match e {
+            TrackEntry::Names(n) => names(n),
+            TrackEntry::Track(t) => track_text(t, len),
+            // A repetition has no repetition in it.
+            TrackEntry::Repeat { fit, entries } => format!("repeat({}, {})", if *fit { "auto-fit" } else { "auto-fill" }, tracks_text(entries, len)),
+            TrackEntry::Subgrid => "subgrid".to_string(),
+            TrackEntry::NameRepeat(lists) => format!("repeat(auto-fill, {})", lists.iter().map(|n| names(n)).collect::<Vec<_>>().join(" ")),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ---- Computed values ----
+
+/// A computed length with a percentage.
+pub fn lp(v: LP) -> String {
+    let px = |v: f32| format!("{}px", number((v * 1000.0).round() / 1000.0));
+    if v.percent == 0.0 {
+        return if v.percent.is_sign_negative() && v.px == 0.0 { "0%".to_string() } else { px(v.px) };
+    }
+    let linear = match v.px {
+        0.0 => percent(v.percent),
+        p if p < 0.0 => format!("{} - {}", percent(v.percent), px(-p)),
+        p => format!("{} + {}", percent(v.percent), px(p)),
+    };
+    // The limits are those of `min()`, `max()`, and `clamp()`.
+    match (v.lo.is_finite(), v.hi.is_finite()) {
+        (false, false) if v.px == 0.0 => linear,
+        (false, false) => format!("calc({linear})"),
+        (true, false) => format!("max({linear}, {})", px(v.lo)),
+        (false, true) => format!("min({linear}, {})", px(v.hi)),
+        (true, true) => format!("clamp({}, {linear}, {})", px(v.lo), px(v.hi)),
+    }
+}
+
+/// What the computed text of a longhand needs from the element and its document.
+pub struct Computed<'a> {
+    pub style: &'a ComputedStyle,
+    /// The units of the lengths that the style keeps as the style sheet gives them (the lengths of a gradient).
+    pub ctx: Ctx,
+    /// The used color as text.
+    pub color: &'a dyn Fn(&CssColor) -> String,
+    /// The absolute URL.
+    pub url: &'a dyn Fn(&str) -> String,
+}
+
+fn list<T>(layers: &Layers<T>, text: impl Fn(&T) -> String) -> String {
+    layers.0.iter().map(text).collect::<Vec<_>>().join(", ")
+}
+
+/// The name of a keyword value: the name of the variant with hyphens.
+fn kw(v: &dyn std::fmt::Debug) -> String {
+    let mut out = String::new();
+    for (i, c) in format!("{v:?}").chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+impl Computed<'_> {
+    fn len(&self, l: &Len) -> String {
+        lp(l.to_lp(&self.ctx))
+    }
+
+    fn at(&self, at: &[Len; 2]) -> String {
+        format!("{} {}", self.len(&at[0]), self.len(&at[1]))
+    }
+
+    fn image(&self, image: &BgImage) -> String {
+        match image {
+            BgImage::None => "none".to_string(),
+            BgImage::Url(u) => format!("url({})", quoted(&(self.url)(u))),
+            BgImage::Gradient(g) => self.gradient(g),
+        }
+    }
+
+    fn gradient(&self, g: &Gradient) -> String {
+        let mut parts = Vec::new();
+        let center = |at: &[Len; 2]| *at == [Len::Pct(0.5), Len::Pct(0.5)];
+        let name = match &g.kind {
+            GradientKind::Linear(angle) => {
+                match angle {
+                    GradientAngle::Degrees(180.0) => {}
+                    GradientAngle::Degrees(a) => parts.push(format!("{}deg", number(*a))),
+                    GradientAngle::Corner(x, y) => {
+                        let x = if *x < 0.0 { " left" } else if *x > 0.0 { " right" } else { "" };
+                        let y = if *y < 0.0 { " top" } else if *y > 0.0 { " bottom" } else { "" };
+                        if (x, y) != ("", " bottom") {
+                            parts.push(format!("to{x}{y}"));
+                        }
+                    }
+                }
+                "linear-gradient"
+            }
+            GradientKind::Radial { ellipse, size, at } => {
+                let mut words = Vec::new();
+                match size {
+                    RadialSize::Circle(r) => words.push(self.len(r)),
+                    RadialSize::Ellipse(x, y) => words.push(format!("{} {}", self.len(x), self.len(y))),
+                    size => {
+                        if !ellipse {
+                            words.push("circle".to_string());
+                        }
+                        if *size != RadialSize::FarthestCorner {
+                            words.push(kw(size));
+                        }
+                    }
+                }
+                if !center(at) {
+                    words.push(format!("at {}", self.at(at)));
+                }
+                if !words.is_empty() {
+                    parts.push(words.join(" "));
+                }
+                "radial-gradient"
+            }
+            GradientKind::Conic { from, at } => {
+                let mut words = Vec::new();
+                if *from != 0.0 {
+                    words.push(format!("from {}deg", number(*from)));
+                }
+                if !center(at) {
+                    words.push(format!("at {}", self.at(at)));
+                }
+                if !words.is_empty() {
+                    parts.push(words.join(" "));
+                }
+                "conic-gradient"
+            }
+        };
+        parts.extend(g.stops.iter().map(|stop| match stop {
+            GradientStop::Color(c, None) => (self.color)(c),
+            GradientStop::Color(c, Some(l)) => format!("{} {}", (self.color)(c), self.len(l)),
+            GradientStop::Hint(l) => self.len(l),
+        }));
+        format!("{}{name}({})", if g.repeating { "repeating-" } else { "" }, parts.join(", "))
+    }
+
+    fn size(&self, size: &BgSize) -> String {
+        let one = |s: &Size| match s {
+            Size::Lp(l) => lp(*l),
+            _ => "auto".to_string(),
+        };
+        match size {
+            BgSize::Cover => "cover".to_string(),
+            BgSize::Contain => "contain".to_string(),
+            BgSize::Explicit(a, b) if b.is_auto() => one(a),
+            BgSize::Explicit(a, b) => format!("{} {}", one(a), one(b)),
+        }
+    }
+
+    fn clip_path(&self, path: &ClipPath<LP>) -> String {
+        let point = |p: &[LP; 2]| format!("{} {}", lp(p[0]), lp(p[1]));
+        let radius = |r: &ShapeRadius<LP>| match r {
+            ShapeRadius::ClosestSide => "closest-side".to_string(),
+            ShapeRadius::FarthestSide => "farthest-side".to_string(),
+            ShapeRadius::Length(l) => lp(*l),
+        };
+        match path {
+            ClipPath::None => "none".to_string(),
+            ClipPath::Inset(edges, radii) => {
+                let text = |v: &[LP; 4]| {
+                    let v = v.map(lp);
+                    sides(&v.each_ref().map(String::as_str))
+                };
+                let radii = text(radii);
+                if radii == "0px" { format!("inset({})", text(edges)) } else { format!("inset({} round {radii})", text(edges)) }
+            }
+            ClipPath::Circle(ShapeRadius::ClosestSide, at) => format!("circle(at {})", point(at)),
+            ClipPath::Circle(r, at) => format!("circle({} at {})", radius(r), point(at)),
+            ClipPath::Ellipse(ShapeRadius::ClosestSide, ShapeRadius::ClosestSide, at) => format!("ellipse(at {})", point(at)),
+            ClipPath::Ellipse(x, y, at) => format!("ellipse({} {} at {})", radius(x), radius(y), point(at)),
+            ClipPath::Polygon(points, even_odd) => {
+                let points: Vec<String> = points.iter().map(point).collect();
+                format!("polygon({}{})", if *even_odd { "evenodd, " } else { "" }, points.join(", "))
+            }
+        }
+    }
+
+    /// The value of a presentation property of SVG. A property without a declaration has the initial value.
+    fn svg(&self, prop: Prop, value: &SvgValue) -> String {
+        let Some(text) = &value.0 else {
+            return match prop {
+                Prop::Fill | Prop::StopColor => "rgb(0, 0, 0)",
+                Prop::Stroke | Prop::StrokeDasharray => "none",
+                Prop::StrokeWidth => "1px",
+                Prop::StrokeLinecap => "butt",
+                Prop::StrokeLinejoin => "miter",
+                Prop::StrokeMiterlimit => "4",
+                Prop::StrokeDashoffset => "0px",
+                Prop::FillRule | Prop::ClipRule => "nonzero",
+                _ => "1",
+            }
+            .to_string();
+        };
+        if matches!(prop, Prop::Fill | Prop::Stroke | Prop::StopColor) {
+            let mut input = ParserInput::new(text);
+            let mut parser = Parser::new(&mut input);
+            if let Ok(c) = parser.parse_entirely(|i| parse_color(i).map_err(|_| i.new_custom_error::<(), ()>(()))) {
+                return (self.color)(&c);
+            }
+        }
+        normal(text, Rules { zero: Zero::Number, names: false })
+    }
+
+    /// The text of a longhand, or `None` if `computed_text` of the bindings gives it.
+    pub fn text(&self, prop: Prop) -> Option<String> {
+        use Prop as P;
+        let s = self.style;
+        let seconds = |ms: &f32| format!("{}s", number(ms / 1000.0));
+        let position = |p: &[LP; 2]| format!("{} {}", lp(p[0]), lp(p[1]));
+        let tracks = |t: &[TrackSize<LP>]| t.iter().map(|t| track_text(t, &|l| lp(*l))).collect::<Vec<_>>().join(" ");
+        Some(match prop {
+            P::BackgroundImage => list(&s.background_image, |i| self.image(i)),
+            P::BackgroundPosition => list(&s.background_position, position),
+            P::BackgroundSize => list(&s.background_size, |v| self.size(v)),
+            P::BackgroundRepeat => list(&s.background_repeat, |r| repeat_text(r.x, r.y)),
+            P::BackgroundOrigin => list(&s.background_origin, |v| kw(v)),
+            P::BackgroundClip => list(&s.background_clip, |v| kw(v)),
+            P::BackgroundAttachment => list(&s.background_attachment, |v| kw(v)),
+            P::MaskImage => list(&s.mask_image, |i| self.image(i)),
+            P::MaskPosition => list(&s.mask_position, position),
+            P::MaskSize => list(&s.mask_size, |v| self.size(v)),
+            P::MaskRepeat => list(&s.mask_repeat, |r| repeat_text(r.x, r.y)),
+            P::TextDecorationLine => decor_text(s.text_decoration_line),
+            P::VerticalAlign => match s.vertical_align {
+                VerticalAlign::Length(l) => lp(l),
+                other => kw(&other),
+            },
+            P::TextOverflow => kw(&s.text_overflow),
+            P::ScrollbarWidth => kw(&s.scrollbar_width),
+            P::AlignSelf => kw(&s.align_self),
+            P::AlignContent => kw(&s.align_content),
+            P::BreakBefore => kw(&s.break_before),
+            P::BreakAfter => kw(&s.break_after),
+            P::JustifyItems => kw(&s.justify_items),
+            P::JustifySelf => kw(&s.justify_self),
+            P::GridTemplateColumns => tracks_text(&s.grid_template_columns, &|l| lp(*l)),
+            P::GridTemplateRows => tracks_text(&s.grid_template_rows, &|l| lp(*l)),
+            P::GridTemplateAreas => areas_text(&s.grid_template_areas),
+            P::GridAutoColumns => tracks(&s.grid_auto_columns),
+            P::GridAutoRows => tracks(&s.grid_auto_rows),
+            P::GridAutoFlow => auto_flow_text(s.grid_auto_flow),
+            P::GridRowStart => grid_line_text(&s.grid_row_start),
+            P::GridRowEnd => grid_line_text(&s.grid_row_end),
+            P::GridColumnStart => grid_line_text(&s.grid_column_start),
+            P::GridColumnEnd => grid_line_text(&s.grid_column_end),
+            P::OutlineStyle => kw(&s.outline_style),
+            P::ClipPath => self.clip_path(&s.clip_path),
+            P::Content => match &s.content {
+                Content::Normal => "normal".to_string(),
+                Content::None => "none".to_string(),
+                Content::Items(items) => content_list_text(items, self.url),
+            },
+            P::CounterReset => counters_text(&s.counter_reset),
+            P::CounterIncrement => counters_text(&s.counter_increment),
+            P::CounterSet => counters_text(&s.counter_set),
+            P::ObjectFit => kw(&s.object_fit),
+            P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.ratio) {
+                (_, None) => "auto".to_string(),
+                (auto, Some(r)) => format!("{}{} / 1", if auto { "auto " } else { "" }, number(r)),
+            },
+            P::TransitionProperty => list(&s.transition_property, |p| match p {
+                TransitionProperty::All => "all".to_string(),
+                TransitionProperty::None => "none".to_string(),
+                TransitionProperty::Name(n) => ident(n),
+            }),
+            P::TransitionDuration => list(&s.transition_duration, seconds),
+            P::TransitionDelay => list(&s.transition_delay, seconds),
+            P::TransitionTimingFunction => list(&s.transition_timing_function, Easing::text),
+            P::AnimationName => list(&s.animation_name, |n| n.as_ref().map_or("none".to_string(), |n| ident(n))),
+            P::AnimationDuration => list(&s.animation_duration, seconds),
+            P::AnimationDelay => list(&s.animation_delay, seconds),
+            P::AnimationTimingFunction => list(&s.animation_timing_function, Easing::text),
+            P::AnimationIterationCount => list(&s.animation_iteration_count, |n| number(*n)),
+            P::AnimationDirection => list(&s.animation_direction, |v| kw(v)),
+            P::AnimationFillMode => list(&s.animation_fill_mode, |v| kw(v)),
+            P::AnimationPlayState => list(&s.animation_play_state, |v| kw(v)),
+            P::ListStylePosition => kw(&s.list_style_position),
+            P::ListStyleImage => self.image(&s.list_style_image),
+            P::Quotes => match &s.quotes {
+                Quotes::Auto => "auto".to_string(),
+                Quotes::None => "none".to_string(),
+                Quotes::Pairs(pairs) => quotes_text(pairs),
+            },
+            P::CaptionSide => kw(&s.caption_side),
+            P::Fill => self.svg(prop, &s.fill),
+            P::Stroke => self.svg(prop, &s.stroke),
+            P::FillOpacity => self.svg(prop, &s.fill_opacity),
+            P::StrokeOpacity => self.svg(prop, &s.stroke_opacity),
+            P::StrokeWidth => self.svg(prop, &s.stroke_width),
+            P::StrokeLinecap => self.svg(prop, &s.stroke_linecap),
+            P::StrokeLinejoin => self.svg(prop, &s.stroke_linejoin),
+            P::StrokeMiterlimit => self.svg(prop, &s.stroke_miterlimit),
+            P::StrokeDasharray => self.svg(prop, &s.stroke_dasharray),
+            P::StrokeDashoffset => self.svg(prop, &s.stroke_dashoffset),
+            P::FillRule => self.svg(prop, &s.fill_rule),
+            P::ClipRule => self.svg(prop, &s.clip_rule),
+            P::StopColor => self.svg(prop, &s.stop_color),
+            P::StopOpacity => self.svg(prop, &s.stop_opacity),
+            _ => return None,
+        })
+    }
+}

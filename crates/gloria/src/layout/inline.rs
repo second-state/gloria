@@ -1287,6 +1287,8 @@ fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
         node: b.node,
         border,
         padding,
+        margin: Edges::default(),
+        inset: Edges::default(),
         content: BoxContent::None,
         inline: true,
         first_baseline: None,
@@ -1917,7 +1919,6 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         }
         let top = baseline - frame.shift - ib.metrics.ascent - d.padding.top - d.border.top;
         let height = ib.metrics.ascent + ib.metrics.descent + d.bp_v();
-        let (rx, ry) = cx.relative_offset(&ib.b.style, cb, style.direction == Direction::Rtl);
         let rect = Rect::new(frame.x, top, *x - frame.x, height);
         let mut border = d.border;
         let mut padding = d.padding;
@@ -1929,10 +1930,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             border.right = 0.0;
             padding.right = 0.0;
         }
-        let mut frag = Fragment::new_box(
-            Rect::new(rect.x + rx, rect.y + ry, rect.width, rect.height),
-            inline_box(ib.b, border, padding),
-        );
+        let mut frag = Fragment::new_box(rect, BoxFrag { margin: d.margin, ..inline_box(ib.b, border, padding) });
+        let (rx, ry) = cx.relative(&mut frag, &ib.b.style, cb, style.direction == Direction::Rtl);
+        frag.rect = rect.translate(rx, ry);
         for mut c in frame.children {
             c.rect.x -= rect.x;
             c.rect.y -= rect.y;
@@ -2052,7 +2052,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     None if v.align == VerticalAlign::Bottom => line_height - v.height,
                     None => 0.0,
                 };
-                let (rx, ry) = cx.relative_offset(&ab.style, cb, style.direction == Direction::Rtl);
+                let (rx, ry) = cx.relative(&mut frag, &ab.style, cb, style.direction == Direction::Rtl);
                 frag.rect.x = x + dims.margin.left + rx;
                 frag.rect.y = top + dims.margin.top + ry;
                 let mark = v.mark.take().map(|mark| {

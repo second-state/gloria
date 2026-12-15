@@ -1,6 +1,7 @@
 //! Layout: from the box tree to the fragment tree.
 
 pub mod block;
+pub mod boxes;
 pub mod flex;
 pub mod flip;
 pub mod float;
@@ -169,6 +170,8 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
             node: None,
             border: Edges::default(),
             padding: Edges::default(),
+            margin: Edges::default(),
+            inset: Edges::default(),
             content: BoxContent::None,
             inline: false,
             first_baseline: None,
@@ -303,6 +306,8 @@ impl<'a> LayoutCx<'a> {
                 node: b.node,
                 border: dims.border,
                 padding: dims.padding,
+                margin: dims.margin,
+                inset: Edges::default(),
                 content: BoxContent::None,
                 inline: false,
                 first_baseline: None,
@@ -923,6 +928,7 @@ impl<'a> LayoutCx<'a> {
             if let Some(bf) = frag.as_box_mut() {
                 bf.style = b.style.clone();
                 bf.flow = Some(from);
+                bf.margin = b.style.margin(cb.width);
             }
             return frag;
         }
@@ -952,6 +958,7 @@ impl<'a> LayoutCx<'a> {
             // the writing mode of its content.
             bf.style = b.style.clone();
             bf.flow = Some(from);
+            bf.margin = b.style.margin(cb.width);
         }
         if to.is_vertical() {
             // In a vertical line, the center of the box is on the center line of the upright text around it.
@@ -1174,10 +1181,19 @@ impl<'a> LayoutCx<'a> {
         let (bw, bh) = (frag.rect.width, frag.rect.height);
 
         // The horizontal position.
+        let mut margin = dims.margin;
         let x = match (left, right) {
             (Some(l), Some(r)) => {
                 let free = cb.width - l - r - bw;
                 let (ml, mr) = (style.margin_left.is_auto(), style.margin_right.is_auto());
+                (margin.left, margin.right) = match (ml, mr) {
+                    (true, true) if free >= 0.0 => (free / 2.0, free / 2.0),
+                    (true, true) if cb_rtl => (free, 0.0),
+                    (true, true) => (0.0, free),
+                    (true, false) => (free - margin.right, margin.right),
+                    (false, true) => (margin.left, free - margin.left),
+                    (false, false) => (margin.left, margin.right),
+                };
                 match (ml, mr) {
                     (true, true) if free >= 0.0 => l + free / 2.0,
                     // The box is too wide for two `auto` margins: the margin at the start is zero.
@@ -1198,6 +1214,12 @@ impl<'a> LayoutCx<'a> {
             (Some(t), Some(bt)) => {
                 let free = cb_rect.height - t - bt - bh;
                 let (mt, mb) = (style.margin_top.is_auto(), style.margin_bottom.is_auto());
+                (margin.top, margin.bottom) = match (mt, mb) {
+                    (true, true) => (free / 2.0, free / 2.0),
+                    (true, false) => (free - margin.bottom, margin.bottom),
+                    (false, true) => (margin.top, free - margin.top),
+                    (false, false) => (margin.top, margin.bottom),
+                };
                 match (mt, mb) {
                     (true, true) => t + free / 2.0,
                     (true, false) => t + free - dims.margin.bottom,
@@ -1210,7 +1232,37 @@ impl<'a> LayoutCx<'a> {
         };
         frag.rect.x = cb_rect.x + x;
         frag.rect.y = cb_rect.y + y;
+        if let Some(bf) = frag.as_box_mut() {
+            bf.margin = margin;
+            // An `auto` offset is the distance between the margin box and the containing block.
+            bf.inset = Edges {
+                top: top.unwrap_or(y - margin.top),
+                right: right.unwrap_or(cb_rect.width - x - bw - margin.right),
+                bottom: bottom.unwrap_or(cb_rect.height - y - bh - margin.bottom),
+                left: left.unwrap_or(x - margin.left),
+            };
+        }
         frag
+    }
+
+    /// `relative_offset` for the fragment of the box. The fragment gets the used values of its offsets.
+    fn relative(&self, frag: &mut Fragment, style: &ComputedStyle, cb: Cb, rtl: bool) -> (f32, f32) {
+        if !matches!(style.position, Position::Relative | Position::Sticky) {
+            return (0.0, 0.0);
+        }
+        let [left, right] = [style.left, style.right].map(|v| v.resolve(Some(cb.width)));
+        let [top, bottom] = [style.top, style.bottom].map(|v| v.resolve(cb.height));
+        // The side of a relative box with `auto` has the negative offset of the other side.
+        let used = |own: Option<f32>, other: Option<f32>| match (own, other) {
+            (Some(v), _) => v,
+            _ if style.position == Position::Sticky => f32::NAN,
+            (None, Some(v)) if v != 0.0 => -v,
+            _ => 0.0,
+        };
+        if let Some(bf) = frag.as_box_mut() {
+            bf.inset = Edges { top: used(top, bottom), right: used(right, left), bottom: used(bottom, top), left: used(left, right) };
+        }
+        self.relative_offset(style, cb, rtl)
     }
 
     /// The offset of a box with `position: relative`. `rtl` is true if the containing block is from right to

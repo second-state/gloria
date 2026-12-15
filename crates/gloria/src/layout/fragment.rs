@@ -103,6 +103,11 @@ pub struct BoxFrag {
     pub node: Option<NodeId>,
     pub border: Edges,
     pub padding: Edges,
+    /// The used margins. An `auto` margin has the space that it takes. A script reads them (`getComputedStyle`).
+    pub margin: Edges,
+    /// The used values of `top`, `right`, `bottom`, and `left` of a positioned box, for `getComputedStyle`. NaN is
+    /// `auto`, which stays for a sticky box.
+    pub inset: Edges,
     pub content: BoxContent,
     /// True for a fragment of an inline box.
     pub inline: bool,

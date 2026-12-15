@@ -709,6 +709,64 @@ The parser expands a `repeat()` with a number. `grid-template-columns` and `grid
 its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `gap: normal` is a value of its own
 (`LP::NORMAL`): it is zero, but a subgrid with this value has the gap of its parent.
 
+### The style objects of the CSSOM
+
+`CSSStyleDeclaration` has three kinds: the `style` attribute of an element, the `style` of a style rule
+(`CSSStyleRule`), and the computed style. The names of the properties are the names of the engine: a name with
+`-webkit-` gives the standard property, and `webkitTransform` is `transform`.
+
+**Declaration blocks.** `css::declarations::Block` is the declaration block of CSSOM, section 6.6, for the first two
+kinds. A block has only longhands: a shorthand goes into its longhands when a script sets it. Thus
+`style.marginTop` has a value after `style.margin = '1px'`, `length` counts four properties, and
+`removeProperty('margin')` removes four. Each read and each write parses the text of the attribute or of the rule;
+the block does not stay. A write that changes nothing does not write the attribute.
+
+- **The text of a value** keeps the units and the names of the author, in one form (`css::serialize`): lower-case
+  keywords, `0px` for `0`, `rgb(255, 0, 0)` for `#f00`, one space between the components, and double quotes. The
+  parser of the longhands gives the text of each component (`properties::parse_with_sources`). `calc()` stays as it
+  is: the engine does not simplify it. The text of a custom property does not change.
+- **`var()`.** A shorthand with `var()` has no longhand values. The longhands read as an empty string, the
+  shorthand reads as its text, and `cssText` writes the shorthand one time, before the longhands that override it.
+  The state of the block is its text, so `removeProperty` of one longhand of such a shorthand has no effect.
+- **`cssText`** puts the longhands together again: the shorthands with the most longhands first (CSSOM, section
+  6.7.2). A shorthand is not used when a longhand between its longhands has the same logical property group
+  (`margin-inline-start` between `margin-top` and `margin-left`), or when the priorities are different.
+
+**Shorthands.** `properties::SHORTHANDS` lists all shorthands, and `serialize::shorthand_text` gives the text of each
+one from the texts of its longhands, for the three kinds. The result is an empty string if the shorthand cannot
+represent the longhands: lists of different lengths in `background`, sides with different borders in `border`, or
+one CSS-wide keyword between other values. A new shorthand must be in the list and in the function, and a new
+longhand must have a text in `computed_text` (`js/collections.rs`) or in `serialize::Computed`. The test
+`a_computed_style_gives_each_longhand` fails if a longhand has none.
+
+**The computed style** has each longhand, with the flow-relative names, in alphabetical order. The custom
+properties are not in the enumeration; `getPropertyValue('--x')` gives them. `cssText` is empty, and a write throws
+a `NoModificationAllowedError`. The resolved value (CSSOM, section 9) of these properties is the used value when the
+element has a box:
+
+| Property | Used value |
+|---|---|
+| `width`, `height` | The size of the content box, or of the border box for `box-sizing: border-box`. An inline box that is not replaced has the computed value. |
+| `margin-*`, `padding-*` | The length. An `auto` margin has the space that it takes. The rows and the groups of a table have the computed value. |
+| `top`, `right`, `bottom`, `left` of an absolute or fixed box | The length. `auto` is the distance from the margin box to the containing block. |
+| The same for a relative box | The length. `auto` is the negative of the other side, or `0px`. |
+| The same for a sticky box | The length of a percentage. `auto` stays. |
+
+The layout writes the used margins and offsets into the fragment (`BoxFrag::margin`, `BoxFrag::inset`; `flip.rs` turns
+them for a vertical writing mode). A new layout mode that gives space to `auto` margins must write them there.
+`layout::boxes::Boxes` has the fragments of each element, sorted by node. The page makes the list at the first read
+after a layout (`Core::boxes`), and the bytes are in the layout limit. A pseudo-element has the computed values.
+
+A keyword that is an alias has the name of the engine in a computed value: `start` in `align-items` is
+`flex-start`, and the `normal` of some alignment properties is `stretch` or `flex-start`.
+
+**Rules.** The text of a rule is its state (`#text` of `CSSRule` in `js/globals.js`). The `style` object of a
+`CSSStyleRule` keeps the rule and reads the declarations from that text (`hooks.ruleBlock`). A write changes the text
+of the rule, and then the text of the sheet (`hooks.setRuleBlock`). The rules in the block stay, after the
+declarations. `selectorText` has a setter; text that is not a selector list changes nothing.
+
+The tests are `crates/gloria/tests/cssom_style.rs`.
+
 ### `CSS.supports` and `@supports`
 
 `css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
@@ -4993,7 +5051,7 @@ Implemented:
   element local name", "valid attribute local name", "valid namespace prefix", "valid doctype name";
   `js/node.rs`, `documents.js`). The forbidden white space is ASCII white space.
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `textContent`, `innerText`, `querySelector`, `querySelectorAll`,
-  `matches`, `closest`, `getElementById`, `getElementsBy*`, the reflected attributes, `style` (inline declarations),
+  `matches`, `closest`, `getElementById`, `getElementsBy*`, the reflected attributes, `style` (section 5, "The style objects of the CSSOM"),
   `getComputedStyle`, `classList`, the form control properties (`value`, `checked`, `selected`, `selectedIndex`, `form`,
   `elements`, `validity`).
 - The rectangles of `getBoundingClientRect`, `getClientRects`, `Range`, `IntersectionObserver`, `offsetX`, and `offsetY`
@@ -5267,7 +5325,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |

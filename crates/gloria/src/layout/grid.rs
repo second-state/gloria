@@ -13,7 +13,7 @@ use super::tree::{BoxKind, LayoutBox};
 use super::{AbsPending, Cb, Dims, LayoutCx};
 use crate::css::grid::{is_subgrid, subgrid_names, subgrid_span, MAX_TRACKS};
 use crate::css::values::LP;
-use crate::geom::{Point, Rect, Size as GSize};
+use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1532,7 +1532,18 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 m.top,
                 align_of(style, item.b),
             );
-        let (rx, ry) = cx.relative_offset(cs, Cb { width: aw, height: Some(ah) }, rtl);
+        let (w, h) = (f.rect.width, f.rect.height);
+        if let Some(bf) = f.as_box_mut() {
+            // The used values of the `auto` margins.
+            let take = |free: f32, start: bool, end: bool| {
+                let each = free.max(0.0) / if start && end { 2.0 } else { 1.0 };
+                (if start { each } else { 0.0 }, if end { each } else { 0.0 })
+            };
+            let (left, right) = take(aw - w - m.horizontal(), cs.margin_left.is_auto(), cs.margin_right.is_auto());
+            let (top, bottom) = take(ah - h - m.vertical(), cs.margin_top.is_auto(), cs.margin_bottom.is_auto());
+            bf.margin = Edges { top: m.top + top, right: m.right + right, bottom: m.bottom + bottom, left: m.left + left };
+        }
+        let (rx, ry) = cx.relative(&mut f, cs, Cb { width: aw, height: Some(ah) }, rtl);
         f.rect.x = ox + ax + x + rx;
         f.rect.y = oy + ay + y + ry;
         // The baseline of the container is the baseline of the first item of the first row.
