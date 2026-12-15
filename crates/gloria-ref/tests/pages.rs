@@ -774,6 +774,32 @@ fn linebreak_page() {
     assert!(strict[0].1 != strict[2].1, "{strict:?}");
 }
 
+#[test]
+fn widgets_page() {
+    let (mut page, p) = render("widgets.html");
+    let mut rects = |selector: &str| -> Vec<(u32, u32, u32, u32)> {
+        let code = format!("[...document.querySelectorAll('{selector}')].map((e) => {{ const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(' '); }}).join()");
+        let text = page.eval(&code).expect("the rectangles");
+        text.split(',').map(|r| r.split(' ').map(|n| n.parse().expect("a number")).collect::<Vec<u32>>()).map(|v| (v[0], v[1], v[2], v[3])).collect()
+    };
+    let near = |a: (u8, u8, u8), b: (u8, u8, u8)| a.0.abs_diff(b.0) <= 3 && a.1.abs_diff(b.1) <= 3 && a.2.abs_diff(b.2) <= 3;
+    // The border image: the middle of the repeated stripes is full, and a box without an image keeps its border.
+    let boxes = rects(".bi");
+    let at = |(x, y, _, _): (u32, u32, u32, u32), dx: u32, dy: u32| pixel(&p, x + dx, y + dy);
+    assert!(near(at(boxes[2], 4, 4), (0x9e, 0x9e, 0x9e)));
+    // The corner, the middle of the top edge, and the filled middle of the image in three by three parts.
+    assert!(near(at(boxes[5], 6, 6), (0xc6, 0x28, 0x28)));
+    assert!(near(at(boxes[3], 44, 6), (0x15, 0x65, 0xc0)));
+    assert_eq!(at(boxes[3], 44, 32), (255, 255, 255));
+    assert!(near(at(boxes[5], 44, 32), (0x2e, 0x7d, 0x32)));
+    // The posters: `contain` shows the background of the box at the side, and `cover` does not.
+    let videos = rects("video");
+    assert_eq!((videos[0].2, videos[0].3), (110, 60));
+    assert!(near(at(videos[0], 4, 30), (0x26, 0x32, 0x38)) && near(at(videos[0], 35, 30), (0xff, 0xb3, 0x00)));
+    assert!(near(at(videos[1], 4, 30), (0xff, 0xb3, 0x00)));
+    assert!(near(at(videos[2], 55, 30), (0x26, 0x32, 0x38)));
+}
+
 /// `background-clip: text` with a black background gives the same picture as black text.
 #[test]
 fn a_text_clip_has_the_shape_of_the_text() {

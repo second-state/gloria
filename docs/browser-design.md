@@ -1818,7 +1818,11 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
 - `<canvas>` is a replaced box with the size of its bitmap: its `width` and `height` attributes, or 300 by 150 pixels
   (see "Canvas" below). The attributes are not presentational hints: they give the natural size and the ratio.
-- `<video>` and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+- `<video>` shows its `poster` (tests: `crates/gloria/tests/poster.rs`). The engine plays no media, so the video always
+  represents its poster frame, and the natural size of the box is the size of that picture. `object-fit` is `contain` in
+  the style sheet of the user agent. The page loads the poster as the image of a style: with the policy of the document,
+  and without an event for the element. Without a picture, the box is empty: 300 by 150 pixels, or its attributes.
+- `<object>` is an empty box of 300 by 150 pixels or of its attributes.
 - `<svg>` is a replaced box that shows a drawing (see "SVG" below).
 
 ### Images

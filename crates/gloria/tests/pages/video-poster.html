@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- The natural size of a video is the size of its poster, or 300 by 150 pixels without one. -->
+<style>html,body{margin:0;font-size:10px;line-height:12px} video{display:block}</style>
+<video id=natural poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/>"></video>
+<video id=width poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/>" style="width:40px"></video>
+<video id=attributes poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/>" width=100 height=100></video>
+<video id=auto-height poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/>" width=100 height=100 style="height:auto"></video>
+<video id=empty></video>
+<video id=broken poster="data:text/plain,a" width=60 height=30 style="height:auto;width:30px"></video>
+<div style="float:left"><video id=inline style="display:inline-block" poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/>"></video>a</div>

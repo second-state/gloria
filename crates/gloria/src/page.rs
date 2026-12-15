@@ -1714,6 +1714,11 @@ impl Core {
                 if let Some((target, _)) = self.element_source(dom, n) {
                     self.load_image_with(&target, element_policy(dom, n));
                 }
+            } else if dom.is_html(n, "video") {
+                if let Some(poster) = dom.attr(n, "poster").filter(|s| !s.is_empty()) {
+                    let target = resolve(&self.base_url, poster);
+                    self.load_image(&target);
+                }
             } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
                 if let Some(src) = dom.attr(n, "src").filter(|s| !s.is_empty()) {
                     let target = resolve(&self.base_url, src);

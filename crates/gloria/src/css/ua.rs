@@ -80,6 +80,7 @@ legend[align=center i] { justify-self: center; }
 legend[align=right i] { justify-self: right; }
 iframe { border: 2px inset; }
 img, video, canvas, iframe, embed, object, svg { display: inline-block; }
+video { object-fit: contain; }
 svg:not(:root) { overflow: hidden; }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial;

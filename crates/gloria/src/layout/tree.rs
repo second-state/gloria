@@ -1206,6 +1206,13 @@ impl Builder<'_> {
                     let (width, height) = crate::canvas::element_size(dom, node);
                     return replaced(Replaced::Canvas(width as f32, height as f32));
                 }
+                if name == "video" {
+                    // The page plays no media: a video always shows its poster frame.
+                    let poster = dom.attr(node, "poster").filter(|p| !p.is_empty()).and_then(|p| self.resources.image(p));
+                    if let Some(info) = poster {
+                        return replaced(Replaced::Image { info: Some(info), density: 1.0 });
+                    }
+                }
                 replaced(Replaced::Empty(dim("width", 300.0), dim("height", 150.0)))
             }
             "input" => {
