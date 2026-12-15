@@ -12,6 +12,8 @@ pub enum Sv {
     Kw(String),
     Len(Len),
     Num(f32),
+    /// `fit-content(<length-percentage>)` of a size property.
+    FitContent(Len),
     Color(CssColor),
     Families(Vec<String>),
     Image(BgImage),
@@ -693,6 +695,17 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "stretch",
             ],
         )
+        .or_else(|_| {
+            input.try_parse(|i| {
+                i.expect_function_matching("fit-content").map_err(|_| ())?;
+                i.parse_nested_block(|i| {
+                    let limit = parse_len_nonneg(i, true).map_err(|_| i.new_custom_error::<(), ()>(()))?;
+                    i.expect_exhausted()?;
+                    Ok(Sv::FitContent(limit))
+                })
+                .map_err(|_: cssparser::ParseError<()>| ())
+            })
+        })
         .or_else(|_| {
             let state = input.state();
             parse_len_nonneg(input, true)

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<title>The content keywords of the size properties</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.f{display:flex;width:200px;margin-bottom:5px}
+.g{display:grid;grid-template-columns:200px;margin-bottom:5px}
+.w{width:200px;margin-bottom:5px}
+</style>
+<!-- A flex item with a keyword: the flex base size is the width of the keyword, not the max-content width. -->
+<div class=f><div id=a style="width:min-content">aaa bbb ccc</div><div>x</div></div>
+<div class=f><div id=b style="width:max-content">aaa bbb ccc</div><div>x</div></div>
+<div class=f><div id=c style="width:fit-content(40px)">aaa bbb ccc</div><div>x</div></div>
+<div class=f><div id=d style="flex-basis:min-content">aaa bbb ccc</div><div>x</div></div>
+<div class=f><div id=e style="width:0;min-width:max-content">aaa bbb ccc</div><div>x</div></div>
+<div class=f><div id=f style="flex:1;max-width:min-content">aaa bbb ccc</div><div>x</div></div>
+<!-- A grid item and a block. -->
+<div class=g><div id=g style="width:min-content">aaa bbb ccc</div></div>
+<div class=w><div id=h style="width:fit-content(40px)">aaa bbb ccc</div></div>
+<!-- The container gets the contribution of the keyword. -->
+<div style="float:left"><div id=i style="width:min-content">aaa bbb ccc</div></div>

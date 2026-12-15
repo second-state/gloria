@@ -723,6 +723,7 @@ fn size(s: Size) -> String {
         Size::Lp(lp) if lp.px == 0.0 => format!("{}%", lp.percent * 100.0),
         Size::Lp(lp) => format!("calc({}% + {})", lp.percent * 100.0, px(lp.px)),
         Size::Auto => "auto".to_string(),
+        Size::FitContentFn(lp) => format!("fit-content({})", size(Size::Lp(lp))),
         other => kebab(&format!("{other:?}")),
     }
 }

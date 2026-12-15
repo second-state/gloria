@@ -380,6 +380,8 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// `fit-content(L)`: the `fit-content` width with the limit `L` in the place of the available width.
+    FitContentFn(LP),
 }
 
 impl Size {
@@ -415,6 +417,7 @@ impl FromSv for Size {
                 _ => None,
             },
             Sv::Len(l) => Some(Size::Lp(l.to_lp(ctx))),
+            Sv::FitContent(l) => Some(Size::FitContentFn(l.to_lp(ctx))),
             _ => None,
         }
     }

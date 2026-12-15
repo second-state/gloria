@@ -84,6 +84,17 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
         let (cmin, cmax) = cx.outer_intrinsic(c);
         // An item that can shrink and clips its content adds nothing to the min-content width.
         let cmin = if c.style.clips_overflow() && c.style.width.is_auto() { cmin - cx.intrinsic(c).0 } else { cmin };
+        // A content keyword in `flex-basis` is the flex base size of an item in a row.
+        let (cmin, cmax) = match c.style.flex_basis {
+            Size::Auto | Size::Lp(_) => (cmin, cmax),
+            _ if !row || matches!(c.kind, BoxKind::Replaced(_)) => (cmin, cmax),
+            kw => {
+                let dims = cx.dims(&c.style, 0.0);
+                let base = cx.keyword_width(c, kw, f32::INFINITY, 0.0, &dims);
+                let outer = cx.clamp_width(c, base, 0.0, &dims) + dims.bp_h() + dims.margin.horizontal();
+                (if c.style.flex_shrink == 0.0 { outer } else { cmin.min(outer) }, outer)
+            }
+        };
         if row {
             max += cmax;
             if style.flex_wrap == FlexWrap::Nowrap {
@@ -189,9 +200,18 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         };
         let main_prop = if row { cs.width } else { cs.height };
         let basis = if cs.flex_basis.is_auto() { main_prop } else { cs.flex_basis };
+        // A content keyword is a width on the inline axis (the main axis of a row). On the block axis it is the
+        // initial value of its property (CSS Sizing 3, section 3.2).
+        let keyword = |cx: &mut LayoutCx<'a>, size: Size| match size {
+            Size::MinContent | Size::MaxContent | Size::FitContent | Size::FitContentFn(_) if row && !matches!(c.kind, BoxKind::Replaced(_)) => {
+                Some(cx.keyword_width(c, size, content_w, content_w, &idims))
+            }
+            _ => None,
+        };
         let definite_basis = match basis {
             Size::Lp(lp) => lp.resolve_opt(definite_main).map(|v| to_content(v.max(0.0))),
-            _ => None,
+            Size::Auto => None,
+            kw => keyword(cx, kw),
         };
         // The content size on the main axis. In a column, it is the height after layout at the width of the item.
         let mut content_main: Option<f32> = None;
@@ -220,10 +240,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let (min_prop, max_prop) = if row { (cs.min_width, cs.max_width) } else { (cs.min_height, cs.max_height) };
         item.max_main = match max_prop {
             Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content).unwrap_or(f32::INFINITY),
-            _ => f32::INFINITY,
+            kw => keyword(cx, kw).unwrap_or(f32::INFINITY),
         };
+        let min_keyword = keyword(cx, min_prop);
         item.min_main = match min_prop {
             Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content).unwrap_or(0.0),
+            _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
             _ if cs.clips_overflow() => 0.0,
             _ => {
                 let content = if row {

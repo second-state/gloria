@@ -1358,6 +1358,29 @@ The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
   (CSS Sizing 3, section 2.1).
 
+### The content keywords of a size
+
+`width`, `min-width`, `max-width`, and `flex-basis` take `min-content`, `max-content`, `fit-content`, and
+`fit-content(<length-percentage>)` (CSS Sizing 3, section 3.2; `style::Size`, `LayoutCx::keyword_width`;
+tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html`).
+
+- `fit-content` is the max-content width, but not more than the available width and not less than the min-content
+  width. `fit-content(L)` has the limit `L` in the place of the available width. `L` is a width of the box that
+  `box-sizing` names, and a percentage in `L` is a part of the width of the containing block.
+- A block, a float, an inline-block, an absolutely positioned box, and a grid item get the width of the keyword.
+- In a row, the keyword of `width` or `flex-basis` of a flex item is its flex base size, and the keyword of
+  `min-width` or `max-width` is its minimum or maximum. The available width of `fit-content` is the width of the
+  container.
+- The min-content and the max-content contribution of a box to its container read the keywords of the three
+  properties (`LayoutCx::outer_intrinsic`). A flex container reads also the keyword of `flex-basis` of an item in
+  a row.
+- On the block axis a keyword is the initial value of its property: `auto` for `height`, `min-height`, and
+  `flex-basis` in a column, and `none` for `max-height`. The computed value stays the keyword, so a flex item or a
+  grid item with `height: min-content` does not stretch.
+- Not done: the keywords for a replaced element (they are `auto`), for a table cell, and for a column of a table;
+  `stretch` and `-webkit-fill-available` (they are `fit-content`, and `CSS.supports` is false for them);
+  `flex-basis: content` (it is `auto`).
+
 ### Overflow and scrolling
 
 - Each box fragment records its scrollable overflow rectangle. The rectangle has the place that the transform of a

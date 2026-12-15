@@ -1,0 +1,81 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x251
+    block <body> 0,0 400x251
+      flex <div> 0,0 200x36
+        block <div#a> 0,0 15x36
+          line 0,0 15x12
+            text "aaa" 0,1 15x10
+          line 0,12 15x12
+            text "bbb" 0,13 15x10
+          line 0,24 15x12
+            text "ccc" 0,25 15x10
+        block <div> 15,0 5x36
+          line 15,0 5x12
+            text "x" 15,1 5x10
+      flex <div> 0,41 200x12
+        block <div#b> 0,41 55x12
+          line 0,41 55x12
+            text "aaa bbb ccc" 0,42 55x10
+        block <div> 55,41 5x12
+          line 55,41 5x12
+            text "x" 55,42 5x10
+      flex <div> 0,58 200x24
+        block <div#c> 0,58 40x24
+          line 0,58 40x12
+            text "aaa bbb" 0,59 35x10
+          line 0,70 40x12
+            text "ccc" 0,71 15x10
+        block <div> 40,58 5x24
+          line 40,58 5x12
+            text "x" 40,59 5x10
+      flex <div> 0,87 200x36
+        block <div#d> 0,87 15x36
+          line 0,87 15x12
+            text "aaa" 0,88 15x10
+          line 0,99 15x12
+            text "bbb" 0,100 15x10
+          line 0,111 15x12
+            text "ccc" 0,112 15x10
+        block <div> 15,87 5x36
+          line 15,87 5x12
+            text "x" 15,88 5x10
+      flex <div> 0,128 200x12
+        block <div#e> 0,128 55x12
+          line 0,128 55x12
+            text "aaa bbb ccc" 0,129 55x10
+        block <div> 55,128 5x12
+          line 55,128 5x12
+            text "x" 55,129 5x10
+      flex <div> 0,145 200x36
+        block <div#f> 0,145 15x36
+          line 0,145 15x12
+            text "aaa" 0,146 15x10
+          line 0,157 15x12
+            text "bbb" 0,158 15x10
+          line 0,169 15x12
+            text "ccc" 0,170 15x10
+        block <div> 15,145 5x36
+          line 15,145 5x12
+            text "x" 15,146 5x10
+      grid <div> 0,186 400x36
+        block <div#g> 0,186 15x36
+          line 0,186 15x12
+            text "aaa" 0,187 15x10
+          line 0,198 15x12
+            text "bbb" 0,199 15x10
+          line 0,210 15x12
+            text "ccc" 0,211 15x10
+      block <div> 0,227 200x24
+        block <div#h> 0,227 40x24
+          line 0,227 40x12
+            text "aaa bbb" 0,228 35x10
+          line 0,239 40x12
+            text "ccc" 0,240 15x10
+      block <div> 0,256 15x36
+        block <div#i> 0,256 15x36
+          line 0,256 15x12
+            text "aaa" 0,257 15x10
+          line 0,268 15x12
+            text "bbb" 0,269 15x10
+          line 0,280 15x12
+            text "ccc" 0,281 15x10
