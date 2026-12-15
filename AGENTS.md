@@ -364,9 +364,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
 - Streams and compression: `js/streams.js` has the Streams Standard (`ReadableStream`, `WritableStream`,
-  `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`). Readable byte
-  streams are not implemented: `type: 'bytes'` throws a `NotSupportedError`. `Blob.stream()` and the `body` of a
-  response are streams of `Uint8Array` chunks, and `new Response(stream)` reads a stream; the body of a `fetch`
+  `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`) and the readable
+  byte streams (`type: 'bytes'`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`,
+  `ReadableStreamBYOBRequest`, `autoAllocateChunkSize`, the tee of a byte stream; tests: `tests/byte_streams.rs`).
+  A byte stream takes the buffer of each view that it gets (TransferArrayBuffer); a binding reads a view of a script
+  with `viewArg` (`S.viewParts`). `Blob.stream()` and the `body` of a response are byte streams of `Uint8Array`
+  chunks, and `new Response(stream)` reads a stream; the body of a `fetch`
   response gives its first chunk when the network sent all bytes. `S.streams` has the functions that `net.js` and
   `compression.js` use. `crates/gloria/src/deflate.rs` is DEFLATE with the containers of zlib and gzip (a
   compressor and a decompressor for data in parts; code of this repository); `CompressionStream`,

@@ -39,6 +39,7 @@ const FUNCTIONS: &str = "
     URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
     ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter
     WritableStreamDefaultController TransformStream TransformStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy
+    ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     TextEncoderStream TextDecoderStream CompressionStream DecompressionStream
     ReadableStream.from ReadableStream.prototype.pipeTo ReadableStream.prototype.pipeThrough ReadableStream.prototype.tee
     Blob.prototype.stream
@@ -107,14 +108,11 @@ const VALUES: &str = "
 ";
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
-/// The classes of a readable byte stream are here: `new ReadableStream({ type: 'bytes' })` throws a
-/// `NotSupportedError` (`tests/streams.rs`).
 /// `element.animate` and the others here have no partial object in their place.
 /// `document.fonts` and `FontFace` are here: the page loads the fonts of `@font-face` rules, but a script
 /// cannot add a font or wait for one. A library that tests for `document.fonts` then uses its own way.
 const ABSENT: &str = "
-    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket EventSource Notification indexedDB caches
-    ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
+    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket WebSocketStream EventSource Notification indexedDB caches
     document.body.animate document.body.requestFullscreen document.fonts
     location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
