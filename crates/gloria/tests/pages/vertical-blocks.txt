@@ -1,0 +1,14 @@
+viewport <anon> 0,0 400x300
+  block <html> 144,0 256x300
+    block <body> 144,0 256x300
+      block <div#a> 390,10 10x270
+      block <div#b> 350,0 10x150
+      block <div#c> 310,0 40x56
+      block <div#d> 289,0 14x87
+      block <div#e> 252,240 30x60
+      block <div#f> 212,140 40x20
+      block <div#g> 176,0 36x20
+      block <div#h> 161,3 10x10
+      block <p> 144,0 12x300
+        line 144,0 12x300
+          text "日本" 145,0 10x20

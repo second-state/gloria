@@ -4,6 +4,8 @@
 //! size is 20px and the line height is 20px: the ascent is 16px. The viewport is 400 by 300 pixels.
 //! The ideographs of the tests are U+65E5, U+672C, and U+8A9E.
 
+mod common;
+
 use gloria::geom::{Point, Rect};
 use gloria::host::{FixedText, NoNetwork, StdClock, TestEntropy};
 use gloria::page::{Hosts, Page, Viewport};
@@ -234,6 +236,11 @@ fn a_table_in_a_vertical_document_has_vertical_rows() {
     assert_eq!(rect(&mut p, "a"), (340.0, 0.0, 60.0, 40.0));
     assert_eq!(rect(&mut p, "b"), (340.0, 40.0, 60.0, 30.0));
     assert_eq!(rect(&mut p, "c"), (315.0, 0.0, 25.0, 40.0));
+    // The first length of `border-spacing` is the horizontal distance: the distance between two rows.
+    let mut p = vertical("<table style='border-spacing:4px 10px'><tr><td id=a style='padding:0;width:20px;height:30px'></td><td id=b style='padding:0;width:20px;height:30px'></td></tr><tr><td id=c style='padding:0;width:20px;height:30px'></td></tr></table>");
+    assert_eq!(rect(&mut p, "a"), (376.0, 10.0, 20.0, 30.0));
+    assert_eq!(rect(&mut p, "b"), (376.0, 50.0, 20.0, 30.0));
+    assert_eq!(rect(&mut p, "c"), (352.0, 10.0, 20.0, 30.0));
 }
 
 #[test]
@@ -345,4 +352,152 @@ fn a_multi_column_container_in_a_vertical_document_has_columns_from_top_to_botto
     // The columns are 100 pixels long on the inline axis. Each column has 40 pixels of the block axis.
     assert_eq!(rect(&mut p, "a"), (360.0, 0.0, 40.0, 10.0));
     assert_eq!(rect(&mut p, "b"), (360.0, 120.0, 40.0, 10.0));
+}
+
+#[test]
+fn a_vertical_lr_block_in_a_vertical_rl_document_keeps_its_sizes() {
+    let mut p = vertical(&format!("<div id=a style='writing-mode:vertical-lr;width:60px;height:50px'>{JA}{JA}</div><div id=b style='writing-mode:sideways-lr'>ab</div><p id=c>x</p>"));
+    assert_eq!(rect(&mut p, "a"), (340.0, 0.0, 60.0, 50.0));
+    // The lines of the block go from left to right.
+    assert_eq!(texts(&p)[0], t("\u{65E5}\u{672C}", 350.0, 0.0, 40.0, TextFlow::Upright));
+    assert_eq!(texts(&p)[1].1, 370.0);
+    // A block without sizes has the inline size of its containing block, and its text goes up.
+    assert_eq!(rect(&mut p, "b"), (320.0, 0.0, 20.0, 300.0));
+    assert_eq!(texts(&p)[3], t("ab", 336.0, 300.0, 20.0, TextFlow::SidewaysLeft));
+    assert_eq!(rect(&mut p, "c"), (300.0, 0.0, 20.0, 300.0));
+}
+
+#[test]
+fn scroll_into_view_reads_the_writing_mode_of_the_scrollport() {
+    let mut p = vertical("<div style='width:500px;height:10px'></div><div id=a style='width:100px;height:10px'></div><div style='width:500px;height:10px'></div>");
+    // The block start is the right side: the right side of the element comes to the right side of the viewport.
+    assert_eq!(rect(&mut p, "a"), (-200.0, 0.0, 100.0, 10.0));
+    assert_eq!(js(&mut p, "a.scrollIntoView(); scrollX"), "-500");
+    assert_eq!(js(&mut p, "a.scrollIntoView({block: 'end'}); scrollX"), "-200");
+}
+
+// ---- The selection and the caret ----
+
+/// A page with the harness of the interaction tests. The root element is vertical.
+fn interactive(mode: &str, body: &str) -> common::Harness {
+    common::harness(&format!("<!doctype html><html style='writing-mode:{mode}'>{BASE}<body>{body}"))
+}
+
+fn selection(h: &mut common::Harness) -> String {
+    h.page.eval("(() => { const s = getSelection(); return s.rangeCount ? `${s.toString()}|${s.anchorOffset}|${s.focusOffset}` : 'none'; })()").unwrap()
+}
+
+/// The caret of a vertical line: the rectangle with a height of 1 pixel in the display list.
+fn caret(h: &common::Harness) -> Option<Rect> {
+    h.page.display_list().items.iter().find_map(|i| match i {
+        DisplayItem::Rect { rect, .. } if rect.height == 1.0 => Some(*rect),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_drag_along_a_vertical_line_selects_its_text() {
+    let mut h = interactive("vertical-rl", &format!("<p>{JA}{JA}</p>"));
+    h.clock.advance(1000.0);
+    h.down(390.0, 21.0);
+    h.moved(390.0, 59.0);
+    h.up(390.0, 59.0);
+    assert_eq!(selection(&mut h), "\u{672C}\u{8A9E}|1|3");
+    // The highlight is the part of the column between the two places.
+    let highlight: Vec<Rect> = h.page.display_list().items.iter().filter_map(|i| match i {
+        DisplayItem::Rect { rect, color, .. } if (color.r, color.g, color.b) == (0xb3, 0xd4, 0xfc) => Some(*rect),
+        _ => None,
+    }).collect();
+    assert_eq!(highlight, [Rect::new(380.0, 20.0, 20.0, 40.0)]);
+    // Sideways text: each letter is 10 pixels long.
+    let mut h = interactive("vertical-rl", "<p>abcdef</p>");
+    h.clock.advance(1000.0);
+    h.down(390.0, 11.0);
+    h.moved(390.0, 38.0);
+    h.up(390.0, 38.0);
+    assert_eq!(selection(&mut h), "bcd|1|4");
+}
+
+#[test]
+fn the_caret_of_a_vertical_line_is_horizontal_and_the_arrow_keys_follow_the_lines() {
+    // Two lines of two cells: the first line is at the right.
+    let mut h = interactive("vertical-rl", &format!("<p contenteditable style='height:40px;outline:0'>{JA}\u{65E5}</p>"));
+    h.click(390.0, 19.0);
+    assert_eq!(selection(&mut h), "|1|1");
+    assert_eq!(caret(&h), Some(Rect::new(380.0, 20.0, 20.0, 1.0)));
+    // Down is the next character of the line.
+    h.key("ArrowDown");
+    assert_eq!(selection(&mut h), "|2|2");
+    h.key("ArrowUp");
+    h.key("ArrowUp");
+    assert_eq!(selection(&mut h), "|0|0");
+    h.key("ArrowDown");
+    // Left is the next line, at the same distance from the top.
+    h.key("ArrowLeft");
+    assert_eq!(selection(&mut h), "|3|3");
+    assert_eq!(caret(&h), Some(Rect::new(360.0, 20.0, 20.0, 1.0)));
+    h.key("ArrowRight");
+    assert_eq!(selection(&mut h), "|1|1");
+    // The typed text goes to the caret.
+    h.text("x");
+    assert_eq!(h.page.eval("document.querySelector('p').textContent").unwrap(), "\u{65E5}x\u{672C}\u{8A9E}\u{65E5}");
+}
+
+#[test]
+fn the_caret_of_sideways_lr_counts_from_the_bottom() {
+    let mut h = interactive("sideways-lr", "<p contenteditable style='height:100px;outline:0'>abcd</p>");
+    // The inline start is the bottom: the box is at the bottom of the viewport, and its text starts at its
+    // bottom. The place after "a" is 10 pixels above the bottom.
+    h.click(10.0, 289.0);
+    assert_eq!(selection(&mut h), "|1|1");
+    assert_eq!(caret(&h), Some(Rect::new(0.0, 290.0, 20.0, 1.0)));
+    // Up is the next character.
+    h.key("ArrowUp");
+    assert_eq!(selection(&mut h), "|2|2");
+    h.key("ArrowDown");
+    h.key("ArrowDown");
+    assert_eq!(selection(&mut h), "|0|0");
+}
+
+#[test]
+fn a_click_in_a_vertical_block_of_a_horizontal_page_finds_its_text() {
+    let mut h = common::harness(&format!("<!doctype html>{BASE}<p id=h>abc</p><div contenteditable style='writing-mode:vertical-rl;height:60px;outline:0'>{JA}{JA}</div>"));
+    // The block is 40 pixels wide below the paragraph. Its first line is the right one.
+    h.click(30.0, 20.0 + 41.0);
+    assert_eq!(selection(&mut h), "|2|2");
+    assert_eq!(caret(&h), Some(Rect::new(20.0, 60.0, 20.0, 1.0)));
+    h.click(10.0, 20.0 + 19.0);
+    assert_eq!(selection(&mut h), "|4|4");
+}
+
+#[test]
+fn a_change_of_a_vertical_document_gives_the_state_of_a_new_update() {
+    let mut p = vertical(&format!(
+        "<p id=a>{JA}<span id=b style='text-combine-upright:all'>12</span>abc</p><div id=c style='writing-mode:horizontal-tb;width:100px'>aa bb</div><table><tr><td id=d>x</td></tr></table>"
+    ));
+    for change in [
+        "a.style.color = '#f00'",
+        "b.style.color = '#00f'",
+        "c.style.background = '#0f0'",
+        "d.style.borderTop = '2px solid'",
+        "a.style.textOrientation = 'upright'",
+        "c.style.writingMode = 'vertical-lr'",
+        "document.documentElement.style.writingMode = 'horizontal-tb'",
+        "document.documentElement.style.writingMode = 'sideways-lr'",
+    ] {
+        js(&mut p, change);
+        p.pump();
+        p.check_incremental().unwrap_or_else(|e| panic!("{change}: {e}"));
+    }
+    // The text of the cell has the new color.
+    let blue = p.display_list().items.iter().any(|i| matches!(i, DisplayItem::Text { text, color, .. } if text == "12" && color.b == 255));
+    assert!(blue);
+}
+
+#[test]
+fn a_resize_observer_gives_the_sizes_of_the_axes_of_the_writing_mode() {
+    let mut p = vertical("<div id=a style='width:30px;height:70px'></div><script>var seen = ''; new ResizeObserver((e) => { const s = e[0].contentBoxSize[0]; seen = [s.inlineSize, s.blockSize, e[0].contentRect.width].join(); }).observe(document.getElementById('a'));</script>");
+    p.pump();
+    p.pump();
+    assert_eq!(js(&mut p, "seen"), "70,30,30");
 }

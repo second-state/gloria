@@ -8,6 +8,10 @@
 //!
 //! A text fragment from right to left has its text in logical order: the place of an offset is measured from
 //! the right end of the fragment. Thus the functions here are correct for bidirectional lines.
+//!
+//! The lines of a vertical writing mode: each function works in the plane of the writing mode of its line
+//! (`Mode::plane_in`). In that plane the line is horizontal, its text starts at the left, and the next line
+//! is below it. The rectangles of the map and of a `Place` are rectangles of the viewport.
 
 use super::{after, before, compare, is_atom};
 use crate::dom::{Dom, DomTree, NodeId, Pos};
@@ -16,6 +20,7 @@ use crate::host::{FontId, TextHost};
 use crate::input::edit;
 use crate::layout::fragment::{FragKind, Fragment};
 use crate::style::{Direction, Position};
+use crate::writing::{Mode, TextFlow};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -31,6 +36,7 @@ pub(crate) struct TextLeaf {
     /// The space after each space character: `word-spacing` and the space of `text-align: justify`.
     word_spacing: f32,
     pub rtl: bool,
+    flow: TextFlow,
 }
 
 pub(crate) enum LeafKind {
@@ -47,6 +53,8 @@ pub(crate) struct Leaf {
 
 pub(crate) struct Line {
     pub rect: Rect,
+    /// The writing mode of the block of the line.
+    pub mode: Mode,
     /// The nearest box with a node around the line.
     pub block: Option<NodeId>,
     pub leaves: Vec<Leaf>,
@@ -60,13 +68,18 @@ struct BoxInfo {
     content: Rect,
     last: Rect,
     inline: bool,
+    /// The writing mode of the formatting context that the box is in, and the one of its content.
+    outer: Mode,
+    inner: Mode,
 }
 
 /// The place of a boundary point.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Place {
-    /// The rectangle of the caret in the viewport.
+    /// The rectangle of the caret in the viewport. The caret of a vertical line is horizontal.
     pub rect: Rect,
+    /// The writing mode of the line of the place.
+    pub mode: Mode,
     /// The line and the leaf of the place, if a leaf gives the place.
     pub leaf: Option<(usize, usize)>,
     /// The element whose box gives the place, if no leaf gives it.
@@ -99,6 +112,31 @@ pub(crate) struct Map {
     /// The leaves of each text node and of each `br` element.
     by_node: HashMap<NodeId, Vec<(usize, usize)>>,
     boxes: HashMap<NodeId, BoxInfo>,
+}
+
+impl Place {
+    /// A caret at the distance `x` from the start side of `r`, a rectangle in the plane of `mode`, with the
+    /// height `height` in that plane.
+    fn caret(mode: Mode, r: Rect, x: f32, height: f32, leaf: Option<(usize, usize)>, boxed: Option<NodeId>) -> Place {
+        Place { rect: mode.plane_out(Rect::new(r.x + x, r.y, 1.0, height)), mode, leaf, boxed }
+    }
+
+    /// The rectangle of the caret in the plane of its writing mode.
+    fn plane(&self) -> Rect {
+        self.mode.plane_in(self.rect)
+    }
+
+    /// The place of the caret along its line: the distance from the left side of the viewport in a horizontal
+    /// line, and a distance on the vertical axis in a vertical line. `Map::vertical` reads this value.
+    pub(crate) fn along(&self) -> f32 {
+        self.plane().x
+    }
+
+    /// The distance of the caret from the start side of a rectangle of its line: from the left side, from the
+    /// top side in a vertical line, and from the bottom side in a line of `sideways-lr`.
+    pub(crate) fn along_in(&self, r: Rect) -> f32 {
+        self.plane().x - self.mode.plane_in(r).x
+    }
 }
 
 fn is_space(c: char) -> bool {
@@ -165,6 +203,11 @@ impl TextLeaf {
             return 0.0;
         }
         let part = &self.text[..display];
+        if self.flow == TextFlow::Upright {
+            // Each cell of upright text has the height of the font size (`LayoutCx::measure`).
+            let spaces = part.chars().filter(|c| *c == ' ' || *c == '\u{00A0}').count() as f32;
+            return crate::writing::cells(part) as f32 * (self.size + self.letter_spacing) + spaces * self.word_spacing;
+        }
         let mut w = host.measure(self.font, self.size, part);
         if self.letter_spacing != 0.0 {
             w += self.letter_spacing * part.chars().count() as f32;
@@ -175,8 +218,8 @@ impl TextLeaf {
         w
     }
 
-    /// The distance from the left end of the fragment to an offset of its text. `width` is the width of the
-    /// fragment: the sum of the widths of its words can be different from the width of the text in one piece.
+    /// The distance from the left end of the fragment to an offset of its text, in the plane of the line.
+    /// `width` is the width of the fragment in that plane: the sum of the widths of its words can be different from the width of the text in one piece.
     pub(crate) fn x_of(&self, host: &mut dyn TextHost, display: usize, width: f32) -> f32 {
         let full = self.advance(host, self.text.len());
         let mut x = self.advance(host, display);
@@ -223,7 +266,7 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn walk(&mut self, f: &Fragment, off: Point, top: bool, line: Option<usize>, block: Option<NodeId>) {
+    fn walk(&mut self, f: &Fragment, off: Point, top: bool, line: Option<usize>, block: Option<NodeId>, mode: Mode) {
         if crate::guard::stack_low() {
             return;
         }
@@ -231,10 +274,10 @@ impl Walk<'_> {
         let pos = Point::new(off.x + o.x, off.y + o.y);
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let mut scroll = Point::default();
-        let (mut line, mut block) = (line, block);
+        let (mut line, mut block, mut mode) = (line, block, mode);
         match &f.kind {
             FragKind::Line => {
-                self.map.lines.push(Line { rect, block, leaves: Vec::new() });
+                self.map.lines.push(Line { rect, mode, block, leaves: Vec::new() });
                 line = Some(self.map.lines.len() - 1);
             }
             FragKind::Text(t) => {
@@ -250,6 +293,7 @@ impl Walk<'_> {
                         letter_spacing: t.style.letter_spacing,
                         word_spacing: t.style.word_spacing + t.justify,
                         rtl: t.rtl,
+                        flow: t.flow,
                     };
                     self.map.by_node.entry(node).or_default().push((l, self.map.lines[l].leaves.len()));
                     self.map.lines[l].leaves.push(Leaf { rect, kind: LeafKind::Text(leaf) });
@@ -259,7 +303,8 @@ impl Walk<'_> {
                 if let Some(n) = b.node {
                     let content = rect.inset(&b.border).inset(&b.padding);
                     let inline = b.inline || line.is_some();
-                    self.map.boxes.entry(n).and_modify(|i| i.last = rect).or_insert(BoxInfo { first: rect, content, last: rect, inline });
+                    let inner = if b.inline { mode } else { f.flow() };
+                    self.map.boxes.entry(n).and_modify(|i| i.last = rect).or_insert(BoxInfo { first: rect, content, last: rect, inline, outer: mode, inner });
                     if let (Some(l), false) = (line, b.inline) {
                         if is_atom(self.dom, n) {
                             self.map.lines[l].leaves.push(Leaf { rect, kind: LeafKind::Atom(n) });
@@ -269,6 +314,7 @@ impl Walk<'_> {
                 if !b.inline {
                     line = None;
                     block = b.node.or(block);
+                    mode = f.flow();
                 }
                 scroll = if b.role == "viewport" { self.viewport_scroll } else { b.node.map(|n| self.dom.scroll_offset(n)).unwrap_or_default() };
             }
@@ -281,13 +327,14 @@ impl Walk<'_> {
             // A fixed box does not scroll with the viewport.
             let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
             let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
-            self.walk(c, child_off, false, line, block);
+            self.walk(c, child_off, false, line, block, mode);
         }
     }
 }
 
 /// True if two carets are at one place of one line. The caret next to a replaced box has the height of the box.
-fn same(a: Rect, b: Rect) -> bool {
+fn same(a: &Place, b: &Place) -> bool {
+    let (a, b) = (a.plane(), a.mode.plane_in(b.rect));
     (a.x - b.x).abs() < 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5
 }
 
@@ -296,7 +343,7 @@ impl Map {
     pub(crate) fn build(dom: &Dom, root: &Fragment, scroll: Point) -> Map {
         let map = Map { lines: Vec::new(), by_node: HashMap::new(), boxes: HashMap::new() };
         let mut walk = Walk { dom, viewport_scroll: scroll, map };
-        walk.walk(root, Point::default(), true, None, None);
+        walk.walk(root, Point::default(), true, None, None, Mode::Htb);
         walk.map
     }
 
@@ -346,8 +393,10 @@ impl Map {
         let leaf = self.leaf(at);
         let t = self.text_leaf(at)?;
         let offset = pos.offset.clamp(t.src.0, t.src.1);
-        let x = t.x_of(host, t.to_display(dom, offset), leaf.rect.width);
-        Some(Place { rect: Rect::new(leaf.rect.x + x, leaf.rect.y, 1.0, leaf.rect.height), leaf: Some(at), boxed: None })
+        let mode = self.lines[at.0].mode;
+        let r = mode.plane_in(leaf.rect);
+        let x = t.x_of(host, t.to_display(dom, offset), r.width);
+        Some(Place::caret(mode, r, x, r.height, Some(at), None))
     }
 
     /// The place of the start (`end` false) or of the end of a child, if the child has a place of its own.
@@ -361,15 +410,16 @@ impl Map {
         }
         if dom.is_html(c, "br") {
             let at = *self.by_node.get(&c)?.first()?;
-            let r = self.leaf(at).rect;
-            return Some(Ok(Place { rect: Rect::new(r.x, r.y, 1.0, r.height), leaf: Some(at), boxed: None }));
+            let mode = self.lines[at.0].mode;
+            let r = mode.plane_in(self.leaf(at).rect);
+            return Some(Ok(Place::caret(mode, r, 0.0, r.height, Some(at), None)));
         }
         let info = self.boxes.get(&c)?;
         if info.inline || is_atom(dom, c) {
             let rtl = dom.style(c).is_some_and(|s| s.direction == Direction::Rtl);
-            let r = if end { info.last } else { info.first };
-            let x = if end != rtl { r.right() } else { r.x };
-            return Some(Ok(Place { rect: Rect::new(x, r.y, 1.0, r.height), leaf: None, boxed: Some(c) }));
+            let r = info.outer.plane_in(if end { info.last } else { info.first });
+            let x = if end != rtl { r.width } else { 0.0 };
+            return Some(Ok(Place::caret(info.outer, r, x, r.height, None, Some(c))));
         }
         Some(Err(Pos::new(c, if end { dom.node_length(c) } else { 0 })))
     }
@@ -402,10 +452,10 @@ impl Map {
             // The node has no child with a place: the start of its own content box.
             let info = self.boxes.get(&pos.node)?;
             let style = dom.style(pos.node)?;
-            let height = if info.inline { info.first.height } else { style.line_height_px(style.font_size * 1.2).max(1.0).min(info.content.height.max(style.font_size)) };
-            let rect = if info.inline { info.first } else { info.content };
-            let x = if style.direction == Direction::Rtl { rect.right() } else { rect.x };
-            return Some(Place { rect: Rect::new(x, rect.y, 1.0, height), leaf: None, boxed: Some(pos.node) });
+            let rect = info.inner.plane_in(if info.inline { info.first } else { info.content });
+            let height = if info.inline { rect.height } else { style.line_height_px(style.font_size * 1.2).max(1.0).min(rect.height.max(style.font_size)) };
+            let x = if style.direction == Direction::Rtl { rect.width } else { 0.0 };
+            return Some(Place::caret(info.inner, rect, x, height, None, Some(pos.node)));
         }
         None
     }
@@ -420,19 +470,30 @@ impl Map {
         }
     }
 
-    /// The boundary point of a line that is nearest to the horizontal place `x`.
+    /// The boundary point of a line that is nearest to the place `x` along the line, in the plane of the line.
     fn line_pos(&self, dom: &Dom, host: &mut dyn TextHost, line: usize, x: f32) -> Option<Pos> {
         let leaves = &self.lines[line].leaves;
-        let distance = |l: &Leaf| if x < l.rect.x { l.rect.x - x } else if x > l.rect.right() { x - l.rect.right() } else { 0.0 };
+        let mode = self.lines[line].mode;
+        let distance = |l: &Leaf| {
+            let r = mode.plane_in(l.rect);
+            if x < r.x {
+                r.x - x
+            } else if x > r.right() {
+                x - r.right()
+            } else {
+                0.0
+            }
+        };
         let leaf = leaves.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+        let rect = mode.plane_in(leaf.rect);
         match &leaf.kind {
             LeafKind::Text(t) if dom.text(t.node).is_some() && !t.text.is_empty() => {
-                let display = t.display_at(host, x - leaf.rect.x, leaf.rect.width);
+                let display = t.display_at(host, x - rect.x, rect.width);
                 Some(Pos::new(t.node, t.to_src(dom, display)))
             }
             _ => {
                 let (start, end) = self.leaf_ends(dom, leaf)?;
-                Some(if x > leaf.rect.x + leaf.rect.width / 2.0 { end } else { start })
+                Some(if x > rect.x + rect.width / 2.0 { end } else { start })
             }
         }
     }
@@ -461,9 +522,12 @@ impl Map {
     /// search prefers its lines. With `strict`, the search uses only its lines.
     pub(crate) fn position_at(&self, dom: &Dom, host: &mut dyn TextHost, x: f32, y: f32, within: Option<NodeId>, strict: bool) -> Option<Pos> {
         let lines = self.lines_in(dom, within, strict);
+        // The point in the plane of a line.
+        let point = |i: usize| self.lines[i].mode.plane_in(Rect::new(x, y, 0.0, 0.0));
         let line = lines.into_iter().min_by(|a, b| {
             let d = |i: &usize| {
-                let r = self.lines[*i].rect;
+                let r = self.lines[*i].mode.plane_in(self.lines[*i].rect);
+                let Rect { x, y, .. } = point(*i);
                 let dy = if y < r.y { r.y - y } else if y >= r.bottom() { y - r.bottom() + 0.01 } else { 0.0 };
                 let dx = if x < r.x { r.x - x } else if x > r.right() { x - r.right() } else { 0.0 };
                 (dy, dx)
@@ -472,7 +536,7 @@ impl Map {
             da.0.total_cmp(&db.0).then(da.1.total_cmp(&db.1))
         });
         match line {
-            Some(line) => self.line_pos(dom, host, line, x).map(|p| self.canon(dom, host, p)),
+            Some(line) => self.line_pos(dom, host, line, point(line).x).map(|p| self.canon(dom, host, p)),
             // No line: the start of the element.
             None => within.map(|w| Pos::new(w, 0)).filter(|p| self.place(dom, host, *p).is_some()),
         }
@@ -491,13 +555,13 @@ impl Map {
             let leaves = self.leaves_of(c);
             let Some(t) = (if end { leaves.last() } else { leaves.first() }).and_then(|at| self.text_leaf(*at)) else { continue };
             let p = Pos::new(c, if end { t.src.1 } else { t.src.0 });
-            if self.place(dom, host, p).is_some_and(|r| same(r.rect, here.rect)) {
+            if self.place(dom, host, p).is_some_and(|r| same(&r, &here)) {
                 return p;
             }
         }
         if let Some(c) = prev.filter(|c| dom.is_html(*c, "br")) {
             let p = Pos::new(pos.node, pos.offset - 1);
-            if next.is_none() && self.by_node.contains_key(&c) && self.place(dom, host, p).is_some_and(|r| same(r.rect, here.rect)) {
+            if next.is_none() && self.by_node.contains_key(&c) && self.place(dom, host, p).is_some_and(|r| same(&r, &here)) {
                 return p;
             }
         }
@@ -578,19 +642,19 @@ impl Map {
     /// The boundary point one place after `pos` in logical order (`forward`), or one place before it. The
     /// result has another place on the screen. `None` at the end of `root`.
     pub(crate) fn step(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, forward: bool, root: NodeId) -> Option<Pos> {
-        let here = self.place(dom, host, pos).map(|p| p.rect);
+        let here = self.place(dom, host, pos);
         let mut cur = pos;
         for _ in 0..100_000 {
             cur = self.advance(dom, cur, forward, root, true)?;
             let Some(place) = self.place(dom, host, cur) else { continue };
-            if here.is_none_or(|h| !same(h, place.rect)) {
+            if here.is_none_or(|h| !same(&h, &place)) {
                 return Some(self.canon(dom, host, cur));
             }
         }
         None
     }
 
-    /// The boundary points of a line with their horizontal places, in the subtree of `root`.
+    /// The boundary points of a line with their places along the line, in the subtree of `root`.
     fn line_stops(&self, dom: &Dom, host: &mut dyn TextHost, line: usize, root: NodeId) -> Vec<(f32, Pos)> {
         let mut out = Vec::new();
         for leaf in &self.lines[line].leaves {
@@ -611,7 +675,7 @@ impl Map {
                 }
                 // The place at a soft line break is on the later line: it is not a stop of this line.
                 if let Some(place) = self.place(dom, host, p).filter(|place| place.leaf.is_none_or(|at| at.0 == line)) {
-                    out.push((place.rect.x, p));
+                    out.push((place.along(), p));
                 }
             }
         }
@@ -622,7 +686,9 @@ impl Map {
         n.and_then(|n| super::element_of(dom, n)).and_then(|e| dom.style(e)).is_some_and(|s| s.direction == Direction::Rtl)
     }
 
-    /// The boundary point one place at the right of `pos` on the screen (`right`), or at the left. In a line
+    /// The boundary point one place at the right of `pos` on the screen (`right`), or at the left. In a vertical
+    /// line, `right` is the direction from the start side of the line to its end side for text from left to
+    /// right: down, and up for `sideways-lr`. In a line
     /// with text of the two directions, the move follows the screen, not the order of the text. At the end
     /// of a line the move goes to the next line or to the line before, as the direction of the block says.
     pub(crate) fn visual_step(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, right: bool, root: NodeId) -> Option<Pos> {
@@ -630,8 +696,8 @@ impl Map {
         let Some(line) = self.line_of(dom, &place, root) else {
             return self.step(dom, host, pos, right != Self::is_rtl(dom, Some(pos.node)), root);
         };
-        let here = place.rect;
-        let gap = |x: f32| if right { x - here.x } else { here.x - x };
+        let here = place.along();
+        let gap = |x: f32| if right { x - here } else { here - x };
         let stops = self.line_stops(dom, host, line, root);
         if let Some(s) = stops.iter().filter(|s| gap(s.0) > 0.5).min_by(|a, b| gap(a.0).total_cmp(&gap(b.0))) {
             return Some(self.canon(dom, host, s.1));
@@ -663,7 +729,7 @@ impl Map {
         let block = self.lines[self.line_of(dom, &place, root)?].block;
         let mut cur = pos;
         for _ in 0..self.lines.len() {
-            let Some(next) = self.vertical(dom, host, cur, down, place.rect.x, root) else { break };
+            let Some(next) = self.vertical(dom, host, cur, down, place.along(), root) else { break };
             if next == cur {
                 break;
             }
@@ -694,7 +760,7 @@ impl Map {
             },
             Grain::Word => self.word(dom, host, pos, forward, root),
             Grain::Line => {
-                let x = self.place(dom, host, pos)?.rect.x;
+                let x = self.place(dom, host, pos)?.along();
                 Some(self.vertical(dom, host, pos, down, x, root).unwrap_or_else(|| self.edge(dom, host, root, down)))
             }
             Grain::LineBoundary => self.line_edge(dom, host, pos, forward, root),
@@ -731,22 +797,27 @@ impl Map {
         if let Some((line, _)) = place.leaf {
             return Some(line);
         }
-        let (x, y) = (place.rect.x, place.rect.y + place.rect.height / 2.0);
         self.lines_in(dom, Some(root), true).into_iter().find(|i| {
-            let r = self.lines[*i].rect;
+            let mode = self.lines[*i].mode;
+            let (r, c) = (mode.plane_in(self.lines[*i].rect), mode.plane_in(place.rect));
+            let (x, y) = (c.x, c.y + c.height / 2.0);
             r.y <= y && y < r.bottom() && r.x - 0.5 <= x && x <= r.right() + 0.5
         })
     }
 
-    /// The boundary point one line above `pos` (`down` false) or below it, at the horizontal place `x`.
-    /// `None` if `root` has no line there.
+    /// The boundary point one line above `pos` (`down` false) or below it, at the place `x` along the line
+    /// (`Place::along`). In a vertical writing mode, the line below is the next line of the block: the line at
+    /// the left for `vertical-rl`. `None` if `root` has no line there.
     pub(crate) fn vertical(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, down: bool, x: f32, root: NodeId) -> Option<Pos> {
         let place = self.place(dom, host, pos)?;
-        let own = self.line_of(dom, &place, root).map(|i| self.lines[i].rect).unwrap_or(place.rect);
         let own_line = self.line_of(dom, &place, root);
+        // All lines in the plane of the line of the place.
+        let mode = own_line.map_or(place.mode, |i| self.lines[i].mode);
+        let plane = |i: usize| mode.plane_in(self.lines[i].rect);
+        let own = own_line.map(plane).unwrap_or(mode.plane_in(place.rect));
         let lines = self.lines_in(dom, Some(root), true);
         let distance = |i: usize| {
-            let r = self.lines[i].rect;
+            let r = plane(i);
             if down {
                 r.y - own.bottom()
             } else {
@@ -754,7 +825,7 @@ impl Map {
             }
         };
         let side = |i: usize| {
-            let r = self.lines[i].rect;
+            let r = plane(i);
             if x < r.x {
                 r.x - x
             } else if x > r.right() {
@@ -774,7 +845,7 @@ impl Map {
             (None, Some(at)) => {
                 let next = if down { lines.iter().copied().find(|i| *i > at) } else { lines.iter().copied().rev().find(|i| *i < at) };
                 let next = next?;
-                (next, x - self.lines[at].rect.x + self.lines[next].rect.x)
+                (next, x - plane(at).x + plane(next).x)
             }
             (None, None) => return None,
         };
@@ -816,10 +887,11 @@ impl Map {
                         if da >= db {
                             continue;
                         }
-                        let (xa, xb) = (t.x_of(host, da, leaf.rect.width), t.x_of(host, db, leaf.rect.width));
+                        let width = line.mode.plane_in(leaf.rect).width;
+                        let (xa, xb) = (t.x_of(host, da, width), t.x_of(host, db, width));
                         out.push(Part { node: t.node, src: t.src, text: Some((da, db)), x: (xa, xb) });
                     }
-                    LeafKind::Atom(n) => out.push(Part { node: *n, src: (0, 0), text: None, x: (0.0, leaf.rect.width) }),
+                    LeafKind::Atom(n) => out.push(Part { node: *n, src: (0, 0), text: None, x: (0.0, line.mode.plane_in(leaf.rect).width) }),
                 }
             }
         }
@@ -845,6 +917,7 @@ pub(crate) struct Part {
     pub src: (usize, usize),
     /// The part of the text of the fragment that is in the range. `None` for a piece.
     pub text: Option<(usize, usize)>,
-    /// The distances from the left end of the fragment to the start and to the end of the part.
+    /// The distances from the start side of the fragment to the start and to the end of the part: from the
+    /// left end, from the top end in a vertical line, and from the bottom end in a line of `sideways-lr`.
     pub x: (f32, f32),
 }

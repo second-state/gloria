@@ -297,6 +297,8 @@ pub fn logical_style(style: &Rc<ComputedStyle>, mode: Mode) -> Rc<ComputedStyle>
     (s.max_width, s.max_height) = (p.max_height, p.max_width);
     (s.overflow_x, s.overflow_y) = (p.overflow_y, p.overflow_x);
     s.aspect_ratio.ratio = p.aspect_ratio.ratio.map(|r| 1.0 / r);
+    // The first length of `border-spacing` is the horizontal distance.
+    s.border_spacing = [p.border_spacing[1], p.border_spacing[0]];
     // Upright text has no direction from right to left (CSS Writing Modes 4, section 5.1).
     if p.text_orientation == TextOrientation::Upright && !matches!(p.writing_mode, WritingMode::SidewaysRl | WritingMode::SidewaysLr) {
         s.direction = Direction::Ltr;

@@ -1,0 +1,57 @@
+viewport <anon> 0,0 400x444
+  block <html> 0,0 400x440
+    block <body> 0,0 400x440
+      block <p> 0,0 36x80
+        line 24,0 12x80
+          text "日本語" 25,0 10x30
+          text "abc " 25,30 10x20
+          text "、" 25,50 10x10
+        line 12,0 12x80
+          text "「ー」" 13,0 10x30
+          text "de " 13,30 10x15
+          inline <span> 13,45 10x20
+            text "fg" 13,45 10x20
+          inline <span> 13,65 10x10
+            text "日" 13,65 10x10
+        line 0,0 12x80
+          inline <span> 1,0 10x10
+            text "本" 1,0 10x10
+          inline <span> 1,10 10x10
+            block <anon> 1,10 10x10
+              line 1,10 10x10
+                text "12" 1,10 10x10
+          text "語" 1,20 10x10
+          inline <span> 1,30 10x10
+            block <anon> 1,30 10x10
+              line 1,30 10x10
+                text "2026" 1,30 20x10
+      block <p> 0,84 36x50
+        line 0,84 12x50
+          text "日本" 1,84 10x20
+          inline <b> -2,104 16x21
+            text "語" 1,107 10x10
+            text "x" 1,117 10x5
+        line 12,84 12x50
+          text "日本" 13,84 10x20
+          text " ab" 13,104 10x15
+          text "語" 13,119 10x10
+        line 24,84 12x50
+          text "日本語" 25,84 10x30
+      block <p> 0,138 12x40
+        line 0,138 12x40
+          text "日本 abc" 1,138 10x40
+      block <p> 0,182 12x90
+        line 0,182 12x90
+          text "日本 abc " 1,227 10x45
+          inline <b> -2,216 16x11
+            text "d" 1,219 10x5
+      block <p> 0,276 12x80
+        line 0,276 12x80
+          text "ab " 1,316 10x15
+          text "日" 1,331 10x10
+          text "אב " 1,341 10x15
+      block <p> 0,360 24x80
+        line 12,360 12x80
+          text "日本" 13,391 10x24
+        line 0,360 12x80
+          text "a\u{301}b" 1,392 10x16

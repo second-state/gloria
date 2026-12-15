@@ -189,6 +189,13 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
     view
 }
 
+/// True for the box of a flow (`BoxKind::Orthogonal`) whose writing mode has the inline axis of the formatting
+/// context around it: `vertical-lr` in `vertical-rl`, for example. Only the direction of an axis is different,
+/// so the box has the sizes that it has without the change.
+pub(super) fn parallel(b: &LayoutBox) -> bool {
+    b.children.first().is_some_and(|inner| inner.style.space.is_vertical() == b.style.space.is_vertical())
+}
+
 impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
         let italic = style.font_style == FontStyle::Italic;
@@ -550,6 +557,10 @@ impl<'a> LayoutCx<'a> {
                 let size = self.replaced_size(b, r, Cb { width: 0.0, height: None }, &dims);
                 (size.width, size.width)
             }
+            BoxKind::Orthogonal if parallel(b) => match b.children.first() {
+                Some(inner) => self.intrinsic(inner),
+                None => (0.0, 0.0),
+            },
             BoxKind::Orthogonal => {
                 let w = self.orthogonal_width(b, None);
                 (w, w)
@@ -645,7 +656,7 @@ impl<'a> LayoutCx<'a> {
     /// a positioned box, a table cell content. `available` is the width that the margin box can have.
     pub fn auto_or_specified_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
-        if b.kind == BoxKind::Orthogonal {
+        if b.kind == BoxKind::Orthogonal && !parallel(b) {
             // The width is the block size of the orthogonal flow: the content gives it.
             let w = match style.width {
                 Size::Lp(_) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
@@ -806,6 +817,21 @@ impl<'a> LayoutCx<'a> {
             return self.make_box(b, GSize::new(content_w, forced_height.unwrap_or(0.0)), &dims, "block");
         };
         let (from, to) = (inner.style.space, b.style.space);
+        if parallel(b) {
+            // The two writing modes have the same inline axis: the sizes are the same in the two spaces.
+            let mark = self.abs.len();
+            let mut frag = self.layout_box(inner, content_w, cb, forced_height);
+            let size = GSize::new(frag.rect.width, frag.rect.height);
+            for e in &mut self.abs[mark..] {
+                e.pos = flip::repoint(e.pos, from, to, size);
+            }
+            flip::reframe(&mut frag, from, to, None);
+            if let Some(bf) = frag.as_box_mut() {
+                bf.style = b.style.clone();
+                bf.flow = Some(from);
+            }
+            return frag;
+        }
         let cb_in = self.orthogonal_cb(inner, Some(cb));
         let dims = self.dims(&inner.style, cb_in.width);
         let sizing = std::mem::take(&mut self.sizing);
@@ -834,11 +860,9 @@ impl<'a> LayoutCx<'a> {
             bf.flow = Some(from);
         }
         if to.is_vertical() {
-            // In a vertical line, the box is at the center of the text around it: its baseline divides it as
-            // the baseline divides the text.
+            // In a vertical line, the center of the box is on the center line of the upright text around it.
             let m = self.metrics(&b.style);
-            let part = if m.ascent + m.descent > 0.0 { m.ascent / (m.ascent + m.descent) } else { 0.5 };
-            let baseline = frag.rect.height * part;
+            let baseline = (frag.rect.height + m.ascent - m.descent) / 2.0;
             if let Some(bf) = frag.as_box_mut() {
                 bf.first_baseline = Some(baseline);
                 bf.last_baseline = Some(baseline);

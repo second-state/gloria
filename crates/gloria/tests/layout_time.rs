@@ -138,3 +138,13 @@ fn blocks() {
 fn mixed() {
     check("<div style='display:flex;flex-direction:column'><div style='display:grid'><table><tr><td><div style='float:left'><span style='display:inline-block'>a b ");
 }
+
+#[test]
+fn orthogonal_flows() {
+    check("<div style='writing-mode:vertical-rl'>a b <div style='writing-mode:horizontal-tb'>c d ");
+    check("<div style='writing-mode:vertical-rl;height:{h}px'><div style='writing-mode:horizontal-tb;width:{h}px'>");
+    check("<span style='display:inline-block;writing-mode:vertical-lr'>a <span style='display:inline-block;writing-mode:horizontal-tb'>b ");
+    check("<div style='writing-mode:vertical-rl'><div style='writing-mode:vertical-lr'><div style='writing-mode:sideways-lr'>a ");
+    check("<div style='display:flex;writing-mode:vertical-rl'><div style='display:grid;writing-mode:horizontal-tb'>");
+    check("<table style='writing-mode:vertical-rl'><tr><td style='writing-mode:horizontal-tb'>a b ");
+}

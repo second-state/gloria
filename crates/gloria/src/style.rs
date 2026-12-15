@@ -1663,6 +1663,11 @@ impl ComputedStyle {
     /// or they are different only in properties that paint reads and layout does not read. A property that is not
     /// in the list of this function counts as a property that layout reads.
     pub(crate) fn same_layout(&self, new: &ComputedStyle) -> bool {
+        // The box tree has a copy of the style for the cell of `text-combine-upright` (`layout::tree::modes`),
+        // and no fragment has the style of the element for its text.
+        if self.text_combine_upright == TextCombine::All && self != new {
+            return false;
+        }
         let mut s = self.clone();
         macro_rules! copy {
             ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };

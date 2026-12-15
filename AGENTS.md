@@ -465,6 +465,23 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   multi-column container, and a box with a transform or a filter do not break between columns. The first column
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
+- Vertical writing is done: `writing-mode` (with `sideways-rl` and `sideways-lr`), `text-orientation`, and
+  `text-combine-upright: all` (`crates/gloria/src/writing/`, `layout/flip.rs`; `docs/browser-design.md`, section 6,
+  "Vertical writing", has the rules and the limits). The layout of a formatting context works in the logical
+  space of its writing mode: x is the inline axis and y is the block axis. `tree::modes` gives each box of a
+  vertical formatting context a copy of its style with the physical properties in the places of the logical sides
+  (`writing::logical_style`), and `flip::reframe` puts the fragments into the physical space after the layout.
+  Thus the layout code has no case for a writing mode, and the code after the layout reads physical fragments
+  with the styles of the cascade. A new property of `ComputedStyle` that names a physical side or a physical
+  axis, and that the layout reads, must be in `logical_style`. A box with another writing mode than its
+  formatting context is `BoxKind::Orthogonal` around the box (`LayoutCx::layout_orthogonal`). A new place that
+  makes a text fragment gives it `flow` (`writing::text_flow`), and the host draws a text item by its `flow`
+  (`docs/embedding.md`, section 3.2). Code that reads the places of lines (`editing::geom::Map`) works in the
+  plane of the writing mode of the line (`Mode::plane_in`). The flow-relative properties map to physical
+  longhands in the cascade (`Prop::physical`). The form controls are horizontal. `scripts/gen-vertical-tables.py`
+  writes `writing/tables.rs` (Vertical_Orientation of Unicode 17.0.0) from the files of `scripts/get-ucd.sh`.
+  The tests are `crates/gloria/tests/vertical.rs`, `tests/pages/vertical-*.html`, and
+  `crates/gloria-ref/pages/vertical.html`.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the

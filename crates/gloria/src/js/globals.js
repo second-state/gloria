@@ -327,10 +327,11 @@
       resizeChanges = (o) => {
         const entries = [];
         for (const [target, last] of o.#targets) {
-          let border = [0, 0], content = [0, 0], origin = [0, 0];
+          let border = [0, 0], content = [0, 0], origin = [0, 0], vertical = false;
           if (connected(target) && tree.clientRects(target).length > 0) {
             const box = tree.boundingRect(target);
             const style = getComputedStyle(target);
+            vertical = style.writingMode !== 'horizontal-tb';
             const left = px(style.paddingLeft), top = px(style.paddingTop);
             const edgeX = left + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth);
             const edgeY = top + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
@@ -341,7 +342,8 @@
           const now = `${content[0]},${content[1]},${border[0]},${border[1]}`;
           if (now === last) continue;
           o.#targets.set(target, now);
-          const size = (s) => Object.freeze([makeSize(s[0], s[1])]);
+          // The inline size of a box with a vertical writing mode is its height.
+          const size = (s) => Object.freeze([vertical ? makeSize(s[1], s[0]) : makeSize(s[0], s[1])]);
           const ratio = win.devicePixelRatio;
           entries.push(makeResizeEntry({ __proto__: null, target, contentRect: rect(origin[0], origin[1], content[0], content[1]), borderBoxSize: size(border), contentBoxSize: size(content),
             devicePixelContentBoxSize: size([Math.round(content[0] * ratio), Math.round(content[1] * ratio)]) }));

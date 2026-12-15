@@ -73,7 +73,8 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let w = match (&b.kind, style.width) {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
-            (BoxKind::Table | BoxKind::Orthogonal, _) => return self.auto_or_specified_width(b, cb, available, dims),
+            (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
+            (BoxKind::Orthogonal, _) if !super::parallel(b) => return self.auto_or_specified_width(b, cb, available, dims),
             (_, Size::Auto) => available - dims.margin.horizontal() - dims.bp_h(),
             (_, Size::Lp(_)) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             _ => return self.auto_or_specified_width(b, cb, available, dims),

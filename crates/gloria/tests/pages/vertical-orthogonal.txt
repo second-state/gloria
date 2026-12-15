@@ -1,0 +1,68 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x225
+    block <body> 0,0 400x225
+      block <div#a> 0,0 200x66
+        block <anon> 173,3 24x60
+          line 185,3 12x60
+            text "日本語日本語" 186,3 10x60
+          line 173,3 12x60
+            text "日本語" 174,3 10x30
+        block <div#b> 103,3 70x12
+          line 103,3 70x12
+            text "aa bb cc dd ee" 103,4 70x10
+        block <div#c> 30,6 70x12
+          line 30,6 70x12
+            text "aa bb cc dd ee" 30,7 70x10
+        block <div#d> 3,3 24x60
+          line 3,3 12x60
+            text "日本語日本語" 4,3 10x60
+          line 15,3 12x60
+            text "日" 16,3 10x10
+      block <p> 0,66 400x53
+        line 0,66 400x53
+          text "ab" 0,108 10x10
+          block <span> 10,96 12x20
+            line 10,96 12x20
+              text "日本" 11,96 10x20
+          text "cd" 22,108 10x10
+          block <span> 32,66 12x50
+            line 32,66 12x50
+              text "abcdefgh" 33,66 10x40
+      block <div#e> 0,119 100x50
+        block <anon> 88,119 12x50
+          line 88,119 12x50
+            text "日" 89,119 10x10
+        block <div> 78,119 10x12
+          line 78,119 10x12
+            text "ab" 78,120 10x10
+        block <div#f> 86,151 10x12
+        block <span#g> 88,129 12x5
+          line 88,129 12x5
+            text "x" 89,129 10x5
+        block <span#i> 88,119 5x12
+          line 88,119 5x12
+            text "y" 88,120 5x10
+      table <table> 0,169 32x26
+        row-group <tbody> 2,171 28x22
+          row <tr> 2,171 28x22
+            cell <td> 2,171 14x22
+              block <anon> 3,172 12x20
+                line 3,172 12x20
+                  text "日本" 4,172 10x20
+            cell <td> 18,171 12x22
+              line 19,176 10x12
+                text "ab" 19,177 10x10
+      flex <div> 0,195 400x30
+        block <div> 0,195 12x30
+          line 0,195 12x30
+            text "日本語" 1,195 10x30
+        block <div> 12,195 388x30
+          line 12,195 12x30
+            text "ab" 13,195 10x10
+            text "日" 13,205 10x10
+      block <div> 0,225 12x20
+        line 0,225 12x20
+          text "日本" 1,225 10x20
+      block <div> 388,225 12x30
+        line 388,225 12x30
+          text "abcdefghi" 389,225 10x45

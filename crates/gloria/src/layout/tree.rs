@@ -293,6 +293,7 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             cell.text_align = TextAlign::Center;
             cell.white_space = WhiteSpace::Nowrap;
             cell.letter_spacing = 0.0;
+            cell.text_indent = LP::ZERO;
             cell.writing_mode = WritingMode::HorizontalTb;
             let cell = Rc::new(cell);
             super::meter::add(3 * (std::mem::size_of::<ComputedStyle>() + super::meter::BLOCK));
