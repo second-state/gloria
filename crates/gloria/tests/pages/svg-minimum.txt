@@ -1,0 +1,14 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x96
+    block <body> 0,0 400x96
+      flex <div> 0,0 100x20
+        replaced <svg#item> 0,0 10x20
+        block <div> 10,0 90x20
+      flex <div> 0,20 100x20
+        replaced <svg#visible> 0,20 40x20
+        block <div> 40,20 90x20
+      flex <div> 0,40 400x30
+        replaced <svg#column> 0,40 400x10
+        block <div> 0,50 400x20
+      grid <div> 0,70 400x26
+        replaced <svg#percent> 174,70 52x26

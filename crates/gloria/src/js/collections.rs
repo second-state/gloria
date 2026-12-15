@@ -5,7 +5,8 @@
 
 use super::node::{remove_attribute, remove_attribute_ns, set_attribute, set_attribute_ns};
 use super::{arg, define, js, js_mut, nv, opt_str, string, this_el, with_core, R};
-use crate::css::properties::{canonical_name, parse_property_text, shorthand, Prop as CssProp};
+use crate::css::declarations::Block;
+use crate::css::properties::{canonical_name, longhand_names, standard_name, Prop as CssProp, LOGICAL_LONGHANDS};
 use crate::dom::{self, DomTree, NodeId, NodeKind, Table};
 use crate::style::{ComputedStyle, LineHeight, Size};
 use gloria_js::heap::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
@@ -24,6 +25,8 @@ pub(crate) enum Kind {
     Class(Vec<String>),
     /// `getElementsByName`: a live `NodeList`.
     Name(String),
+    /// The elements of a document that have this name for the window (`named::has_name`).
+    WindowNames(String),
     /// `querySelectorAll`: a `NodeList` that does not change.
     Static(Vec<Value>),
     /// `document.forms` and the other lists by element name. With `true`, an element needs an `href` attribute.
@@ -47,6 +50,8 @@ pub(crate) enum Kind {
     Dataset,
     /// `element.style`.
     Style,
+    /// `style` of a style rule. The root is the rule: the bindings keep its text (`hooks.ruleBlock`).
+    RuleStyle,
     /// The result of `getComputedStyle`, for the element or for one of its pseudo-elements.
     Computed(Option<crate::dom::Pseudo>),
 }
@@ -173,11 +178,11 @@ pub(crate) fn attr_data_mut(vm: &mut Vm, v: Value) -> Option<&mut AttrRef> {
 pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
     let name = match kind {
         Kind::ChildNodes | Kind::Name(_) | Kind::Static(_) => "NodeList",
-        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
+        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
-        Kind::Style | Kind::Computed(_) => "CSSStyleDeclaration",
+        Kind::Style | Kind::RuleStyle | Kind::Computed(_) => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
     Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind, cache: Cache::new() })))
@@ -218,7 +223,7 @@ enum Walk {
 fn walk_of(kind: &Kind) -> Walk {
     match kind {
         Kind::ChildNodes | Kind::Children | Kind::ChildTags(_) => Walk::Children,
-        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::Tags(..) | Kind::Options | Kind::Listed => Walk::Descendants,
+        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Options | Kind::Listed => Walk::Descendants,
         _ => Walk::Full,
     }
 }
@@ -250,6 +255,7 @@ fn in_collection(vm: &Vm, kind: &Kind, n: NodeId) -> bool {
         }
         Kind::Class(names) => !names.is_empty() && names.iter().all(|c| e.classes().iter().any(|x| x == c)),
         Kind::Name(name) => e.attr("name") == Some(name.as_str()),
+        Kind::WindowNames(name) => super::named::has_name(vm, n, name),
         Kind::Tags(tags, href) => tags.iter().any(|t| e.is_html(t)) && (!href || e.attr("href").is_some()),
         Kind::Options => e.is_html("option"),
         Kind::Listed => LISTED.iter().any(|t| e.is_html(t)) || crate::forms::is_form_associated(vm, n),
@@ -552,73 +558,10 @@ fn dataset_name(attr: &str) -> Option<String> {
     Some(out)
 }
 
-// ---- The declarations of a `style` attribute ----
+// ---- The declarations of a `style` attribute and of a rule ----
 
-type Decl = (String, String, bool);
-
-fn parse_decls(text: &str) -> Vec<Decl> {
-    let mut out: Vec<Decl> = Vec::new();
-    let mut depth = 0;
-    let mut quote = None;
-    let mut start = 0;
-    let mut parts = Vec::new();
-    for (i, c) in text.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '(') => depth += 1,
-            (None, ')') => depth -= 1,
-            (None, ';') if depth <= 0 => {
-                parts.push(&text[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&text[start..]);
-    for part in parts {
-        let Some((name, value)) = part.split_once(':') else { continue };
-        let name = name.trim_ascii();
-        let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
-        let mut value = value.trim_ascii();
-        let mut important = false;
-        if let Some(v) = value.strip_suffix("!important").or_else(|| value.strip_suffix("! important")) {
-            value = v.trim_ascii_end();
-            important = true;
-        }
-        if name.is_empty() || value.is_empty() || !valid_value(&name, value) {
-            continue;
-        }
-        out.retain(|d| d.0 != name);
-        out.push((name, value.to_string(), important));
-    }
-    out
-}
-
-fn valid_value(name: &str, value: &str) -> bool {
-    name.starts_with("--") || value.contains("var(") || parse_property_text(name, value, &mut Vec::new()).is_ok()
-}
-
-fn serialize_decls(decls: &[Decl]) -> String {
-    let mut out = String::new();
-    for (name, value, important) in decls {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(name);
-        out.push_str(": ");
-        out.push_str(value);
-        if *important {
-            out.push_str(" !important");
-        }
-        out.push(';');
-    }
-    out
-}
-
-/// The CSS name of a property of a style object: `backgroundColor` and `background-color` are `background-color`.
-/// `None` means that the name is not a property that the style system knows.
+/// The CSS name of a property of a style object: `backgroundColor` and `background-color` are `background-color`,
+/// and `webkitTransform` is `transform`. `None` means that the name is not a property that the style system knows.
 fn css_name(name: &str) -> Option<String> {
     if name.starts_with("--") {
         return Some(name.to_string());
@@ -627,6 +570,10 @@ fn css_name(name: &str) -> Option<String> {
     if name == "cssFloat" {
         out.push_str("float");
     } else {
+        // `webkitTextFillColor` is `-webkit-text-fill-color` (CSSOM, "webkit-cased attribute").
+        if name.strip_prefix("webkit").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase())) {
+            out.push('-');
+        }
         for c in name.chars() {
             if c.is_ascii_uppercase() {
                 out.push('-');
@@ -636,52 +583,53 @@ fn css_name(name: &str) -> Option<String> {
             }
         }
     }
-    let canonical = canonical_name(&out);
-    (CssProp::from_name(canonical).is_some() || shorthand(canonical).is_some()).then_some(out)
+    standard_name(&out)
 }
 
-const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
-
-fn decl_value(decls: &[Decl], name: &str) -> String {
-    if let Some(d) = decls.iter().find(|d| d.0 == name) {
-        return d.1.clone();
+/// The standard name of a property for `getPropertyValue` and the other methods, which take the CSS name only.
+fn property_name(name: &str) -> Option<String> {
+    if name.starts_with("--") {
+        return Some(name.to_string());
     }
-    // A side of `margin` or `padding` that the shorthand set.
-    for short in ["margin", "padding"] {
-        let Some(side) = name.strip_prefix(short).and_then(|s| s.strip_prefix('-')) else { continue };
-        let (Some(i), Some(d)) = (SIDES.iter().position(|s| *s == side), decls.iter().find(|d| d.0 == short)) else { continue };
-        let v: Vec<&str> = d.1.split_ascii_whitespace().collect();
-        let pick = match (v.len(), i) {
-            (1, _) => 0,
-            (2, i) => i % 2,
-            (3, 3) => 1,
-            (3, i) => i,
-            (4, i) => i,
-            _ => continue,
-        };
-        return v[pick].to_string();
-    }
-    String::new()
+    standard_name(&name.to_ascii_lowercase())
 }
 
-fn inline_decls(vm: &Vm, el: NodeId) -> Vec<Decl> {
-    parse_decls(vm.attr(el, "style").unwrap_or(""))
-}
-
-pub(crate) fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
-    let mut decls = inline_decls(vm, el);
-    let value = value.trim_ascii();
-    if value.is_empty() {
-        decls.retain(|d| d.0 != name);
-    } else if valid_value(name, value) {
-        match decls.iter_mut().find(|d| d.0 == name) {
-            Some(d) => *d = (name.to_string(), value.to_string(), important),
-            None => decls.push((name.to_string(), value.to_string(), important)),
+/// The declaration block of a style object. `None` for a computed style.
+fn block(vm: &mut Vm, o: ObjId) -> JsResult<Option<Block>> {
+    let Some(c) = data(vm, o) else { return Ok(None) };
+    let text = match &c.kind {
+        Kind::Style => root_node(vm, c).and_then(|el| vm.attr(el, "style")).unwrap_or("").to_string(),
+        Kind::RuleStyle => {
+            let rule = c.root;
+            let text = super::hook(vm, "ruleBlock", &[rule])?;
+            string(vm, text)?
         }
-    } else {
+        _ => return Ok(None),
+    };
+    Ok(Some(Block::parse(&text)))
+}
+
+/// Gives a changed declaration block to its element or to its rule.
+fn store_block(vm: &mut Vm, o: ObjId, block: &Block) -> JsResult<()> {
+    let Some(c) = data(vm, o) else { return Ok(()) };
+    let (root, text) = (c.root, block.text());
+    match (&c.kind, root_node(vm, c)) {
+        (Kind::Style, Some(el)) => set_attribute(vm, el, "style", &text),
+        (Kind::RuleStyle, _) => {
+            let text = vm.str(&text);
+            super::hook(vm, "setRuleBlock", &[root, text]).map(|_| ())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Sets a property of the `style` attribute of an element.
+pub(crate) fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
+    let mut block = Block::parse(vm.attr(el, "style").unwrap_or(""));
+    if !block.set(name, value, important) {
         return Ok(());
     }
-    set_attribute(vm, el, "style", &serialize_decls(&decls))
+    set_attribute(vm, el, "style", &block.text())
 }
 
 // ---- Computed values as text ----
@@ -719,7 +667,7 @@ fn color(c: &crate::css::values::CssColor, s: &ComputedStyle) -> String {
 
 fn size(s: Size) -> String {
     match s {
-        Size::Lp(lp) if lp.percent == 0.0 => px(lp.px),
+        Size::Lp(lp) if lp.percent == 0.0 => crate::css::serialize::lp(lp),
         Size::Lp(lp) if lp.px == 0.0 => format!("{}%", lp.percent * 100.0),
         Size::Lp(lp) => format!("calc({}% + {})", lp.percent * 100.0, px(lp.px)),
         Size::Auto => "auto".to_string(),
@@ -773,6 +721,25 @@ fn number_text(v: f32) -> String {
 
 fn lp_text(l: crate::css::values::LP) -> String {
     size(Size::Lp(l))
+}
+
+/// The values of a property of the border image for the four sides, in the shortest form.
+fn border_edges(edges: &[crate::style::BorderImageEdge; 4]) -> String {
+    use crate::style::BorderImageEdge as E;
+    let [top, right, bottom, left] = edges;
+    let count = match () {
+        _ if right != left => 4,
+        _ if top != bottom => 3,
+        _ if top != right => 2,
+        _ => 1,
+    };
+    let text = |e: &E| match e {
+        E::Auto => "auto".to_string(),
+        E::Number(n) => number_text(*n),
+        E::Lp(l) if l.px == 0.0 && l.percent != 0.0 => number_text(l.percent * 100.0) + "%",
+        E::Lp(l) => lp_text(*l),
+    };
+    edges[..count].iter().map(text).collect::<Vec<_>>().join(" ")
 }
 
 /// The computed value of a list of shadows as text. A text shadow has no spread.
@@ -830,7 +797,36 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
     parts.join(" ")
 }
 
-/// The computed value of a property as text. The used value is given for `width` and `height` when `el` is an
+/// The computed value of `text-emphasis-style` as text. `filled` is the default, so it is not in the text.
+fn emphasis_text(s: &ComputedStyle) -> String {
+    use crate::style::TextEmphasisStyle as T;
+    match &s.text_emphasis_style {
+        T::None => "none".to_string(),
+        T::Shape { open, shape } => {
+            let shape = kebab(&format!("{:?}", T::used_shape(*shape, s.writing_mode)));
+            if *open { format!("open {shape}") } else { shape }
+        }
+        T::Str(text) => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
+    }
+}
+
+/// The longhands whose resolved value is the used value if the element has a box (CSSOM, section 9).
+const USED: [&str; 14] = [
+    "width", "height", "top", "right", "bottom", "left", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top",
+    "padding-right", "padding-bottom", "padding-left",
+];
+
+/// One side of the edges of a box.
+fn side(edges: crate::geom::Edges, name: &str) -> f32 {
+    match name {
+        "top" => edges.top,
+        "right" => edges.right,
+        "bottom" => edges.bottom,
+        _ => edges.left,
+    }
+}
+
+/// The computed value of a property as text. The used value is given for the properties of `USED` when `el` is an
 /// element that has a box.
 pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name: &str) -> Option<String> {
     let kw = |v: &dyn std::fmt::Debug| Some(kebab(&format!("{v:?}")));
@@ -841,10 +837,13 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
             width
         }
     };
-    let rect = el.and_then(|el| vm.layout_rect(el));
-    let pad = |lp: crate::css::values::LP| lp.px;
+    let boxes = match (el, dom::state(vm).page.as_deref()) {
+        (Some(el), Some(core)) if USED.contains(&name) => core.boxes(vm).map_or(&[][..], |b| b.of(el)),
+        _ => &[],
+    };
     let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };
     Some(match name {
+        "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
         "display" => return kw(&s.display),
         "transition-behavior" => s.transition_behavior.0.iter().map(|b| kebab(&format!("{b:?}"))).collect::<Vec<_>>().join(", "),
         "position" => return kw(&s.position),
@@ -853,7 +852,8 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "box-sizing" => return kw(&s.box_sizing),
         "visibility" => return kw(&s.visibility),
         "overflow-x" => return kw(&s.overflow_x),
-        "overflow-y" | "overflow" => return kw(&s.overflow_y),
+        "overflow-y" => return kw(&s.overflow_y),
+        "text-align" if s.text_align == crate::style::TextAlign::WebkitCenter => "-webkit-center".to_string(),
         "text-align" => return kw(&s.text_align),
         "direction" => return kw(&s.direction),
         "writing-mode" => return kw(&s.writing_mode),
@@ -864,34 +864,15 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "white-space-collapse" => return kw(&s.white_space_collapse),
         "text-wrap-mode" => return kw(&s.text_wrap_mode),
         "text-wrap-style" => return kw(&s.text_wrap_style),
-        "white-space" => {
-            use crate::style::{TextWrapMode as M, WhiteSpaceCollapse as C};
-            match (s.white_space_collapse, s.text_wrap_mode) {
-                (C::Collapse, M::Wrap) => "normal".to_string(),
-                (C::Collapse, M::Nowrap) => "nowrap".to_string(),
-                (C::Preserve, M::Nowrap) => "pre".to_string(),
-                (C::Preserve, M::Wrap) => "pre-wrap".to_string(),
-                (C::PreserveBreaks, M::Wrap) => "pre-line".to_string(),
-                (c, M::Wrap) => kebab(&format!("{c:?}")),
-                (c, M::Nowrap) => format!("{} nowrap", kebab(&format!("{c:?}"))),
-            }
-        }
-        "text-wrap" => {
-            use crate::style::{TextWrapMode as M, TextWrapStyle as S};
-            match (s.text_wrap_mode, s.text_wrap_style) {
-                (m, S::Auto) => kebab(&format!("{m:?}")),
-                (M::Wrap, st) => kebab(&format!("{st:?}")),
-                (M::Nowrap, st) => format!("nowrap {}", kebab(&format!("{st:?}"))),
-            }
-        }
         "word-break" => return kw(&s.word_break),
-        "overflow-wrap" | "word-wrap" => return kw(&s.overflow_wrap),
+        "overflow-wrap" => return kw(&s.overflow_wrap),
         "line-break" => return kw(&s.line_break),
         "hyphens" => return kw(&s.hyphens),
         "cursor" => return kw(&s.cursor),
         "pointer-events" => return kw(&s.pointer_events),
         "user-select" => return kw(&s.user_select),
         "touch-action" => s.touch_action.text(),
+        "appearance" => return kw(&s.appearance),
         "image-rendering" => return kw(&s.image_rendering),
         "font-style" => return kw(&s.font_style),
         "flex-direction" => return kw(&s.flex_direction),
@@ -910,6 +891,14 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "column-rule-style" => return kw(&s.column_rule_style),
         "break-inside" => return kw(&s.break_inside),
         "border-top-style" => return kw(&s.border_top_style),
+        "border-image-slice" if s.border_image_slice.fill => border_edges(&s.border_image_slice.edges) + " fill",
+        "border-image-slice" => border_edges(&s.border_image_slice.edges),
+        "border-image-width" => border_edges(&s.border_image_width),
+        "border-image-outset" => border_edges(&s.border_image_outset),
+        "border-image-repeat" => {
+            let (x, y) = s.border_image_repeat;
+            if x == y { kebab(&format!("{x:?}")) } else { format!("{} {}", kebab(&format!("{x:?}")), kebab(&format!("{y:?}"))) }
+        }
         "border-right-style" => return kw(&s.border_right_style),
         "border-bottom-style" => return kw(&s.border_bottom_style),
         "border-left-style" => return kw(&s.border_left_style),
@@ -945,19 +934,27 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "column-rule-color" => color(&s.column_rule_color, s),
         "letter-spacing" => px(s.letter_spacing),
         "word-spacing" => px(s.word_spacing),
+        "width" | "height" if boxes.first().is_none_or(|b| b.inline) => size(if name == "width" { s.width } else { s.height }),
+        // A block that breaks between columns has more than one box: they share its height.
         "width" | "height" => {
-            let (own, extra) = if name == "width" {
-                (s.width, pad(s.padding_left) + pad(s.padding_right) + border(s.border_left_style, s.border_left_width) + border(s.border_right_style, s.border_right_width))
-            } else {
-                (s.height, pad(s.padding_top) + pad(s.padding_bottom) + border(s.border_top_style, s.border_top_width) + border(s.border_bottom_style, s.border_bottom_width))
-            };
-            match rect {
-                Some(r) if s.display != crate::style::Display::Inline => {
-                    let outer = if name == "width" { r.width } else { r.height };
-                    px(if s.box_sizing == crate::style::BoxSizing::BorderBox { outer } else { (outer - extra).max(0.0) })
-                }
-                _ => size(own),
-            }
+            let border_box = s.box_sizing == crate::style::BoxSizing::BorderBox;
+            let inner = |outer: f32, extra: f32| if border_box { outer } else { (outer - extra).max(0.0) };
+            px(match name {
+                "width" => inner(boxes[0].rect.width, boxes[0].border.horizontal() + boxes[0].padding.horizontal()),
+                _ => boxes.iter().map(|b| inner(b.rect.height, b.border.vertical() + b.padding.vertical())).sum(),
+            })
+        }
+        // The margins and the paddings have no effect on the rows and the groups of a table.
+        "top" | "right" | "bottom" | "left" if s.is_positioned() && !boxes.is_empty() => {
+            let used = side(boxes[0].inset, name);
+            if used.is_nan() { "auto".to_string() } else { px(used) }
+        }
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if !boxes.is_empty() && !s.display.is_table_row_or_group() => {
+            px(side(boxes[0].margin, &name["margin-".len()..]))
+        }
+        // The first and the last box of an inline element have its paddings at the sides.
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" if !boxes.is_empty() && !s.display.is_table_row_or_group() => {
+            px(boxes.iter().map(|b| side(b.padding, &name["padding-".len()..])).fold(0.0, f32::max))
         }
         "min-width" => size(s.min_width),
         "min-height" => size(s.min_height),
@@ -986,6 +983,23 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "outline-width" => px(border(s.outline_style, s.outline_width)),
         "outline-color" => color(&s.outline_color, s),
         "outline-offset" => px(s.outline_offset),
+        "ruby-position" => return kw(&s.ruby_position).map(|v| v.replace("alternate-under", "alternate under")),
+        "ruby-align" => return kw(&s.ruby_align),
+        "text-emphasis-style" => emphasis_text(s),
+        "-webkit-text-fill-color" => color(&s.text_fill_color, s),
+        "text-emphasis-color" => color(&s.text_emphasis_color, s),
+        "accent-color" => s.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
+        "text-emphasis-position" => {
+            use crate::style::TextEmphasisPosition as T;
+            match s.text_emphasis_position {
+                T::OverRight => "over",
+                T::OverLeft => "over left",
+                T::UnderRight => "under",
+                T::UnderLeft => "under left",
+            }
+            .to_string()
+        }
+        "text-underline-position" => return kw(&s.text_underline_position).map(|v| v.replace('-', " ")),
         "text-decoration-color" => color(&s.text_decoration_color, s),
         "text-indent" => lp_text(s.text_indent),
         "row-gap" if s.row_gap.is_normal() => "normal".to_string(),
@@ -993,7 +1007,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "flex-basis" => size(s.flex_basis),
         "box-shadow" => shadows_text(&s.box_shadow, true, s),
         "text-shadow" => shadows_text(&s.text_shadow, false, s),
-        "transform" => transform_text(&s.transform, rect.map(|r| (r.width, r.height))),
+        "transform" => transform_text(&s.transform, el.and_then(|el| vm.layout_rect(el)).map(|r| (r.width, r.height))),
         "transform-origin" => format!("{} {}", lp_text(s.transform_origin[0]), lp_text(s.transform_origin[1])),
         "translate" if s.translate == [crate::css::values::LP::ZERO; 2] => "none".to_string(),
         "translate" => format!("{} {}", lp_text(s.translate[0]), lp_text(s.translate[1])),
@@ -1001,10 +1015,38 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "rotate" => format!("{}deg", number_text(s.rotate)),
         "scale" if s.scale == [1.0, 1.0] => "none".to_string(),
         "scale" => format!("{} {}", number_text(s.scale[0]), number_text(s.scale[1])),
+        "clip" => s.clip.map_or("auto".to_string(), |edges| {
+            let edge = |e: Option<f32>| e.map_or("auto".to_string(), |v| lp_text(crate::css::values::LP::px(v)));
+            format!("rect({})", edges.map(edge).join(", "))
+        }),
         "object-position" => format!("{} {}", lp_text(s.object_position[0]), lp_text(s.object_position[1])),
         "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
         _ if name.starts_with("--") => s.custom.get(name)?.clone(),
-        _ => return None,
+        _ => return other_text(vm, s, CssProp::from_name(name)?),
+    })
+}
+
+/// The computed value of a longhand that `crate::css::serialize` writes.
+fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
+    let core = dom::state(vm).page.as_deref();
+    let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
+    let (vw, vh) = core.map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
+    let ctx = crate::css::values::Ctx { em: s.font_size, rem, vw, vh };
+    let url = |url: &str| match core {
+        Some(c) if !url.starts_with('#') => crate::navigate::resolve(&c.base_url, url),
+        _ => url.to_string(),
+    };
+    crate::css::serialize::Computed { style: s, ctx, color: &|c| color(c, s), url: &url }.text(prop)
+}
+
+/// The names of the longhands of a computed style, in lexicographical order (CSSOM, `getComputedStyle`). The
+/// custom properties of the element are not in the list.
+fn computed_names() -> &'static [&'static str] {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names: Vec<&str> = CssProp::ALL.iter().map(|p| p.name()).chain(LOGICAL_LONGHANDS).collect();
+        names.sort_unstable();
+        names
     })
 }
 
@@ -1017,16 +1059,18 @@ fn computed_value(vm: &mut Vm, el: NodeId, pseudo: Option<crate::dom::Pseudo>, n
         Some(pseudo) => vm.pseudo_style(el, pseudo).cloned(),
     };
     let Some(style) = style else { return String::new() };
-    // The used values of `width` and `height` are the values of the box of the element.
+    // The used values are the values of the box of the element (`USED`).
     let node = pseudo.is_none().then_some(el);
     // A flow-relative name has the value of the physical side for the writing mode and the direction.
-    if crate::css::properties::is_logical(name) {
-        if let Some(p) = CssProp::from_name(canonical_name(name)) {
-            let physical = p.physical(crate::writing::Mode::of(style.writing_mode), style.direction);
-            return computed_text(vm, node, &style, physical.name()).unwrap_or_default();
-        }
-    }
-    computed_text(vm, node, &style, name).unwrap_or_default()
+    let longhand = |name: &str| {
+        let physical = LOGICAL_LONGHANDS.contains(&name).then(|| CssProp::from_name(canonical_name(name))).flatten();
+        let physical = physical.map(|p| p.physical(crate::writing::Mode::of(style.writing_mode), style.direction).name());
+        computed_text(vm, node, &style, physical.unwrap_or(name)).unwrap_or_default()
+    };
+    let Some(names) = longhand_names(name) else { return longhand(name) };
+    let values: Vec<String> = names.iter().map(|n| longhand(n)).collect();
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    crate::css::serialize::shorthand_text(name, &values, Some(&own_color(&style).1)).unwrap_or_default()
 }
 
 // ---- The hooks ----
@@ -1079,11 +1123,16 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             let v = vm.attr(root, &attr)?.to_string();
             writable(vm.str(&v))
         }
-        (Kind::Style, PropKey::Atom(_)) => {
+        (Kind::Style | Kind::RuleStyle, PropKey::Atom(_)) => {
             let name = css_name(&key_name(vm, key)?)?;
-            let v = decl_value(&inline_decls(vm, root_node(vm, c)?), &name);
+            let v = block(vm, o).ok()??.value(&name);
             writable(vm.str(&v))
         }
+        (Kind::Style | Kind::RuleStyle, PropKey::Index(i)) => {
+            let name = block(vm, o).ok()??.name(i as usize)?.to_string();
+            read_only(vm.str(&name))
+        }
+        (Kind::Computed(_), PropKey::Index(i)) => read_only(vm.str(computed_names().get(i as usize)?)),
         (Kind::Computed(pseudo), PropKey::Atom(_)) => {
             let pseudo = *pseudo;
             let name = css_name(&key_name(vm, key)?)?;
@@ -1091,9 +1140,9 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             let v = computed_value(vm, el, pseudo, &name);
             read_only(vm.str(&v))
         }
-        (Kind::Style | Kind::Computed(_), _) => None,
+        (Kind::Style | Kind::RuleStyle | Kind::Computed(_), _) => None,
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
-        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
+        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
             // The check of the prototypes is first: a read of `length` must not search the nodes.
             if !named_shows(vm, o, key) {
@@ -1142,14 +1191,14 @@ fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value) -> JsResult<Option<boo
             set_attribute(vm, el, &attr, &v)?;
             Ok(Some(true))
         }
-        (Kind::Style, PropKey::Atom(_)) => {
-            let (Some(el), Some(name)) = (root, key_name(vm, key).and_then(|n| css_name(&n))) else { return Ok(None) };
+        (Kind::Style | Kind::RuleStyle, PropKey::Atom(_)) => {
+            let Some(name) = key_name(vm, key).and_then(|n| css_name(&n)) else { return Ok(None) };
             let v = if value.is_null() { String::new() } else { string(vm, value)? };
-            set_decl(vm, el, &name, &v, false)?;
+            change_block(vm, o, |block| block.set(&name, &v, false))?;
             Ok(Some(true))
         }
         (Kind::Computed(_), PropKey::Atom(_)) => Ok(key_name(vm, key).and_then(|n| css_name(&n)).map(|_| false)),
-        (Kind::Style | Kind::Computed(_), _) => Ok(None),
+        (Kind::Style | Kind::RuleStyle | Kind::Computed(_), _) => Ok(None),
         (_, PropKey::Index(_)) => Ok(Some(false)),
         _ => Ok(None),
     }
@@ -1176,7 +1225,8 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
             let names: Vec<String> = attrs.iter().filter(|a| a.name.ns.is_empty()).filter_map(|a| dataset_name(&a.name.local)).collect();
             return names.iter().map(|n| vm.key(n)).collect();
         }
-        Kind::Style | Kind::Computed(_) => 0,
+        Kind::Style | Kind::RuleStyle => block(vm, o).ok().flatten().map_or(0, |b| b.len()),
+        Kind::Computed(_) => computed_names().len(),
         _ => count(vm, o),
     };
     (0..count as u32).map(PropKey::Index).collect()
@@ -1260,8 +1310,9 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let n = match &c.kind {
         Kind::Tokens(_) => tokens(vm, c).len(),
         Kind::Attrs => attr_count(vm, c),
-        Kind::Style => root_node(vm, c).map_or(0, |el| inline_decls(vm, el).len()),
-        Kind::Dataset | Kind::Computed(_) => 0,
+        Kind::Style | Kind::RuleStyle => block(vm, o)?.map_or(0, |b| b.len()),
+        Kind::Computed(_) => computed_names().len(),
+        Kind::Dataset => 0,
         _ => count(vm, o),
     };
     Ok(Value::int(n as i32))
@@ -1273,13 +1324,10 @@ fn item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if !(0.0..4294967295.0).contains(&i) {
         return Ok(Value::NULL);
     }
-    if let Kind::Style = data(vm, o).expect("a collection").kind {
-        let el = root_node(vm, data(vm, o).expect("a collection"));
-        let name = el.and_then(|el| inline_decls(vm, el).into_iter().nth(i as usize)).map(|d| d.0).unwrap_or_default();
-        return Ok(vm.str(&name));
-    }
+    let is_style = matches!(data(vm, o).expect("a collection").kind, Kind::Style | Kind::RuleStyle | Kind::Computed(_));
     Ok(match get_own(vm, o, PropKey::Index(i as u32)) {
         Some(Prop::Data { value, .. }) => value,
+        _ if is_style => vm.str(""),
         _ => Value::NULL,
     })
 }
@@ -1322,6 +1370,10 @@ fn internal_owner(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 /// `$.collection(root, kind)`: `formElements`, `options`, `computed`, `tokens:<attribute>`.
 fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    // The root of the style of a rule is the rule. The bindings give it after a brand check.
+    if string(vm, arg(args, 1))? == "ruleStyle" {
+        return Ok(new(vm, arg(args, 0), Kind::RuleStyle));
+    }
     this_el(vm, arg(args, 0))?;
     let kind = match string(vm, arg(args, 1))?.as_str() {
         "formElements" => Kind::FormElements,
@@ -1345,72 +1397,109 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(new(vm, arg(args, 0), kind))
 }
 
-/// The element of a style declaration, true for a computed style, and the pseudo-element of a computed style.
-fn this_style(vm: &mut Vm, this: Value) -> JsResult<(NodeId, bool, Option<crate::dom::Pseudo>)> {
+/// The style object, and the element with the pseudo-element for a computed style.
+type ThisStyle = (ObjId, Option<(NodeId, Option<crate::dom::Pseudo>)>);
+
+fn this_style(vm: &mut Vm, this: Value) -> JsResult<ThisStyle> {
     let o = this_collection(vm, this)?;
     let c = data(vm, o).expect("a collection");
     match (&c.kind, root_node(vm, c)) {
-        (Kind::Style, Some(el)) => Ok((el, false, None)),
-        (Kind::Computed(pseudo), Some(el)) => Ok((el, true, *pseudo)),
+        (Kind::Style, Some(_)) | (Kind::RuleStyle, _) => Ok((o, None)),
+        (Kind::Computed(pseudo), Some(el)) => Ok((o, Some((el, *pseudo)))),
         _ => vm.type_err("Illegal invocation"),
     }
 }
 
+/// The style object of a call that changes it. A computed style is read-only.
+fn this_writable(vm: &mut Vm, this: Value) -> JsResult<ObjId> {
+    match this_style(vm, this)? {
+        (o, None) => Ok(o),
+        _ => super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only"),
+    }
+}
+
+/// Changes the declaration block of a style object. `change` gives true if the block changed.
+fn change_block(vm: &mut Vm, o: ObjId, change: impl FnOnce(&mut Block) -> bool) -> JsResult<()> {
+    let Some(mut block) = block(vm, o)? else { return Ok(()) };
+    if change(&mut block) {
+        store_block(vm, o, &block)?;
+    }
+    Ok(())
+}
+
 fn css_text(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let (el, computed, _) = this_style(vm, this)?;
-    let text = if computed { String::new() } else { serialize_decls(&inline_decls(vm, el)) };
+    let (o, _) = this_style(vm, this)?;
+    let text = block(vm, o)?.map(|b| b.text()).unwrap_or_default();
     Ok(vm.str(&text))
 }
 
 fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed, _) = this_style(vm, this)?;
-    if computed {
-        return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
-    }
+    let o = this_writable(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    set_attribute(vm, el, "style", &serialize_decls(&parse_decls(&text)))?;
+    store_block(vm, o, &Block::parse(&text))?;
     Ok(Value::UNDEFINED)
 }
 
+/// `$.styleText(style)` and `$.setStyleText(style, text)`: `cssText` of a style object for the bindings.
+fn style_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    css_text(vm, arg(args, 0), &[])
+}
+
+fn set_style_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    set_css_text(vm, arg(args, 0), &[arg(args, 1)])
+}
+
 fn get_property_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed, pseudo) = this_style(vm, this)?;
+    let (o, computed) = this_style(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
-    let v = if computed { computed_value(vm, el, pseudo, &name) } else { decl_value(&inline_decls(vm, el), &name) };
+    let Some(name) = property_name(&name) else { return Ok(vm.str("")) };
+    let v = match computed {
+        Some((el, pseudo)) => computed_value(vm, el, pseudo, &name),
+        None => block(vm, o)?.map(|b| b.value(&name)).unwrap_or_default(),
+    };
     Ok(vm.str(&v))
 }
 
 fn get_property_priority(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed, _) = this_style(vm, this)?;
+    let (o, _) = this_style(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let important = !computed && inline_decls(vm, el).iter().any(|d| d.0 == name && d.2);
+    let important = match (property_name(&name), block(vm, o)?) {
+        (Some(name), Some(block)) => block.important(&name),
+        _ => false,
+    };
     Ok(vm.str(if important { "important" } else { "" }))
 }
 
 fn set_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed, _) = this_style(vm, this)?;
-    if computed {
-        return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
-    }
+    let o = this_writable(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
     let value = if arg(args, 1).is_null() { String::new() } else { string(vm, arg(args, 1))? };
     let priority = if arg(args, 2).is_nullish() { String::new() } else { string(vm, arg(args, 2))? };
-    if name.starts_with("--") || css_name(&name).is_some() {
-        set_decl(vm, el, &name, &value, priority.eq_ignore_ascii_case("important"))?;
+    let important = priority.eq_ignore_ascii_case("important");
+    if let Some(name) = property_name(&name).filter(|_| important || priority.is_empty()) {
+        change_block(vm, o, |block| block.set(&name, &value, important))?;
     }
     Ok(Value::UNDEFINED)
 }
 
 fn remove_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed, _) = this_style(vm, this)?;
-    if computed {
-        return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
-    }
+    let o = this_writable(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let old = decl_value(&inline_decls(vm, el), &name);
-    set_decl(vm, el, &name, "", false)?;
+    let mut old = String::new();
+    if let Some(name) = property_name(&name) {
+        change_block(vm, o, |block| {
+            old = block.value(&name);
+            block.remove(&name)
+        })?;
+    }
     Ok(vm.str(&old))
+}
+
+/// `parentRule`: the rule of the style object of a rule, or null.
+fn parent_rule(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let (o, _) = this_style(vm, this)?;
+    let c = data(vm, o).expect("a collection");
+    Ok(if matches!(c.kind, Kind::RuleStyle) { c.root } else { Value::NULL })
 }
 
 fn this_attr(vm: &mut Vm, this: Value) -> JsResult<()> {
@@ -1589,7 +1678,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("setProperty", 2, set_property),
             ("removeProperty", 1, remove_property),
         ],
-        &[("length", length, None), ("cssText", css_text, Some(set_css_text))],
+        &[("length", length, None), ("cssText", css_text, Some(set_css_text)), ("parentRule", parent_rule, None)],
     );
     define(
         vm,
@@ -1611,4 +1700,6 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "owner", 2, internal_owner);
     vm.method(internal, "collection", 2, internal_collection);
+    vm.method(internal, "styleText", 1, style_text);
+    vm.method(internal, "setStyleText", 2, set_style_text);
 }

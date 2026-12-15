@@ -83,6 +83,23 @@ pub enum BoxContent {
     SelectArrow,
     /// A bullet of a list item.
     Bullet(Bullet),
+    /// A `fieldset` with a rendered legend. `BoxFrag::border` has the space of the legend at the block start. The
+    /// rectangle is the border box of the legend without its relative offset, relative to the fragment.
+    Fieldset(Rect),
+    /// The paint of the box of a `fieldset` (`paint::build`): no border shows behind the rectangle.
+    BorderGap(Rect),
+}
+
+/// The place of a fragment of an inline box in the full box, for a box with a background image or a border image
+/// and with more than one fragment. The image is the image of the box on one line, cut into the fragments
+/// (`box-decoration-break: slice`, CSS Fragmentation 3, section 5.4.1).
+#[derive(Clone, Debug)]
+pub struct Slice {
+    /// The widths of the fragments before and after this one, at the two sides of the line.
+    pub outside: Edges,
+    /// The border and the padding of the full box.
+    pub border: Edges,
+    pub padding: Edges,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +108,11 @@ pub struct BoxFrag {
     pub node: Option<NodeId>,
     pub border: Edges,
     pub padding: Edges,
+    /// The used margins. An `auto` margin has the space that it takes. A script reads them (`getComputedStyle`).
+    pub margin: Edges,
+    /// The used values of `top`, `right`, `bottom`, and `left` of a positioned box, for `getComputedStyle`. NaN is
+    /// `auto`, which stays for a sticky box.
+    pub inset: Edges,
     pub content: BoxContent,
     /// True for a fragment of an inline box.
     pub inline: bool,
@@ -104,6 +126,12 @@ pub struct BoxFrag {
     /// The writing mode of the content of the box. `None` is `horizontal-tb`, and it is the value during the
     /// layout: `super::flip` sets the mode when the fragment goes into the physical space.
     pub flow: Option<crate::writing::Mode>,
+    /// The place of the box in the order-modified document order (`tree::number`). The paint gives the positioned
+    /// boxes with the same `z-index` this order: layout puts an absolutely positioned box after the other children
+    /// of its containing block.
+    pub order: u32,
+    /// The place in the full box, if the box goes over more than one line and has a background image.
+    pub slice: Option<Box<Slice>>,
     /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
     pub role: &'static str,
 }
@@ -147,7 +175,10 @@ impl Fragment {
         use super::meter::BLOCK;
         std::mem::size_of::<Fragment>()
             + match &self.kind {
-                FragKind::Box(_) => std::mem::size_of::<BoxFrag>() + BLOCK,
+                FragKind::Box(b) => {
+                    let slice = b.slice.as_ref().map_or(0, |_| std::mem::size_of::<Slice>() + BLOCK);
+                    std::mem::size_of::<BoxFrag>() + BLOCK + slice
+                }
                 FragKind::Line => 0,
                 FragKind::Text(t) => std::mem::size_of::<TextFrag>() + 2 * BLOCK + t.text.capacity(),
             }
@@ -227,18 +258,10 @@ impl Fragment {
 /// The scrollable overflow of a box has the place that paint gives to its children (CSS Overflow 3, section 2.2).
 fn transformed(f: &Fragment, r: Rect) -> Rect {
     let Some(b) = f.as_box() else { return r };
-    if !b.style.has_transform() || b.role == "inline" {
+    if !b.style.has_transform() || b.inline {
         return r;
     }
-    let m = crate::paint::build::transform_matrix(&b.style, &f.rect);
-    let corner = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-    let points = [corner(r.x, r.y), corner(r.right(), r.y), corner(r.x, r.bottom()), corner(r.right(), r.bottom())];
-    if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
-        return r;
-    }
-    let (x0, x1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
-    let (y0, y1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
-    Rect::new(x0, y0, x1 - x0, y1 - y0)
+    crate::paint::build::bounds(&crate::paint::build::transform_matrix(&b.style, &f.rect), r)
 }
 
 fn num(v: f32) -> String {

@@ -1,0 +1,42 @@
+viewport <anon> 0,0 400x432
+  block <html> 0,0 400x427
+    block <body> 0,0 400x427
+      block <div> 0,0 400x60
+        block <div> 10,5 380x50
+          block <div> 13,8 374x22
+            line 13,8 374x20
+              text "half" 13,8 40x20
+      block <div> 0,65 400x26
+        block <div> 10,65 380x26
+          line 13,68 374x20
+            text "auto" 13,68 40x20
+      block <div> 0,96 400x60
+        block <div> 10,101 380x50
+          line 13,104 374x20
+            text "min" 13,104 30x20
+      flex <div> 0,156 400x60
+        block <div> 10,173 304x26
+          line 13,176 298x20
+            text "row" 13,176 30x20
+        block <div> 334,161 56x50
+          line 337,164 50x20
+            text "cross" 337,164 50x20
+      flex <div> 0,216 400x60
+        block <div> 10,221 380x50
+          line 13,224 374x20
+            text "column" 13,224 60x20
+      grid <div> 0,276 400x60
+        block <div> 10,281 80x26
+          line 13,284 74x20
+            text "a" 13,284 10x20
+        block <div> 110,281 16x50
+          line 113,284 10x20
+            text "b" 113,284 10x20
+      block <div> 0,336 400x60
+        block <div> 60,341 330x40
+          line 63,344 324x20
+            text "abs" 63,344 30x20
+      block <div> 0,396 80x30
+      block <div> 90,401 300x26
+        line 93,404 294x20
+          text "next to a float" 93,404 150x20

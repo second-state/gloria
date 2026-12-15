@@ -325,29 +325,25 @@ fn the_reaction_hook_runs_no_getter_of_a_script() {
     assert_eq!(out, r#"[0,"",2]"#);
 }
 
-/// The time of the loop with `N` operations, after `setup`. The smallest time of three runs.
-fn time(n: usize, setup: &str, body: &str) -> Duration {
-    (0..3)
-        .map(|_| {
-            let mut h = page("");
-            h.page.eval(&format!("var N = {n}; var b = document.body; {setup}; 0")).unwrap_or_else(|e| panic!("{setup}: {e}"));
-            let start = Instant::now();
-            h.page.eval(&format!("{body}; 0")).unwrap_or_else(|e| panic!("{body}: {e}"));
-            start.elapsed()
-        })
-        .min()
-        .expect("a run")
+/// The work of the loop with `N` operations, after `setup`: the steps of the engine and the reads of a node of the
+/// tree (`tests/dom_time.rs`).
+fn work(n: usize, setup: &str, body: &str) -> u64 {
+    let mut h = page("");
+    h.page.eval(&format!("var N = {n}; var b = document.body; {setup}; 0")).unwrap_or_else(|e| panic!("{setup}: {e}"));
+    let nodes = gloria::work::nodes();
+    h.page.eval(&format!("{body}; 0")).unwrap_or_else(|e| panic!("{body}: {e}"));
+    h.page.dom().steps + (gloria::work::nodes() - nodes)
 }
 
-/// The loop is linear in `N` (`tests/dom_time.rs`).
+/// The loop is linear in `N`: 4 times the operations need 4 times the work, and a quadratic loop needs 16 times.
 fn linear(n: usize, setup: &str, body: &str) {
     if std::env::var_os("GLORIA_GC_STRESS").is_some() {
-        time(20, setup, body);
+        work(20, setup, body);
         return;
     }
-    let small = time(n, setup, body);
-    let large = time(4 * n, setup, body);
-    assert!(large < small * 8 + Duration::from_millis(10), "{body}\n{n} operations: {small:?}, {} operations: {large:?}", 4 * n);
+    let small = work(n, setup, body);
+    let large = work(4 * n, setup, body);
+    assert!(large < small * 6, "{body}\nthe work of {n} operations: {small}, of {} operations: {large}", 4 * n);
 }
 
 /// The check of the form owner of an element with a `form` attribute runs for each change of the tree. It must not
@@ -413,13 +409,10 @@ fn many_custom_states_and_many_state_rules() {
         eval(&mut h, "const a = document.getElementById('a'); const s = a.internals.states; for (let i = 0; i < 20; i++) { s.add('t' + i); getComputedStyle(a).color; } return 0;");
         start.elapsed()
     };
-    let (small, large) = common::smallest_times(2500, 20000, restyles);
     // With a set, the time does not grow with the number of the states. Before the set, the time grew with the
     // product of the two numbers: 20000 states took 1.13 s (release build), and 8 times the states took 5 to 8
     // times the time.
-    if std::env::var_os("GLORIA_GC_STRESS").is_none() {
-        assert!(large < small * 3 + Duration::from_millis(10), "2500 states: {small:?}, 20000 states: {large:?}");
-    }
+    common::assert_times("the restyles with 2500 and with 20000 states", 2500, 20000, 3, restyles);
 }
 
 /// The custom states, the form association, and the disabled state change at random. The incremental update gives

@@ -1,0 +1,68 @@
+viewport <anon> 0,0 400x560
+  block <html> 0,0 400x555
+    block <body> 0,0 400x555
+      block <p> 0,0 100x40
+        line 0,0 100x20
+          text "aaaa   " 0,0 70x20
+        line 0,20 100x20
+          text "bbbbbb" 0,20 60x20
+      block <p> 0,45 100x40
+        line 0,45 100x20
+          text "aaaa" 60,45 40x20
+          text "   " 100,45 0x20
+        line 0,65 100x20
+          text "bbbbbb" 40,65 60x20
+      block <p> 0,90 100x40
+        line 0,90 100x20
+          text "aaaa   " 30,90 70x20
+        line 0,110 100x20
+          text "bbbbbb" 20,110 60x20
+      block <p> 0,135 100x40
+        line 0,135 100x20
+          text "a b c" 0,135 100x20
+          text "     " 100,135 0x20
+        line 0,155 100x20
+          text "bbbbbb" 0,155 60x20
+      block <p> 0,180 100x20
+        line 0,180 100x20
+          text "aaaa  " 40,180 60x20
+      block <p> 0,205 100x40
+        line 0,205 100x20
+          text "aaaaaaaaa" 0,205 90x20
+          text "    " 90,205 10x20
+        line 0,225 100x20
+          text "b" 90,225 10x20
+      block <p> 0,250 100x40
+        line 0,250 100x20
+          inline <b> 0,250 100x20
+            text "aaaaaaaa" 0,250 80x20
+            text "    " 80,250 20x20
+        line 0,270 100x20
+          text "bb" 0,270 20x20
+      block <p> 0,295 100x40
+        line 0,295 100x20
+          inline <b> 0,295 122x20
+            text "aaaaaaaa    " 0,295 120x20
+        line 0,315 100x20
+          text "bb" 0,315 20x20
+      block <p> 0,340 100x40
+        line 0,340 100x20
+          text "    " 0,340 20x20
+          text "אבגדהוזח" 20,340 80x20
+        line 0,360 100x20
+          text "אבג" 70,360 30x20
+      block <p> 0,385 40x20
+        line 0,385 40x20
+          text "aa  " 0,385 40x20
+      block <p> 0,410 20x40
+        line 0,410 20x20
+          text "aa" 0,410 20x20
+          text "    " 20,410 0x20
+        line 0,430 20x20
+          text "bb" 0,430 20x20
+      block <p> 0,455 40x100
+        line 20,455 20x100
+          text "aaaa" 20,515 20x40
+          text "   " 20,555 20x0
+        line 0,455 20x100
+          text "bbbbbb" 0,495 20x60

@@ -1,0 +1,50 @@
+viewport <anon> 0,0 400x375
+  block <html> 0,0 400x370
+    block <body> 0,0 400x370
+      block <p> 0,0 200x40
+        line 0,0 200x20
+          text "aaaa bbbb cccc dddd" 0,0 190x20
+        line 0,20 200x20
+          text "eeee" 0,20 40x20
+      block <p> 0,45 200x40
+        line 0,45 200x20
+          text "aaaa bbbb cccc" 0,45 140x20
+        line 0,65 200x20
+          text "dddd eeee" 0,65 90x20
+      block <p> 0,90 200x40
+        line 0,90 200x20
+          text "aaaa bbbb cccc" 30,90 140x20
+        line 0,110 200x20
+          text "dddd eeee" 55,110 90x20
+      block <p> 0,135 200x100
+        line 0,135 200x20
+          text "aaaa bbbb cccc" 0,135 140x20
+        line 0,155 200x20
+          text "dddd eeee" 0,155 90x20
+        line 0,175 200x20
+          text "aaaa bbbb cccc" 0,175 140x20
+        line 0,195 200x20
+          text "dddd eeee ffff" 0,195 140x20
+        line 0,215 200x20
+          text "gggg hhhh iiii" 0,215 140x20
+      block <p> 0,240 200x40
+        line 0,240 200x20
+          text "aaaa " 0,240 50x20
+          inline <b> 50,240 95x20
+            text "bbbb cccc" 55,240 90x20
+        line 0,260 200x20
+          inline <b> 0,260 45x20
+            text "dddd" 0,260 40x20
+          text " eeee" 45,260 50x20
+      block <p> 0,285 200x40
+        line 0,285 200x20
+          text "aaaa " 0,285 50x20
+          block <i> 50,291 60x10
+        line 0,305 200x20
+          text "cccc dddd" 0,305 90x20
+      block <div> 0,330 100x30
+      block <p> 0,330 300x40
+        line 0,330 300x20
+          text "aaaa bbbb cccc dddd" 100,330 190x20
+        line 0,350 300x20
+          text "eeee" 100,350 40x20

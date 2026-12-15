@@ -379,6 +379,9 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("box-shadow", "inset 0 0 4px 2px red"),
         ("clip-path", "inset(10px 20% round 5px)"),
         ("clip-path", "circle()"),
+        ("clip", "auto"),
+        ("clip", "rect(1px, 2px, 3px, auto)"),
+        ("clip", "rect(0 -1px 1em auto)"),
         ("clip-path", "circle(closest-side at 10px 20px)"),
         ("clip-path", "ellipse(10px 40% at right 5px top)"),
         ("clip-path", "polygon(evenodd, 0 0, 100% 0, 50% 100%)"),
@@ -411,6 +414,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("backdrop-filter", "blur(4px) saturate(180%)"),
         ("mix-blend-mode", "color-dodge"),
         ("isolation", "isolate"),
+        ("display", "ruby"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
@@ -423,18 +427,14 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("grid-template-columns", "subgrid repeat(2, 1fr)"),
         ("grid-template-columns", "subgrid repeat(auto-fit, [a])"),
         ("grid-auto-columns", "subgrid"),
-        ("display", "ruby"),
         ("display", "-webkit-box"),
-        ("text-wrap", "balance"),
+        ("text-wrap", "pretty"),
         ("hyphens", "auto"),
         ("line-break", "tight"),
-        ("width", "stretch"),
+        ("flex-basis", "content"),
         ("width", "none"),
         ("max-width", "auto"),
         ("text-decoration", "underline wavy"),
-        ("background", "url(a.png) text"),
-        ("background-clip", "text"),
-        ("-webkit-background-clip", "text"),
         ("background-image", "radial-gradient(red)"),
         ("background-image", "radial-gradient(circle 50%, red, blue)"),
         ("background-image", "radial-gradient(ellipse 10px, red, blue)"),
@@ -446,13 +446,16 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("background", "red, url(a.png)"),
         ("background-position", "left 10px right 5px"),
         ("background-position", "left right"),
-        ("border-image", "url(a.png) 30 round"),
-        ("border-image-source", "url(a.png)"),
         ("backdrop-filter", "url(#f) blur(2px)"),
         ("text-shadow", "1px"),
         ("text-shadow", "inset 1px 1px"),
         ("text-shadow", "1px 1px 1px 1px red"),
         ("clip-path", "url(#a)"),
+        ("clip", "rect(1px, 2px 3px, 4px)"),
+        ("clip", "rect(1px 2px 3px)"),
+        ("clip", "rect(10%, 0, 0, 0)"),
+        ("clip", "rect(1px 2px, 3px, 4px)"),
+        ("clip", "inset(1px)"),
         ("clip-path", "path('M0 0')"),
         ("clip-path", "circle(-1px)"),
         ("clip-path", "polygon(0 0, 10px)"),
@@ -479,7 +482,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
     ] {
         assert!(!supports_declaration(name, value), "{name}: {value}");
     }
-    assert!(supports_text("(display: grid) and (not (display: ruby))"));
+    assert!(supports_text("(display: grid) and (not (ruby-merge: merge))"));
     assert!(supports_text("(display: grid) and (grid-template-columns: subgrid)"));
     assert!(!supports_text("(display: grid) and (grid-template-columns: subgrid 1fr)"));
 }

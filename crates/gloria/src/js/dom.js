@@ -52,8 +52,8 @@
     get y() { return this.#d.clientY; }
     get pageX() { return this.#d.clientX + $.viewport()[3]; }
     get pageY() { return this.#d.clientY + $.viewport()[4]; }
-    get offsetX() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientX - $.rect(t)[0] : this.#d.clientX; }
-    get offsetY() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientY - $.rect(t)[1] : this.#d.clientY; }
+    get offsetX() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientX - $.rect(t)[7] : this.#d.clientX; }
+    get offsetY() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientY - $.rect(t)[8] : this.#d.clientY; }
     get which() { return this.#d.button + 1; }
     getModifierState(key) { return modifier(this, str(key)); }
   }
@@ -344,7 +344,7 @@
     mix(P(name), iterable);
     Object.defineProperty(P(name), Symbol.iterator, { value: P(name).values, writable: true, configurable: true });
   }
-  for (const name of ['HTMLCollection', 'NamedNodeMap']) {
+  for (const name of ['HTMLCollection', 'NamedNodeMap', 'CSSStyleDeclaration']) {
     Object.defineProperty(P(name), Symbol.iterator, { value: iterable.values, writable: true, configurable: true });
   }
 
@@ -442,6 +442,12 @@
   }
   expose('DOMRectReadOnly', DOMRectReadOnly);
   expose('DOMRect', DOMRect);
+  // The rectangles of a list of `$.rects` or of `$.textRects`: four numbers for each one.
+  S.rectList = (list) => {
+    const out = [];
+    for (let i = 0; i < list.length; i += 4) out.push(new DOMRect(list[i], list[i + 1], list[i + 2], list[i + 3]));
+    return out;
+  };
 
   const computed = (el, name) => $.collection(el, 'computed').getPropertyValue(name);
   const px = (el, name) => parseFloat(computed(el, name)) || 0;
@@ -449,9 +455,14 @@
   const isViewportElement = (el) => el === doc.documentElement || el === doc.body;
   // `r` is the result of `$.rect(el)`. An element without a box has no offset parent.
   const offsetParent = (el, r) => {
-    if (r[6] === 0 || el === doc.body || isRoot(el) || computed(el, 'position') === 'fixed') return null;
+    if (r[6] === 0 || el === doc.body || isRoot(el)) return null;
     let p = parentElementOf(el);
-    while (p && p !== doc.body && computed(p, 'position') === 'static' && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
+    // A box with a transform or with a filter contains the fixed boxes in it. The viewport is not an offset parent.
+    if (computed(el, 'position') === 'fixed') {
+      while (p && !$.containsFixed(p)) p = parentElementOf(p);
+      return p;
+    }
+    while (p && p !== doc.body && computed(p, 'position') === 'static' && !$.containsFixed(p) && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
     return p;
   };
   // The arguments of `scrollTo` and of the functions like it: two numbers, or `ScrollToOptions`. A member that
@@ -466,19 +477,21 @@
     }
     return [x === undefined ? undefined : num(x), y === undefined ? undefined : num(y)];
   };
+  // The size and the sides of an inline box are zero.
   const clientSize = (el, i) => {
     if (isRoot(el)) return $.viewport()[i];
     const r = $.rect(el);
+    if (r[6] !== 1) return 0;
     const sides = i === 0 ? ['border-left-width', 'border-right-width'] : ['border-top-width', 'border-bottom-width'];
     return Math.max(0, Math.round(r[2 + i] - px(el, sides[0]) - px(el, sides[1])));
   };
   mix(EP, {
-    getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[0], r[1], r[2], r[3]); },
-    getClientRects() { const r = $.rect(this); return r[2] === 0 && r[3] === 0 ? [] : [new DOMRect(r[0], r[1], r[2], r[3])]; },
+    getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[7], r[8], r[9], r[10]); },
+    getClientRects() { return S.rectList($.rects(this)); },
     get clientWidth() { return clientSize(this, 0); },
     get clientHeight() { return clientSize(this, 1); },
-    get clientLeft() { return $.rect(this)[6] === 0 ? 0 : Math.round(px(this, 'border-left-width')); },
-    get clientTop() { return $.rect(this)[6] === 0 ? 0 : Math.round(px(this, 'border-top-width')); },
+    get clientLeft() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-left-width')); },
+    get clientTop() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-top-width')); },
     // The size of the scrollable overflow: the client size and the part of the content that is not in it.
     get scrollWidth() { return isRoot(this) ? $.viewport()[5] : clientSize(this, 0) + Math.round($.scrollArea(this)[0]); },
     get scrollHeight() { return isRoot(this) ? $.viewport()[6] : clientSize(this, 1) + Math.round($.scrollArea(this)[1]); },

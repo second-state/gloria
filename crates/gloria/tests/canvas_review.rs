@@ -14,7 +14,7 @@ use gloria::host::{FixedText, FontId, FontMetrics, FontQuery, OutlineCommand, Sc
 use gloria::page::{Hosts, Page, Viewport};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use gloria::work::items_done;
 
 const A: &str = "http://a.test";
 const B: &str = "http://b.test";
@@ -415,7 +415,7 @@ fn no_number_of_an_argument_stops_the_page() {
 #[test]
 fn a_large_blur_and_large_line_numbers_end() {
     let mut h = two_images();
-    let start = Instant::now();
+    let start = items_done();
     for blur in ["1e3", "1e5", "1e10", "1e20", "1e39", "1e308", "5e-324"] {
         let got = eval(&mut h, &format!("const c = make(20, 20), y = c.getContext('2d'); y.shadowColor = 'red'; y.shadowBlur = {blur}; y.shadowOffsetX = 1; y.fillRect(5, 5, 5, 5); y.globalCompositeOperation = 'copy'; y.fillRect(5, 5, 5, 5); return Array.from(y.getImageData(7, 7, 1, 1).data).length"));
         assert_eq!(got, "4", "{blur}");
@@ -432,8 +432,8 @@ fn a_large_blur_and_large_line_numbers_end() {
         let got = eval(&mut h, &format!("const c = make(400, 400), y = c.getContext('2d'); y.setLineDash({dashes}); y.lineCap = 'round'; y.moveTo(0, 0); y.lineTo(1e7, 1e7); y.lineTo(-1e7, 3); y.arc(200, 200, 1e6, 0, 7); y.stroke(); return y.isPointInStroke(3, 3) !== undefined"));
         assert_eq!(got, "true", "{dashes}");
     }
-    eprintln!("the draws with large numbers took {:?}", start.elapsed());
-    assert!(start.elapsed().as_secs() < if cfg!(debug_assertions) { 600 } else { 60 }, "the draws took {:?}", start.elapsed());
+    let work = items_done() - start;
+    assert!(work < 10_000_000_000, "the draws did {work} units of work");
 }
 
 #[test]
@@ -441,20 +441,18 @@ fn a_long_path_with_dashes_and_a_long_stack_of_states_end() {
     let mut h = two_images();
     h.page.set_step_budget(0);
     let (segments, saves) = if cfg!(debug_assertions) { (20_000, 20_000) } else { (250_000, 1_000_000) };
-    let start = Instant::now();
+    let start = items_done();
     // More segments than the limit of a path, with dashes, round joins, and a shadow.
     let got = eval(&mut h, &format!("const c = make(600, 600), y = c.getContext('2d'); for (let i = 0; i < {segments}; i++) y.lineTo((i * 7919) % 600, (i * 104729) % 600); y.setLineDash([2, 1]); y.lineJoin = 'round'; y.lineCap = 'round'; y.lineWidth = 3; y.shadowColor = 'red'; y.shadowBlur = 20; y.stroke(); y.fill('evenodd'); y.clip(); const p = new Path2D(); for (let i = 0; i < {segments}; i++) p.quadraticCurveTo(i % 600, (i * 31) % 600, (i * 17) % 600, i % 599); y.stroke(p); return [y.isPointInStroke(p, 5, 5), y.isPointInPath(p, 5, 5)].length"));
     assert_eq!(got, "2");
-    let path_time = start.elapsed();
     // `save()` keeps a bounded number of states, also with a clip and a long font value in each of them.
     let got = eval(&mut h, &format!("const c = make(64, 64), y = c.getContext('2d'); y.rect(0, 0, 9, 9); y.clip(); y.setLineDash(new Array(1000).fill(1)); for (let i = 0; i < {saves}; i++) y.save(); let n = 0; for (let i = 0; i < {saves}; i++) {{ y.lineWidth = 7; y.restore(); if (y.lineWidth !== 7) n++; }} return n"));
     assert_eq!(got, "1024");
     // A Path2D of text with more commands than the limit, and arcs with numbers that are not usual.
     let got = eval(&mut h, "const p = new Path2D('M0 0' + 'l1 1'.repeat(300000)); const q = new Path2D('M0 0A1e308 1e-308 1e308 1 1 5 5A0 0 0 0 0 9 9a1e30 1e30 0 1 1 1e-30 0Q1e39 1e39 -1e39 1e39T1 1e400z'); const c = make(), y = c.getContext('2d'); y.stroke(p); y.fill(q); y.stroke(q); return y.isPointInPath(q, 1, 1) !== undefined");
     assert_eq!(got, "true");
-    eprintln!("the long paths took {path_time:?}, all took {:?}", start.elapsed());
-    let limit = if cfg!(debug_assertions) { 900 } else { 90 };
-    assert!(start.elapsed().as_secs() < limit, "the path took {path_time:?}, all took {:?}", start.elapsed());
+    let work = items_done() - start;
+    assert!(work < 50_000_000_000, "the draws did {work} units of work");
 }
 
 #[test]
@@ -465,7 +463,7 @@ fn the_file_of_the_largest_canvas_ends() {
     }
     let mut h = two_images();
     h.page.set_step_budget(0);
-    let start = Instant::now();
+    let start = items_done();
     // A canvas with the largest number of pixels. Gradients, a pattern, and thin lines give pixels that do not compress well.
     let got = eval(
         &mut h,
@@ -474,13 +472,12 @@ fn the_file_of_the_largest_canvas_ends() {
          const url = big.toDataURL(); return [url.slice(0, 22), url.length > 100000]",
     );
     assert_eq!(got, "[\"data:image/png;base64,\",true]");
-    let file_time = start.elapsed();
     // Each operator that changes all pixels, a shadow, and a self draw on the largest canvas.
     let got = eval(&mut h, "const y = big.getContext('2d'); y.globalCompositeOperation = 'copy'; y.fillRect(1, 1, 2, 2); y.globalCompositeOperation = 'source-over'; y.shadowColor = 'blue'; y.shadowBlur = 300; y.fillRect(100, 100, 3800, 3800); y.shadowBlur = 0; y.shadowColor = 'transparent'; y.drawImage(big, 5, 5, 4000, 4000); y.rect(9, 9, 4000, 4000); y.clip(); return y.getImageData(0, 0, 4096, 4096).data.length");
     assert_eq!(got, format!("{}", MAX_PIXELS * 4));
     assert!(h.page.canvas_memory() <= MAX_PAGE_BYTES);
-    eprintln!("the file of the largest canvas took {file_time:?}, all took {:?}", start.elapsed());
-    assert!(start.elapsed().as_secs() < 120, "the file took {file_time:?}, all took {:?}", start.elapsed());
+    let work = items_done() - start;
+    assert!(work < 10_000_000_000, "the draws did {work} units of work");
 }
 
 #[test]
@@ -543,10 +540,8 @@ fn the_step_budget_of_a_task_stops_a_script_that_only_draws() {
     // The script has few interpreter steps, and each draw changes 16 million pixels.
     h.page.set_step_budget(200_000);
     eval(&mut h, "globalThis.big = make(4096, 4096); globalThis.y = big.getContext('2d'); const g = y.createConicGradient(0, 2000, 2000); g.addColorStop(0, 'red'); g.addColorStop(1, 'blue'); y.fillStyle = g; y.globalCompositeOperation = 'copy'; y.shadowColor = 'black'; y.shadowBlur = 50; return 1");
-    let start = Instant::now();
     let result = h.page.eval("for (let i = 0; i < 40; i++) y.fillRect(0, 0, 4096, 4096); 'all draws ran'");
-    let time = start.elapsed();
-    assert!(result.is_err() || time.as_secs() < 5, "the task ran {time:?} with a budget of 200000 steps: {result:?}");
+    assert!(result.is_err(), "the task ran to its end with a budget of 200000 steps: {result:?}");
 }
 
 #[test]

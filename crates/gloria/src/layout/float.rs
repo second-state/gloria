@@ -13,6 +13,34 @@ pub struct FloatCtx {
     last_top: f32,
 }
 
+/// The widths of the floats in a row, for a max-content width.
+#[derive(Default)]
+pub struct FloatRun {
+    pub left: f32,
+    pub right: f32,
+}
+
+impl FloatRun {
+    pub fn add(&mut self, side: Float, width: f32) {
+        let sum = if side == Float::Right { &mut self.right } else { &mut self.left };
+        *sum = (*sum + width).max(0.0);
+    }
+
+    /// A box with `clear` is below the floats of these sides: they take no space next to it.
+    pub fn clear(&mut self, clear: Clear) {
+        if matches!(clear, Clear::Left | Clear::Both) {
+            self.left = 0.0;
+        }
+        if matches!(clear, Clear::Right | Clear::Both) {
+            self.right = 0.0;
+        }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.left + self.right
+    }
+}
+
 impl FloatCtx {
     pub fn new() -> FloatCtx {
         FloatCtx::default()

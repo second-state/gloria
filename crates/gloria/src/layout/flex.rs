@@ -86,12 +86,14 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
         let cmin = if c.style.clips_overflow() && c.style.width.is_auto() { cmin - cx.intrinsic(c).0 } else { cmin };
         // A content keyword in `flex-basis` is the flex base size of an item in a row.
         let (cmin, cmax) = match c.style.flex_basis {
-            Size::Auto | Size::Lp(_) => (cmin, cmax),
+            Size::Auto | Size::Lp(_) | Size::Stretch => (cmin, cmax),
             _ if !row || matches!(c.kind, BoxKind::Replaced(_)) => (cmin, cmax),
             kw => {
                 let dims = cx.dims(&c.style, 0.0);
                 let base = cx.keyword_width(c, kw, f32::INFINITY, 0.0, &dims);
-                let outer = cx.clamp_width(c, base, 0.0, &dims) + dims.bp_h() + dims.margin.horizontal();
+                // `stretch` as a limit has no containing block here.
+                let limits = [c.style.min_width, c.style.max_width].contains(&Size::Stretch);
+                let outer = if limits { base } else { cx.clamp_width(c, base, 0.0, &dims) } + dims.bp_h() + dims.margin.horizontal();
                 (if c.style.flex_shrink == 0.0 { outer } else { cmin.min(outer) }, outer)
             }
         };
@@ -153,8 +155,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // axis of a column starts at the right.
     let rtl = style.direction == Direction::Rtl;
     let reverse = matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) != (row && rtl);
-    // The main-start margin of an item in a row that starts at the right is its right margin.
-    let flipped_row = row && reverse;
+    // The start margins of an item are on the side where the axis starts: with `reverse`, the main-start margin is
+    // the right one in a row and the bottom one in a column. `cross_flipped` does the same for the cross axis.
     let cross_flipped = (style.flex_wrap == FlexWrap::WrapReverse) != (!row && rtl);
     let wrap = style.flex_wrap != FlexWrap::Nowrap;
     let definite_h = forced_height.or_else(|| {
@@ -200,6 +202,13 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             BoxSizing::ContentBox => v,
             BoxSizing::BorderBox => (v - bp_main).max(0.0),
         };
+        // `stretch`: the margin box has the main size of the container. `None` without a definite main size.
+        let stretch = definite_main.map(|m| (m - bp_main - if row { idims.margin.horizontal() } else { idims.margin.vertical() }).max(0.0));
+        let definite = |size: Size| match size {
+            Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content),
+            Size::Stretch => stretch,
+            _ => None,
+        };
         let main_prop = if row { cs.width } else { cs.height };
         let basis = if cs.flex_basis.is_auto() { main_prop } else { cs.flex_basis };
         // A content keyword is a width on the inline axis (the main axis of a row). On the block axis it is the
@@ -211,7 +220,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             _ => None,
         };
         let definite_basis = match basis {
-            Size::Lp(lp) => lp.resolve_opt(definite_main).map(|v| to_content(v.max(0.0))),
+            Size::Lp(_) | Size::Stretch => definite(basis).map(|v| v.max(0.0)),
             Size::Auto => None,
             kw => keyword(cx, kw),
         };
@@ -251,12 +260,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         // The minimum and the maximum on the main axis. `min-width: auto` is the content size (section 4.5).
         let (min_prop, max_prop) = if row { (cs.min_width, cs.max_width) } else { (cs.min_height, cs.max_height) };
         item.max_main = match max_prop {
-            Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content).unwrap_or(f32::INFINITY),
+            Size::Lp(_) | Size::Stretch => definite(max_prop).unwrap_or(f32::INFINITY),
             kw => keyword(cx, kw).unwrap_or(f32::INFINITY),
         };
         let min_keyword = keyword(cx, min_prop);
         item.min_main = match min_prop {
-            Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content).unwrap_or(0.0),
+            Size::Lp(_) | Size::Stretch => definite(min_prop).unwrap_or(0.0),
             _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
             _ if cs.clips_overflow() => 0.0,
             _ => {
@@ -268,11 +277,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 } else {
                     content_size(cx, &mut item)
                 };
-                let specified = match main_prop {
-                    Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content),
-                    _ => None,
-                };
-                let suggestion = match specified {
+                let suggestion = match definite(main_prop) {
                     Some(s) => content.min(s),
                     None => content,
                 };
@@ -397,9 +402,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let frag = item.frag.as_ref().expect("the item has a fragment");
         item.cross = if row { frag.rect.height } else { frag.rect.width };
     }
+    // The distance from the cross-start margin edge of an item in a row to its baseline.
     let baseline_of = |item: &Item| -> f32 {
         let frag = item.frag.as_ref().expect("the item has a fragment");
-        item.dims.margin.top + frag.as_box().and_then(|bf| bf.first_baseline).unwrap_or(frag.rect.height)
+        let above = item.dims.margin.top + frag.as_box().and_then(|bf| bf.first_baseline).unwrap_or(frag.rect.height);
+        if cross_flipped { item.cross + item.margin_cross(true) - above } else { above }
     };
     let mut line_cross: Vec<f32> = Vec::new();
     let mut line_baseline: Vec<f32> = Vec::new();
@@ -453,6 +460,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             } else {
                 (cs.width, cs.margin_left.is_auto() || cs.margin_right.is_auto())
             };
+            // `stretch` is `auto` if the container has no definite cross size.
+            let cross_prop = if cross_prop == Size::Stretch && definite_cross.is_none() { Size::Auto } else { cross_prop };
             let Some(calc) = cross_prop.of_auto() else { continue };
             if item.align(style) != AlignItems::Stretch || auto_margin {
                 continue;
@@ -496,10 +505,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             .iter()
             .map(|i| {
                 let cs = &i.b.style;
-                let (a, z) = match (row, flipped_row) {
+                let (a, z) = match (row, reverse) {
                     (true, false) => (cs.margin_left, cs.margin_right),
                     (true, true) => (cs.margin_right, cs.margin_left),
-                    _ => (cs.margin_top, cs.margin_bottom),
+                    (false, false) => (cs.margin_top, cs.margin_bottom),
+                    (false, true) => (cs.margin_bottom, cs.margin_top),
                 };
                 a.is_auto() as usize + z.is_auto() as usize
             })
@@ -509,10 +519,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             let each = free / auto_count as f32;
             for item in line.iter_mut() {
                 let cs = &item.b.style;
-                let (a, z) = match (row, flipped_row) {
+                let (a, z) = match (row, reverse) {
                     (true, false) => (cs.margin_left, cs.margin_right),
                     (true, true) => (cs.margin_right, cs.margin_left),
-                    _ => (cs.margin_top, cs.margin_bottom),
+                    (false, false) => (cs.margin_top, cs.margin_bottom),
+                    (false, true) => (cs.margin_bottom, cs.margin_top),
                 };
                 if a.is_auto() {
                     item.auto_margins[0] = each;
@@ -550,10 +561,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             }
         }
         for item in line.iter_mut() {
-            let margin_start = match (row, flipped_row) {
+            let margin_start = match (row, reverse) {
                 (true, false) => item.dims.margin.left,
                 (true, true) => item.dims.margin.right,
-                _ => item.dims.margin.top,
+                (false, false) => item.dims.margin.top,
+                (false, true) => item.dims.margin.bottom,
             };
             pos += item.auto_margins[0];
             item.main_pos = pos + margin_start;
@@ -604,15 +616,14 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let lc = line_cross[li];
         for item in &mut items[s..e] {
             let cs = &item.b.style;
-            let (m_start, m_end, a_start, a_end) = if row {
-                (item.dims.margin.top, item.dims.margin.bottom, cs.margin_top.is_auto(), cs.margin_bottom.is_auto())
-            } else {
-                if rtl {
-                    (item.dims.margin.right, item.dims.margin.left, cs.margin_right.is_auto(), cs.margin_left.is_auto())
-                } else {
-                    (item.dims.margin.left, item.dims.margin.right, cs.margin_left.is_auto(), cs.margin_right.is_auto())
-                }
+            let m = &item.dims.margin;
+            let (m_start, m_end, start, end) = match (row, cross_flipped) {
+                (true, false) => (m.top, m.bottom, cs.margin_top, cs.margin_bottom),
+                (true, true) => (m.bottom, m.top, cs.margin_bottom, cs.margin_top),
+                (false, false) => (m.left, m.right, cs.margin_left, cs.margin_right),
+                (false, true) => (m.right, m.left, cs.margin_right, cs.margin_left),
             };
+            let (a_start, a_end) = (start.is_auto(), end.is_auto());
             let free = lc - item.cross - m_start - m_end;
             let offset = if a_start || a_end {
                 match (a_start, a_end) {
@@ -634,6 +645,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                     }
                 }
             };
+            (item.auto_margins[2], item.auto_margins[3]) = match (a_start, a_end) {
+                (true, true) => (offset, offset),
+                (true, false) => (offset, 0.0),
+                (false, true) => (0.0, free.max(0.0)),
+                (false, false) => (0.0, 0.0),
+            };
             item.cross_pos = line_pos + offset + m_start;
             if cross_flipped {
                 item.cross_pos = cross_size - item.cross_pos - item.cross;
@@ -650,7 +667,19 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for item in items {
         let Some(mut f) = item.frag else { continue };
         let (x, y) = if row { (item.main_pos, item.cross_pos) } else { (item.cross_pos, item.main_pos) };
-        let (rx, ry) = cx.relative_offset(&item.b.style, item_cb, rtl);
+        if let Some(bf) = f.as_box_mut() {
+            // The used values of the `auto` margins.
+            let [a, z, c, d] = item.auto_margins;
+            let main = if reverse { [z, a] } else { [a, z] };
+            let cross = if cross_flipped { [d, c] } else { [c, d] };
+            let (across, down) = if row { (main, cross) } else { (cross, main) };
+            let m = &mut bf.margin;
+            m.left += across[0];
+            m.right += across[1];
+            m.top += down[0];
+            m.bottom += down[1];
+        }
+        let (rx, ry) = cx.relative(&mut f, &item.b.style, item_cb, rtl);
         f.rect.x = ox + x + rx;
         f.rect.y = oy + y + ry;
         if first_baseline.is_none() {

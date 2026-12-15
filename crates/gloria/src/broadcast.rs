@@ -144,13 +144,23 @@ impl Channels {
         if !gone.is_empty() {
             self.list.retain(|c| c.home.doc != doc);
             // `list` has the order of the numbers, so `gone` is sorted: a search keeps the removal linear in the queue.
-            self.queue.retain(|(to, _)| gone.binary_search(to).is_err());
+            self.queue.retain(|(to, _)| {
+                let compare = |id: &u32| {
+                    crate::work::items(1);
+                    id.cmp(to)
+                };
+                gone.binary_search_by(compare).is_err()
+            });
         }
     }
 
     /// The place of the open channel `id` in `list`. The list has the order of the numbers.
     fn index(&self, id: u32) -> Option<usize> {
-        self.list.binary_search_by_key(&id, |c| c.id).ok()
+        let key = |c: &Channel| {
+            crate::work::items(1);
+            c.id
+        };
+        self.list.binary_search_by_key(&id, key).ok()
     }
 
     /// All global scopes of the page went away.
@@ -186,6 +196,7 @@ impl Page {
         // it finds each channel with a binary search. The other messages wait in their order.
         while tasks < MAX_TASKS {
             let Some((to, post)) = pending.next() else { break };
+            crate::work::items(1);
             let Some(at) = self.c.channels.index(to) else { continue };
             let home = self.c.channels.list[at].home;
             // A worker in a task that runs in slices gets the message after the task.

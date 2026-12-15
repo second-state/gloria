@@ -8,7 +8,7 @@ mod workers;
 
 use common::{empty, Harness};
 use gloria::host::ScriptedResponse;
-use std::time::{Duration, Instant};
+use gloria::work::items_done;
 use workers::{run, script};
 
 const A: &str = "http://a.test";
@@ -294,19 +294,20 @@ fn the_work_of_a_long_name_counts_as_steps() {
     assert_eq!(top(&mut h, "return got.map((g) => g[1])"), "[1]");
 }
 
-/// The time of the `pump` after a script sends `messages` messages to each of 1023 channels of a frame, and the
-/// time of the removal of the frame with the messages that wait for it.
-fn pump_times(messages: usize) -> (Duration, Duration) {
+/// The work of the `pump` after a script sends `messages` messages to each of 1023 channels of a frame, and the
+/// work of the removal of the frame with the messages that wait for it (`gloria::work::items_done`: the messages
+/// that the loops read, and the comparisons of the searches).
+fn pump_work(messages: usize) -> (u64, u64) {
     let mut h = page("<iframe src='/same'></iframe>", &[(&format!("{A}/same"), doc(""))]);
     frame(&mut h, 0, "globalThis.all = []; for (let i = 0; i < 1023; i++) all.push(new BroadcastChannel('q')); return 0");
     h.page.eval(&format!("const q = new BroadcastChannel('q'); for (let i = 0; i < {messages}; i++) q.postMessage(i); 0")).unwrap();
-    let start = Instant::now();
+    let start = items_done();
     h.page.pump();
-    let give = start.elapsed();
-    let start = Instant::now();
+    let give = items_done() - start;
+    let start = items_done();
     h.page.eval("document.querySelector('iframe').remove(); 0").unwrap();
     h.page.pump();
-    let remove = start.elapsed();
+    let remove = items_done() - start;
     assert_eq!(h.page.message_memory(), 1);
     (give, remove)
 }
@@ -317,19 +318,11 @@ fn a_long_queue_does_not_make_a_pump_slow() {
     // the messages that wait after them. Before the fix, the `pump` read each message of the queue and searched
     // its channel in the list: with one million messages it took 194 ms, with 65536 messages 18 ms (release build).
     // The removal of a frame with the messages that wait for it must also stay short.
-    // The large queue has 16 times the messages of the small queue. Each time is the smallest of three runs, and
-    // the runs of the two sizes alternate (`common::smallest_times`).
-    let (mut small, mut large) = ((Duration::MAX, Duration::MAX), (Duration::MAX, Duration::MAX));
-    for _ in 0..3 {
-        for (messages, best) in [(64, &mut small), (1024, &mut large)] {
-            let (give, remove) = pump_times(messages);
-            *best = (best.0.min(give), best.1.min(remove));
-        }
-    }
-    let slack = Duration::from_millis(10);
-    // The pump runs 1024 tasks for each queue: the two times are almost the same. Before the fix: 10 times.
-    assert!(large.0 < small.0 * 4 + slack, "the pump: {:?} for 64 messages to each channel, {:?} for 1024", small.0, large.0);
-    // The removal reads each message one time: 16 times the time. A removal that is quadratic in the length of
-    // the queue needs 256 times the time.
-    assert!(large.1 < small.1 * 32 + slack, "the removal: {:?} for 64 messages to each channel, {:?} for 1024", small.1, large.1);
+    // The large queue has 16 times the messages of the small queue.
+    let (small, large) = (pump_work(64), pump_work(1024));
+    // The pump runs 1024 tasks for each queue, so the work is almost the same.
+    assert!(small.0 > 1024 && large.0 < small.0 * 2, "the pump: {} for 64 messages to each channel, {} for 1024", small.0, large.0);
+    // The removal reads each message one time: 16 times the work. A removal that is quadratic in the length of
+    // the queue needs 256 times the work.
+    assert!(large.1 < small.1 * 24, "the removal: {} for 64 messages to each channel, {} for 1024", small.1, large.1);
 }

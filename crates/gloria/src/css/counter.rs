@@ -430,7 +430,7 @@ pub fn parse_counter_style(input: &mut Parser) -> Result<CounterStyle, ()> {
 }
 
 /// The text of a string in a style sheet.
-fn quoted(s: &str) -> String {
+pub(super) fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

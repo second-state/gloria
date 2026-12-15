@@ -27,6 +27,8 @@ impl LP {
     /// The value `normal` of `row-gap` and `column-gap`: a length of zero that `is_normal` knows. Its lower
     /// limit is zero, which no other length without a percentage has (see `limited`).
     pub const NORMAL: LP = LP { px: 0.0, percent: 0.0, lo: 0.0, hi: f32::INFINITY };
+    /// `0%`. The value is `ZERO`, and the sign of the percentage shows the serialization that the zero was one.
+    pub const ZERO_PERCENT: LP = LP::new(0.0, -0.0);
     /// True for the value `normal` of a gap.
     pub fn is_normal(&self) -> bool {
         *self == LP::NORMAL
@@ -196,6 +198,7 @@ impl Len {
             Len::Vh(v) => LP::px(v * ctx.vh / 100.0),
             Len::Vmin(v) => LP::px(v * ctx.vw.min(ctx.vh) / 100.0),
             Len::Vmax(v) => LP::px(v * ctx.vw.max(ctx.vh) / 100.0),
+            Len::Pct(0.0) => LP::ZERO_PERCENT,
             Len::Pct(v) => LP::percent(*v),
             Len::Calc(c) => match c.eval(ctx) {
                 CalcValue::Len(lp) => lp,

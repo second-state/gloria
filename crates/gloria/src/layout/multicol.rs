@@ -16,7 +16,7 @@
 
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment};
-use super::tree::{BoxKind, LayoutBox};
+use super::tree::{BoxKind, Fieldset, LayoutBox};
 use super::{meter, Cb, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
@@ -31,7 +31,7 @@ const BALANCE_STEPS: usize = 16;
 
 /// True if the box is a multi-column container.
 pub(super) fn applies(b: &LayoutBox) -> bool {
-    b.kind == BoxKind::Block && b.control.is_none() && b.style.is_multicol()
+    b.kind == BoxKind::Block && b.control.is_none() && b.fieldset != Fieldset::Legend && b.style.is_multicol()
 }
 
 /// The used gap between two columns. `normal` is 1em.
@@ -436,7 +436,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
         None => cx.definite_height(style, cb.height, &dims).or(ratio_h).map(|h| cx.clamp_height(style, h, cb.height, &dims)),
     };
     // The largest height of a column: the height of the container, or its `max-height`.
-    let limit = inner_h.or_else(|| style.max_height.resolve(cb.height).map(|v| LayoutCx::content_size(style, v, dims.bp_v()).max(0.0)));
+    let limit = inner_h.or_else(|| LayoutCx::height_of(style, style.max_height, cb.height, &dims).map(|v| v.max(0.0)));
 
     // The strip. A box with `column-span: all` in it only records its place.
     let outer = cx.spanners.replace(Vec::new());
@@ -566,6 +566,8 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
                         node: None,
                         border: Edges::default(),
                         padding: Edges::default(),
+                        margin: Edges::default(),
+                        inset: Edges::default(),
                         content: BoxContent::None,
                         inline: false,
                         first_baseline: None,
@@ -573,6 +575,8 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
                         overflow: Rect::default(),
                         sticky: Default::default(),
                         flow: Default::default(),
+                        order: 0,
+                        slice: None,
                         role: RULE,
                     },
                 ));

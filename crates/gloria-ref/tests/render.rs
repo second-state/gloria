@@ -918,3 +918,21 @@ fn an_effect_group_filters_and_blends_its_items() {
     let p = draw(vec![effect(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, vec![], BlendMode::Normal, None), rect(0.0, 0.0, 10.0, 10.0, RED), DisplayItem::PopEffect], 10.0, 10.0, 1.0);
     assert_eq!(px(&p, 5, 5), (255, 0, 0));
 }
+
+#[test]
+fn a_shadow_has_the_pixels_of_its_box() {
+    // The edges of a box go to device pixels. The shadow goes with the box, so it does not show at an edge where
+    // it has the same place as the box.
+    let shadow = |x: f32, y: f32| DisplayItem::Shadow {
+        rect: Rect::new(x, y, 20.0, 10.4),
+        radii: Radii::ZERO,
+        offset: Point::new(-2.0, 0.0),
+        blur: 0.0,
+        spread: 0.0,
+        color: BLUE,
+        inset: false,
+    };
+    let pixmap = draw(vec![shadow(10.0, 4.3), shadow(10.4, 20.5)], 40.0, 40.0, 1.0);
+    assert_eq!(ink(&pixmap, 8, 0, 10, 40), 2 * 11 + 2 * 10);
+    assert_eq!(ink(&pixmap, 10, 0, 40, 40), 0);
+}

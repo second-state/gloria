@@ -2,7 +2,7 @@
 
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
-use super::tree::{BoxKind, Control, LayoutBox, Marker};
+use super::tree::{BoxKind, Control, Fieldset, LayoutBox, Marker};
 use super::{inline, Cb, Dims, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
@@ -60,7 +60,8 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
     b.kind != BoxKind::Block
         || s.clips_overflow()
         || b.control.is_some()
-        || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption)
+        || b.fieldset != Fieldset::No
+        || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption | Display::RubyText)
         || s.is_floating()
         || s.is_out_of_flow()
         || s.is_multicol()
@@ -68,14 +69,15 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
 }
 
 impl<'a> LayoutCx<'a> {
-    /// The content-box width of an in-flow block box whose `width` is `auto` or a length.
+    /// The content-box width of an in-flow block box. `available` is the width between the floats for a box with `width: auto` or
+    /// `stretch`.
     fn flow_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
         let w = match (&b.kind, style.width) {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
             (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
             (BoxKind::Orthogonal, _) if !super::parallel(b) => return self.auto_or_specified_width(b, cb, available, dims),
-            (_, Size::Auto) => available - dims.margin.horizontal() - dims.bp_h(),
+            (_, Size::Auto | Size::Stretch) => available - dims.margin.horizontal() - dims.bp_h(),
             // `calc-size(auto, ...)`: `size` is the width that `auto` gives.
             (_, Size::Calc(c)) if c.basis == SizeBasis::Auto && b.control.is_none() => {
                 let fill = (available - dims.margin.horizontal() - dims.bp_h()).max(0.0);
@@ -269,7 +271,7 @@ impl<'a> LayoutCx<'a> {
         let mw = frag.rect.width + dims.margin.horizontal();
         let mh = frag.rect.height + dims.margin.vertical();
         let p = floats.place(c.style.float, mw, mh.max(0.0), origin.y + fy, origin.x, origin.x + cb.width);
-        let (rx, ry) = self.relative_offset(&c.style, cb, false);
+        let (rx, ry) = self.relative(&mut frag, &c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;
         frag.rect.y = p.y - origin.y + dims.margin.top + ry;
         self.shift_abs(mark, frag.rect.x, frag.rect.y);
@@ -312,7 +314,8 @@ impl<'a> LayoutCx<'a> {
         let mut band = (0.0f32, cb.width);
         let mut content_w = self.flow_width(c, cb, cb.width, &dims);
         if independent && !floats.is_empty() {
-            let fills = style.width.is_auto() && matches!(c.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) && c.control.is_none();
+            let fills = matches!(c.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid)
+                && (style.width == Size::Stretch || (style.width.is_auto() && c.control.is_none()));
             let needed = if fills {
                 let (min, _) = self.intrinsic(c);
                 min.min(content_w) + dims.bp_h() + dims.margin.horizontal()
@@ -380,7 +383,16 @@ impl<'a> LayoutCx<'a> {
             }
             frag
         };
-        let (rx, ry) = self.relative_offset(style, cb, parent.is_some_and(|p| p.direction == Direction::Rtl));
+        if let Some(bf) = frag.as_box_mut() {
+            // The used values of the `auto` margins.
+            (bf.margin.left, bf.margin.right) = match (auto_l, auto_r) {
+                (true, true) => (ml, ml),
+                (true, false) => (ml, dims.margin.right),
+                (false, true) => (dims.margin.left, free.max(0.0)),
+                (false, false) => (dims.margin.left, dims.margin.right),
+            };
+        }
+        let (rx, ry) = self.relative(&mut frag, style, cb, parent.is_some_and(|p| p.direction == Direction::Rtl));
         frag.rect.x = x + rx;
         frag.rect.y = cy + ry;
         self.shift_abs(mark, frag.rect.x, frag.rect.y);
@@ -394,6 +406,7 @@ impl<'a> LayoutCx<'a> {
             BoxKind::Cell => "cell",
             BoxKind::Caption => "caption",
             _ if b.control.is_some() => "control",
+            _ if b.style.display == Display::RubyText => "ruby-text",
             _ => "block",
         };
         let mut frag = self.make_box(b, content, dims, role);
@@ -479,6 +492,8 @@ impl<'a> LayoutCx<'a> {
                             node: None,
                             border: Edges::default(),
                             padding: Edges::default(),
+                            margin: Edges::default(),
+                            inset: Edges::default(),
                             content: BoxContent::Image(info.id, 1.0),
                             inline: false,
                             first_baseline: None,
@@ -486,6 +501,8 @@ impl<'a> LayoutCx<'a> {
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
+                            order: 0,
+                            slice: None,
                             role: "marker",
                         },
                     );
@@ -503,6 +520,8 @@ impl<'a> LayoutCx<'a> {
                             node: None,
                             border: Edges::default(),
                             padding: Edges::default(),
+                            margin: Edges::default(),
+                            inset: Edges::default(),
                             content: BoxContent::Bullet(*ty),
                             inline: false,
                             first_baseline: None,
@@ -510,6 +529,8 @@ impl<'a> LayoutCx<'a> {
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
+                            order: 0,
+                            slice: None,
                             role: "marker",
                         },
                     )

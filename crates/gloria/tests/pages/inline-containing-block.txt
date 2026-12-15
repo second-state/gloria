@@ -1,0 +1,67 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x156
+    block <body> 0,0 400x156
+      block <div#one> 0,0 100x12
+        line 0,0 100x12
+          text "ab" 0,1 10x10
+          inline <span> 10,0 32x12
+            text "cdef" 16,1 20x10
+            block <i> 11,1 4x4
+            block <i> 37,7 4x4
+            block <i> 26,1 15x10
+      block <div#lines> 0,20 100x36
+        line 0,20 100x12
+          text "abcd" 0,21 20x10
+          inline <span> 20,21 20x10
+            text "efgh" 20,21 20x10
+            block <i> 20,21 4x4
+            block <i> 51,51 4x4
+        line 0,32 100x12
+          inline <span> 0,33 95x10
+            text "ijklmnopqrstu vwxyz" 0,33 95x10
+        line 0,44 100x12
+          inline <span> 0,45 55x10
+            text "abcdefghijk" 0,45 55x10
+      block <div#nested> 0,64 100x12
+        line 0,64 100x12
+          text "ab" 0,65 10x10
+          inline <span> 10,65 40x10
+            text "cd" 10,65 10x10
+            inline <b> 20,65 10x10
+              text "ef" 20,65 10x10
+            inline <b> 30,65 10x10
+              text "gh" 30,65 10x10
+              block <i> 30,63 4x4
+            block <b> 40,64 10x12
+              line 40,64 10x12
+                text "ij" 40,65 10x10
+            block <i> 10,63 4x4
+            block <i> 10,63 4x4
+      block <div#static> 0,84 100x12
+        line 0,84 100x12
+          text "ab" 0,85 10x10
+          inline <span> 20,88 10x10
+            text "cd" 20,88 10x10
+            block <i> 30,87 4x4
+      block <div#empty> 0,104 100x0
+        inline <span> 0,104 0x0
+          block <i> 2,105 4x4
+      block <div#rtl> 0,112 100x24
+        line 0,112 100x12
+          text "ab" 0,113 10x10
+          inline <span> 10,113 90x10
+            text "efgh ijklmnopqrstu" 10,113 90x10
+            block <i> 96,131 4x4
+            block <i> 75,113 4x4
+        line 0,124 100x12
+          inline <span> 75,125 25x10
+            text "vwxyz" 75,125 25x10
+      block <div#fixed> 0,144 100x12
+        line 0,144 100x12
+          text "ab" 0,145 10x10
+          inline <span> 10,145 10x10
+            text "cd" 10,145 10x10
+            block <i> 12,146 4x4
+          inline <span> 20,145 10x10
+            text "ef" 20,145 10x10
+  block <i> 2,1 4x4

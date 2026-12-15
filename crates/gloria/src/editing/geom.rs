@@ -57,6 +57,8 @@ pub(crate) struct Line {
     pub mode: Mode,
     /// The nearest box with a node around the line.
     pub block: Option<NodeId>,
+    /// For a line of a ruby annotation: the block of the line that has the base.
+    pub base: Option<Option<NodeId>>,
     pub leaves: Vec<Leaf>,
 }
 
@@ -218,14 +220,24 @@ impl TextLeaf {
         w
     }
 
+    /// The advance of the first `display` bytes of the text in a fragment with the width `width`. `full` is the
+    /// advance of the full text. Spaces that hang at the end of a line and do not fit stay at the end of it.
+    fn scaled(&self, host: &mut dyn TextHost, display: usize, full: f32, width: f32) -> f32 {
+        let x = self.advance(host, display);
+        if width < full && self.text.bytes().all(|b| b == b' ') {
+            x.min(width)
+        } else if full > 0.0 {
+            x * width / full
+        } else {
+            x
+        }
+    }
+
     /// The distance from the left end of the fragment to an offset of its text, in the plane of the line.
     /// `width` is the width of the fragment in that plane: the sum of the widths of its words can be different from the width of the text in one piece.
     pub(crate) fn x_of(&self, host: &mut dyn TextHost, display: usize, width: f32) -> f32 {
         let full = self.advance(host, self.text.len());
-        let mut x = self.advance(host, display);
-        if full > 0.0 {
-            x = x * width / full;
-        }
+        let x = self.scaled(host, display, full, width);
         if self.rtl {
             width - x
         } else {
@@ -237,20 +249,19 @@ impl TextLeaf {
     fn display_at(&self, host: &mut dyn TextHost, x: f32, width: f32) -> usize {
         let stops = edit::boundaries(&self.text);
         let full = self.advance(host, self.text.len());
-        let scale = if full > 0.0 { width / full } else { 1.0 };
         // The distance from the start of the text: from the right end in a fragment from right to left.
         let x = if self.rtl { width - x } else { x };
         let (mut low, mut high) = (0, stops.len() - 1);
         while low < high {
             let middle = (low + high).div_ceil(2);
-            if self.advance(host, stops[middle]) * scale <= x {
+            if self.scaled(host, stops[middle], full, width) <= x {
                 low = middle;
             } else {
                 high = middle - 1;
             }
         }
         if low + 1 < stops.len() {
-            let (a, b) = (self.advance(host, stops[low]) * scale, self.advance(host, stops[low + 1]) * scale);
+            let (a, b) = (self.scaled(host, stops[low], full, width), self.scaled(host, stops[low + 1], full, width));
             if x - a > b - x {
                 low += 1;
             }
@@ -262,6 +273,8 @@ impl TextLeaf {
 struct Walk<'a> {
     dom: &'a Dom,
     viewport_scroll: Point,
+    /// For the content of a ruby annotation: `Line::base`.
+    base: Option<Option<NodeId>>,
     map: Map,
 }
 
@@ -275,9 +288,10 @@ impl Walk<'_> {
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let mut scroll = Point::default();
         let (mut line, mut block, mut mode) = (line, block, mode);
+        let base = self.base;
         match &f.kind {
             FragKind::Line => {
-                self.map.lines.push(Line { rect, mode, block, leaves: Vec::new() });
+                self.map.lines.push(Line { rect, mode, block, base, leaves: Vec::new() });
                 line = Some(self.map.lines.len() - 1);
             }
             FragKind::Text(t) => {
@@ -300,6 +314,9 @@ impl Walk<'_> {
                 }
             }
             FragKind::Box(b) => {
+                if b.role == "ruby-text" {
+                    self.base = Some(block);
+                }
                 if let Some(n) = b.node {
                     let content = rect.inset(&b.border).inset(&b.padding);
                     let inline = b.inline || line.is_some();
@@ -329,6 +346,7 @@ impl Walk<'_> {
             let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
             self.walk(c, child_off, false, line, block, mode);
         }
+        self.base = base;
     }
 }
 
@@ -342,7 +360,7 @@ impl Map {
     /// Makes the map of the fragment tree of a document. `scroll` is the scroll offset of the viewport.
     pub(crate) fn build(dom: &Dom, root: &Fragment, scroll: Point) -> Map {
         let map = Map { lines: Vec::new(), by_node: HashMap::new(), boxes: HashMap::new() };
-        let mut walk = Walk { dom, viewport_scroll: scroll, map };
+        let mut walk = Walk { dom, viewport_scroll: scroll, base: None, map };
         walk.walk(root, Point::default(), true, None, None, Mode::Htb);
         walk.map
     }
@@ -507,7 +525,12 @@ impl Map {
                 .filter(|i| !self.lines[*i].leaves.is_empty())
                 .filter(|i| match (root, self.lines[*i].block) {
                     (None, _) => true,
-                    (Some(r), Some(b)) => dom.composed_contains(r, b),
+                    // An element that has a base and its annotation, and not the block around them, is inline: its
+                    // lines are the lines of that block.
+                    (Some(r), Some(b)) => {
+                        dom.composed_contains(r, b)
+                            && self.lines[*i].base.is_none_or(|around| dom.composed_contains(b, r) || around.is_none_or(|a| dom.composed_contains(r, a)))
+                    }
                     (Some(_), None) => false,
                 })
                 .collect();
@@ -533,7 +556,8 @@ impl Map {
                 (dy, dx)
             };
             let (da, db) = (d(a), d(b));
-            da.0.total_cmp(&db.0).then(da.1.total_cmp(&db.1))
+            // A point in the line of a ruby annotation is in the line of the base too.
+            da.0.total_cmp(&db.0).then(da.1.total_cmp(&db.1)).then(self.lines[*a].base.is_none().cmp(&self.lines[*b].base.is_none()))
         });
         match line {
             Some(line) => self.line_pos(dom, host, line, point(line).x).map(|p| self.canon(dom, host, p)),
@@ -705,7 +729,12 @@ impl Map {
         let forward = right != Self::is_rtl(dom, self.lines[line].block);
         let lines = self.lines_in(dom, Some(root), true);
         let at = lines.iter().position(|i| *i == line)?;
-        let next = if forward { lines.get(at + 1).copied() } else { at.checked_sub(1).map(|i| lines[i]) }?;
+        if self.lines[line].base.is_some() {
+            // The text after an annotation is on the line of the base.
+            return self.step(dom, host, pos, forward, root);
+        }
+        let text = |i: &&usize| self.lines[**i].base.is_none();
+        let next = if forward { lines[at + 1..].iter().find(text) } else { lines[..at].iter().rev().find(text) }.copied()?;
         // The move comes into the other line at its start in the order of the text, or at its end.
         let stops = self.line_stops(dom, host, next, root).into_iter().map(|s| s.1);
         let to = if forward { stops.min_by(|a, b| compare(dom, *a, *b)) } else { stops.max_by(|a, b| compare(dom, *a, *b)) }?;
@@ -894,6 +923,34 @@ impl Map {
                     LeafKind::Atom(n) => out.push(Part { node: *n, src: (0, 0), text: None, x: (0.0, line.mode.plane_in(leaf.rect).width) }),
                 }
             }
+        }
+        out
+    }
+
+    /// The rectangles of a part of a text node in the viewport, one for each fragment. `part` has byte offsets of
+    /// the text. A part without characters has one rectangle without a width.
+    pub(crate) fn text_parts(&self, dom: &Dom, host: &mut dyn TextHost, n: NodeId, part: (usize, usize)) -> Vec<Rect> {
+        let empty = part.0 == part.1;
+        let mut out = Vec::new();
+        for at in self.leaves_of(n) {
+            let Some(t) = self.text_leaf(at) else { continue };
+            let (from, to) = (part.0.max(t.src.0), part.1.min(t.src.1));
+            if from > to || (from == to && !empty) {
+                continue;
+            }
+            let (da, db) = (t.to_display(dom, from), t.to_display(dom, to));
+            if da == db && !empty {
+                // White space that collapsed.
+                continue;
+            }
+            let mode = self.lines[at.0].mode;
+            let r = mode.plane_in(self.leaf(at).rect);
+            let (a, b) = (t.x_of(host, da, r.width), t.x_of(host, db, r.width));
+            if empty {
+                // The place at a soft line break is on the later line.
+                out.clear();
+            }
+            out.push(mode.plane_out(Rect::new(r.x + a.min(b), r.y, (b - a).abs(), r.height)));
         }
         out
     }

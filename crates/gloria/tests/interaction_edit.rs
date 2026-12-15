@@ -447,9 +447,10 @@ fn area_lines(style: &str, value: &str) -> Vec<String> {
 
 #[test]
 fn a_text_area_breaks_its_lines_with_the_unicode_algorithm() {
-    // A line breaks at a space, and the spaces at the end of a line stay on the line.
+    // A line breaks at a space, and the spaces at the end of a line stay on the line. The spaces
+    // that have no room on the line are not in its text item.
     assert_eq!(area_lines("", "hello world foo"), ["hello ", "world foo"]);
-    assert_eq!(area_lines("", "aaaaaaaaaa   bb"), ["aaaaaaaaaa   ", "bb"]);
+    assert_eq!(area_lines("", "aaaaaaaaaa   bb"), ["aaaaaaaaaa", "bb"]);
     // A line can break after a hyphen (class HY), and not at a no-break space (class GL).
     assert_eq!(area_lines("", "aaaa bbbb-cccc"), ["aaaa bbbb-", "cccc"]);
     assert_eq!(area_lines("", "aaaa\u{00A0}bbbb cc"), ["aaaa\u{00A0}bbbb ", "cc"]);
@@ -460,10 +461,10 @@ fn a_text_area_breaks_its_lines_with_the_unicode_algorithm() {
     // A word that is wider than the box breaks between two clusters (`overflow-wrap: break-word` of the control).
     assert_eq!(area_lines("", "abcdefghijklmno"), ["abcdefghij", "klmno"]);
     assert_eq!(area_lines("", "ab abcdefghijklmno"), ["ab ", "abcdefghij", "klmno"]);
-    assert_eq!(area_lines("overflow-wrap:normal", "ab abcdefghijklmno pq"), ["ab ", "abcdefghijklmno ", "pq"]);
+    assert_eq!(area_lines("overflow-wrap:normal", "ab abcdefghijklmno pq"), ["ab ", "abcdefghijklmno", "pq"]);
     // The properties of CSS Text change the opportunities, as in the inline layout.
     assert_eq!(area_lines("word-break:break-all", "aaaa bbbbbbbb"), ["aaaa bbbbb", "bbb"]);
-    assert_eq!(area_lines("word-break:keep-all;overflow-wrap:normal", "你好世界你好 你"), ["你好世界你好 ", "你"]);
+    assert_eq!(area_lines("word-break:keep-all;overflow-wrap:normal", "你好世界你好 你"), ["你好世界你好", "你"]);
     assert_eq!(area_lines("line-break:anywhere", "aaaa (bbbb) c"), ["aaaa (bbbb", ") c"]);
     // A line feed starts a new line, and each line breaks on its own.
     assert_eq!(area_lines("", "aaaa bbbb-cccc\ndd-ee"), ["aaaa bbbb-", "cccc", "dd-ee"]);

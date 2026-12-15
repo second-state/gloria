@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- The spaces at the end of a line of `white-space: pre-wrap` hang (CSS Text 4, section 4.3.2). -->
+<style>
+  body { margin: 0; font-size: 20px; line-height: 20px; }
+  p { margin: 0 0 5px; width: 100px; white-space: pre-wrap; }
+</style>
+<!-- A soft break: the spaces have no part in the alignment, and they take only the room up to the edge. -->
+<p>aaaa   bbbbbb</p>
+<p style="text-align: right">aaaa   bbbbbb</p>
+<p style="text-align: center">aaaa   bbbbbb</p>
+<p style="text-align: justify">a b c     bbbbbb</p>
+<!-- The end of the block and a forced break: the spaces hang only if they do not fit. -->
+<p style="text-align: right">aaaa  </p>
+<p style="text-align: right">aaaaaaaaa    
+b</p>
+<!-- An inline box around the spaces, and a border after them. -->
+<p><b>aaaaaaaa    </b>bb</p>
+<p><b style="border-right: 2px solid">aaaaaaaa    </b>bb</p>
+<!-- A line from right to left. -->
+<p dir="rtl">&#x5D0;&#x5D1;&#x5D2;&#x5D3;&#x5D4;&#x5D5;&#x5D6;&#x5D7;    &#x5D0;&#x5D1;&#x5D2;</p>
+<!-- The max-content width has the spaces, and the min-content width does not. -->
+<p style="width: max-content">aa  </p>
+<p style="width: min-content">aa    bb</p>
+<!-- A vertical line. -->
+<p style="writing-mode: vertical-rl; width: auto; height: 100px; text-align: end">aaaa   bbbbbb</p>

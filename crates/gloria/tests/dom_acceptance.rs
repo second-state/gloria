@@ -38,7 +38,7 @@ fn an_svg_element_has_a_style() {
             return [svg instanceof SVGElement, svg instanceof HTMLElement, svg.getAttribute('style'), svg.getAttribute('data-kind'), svg.firstChild.ownerSVGElement === svg, typeof svg.focus, svg.onclick]"),
         r#"[true,false,"position: absolute;","icons",true,"function",null]"#
     );
-    assert_eq!(eval(&mut h, "const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); el.style.width = '0'; return [el instanceof SVGElement, el.style.width, Object.getPrototypeOf(SVGElement.prototype) === Element.prototype]"), r#"[true,"0",true]"#);
+    assert_eq!(eval(&mut h, "const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); el.style.width = '0'; return [el instanceof SVGElement, el.style.width, Object.getPrototypeOf(SVGElement.prototype) === Element.prototype]"), r#"[true,"0px",true]"#);
 }
 
 /// A script looks for the custom elements that have no definition with the selector `:not(:defined)`.

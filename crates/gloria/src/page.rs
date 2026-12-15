@@ -705,7 +705,7 @@ pub(crate) struct FrameRec {
     /// (`frames::ensure_initial_realm`; a script read `contentWindow`). That document is the document of the
     /// insertion only while the attributes stay the same (`Page::load_frame`).
     pub(crate) first_key: Option<(Option<String>, Option<String>)>,
-    /// The `name` attribute for which the window of the parent has a property.
+    /// The `name` attribute of the element: a `target` attribute and `window.open` find the frame with it.
     pub(crate) name: String,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,
@@ -794,6 +794,7 @@ frame_core! {
     fragment: Option<Fragment> = None,
     derived: Vec<tree::Derived> = Vec::new(),
     layout_charge: Option<crate::budget::Charge> = None,
+    boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)> = std::cell::OnceCell::new(),
     list_charge: Option<crate::budget::Charge> = None,
     layout_refused: bool = false,
     list_refused: bool = false,
@@ -1080,6 +1081,8 @@ pub(crate) struct Core {
     derived: Vec<tree::Derived>,
     /// The bytes of `fragment` and `derived`, and the bytes of `list`, in the budget of the layout.
     layout_charge: Option<crate::budget::Charge>,
+    /// The boxes of the elements in `fragment`, after the first read of a script (`Core::boxes`).
+    boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)>,
     list_charge: Option<crate::budget::Charge>,
     /// True if the last layout pass, or the last display list, needed more memory than the layout limit.
     layout_refused: bool,
@@ -1833,6 +1836,11 @@ impl Core {
                 if let Some((target, _)) = self.element_source(dom, n) {
                     self.load_image_with(&target, element_policy(dom, n));
                 }
+            } else if dom.is_html(n, "video") {
+                if let Some(poster) = dom.attr(n, "poster").filter(|s| !s.is_empty()) {
+                    let target = resolve(&self.base_url, poster);
+                    self.load_image(&target);
+                }
             } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
                 if let Some(src) = dom.attr(n, "src").filter(|s| !s.is_empty()) {
                     let target = resolve(&self.base_url, src);
@@ -2104,10 +2112,15 @@ impl Core {
             }
             styled = changed.iter().map(|c| c.node).collect();
             // Layout runs only if a new style can give a different box tree or a different fragment tree.
+            let mut room = crate::layout::TRANSFORM_WALK;
             let pairs: Option<Vec<Vec<_>>> = changed
                 .into_iter()
                 .map(|mut c| match (c.old, c.new) {
-                    (Some(old), Some(new)) if !c.pseudo && old.same_layout(&new) => {
+                    (Some(old), Some(new))
+                        if !c.pseudo
+                            && old.same_layout(&new)
+                            && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
+                    {
                         c.pseudo_paint.push((old, new));
                         Some(c.pseudo_paint)
                     }
@@ -2226,6 +2239,7 @@ impl Core {
         self.fragment = None;
         self.derived = Vec::new();
         self.layout_charge = None;
+        self.boxes.take();
     }
 
     /// Records the range of the scroll offset of each box below `f` whose content overflows.
@@ -2295,6 +2309,18 @@ impl Core {
         self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
     }
 
+    /// The fragments of the elements and of the text nodes, for the current layout.
+    pub(crate) fn boxes(&self, dom: &Dom) -> Option<&crate::layout::boxes::Boxes> {
+        let root = self.current_fragment(dom)?;
+        let (boxes, _) = self.boxes.get_or_init(|| {
+            let boxes = crate::layout::boxes::Boxes::new(dom, root);
+            let foreign = crate::frames::foreign_core(dom, self);
+            let charge = crate::budget::Charge::force(&self.layout_held, boxes.bytes(), foreign);
+            (boxes, charge)
+        });
+        Some(boxes)
+    }
+
     /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
     /// The search follows the paint order (`paint::build::hit_test`).
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
@@ -2306,6 +2332,7 @@ impl Core {
             image_size: &|_| None,
             svg: &|_, _, _| None,
             canvas: &|_| None,
+            outline: &|_, _| None,
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
@@ -2629,6 +2656,7 @@ impl Page {
             fragment: None,
             derived: Vec::new(),
             layout_charge: None,
+            boxes: std::cell::OnceCell::new(),
             list_charge: None,
             layout_refused: false,
             list_refused: false,
@@ -4165,12 +4193,15 @@ impl Page {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
                     Some(svgs.borrow_mut().request_canvas(node, version, width, height))
                 };
+                let host = RefCell::new(core.hosts.text.as_mut());
+                let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
                     image_size: &image_size,
                     svg: &svg,
                     canvas: &canvas,
+                    outline: &outline,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,

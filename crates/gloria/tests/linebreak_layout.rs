@@ -295,9 +295,10 @@ fn height(body: &str) -> f32 {
 
 #[test]
 fn break_spaces_breaks_after_each_space() {
-    // `pre-wrap`: the spaces at the end of a line stay on the line. `break-spaces`: a space takes room, and a
+    // `pre-wrap`: the spaces at the end of a line stay on the line, and their text
+    // item goes away if they do not fit. `break-spaces`: a space takes room, and a
     // line can break after each space (CSS Text 3, section 3).
-    assert_eq!(raw_lines("<p style='width:40px;white-space:pre-wrap'>aaa   b</p>"), ["aaa   ", "b"]);
+    assert_eq!(raw_lines("<p style='width:40px;white-space:pre-wrap'>aaa   b</p>"), ["aaa", "b"]);
     assert_eq!(raw_lines("<p style='width:40px;white-space:break-spaces'>aaa   b</p>"), ["aaa ", "  b"]);
     assert_eq!(raw_lines("<p style='width:50px;white-space:break-spaces'>aaa   b</p>"), ["aaa  ", " b"]);
     // The spaces at the end of the text make a line of their own.
@@ -334,8 +335,7 @@ fn the_longhands_of_white_space() {
     assert_eq!(lines("<p style='width:50px;white-space:wrap'>aaa bbb</p>"), ["aaa", "bbb"]);
     // The values of the two longhands are inherited one by one.
     assert_eq!(lines("<div style='white-space-collapse:preserve'><p style='width:50px;text-wrap-mode:nowrap'>aaa  bbb\nccc</p></div>"), ["aaa  bbb", "ccc"]);
-    // `text-wrap-style` has no effect on the layout: `balance` and `pretty` lay out as `auto`.
-    assert_eq!(lines("<p style='width:50px;text-wrap:balance'>aaa bbb c</p>"), ["aaa", "bbb c"]);
+    // `pretty` lays out as `auto`.
     assert_eq!(lines("<p style='width:50px;text-wrap:nowrap pretty'>aaa bbb c</p>"), ["aaa bbb c"]);
 }
 
@@ -381,13 +381,13 @@ fn css_supports_knows_the_values_of_white_space() {
         ("text-wrap", "wrap"),
         ("text-wrap", "nowrap"),
         ("text-wrap-style", "auto"),
-    ];
-    // `balance`, `pretty`, and `stable` compute, but the layout is the layout of `auto`.
-    let no = [
         ("text-wrap", "balance"),
-        ("text-wrap", "pretty"),
         ("text-wrap", "nowrap balance"),
         ("text-wrap-style", "balance"),
+    ];
+    // `pretty` and `stable` compute, but the layout is the layout of `auto`.
+    let no = [
+        ("text-wrap", "pretty"),
         ("text-wrap-style", "stable"),
         ("white-space-collapse", "discard"),
         ("white-space", "pre wrap"),

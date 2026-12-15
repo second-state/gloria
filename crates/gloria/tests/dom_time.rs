@@ -154,6 +154,15 @@ fn a_search_after_a_change_does_not_walk_the_document() {
 }
 
 #[test]
+fn a_read_of_a_name_of_the_window_does_not_walk_the_document() {
+    linear(3000, FILL, "for (var i = 0; i < N; i++) { e = window['x' + i]; e.title = 'a'; }");
+    linear(3000, FILL, "for (var i = 0; i < N; i++) { e = typeof window['y' + i]; b.appendChild(t0.cloneNode(false)); }");
+    // A global variable that no object has, and a method that is behind the names on the prototype chain.
+    linear(3000, FILL, "for (var i = 0; i < N; i++) { e = typeof x1; e = typeof nothing; dispatchEvent; b.appendChild(t0.cloneNode(false)); }");
+    linear(2000, FILL, "for (var i = 0; i < N; i++) { e = t0.cloneNode(false); e.id = 'two' + (i >> 1); b.appendChild(e); e = window['two' + (i >> 1)]; }");
+}
+
+#[test]
 fn an_insertion_into_a_deep_tree_does_not_walk_the_ancestors() {
     let clone = "var t = document.createElement('div'); var cur = b";
     linear(3000, clone, "for (var i = 0; i < N; i++) cur = cur.appendChild(t.cloneNode(false))");

@@ -6,11 +6,13 @@
 pub mod cascade;
 pub mod color;
 pub mod counter;
+pub mod declarations;
 pub mod font_face;
 pub mod grid;
 pub(crate) mod invalidate;
 pub mod properties;
 pub mod select;
+pub mod serialize;
 pub mod sheet;
 pub mod ua;
 pub mod values;

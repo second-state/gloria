@@ -1,8 +1,18 @@
 //! The values of the grid properties (CSS Grid Layout Level 1, section 7 and section 8; `subgrid` of Level 2,
 //! section 9) and their parsers.
 
+use super::properties::{sourced, Sv};
 use super::values::{parse_ident, parse_len_nonneg, Ctx, Len, LP, PR};
 use cssparser::{Parser, Token};
+use std::rc::Rc;
+
+/// Parses a length of a track size. The serialization finds the text of the length (`properties::sourced`).
+fn parse_track_len(input: &mut Parser) -> PR<Len> {
+    match sourced(input, |i| parse_len_nonneg(i, true).map(Sv::Len))? {
+        Sv::Len(l) => Ok(l),
+        _ => Err(()),
+    }
+}
 
 /// The largest number of tracks that one `repeat()` or one track list can make.
 pub const MAX_TRACKS: usize = 1000;
@@ -160,7 +170,7 @@ fn keyword(input: &mut Parser, word: &str) -> bool {
 
 /// Parses a breadth. `flex` permits a flex factor.
 fn parse_breadth(input: &mut Parser, flex: bool) -> PR<Breadth<Len>> {
-    if let Ok(l) = input.try_parse(|i| parse_len_nonneg(i, true)) {
+    if let Ok(l) = input.try_parse(parse_track_len) {
         return Ok(Breadth::Len(l));
     }
     let token = input.next().map_err(|_| ())?.clone();
@@ -197,7 +207,7 @@ pub fn parse_track_size(input: &mut Parser) -> PR<TrackSize<Len>> {
                     Ok(TrackSize { min, max })
                 }
                 "fit-content" => {
-                    let limit = parse_len_nonneg(i, true)?;
+                    let limit = parse_track_len(i)?;
                     Ok(TrackSize { min: Breadth::Auto, max: Breadth::FitContent(limit) })
                 }
                 _ => Err(()),
@@ -369,6 +379,13 @@ fn parse_subgrid_names(input: &mut Parser) -> PR<TrackList<Len>> {
 
 /// Parses the value of `grid-template-columns` or `grid-template-rows`.
 pub fn parse_track_list(input: &mut Parser) -> PR<TrackList<Len>> {
+    match sourced(input, |i| parse_track_list_value(i).map(|l| Sv::Tracks(Rc::new(l))))? {
+        Sv::Tracks(list) => Ok(Rc::unwrap_or_clone(list)),
+        _ => Err(()),
+    }
+}
+
+fn parse_track_list_value(input: &mut Parser) -> PR<TrackList<Len>> {
     if keyword(input, "none") {
         return Ok(Vec::new());
     }

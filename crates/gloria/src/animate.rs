@@ -327,6 +327,8 @@ animatable! {
     OutlineWidth => outline_width,
     OutlineOffset => outline_offset,
     TextDecorationColor => text_decoration_color,
+    TextEmphasisColor => text_emphasis_color,
+    TextFillColor => text_fill_color,
     FlexGrow => flex_grow,
     FlexShrink => flex_shrink,
     FlexBasis => flex_basis,
@@ -1336,7 +1338,7 @@ fn declared_props(frames: &[ScriptFrame]) -> Vec<Prop> {
     for d in frames.iter().flat_map(|f| &f.decls) {
         let props = match &d.decl {
             Decl::Longhand(p, _) => vec![*p],
-            Decl::WithVar(name, _) => shorthand(name).unwrap_or_else(|| Prop::from_name(name).into_iter().collect()),
+            Decl::WithVar(name, ..) => shorthand(name).unwrap_or_else(|| Prop::from_name(name).into_iter().collect()),
             Decl::Custom(..) => Vec::new(),
         };
         for p in props {
@@ -2116,6 +2118,7 @@ impl Animator {
             }
         }
         self.remove_replaced(t);
+        let mut room = crate::layout::TRANSFORM_WALK;
         for ((_, node), props) in nodes.iter().zip(props) {
             if restyle_follows {
                 continue;
@@ -2139,7 +2142,12 @@ impl Animator {
                 crate::dom::request_restyle(dom, node.node);
             }
             // A filter that becomes `none`, or the reverse, changes the containing blocks: `same_layout` is false.
-            if matches!(d, Damage::Paint | Damage::Inherit) && old.same_layout(&new) {
+            // The box of a pseudo-element has no descendants that a transform can move.
+            if matches!(d, Damage::Paint | Damage::Inherit)
+                && old.same_layout(&new)
+                && !(node.part == Part::Element
+                    && crate::layout::transform_moves_boxes(dom, node.node, &old, &new, &mut room))
+            {
                 patches.push((old, new));
                 damage = damage.max(Damage::Paint);
             } else {

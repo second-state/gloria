@@ -226,13 +226,14 @@ fn the_work_of_a_draw_counts_for_the_step_budget_of_a_task() {
     // One draw with much work stops before its end: the rasterizer gets only the work that the task has left.
     h.page.set_step_budget(1_000_000);
     eval(&mut h, "globalThis.wide = make(2000, 2000).getContext('2d'); wide.fillRect(0, 0, 1, 1); return 1");
-    let start = std::time::Instant::now();
+    let start = gloria::work::items_done();
     assert!(h.page.eval("wide.fill(long, 'evenodd'); 'the draw ran'").is_err());
-    let stopped = start.elapsed();
+    let stopped = gloria::work::items_done() - start;
     h.page.set_step_budget(0);
-    let start = std::time::Instant::now();
+    let start = gloria::work::items_done();
     assert!(h.page.eval("wide.fill(long, 'evenodd'); 'the draw ran'").is_ok());
-    assert!(stopped < start.elapsed(), "{stopped:?} {:?}", start.elapsed());
+    let whole = gloria::work::items_done() - start;
+    assert!(stopped > 0 && stopped < whole, "the work of the draw that stopped: {stopped}, of the whole draw: {whole}");
 }
 
 #[test]

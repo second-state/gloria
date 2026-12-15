@@ -255,7 +255,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   - A member that writes a public property of `this` or of an argument checks the object first (`node(this)`):
     a script can give it `Object.prototype`. The last test of `tests/trusted_review.rs` gives each function a
     guarded object.
-  - The named properties of a document, a form, and a collection do not show for the bindings.
+  - The named properties of a window, a document, a form, and a collection do not show for the bindings. The names
+    of a window are in the named properties object (`js/named.rs`; tests: `crates/gloria/tests/window_named.rs`).
+    Do not define a name of an element or of a frame on the global object.
   - A conversion of a value of a script (ToString, ToNumber, a member of a dictionary, a sequence, a record, the
     method of a callback interface) uses the conversion operations (`str`, `num`, `member`, `seq`, `record`,
     `callOperation` of `S`; `js/convert.rs`; `docs/browser-design.md`, section 9, "The conversions of a value of a
@@ -403,6 +405,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     control: a proposal"): a script must never read a path.
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
+  - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
+    `accent-color` gives the color of the marks (`gauge::accent`), and `appearance: none` takes the look of a control
+    away. A new control that the page paints reads both.
+- The legend of a `fieldset` is in its border (`crates/gloria/src/layout/fieldset.rs`; `docs/browser-design.md`,
+  section 6, "Fieldset and legend"). The other content is in an anonymous box with the properties of
+  `ComputedStyle::fieldset_content`: a new property of a container that the layout reads must be in that list. The
+  first child of such a box is the legend, and `overflow` does not clip it (`paint::build::is_fieldset`). The tests are
+  `crates/gloria/tests/fieldset.rs` and `tests/pages/fieldset-legend.html`.
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`
@@ -441,6 +451,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Who::style` and `Who::set_style`, not `dom.style`. `getComputedStyle` reads the slot of these three
   pseudo-elements. `ScrollTimeline`, `ViewTimeline`, and the group effects are not defined.
   `linear()` is a timing function (`Easing::LinearStops`), so `Easing` is not `Copy`.
+- The style objects of CSSOM are done: `element.style`, the `style` of a `CSSStyleRule`, and `getComputedStyle`
+  (`css/declarations.rs`, `css/serialize.rs`, `js/collections.rs`; `docs/browser-design.md`, section 5, "The style
+  objects of the CSSOM"; tests: `crates/gloria/tests/cssom_style.rs`). A declaration block has only longhands. A new
+  shorthand must be in `properties::SHORTHANDS` and in `serialize::shorthand_text`. A new longhand must have a text in
+  `computed_text` or in `serialize::Computed`. A layout mode that gives space to `auto` margins writes the used
+  margins into `BoxFrag::margin`, and it places a relative box with `LayoutCx::relative`, which writes `BoxFrag::inset`.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
   its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree
@@ -469,7 +485,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   inline formatting context to `layout::linebreak::Finder` in one piece, so a break opportunity follows the text
   across the boundaries of inline boxes; `split_words` of `inline.rs` then makes the words. `word-break`,
   `line-break`, and `hyphens` change the class of a character before the algorithm runs (`Tailor`): a new
-  tailoring goes there, not into the rules of `linebreak`. A new kind of item of the inline content that is not
+  tailoring goes there, not into the rules of `linebreak`. `count_lines` (for `text-wrap-style: balance`) breaks
+  the lines as the loop of `layout_inline` does: a change of that loop changes both. A new kind of item of the inline content that is not
   text must tell the finder what it is (`Finder::boundary`, `Finder::atom`). The finder adds its bytes to the meter
   (`FINDER_BYTES_PER_CHAR`). A text control breaks its lines with the same algorithm and the same tailoring
   (`plain_breaks`, `input/text.rs`). The tests
@@ -493,11 +510,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
-  and `flex-basis`, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
+  and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:
   `crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`). `style::Size` has a variant for each form.
   New code that finds a width from `style.width` uses `LayoutCx::auto_or_specified_width` or
-  `LayoutCx::keyword_width`; it does not read only `Size::Lp` and take each other value as `auto`. New code that
+  `LayoutCx::keyword_width`; it does not read only `Size::Lp` and take each other value as `auto`. `Size::resolve`
+  gives `None` for `stretch`: new code that reads a size with a containing block uses `LayoutCx::width_of` or
+  `height_of`, and `Size::needs_base` says if a size reads the containing block. New code that
   gives a box the height of its content calls `LayoutCx::auto_height` one time: it applies `calc-size()` and the
   limits. `clamp_height` is for a height that is definite or that a container forced. New code that stretches a
   box with an `auto` size reads `Size::of_auto`. A calculation of `calc-size()` is `size * a + b`, so that two
@@ -519,6 +538,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   writes `writing/tables.rs` (Vertical_Orientation of Unicode 17.0.0) from the files of `scripts/get-ucd.sh`.
   The tests are `crates/gloria/tests/vertical.rs`, `tests/pages/vertical-*.html`, and
   `crates/gloria-ref/pages/vertical.html`.
+- Ruby, emphasis marks, and `text-underline-position` are done (`docs/browser-design.md`, section 6, "Ruby and
+  emphasis marks", has the rules and the limits). `layout/ruby.rs` puts each base and its annotations into a
+  `BoxKind::RubyPair` when the box tree is made. The base is inline content of the line between the units `PairOpen`
+  and `PairClose`, and an annotation is a block container with one line (`layout/inline/ruby.rs`). A new unit of the
+  inline layout that has a width must be in `ruby::unit_width`, and a new loop over the units must not break in a
+  pair. An emphasis mark is a text fragment without a node, a child of the fragment of its text
+  (`layout/inline/emphasis.rs`): a new place that cuts or moves a text fragment must keep its children in place.
+  Code that compares the places of lines (`editing::geom::Map`) reads `Line::base`, because the line of an annotation
+  is in the line of its base. `unicode::in_category` of `gloria-js` gives the general category of a character.
+  The tests are `crates/gloria/tests/ruby.rs`, `tests/pages/ruby-*.html`, `tests/pages/emphasis.html`, and
+  `crates/gloria-ref/pages/ruby.html`.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the
@@ -531,6 +561,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`docs/browser-design.md`, section 5, "The sheet objects"; tests: `crates/gloria/tests/link_sheets.rs`). Rust decides
   if a document reads the rules of a file (`page::SheetFile`): a file of another origin needs a CORS check. A new
   member that gives a script something of a rule must go through `#open` of `CSSStyleSheet` in `js/globals.js`.
+- Border images are done (`crates/gloria/src/paint/border_image.rs`; `docs/browser-design.md`, section 7, "Border
+  images"). The paint makes `Image` and `Gradient` items, with a limit for the number of tiles. The shorthand `border`
+  resets `border-image`. The tests are `crates/gloria/tests/border_image.rs`.
+- `background-clip: text` and `-webkit-text-fill-color` are done (`crates/gloria/src/paint/text_clip.rs`;
+  `docs/browser-design.md`, section 7, "Text as a clip"). The clip is a `PushClipPolygon` item with the outlines of
+  `TextHost::outline`; a host without outlines gets the text in one color. `Builder::text_shape` collects the text and has
+  a limit for its work. The color of the glyphs is `ComputedStyle::glyph_color`, not `color`: a new place that draws
+  text must use it. The tests are `crates/gloria/tests/text_clip.rs`.
 - Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
   update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
@@ -564,6 +602,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
+  A `video` shows its `poster` with `object-fit`; there is no media playback (`crates/gloria/tests/poster.rs`).
+  `crates/gloria-ref/pages/widgets.html` has the gauges, the legends, the border images, the text clips, and the posters.
 - Streams and compression: `js/streams.js` has the Streams Standard (`ReadableStream`, `WritableStream`,
   `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`) and the readable
   byte streams (`type: 'bytes'`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`,

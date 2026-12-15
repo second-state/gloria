@@ -411,7 +411,7 @@ fn a_starting_style_rule_is_in_the_cssom() {
                  r.cssRules[0].parentRule === r, r.cssRules[1].cssText, Object.prototype.toString.call(r), r.parentStyleSheet === document.getElementById('s').sheet,
                  typeof CSSStartingStyleRule, r.cssRules === r.cssRules]); })()"
         ),
-        r##"[true,true,2,"#a",true,".b { width: 1px }","[object CSSStartingStyleRule]",true,"function",true]"##
+        r##"[true,true,2,"#a",true,".b { width: 1px; }","[object CSSStartingStyleRule]",true,"function",true]"##
     );
     assert_eq!(eval(&mut h, "try { new CSSStartingStyleRule(); 'made' } catch (e) { e.name }"), "TypeError");
     // A rule that a script inserts applies.

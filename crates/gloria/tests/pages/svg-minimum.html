@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<title>The automatic minimum size of an svg element</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px} svg{display:block}</style>
+<!-- An `svg` element clips its content (SVG 2, the user agent style sheet): its automatic minimum size is zero. -->
+<div style="display:flex;width:100px"><svg id=item width=40 height=20></svg><div style="width:200px;min-width:90px"></div></div>
+<div style="display:flex;width:100px"><svg id=visible width=40 height=20 style="overflow:visible"></svg><div style="width:200px;min-width:90px"></div></div>
+<div style="display:flex;flex-direction:column;height:30px"><svg id=column viewBox="0 0 100 50"></svg><div style="height:20px;flex:none"></div></div>
+<div style="display:grid;place-items:center;height:26px"><svg id=percent viewBox="0 0 100 50" style="height:100%"></svg></div>

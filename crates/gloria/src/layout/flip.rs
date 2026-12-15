@@ -4,16 +4,17 @@
 //! the inline axis, and y is the block axis (`crate::writing`). `reframe` puts such a tree into the physical
 //! space, or into the logical space of the formatting context around an orthogonal flow.
 
-use super::fragment::{FragKind, Fragment};
+use super::fragment::{BoxContent, FragKind, Fragment, Slice};
 use crate::geom::Size;
 use crate::writing::Mode;
 
-/// True if the children of the fragment are the content of a line: a line box, or the fragment of an inline box.
+/// True if the children of the fragment are the content of a line: a line box, the fragment of an inline box, or
+/// a text with emphasis marks.
 fn in_line(f: &Fragment) -> bool {
     match &f.kind {
         FragKind::Line => true,
         FragKind::Box(b) => b.inline,
-        FragKind::Text(_) => false,
+        FragKind::Text(_) => true,
     }
 }
 
@@ -37,9 +38,17 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
         let over_right = in_line(f);
         match &mut f.kind {
             FragKind::Box(b) => {
+                if let BoxContent::Fieldset(legend) = &mut b.content {
+                    *legend = if out { mode.rect_out(*legend, size, false) } else { mode.rect_in(*legend, size, false) };
+                }
                 if out {
                     b.border = mode.edges_out(b.border);
                     b.padding = mode.edges_out(b.padding);
+                    b.margin = mode.edges_out(b.margin);
+                    b.inset = mode.edges_out(b.inset);
+                    if let Some(s) = &mut b.slice {
+                        **s = Slice { outside: mode.edges_out(s.outside), border: mode.edges_out(s.border), padding: mode.edges_out(s.padding) };
+                    }
                     // A fragment with a style of the cascade is in an orthogonal flow that has its mode already.
                     if let Some(physical) = b.style.physical.clone() {
                         b.style = physical;
@@ -50,6 +59,11 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
                 } else {
                     b.border = mode.edges_in(b.border);
                     b.padding = mode.edges_in(b.padding);
+                    b.margin = mode.edges_in(b.margin);
+                    b.inset = mode.edges_in(b.inset);
+                    if let Some(s) = &mut b.slice {
+                        **s = Slice { outside: mode.edges_in(s.outside), border: mode.edges_in(s.border), padding: mode.edges_in(s.padding) };
+                    }
                 }
                 // The baselines are distances in the old space.
                 b.first_baseline = None;

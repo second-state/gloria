@@ -10,7 +10,7 @@ use crate::geom::{Color, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery, TextHost};
 use crate::layout::linebreak::{plain_breaks, Tailor};
 use crate::linebreak::Break;
-use crate::paint::{BorderStyle, DisplayItem};
+use crate::paint::{BorderStyle, DisplayItem, Gradient, GradientShape};
 use crate::style::{ComputedStyle, Direction, FontStyle, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
 
 /// The character that a password field shows for each character of its value.
@@ -52,9 +52,10 @@ pub struct VisualRun {
 }
 
 impl VisualRun {
-    /// The horizontal place of an offset in the run.
+    /// The horizontal place of an offset in the run. Spaces that hang at the end of a line can have a run that is
+    /// narrower than their text: the places stay in the run.
     fn place(&self, host: &mut dyn TextHost, font: FontId, size: f32, text: &str, offset: usize) -> f32 {
-        let before = if offset > self.start { host.measure(font, size, &text[self.start..offset]) } else { 0.0 };
+        let before = if offset > self.start { host.measure(font, size, &text[self.start..offset]).min(self.width) } else { 0.0 };
         if self.rtl {
             self.x + self.width - before
         } else {
@@ -214,8 +215,17 @@ impl TextLayout {
         };
         let mut runs = Vec::with_capacity(lines.len());
         for line in &lines {
-            let (mut parts, level) = visual_runs(host, font, size, &display[line.start..line.end], line.start, base);
-            let line_width: f32 = parts.iter().map(|r| r.width).sum();
+            // The spaces at the end of a line hang, as in the inline layout (`layout::inline::build_line`). Before
+            // a forced line break they hang only if they do not fit.
+            let text = &display[line.start..line.end];
+            let text = if source.multiline { text.trim_end_matches(hangs) } else { text };
+            let tail = line.start + text.len();
+            let (mut parts, level) = visual_runs(host, font, size, text, line.start, base);
+            let content: f32 = parts.iter().map(|r| r.width).sum();
+            let hang = if tail < line.end { host.measure(font, size, &display[tail..line.end]) } else { 0.0 };
+            let soft = display[line.end..].chars().next().is_some_and(|c| c != '\n');
+            let kept = if soft { 0.0 } else { hang.min((width - content).max(0.0)) };
+            let line_width = content + kept;
             let free = (width - line_width).max(0.0);
             let start = if level % 2 == 1 { free } else { 0.0 };
             let shift = match style.text_align {
@@ -225,8 +235,24 @@ impl TextLayout {
                 TextAlign::Start | TextAlign::Justify => start,
                 TextAlign::End => free - start,
             };
+            let rtl = level % 2 == 1;
+            let text_x = shift + if rtl { kept } else { 0.0 };
             for r in &mut parts {
-                r.x += shift;
+                r.x += text_x;
+            }
+            if tail < line.end {
+                // The spaces take the room up to the end of the line, and no more.
+                let shown = hang.min(if rtl { text_x } else { (width - text_x - content).max(0.0) });
+                let run = VisualRun { start: tail, end: line.end, rtl, x: if rtl { text_x - shown } else { text_x + content }, width: shown };
+                let at = if rtl { 0 } else { parts.len() };
+                match parts.get_mut(if rtl { 0 } else { at - 1 }) {
+                    Some(last) if shown + 0.01 > hang && last.rtl == rtl && last.end == tail => {
+                        last.end = run.end;
+                        last.width += shown;
+                        last.x = last.x.min(run.x);
+                    }
+                    _ => parts.insert(at, run),
+                }
             }
             runs.push(parts);
         }
@@ -315,7 +341,7 @@ impl TextLayout {
         let (mut low, mut high) = (0, stops.len() - 1);
         while low < high {
             let middle = (low + high).div_ceil(2);
-            if self.measure(host, run.start, run.start + stops[middle]) <= x {
+            if self.measure(host, run.start, run.start + stops[middle]).min(run.width) <= x {
                 low = middle;
             } else {
                 high = middle - 1;
@@ -586,6 +612,12 @@ pub(crate) fn translate(item: &DisplayItem, dx: f32, dy: f32) -> DisplayItem {
         DisplayItem::Line { from, to, .. } => {
             *from = Point::new(from.x + dx, from.y + dy);
             *to = Point::new(to.x + dx, to.y + dy);
+        }
+        // The only gradient of a control is the linear gradient of a gauge (`super::gauge`).
+        DisplayItem::Gradient { rect, gradient: Gradient { shape: GradientShape::Linear { start, end }, .. }, .. } => {
+            *rect = rect.translate(dx, dy);
+            *start = Point::new(start.x + dx, start.y + dy);
+            *end = Point::new(end.x + dx, end.y + dy);
         }
         _ => {}
     }

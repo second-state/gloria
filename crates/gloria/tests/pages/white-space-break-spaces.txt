@@ -3,7 +3,8 @@ viewport <anon> 0,0 400x300
     block <body> 0,0 400x145
       block <p> 0,0 40x24
         line 0,0 40x12
-          text "aaaaaa     " 0,1 55x10
+          text "aaaaaa" 0,1 30x10
+          text "     " 30,1 10x10
         line 0,12 40x12
           text "b" 0,13 5x10
       block <p> 0,29 40x24

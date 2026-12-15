@@ -31,14 +31,34 @@ macro_rules! keywords {
 }
 
 keywords!(Display {
-    None = "none", Block = "block", Inline = "inline" | "ruby", InlineBlock = "inline-block",
+    None = "none", Block = "block", Inline = "inline", InlineBlock = "inline-block",
     Flex = "flex" | "-webkit-box" | "-webkit-flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
     ListItem = "list-item", FlowRoot = "flow-root", Contents = "contents",
     Table = "table", InlineTable = "inline-table", TableRowGroup = "table-row-group",
     TableHeaderGroup = "table-header-group", TableFooterGroup = "table-footer-group", TableRow = "table-row",
     TableCell = "table-cell", TableColumn = "table-column", TableColumnGroup = "table-column-group",
-    TableCaption = "table-caption",
+    TableCaption = "table-caption", Ruby = "ruby", RubyBase = "ruby-base", RubyText = "ruby-text",
+    RubyBaseContainer = "ruby-base-container", RubyTextContainer = "ruby-text-container",
+    // The block container of a `ruby` box that is a float, an item of a flex container, and so on.
+    BlockRuby = "block ruby",
 });
+
+impl Display {
+    /// True for a ruby box that is in a `ruby` container: a base, an annotation, and their containers.
+    pub fn is_ruby_internal(self) -> bool {
+        matches!(self, Display::RubyBase | Display::RubyText | Display::RubyBaseContainer | Display::RubyTextContainer)
+    }
+
+    /// True for a row and a row group of a table: they have no margin and no padding.
+    pub fn is_table_row_or_group(self) -> bool {
+        matches!(self, Display::TableRow | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup)
+    }
+
+    /// True for `inline`, `ruby`, and the boxes in a `ruby` container.
+    pub fn is_inline_box(self) -> bool {
+        matches!(self, Display::Inline | Display::Ruby) || self.is_ruby_internal()
+    }
+}
 keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
 keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
 keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
@@ -56,6 +76,55 @@ keywords!(WritingMode {
 });
 keywords!(TextOrientation { Mixed = "mixed", Upright = "upright", Sideways = "sideways" | "sideways-right" });
 keywords!(TextCombine { None = "none", All = "all" });
+// The parser gives the text of these values in the order of the keywords that the names have here.
+keywords!(RubyPosition { Alternate = "alternate", AlternateUnder = "alternate under", Over = "over", Under = "under" });
+keywords!(RubyAlign { SpaceAround = "space-around", SpaceBetween = "space-between", Center = "center", Start = "start" });
+keywords!(TextEmphasisPosition { OverRight = "over", OverLeft = "over left", UnderRight = "under", UnderLeft = "under left" });
+keywords!(TextUnderlinePosition {
+    Auto = "auto", Under = "under", Left = "left", Right = "right", UnderLeft = "under left", UnderRight = "under right",
+});
+keywords!(EmphasisShape { Dot = "dot", Circle = "circle", DoubleCircle = "double-circle", Triangle = "triangle", Sesame = "sesame" });
+
+/// The value of `text-emphasis-style` (CSS Text Decoration 3, section 3.1).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextEmphasisStyle {
+    None,
+    /// The shape is `None` if the value has only `filled` or `open`: the writing mode gives it.
+    Shape { open: bool, shape: Option<EmphasisShape> },
+    /// The first typographic character unit of the string is the mark.
+    Str(Rc<str>),
+}
+
+impl FromSv for TextEmphasisStyle {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TextEmphasisStyle> {
+        match sv {
+            Sv::Kw(s) if s == "none" => Some(TextEmphasisStyle::None),
+            Sv::Kw(s) => {
+                let mut open = false;
+                let mut shape = None;
+                for word in s.split(' ') {
+                    match word {
+                        "filled" => {}
+                        "open" => open = true,
+                        word => shape = Some(EmphasisShape::from_kw(word)?),
+                    }
+                }
+                Some(TextEmphasisStyle::Shape { open, shape })
+            }
+            Sv::Str(s) => Some(TextEmphasisStyle::Str(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
+
+impl TextEmphasisStyle {
+    /// The shape that the style shows in a writing mode.
+    pub fn used_shape(shape: Option<EmphasisShape>, writing_mode: WritingMode) -> EmphasisShape {
+        let vertical = matches!(writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr);
+        shape.unwrap_or(if vertical { EmphasisShape::Sesame } else { EmphasisShape::Circle })
+    }
+}
+
 keywords!(UnicodeBidi {
     Normal = "normal", Embed = "embed", Isolate = "isolate" | "-webkit-isolate", BidiOverride = "bidi-override",
     IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
@@ -134,8 +203,8 @@ keywords!(JustifyItems {
     End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
 });
 keywords!(JustifySelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start" | "left",
-    End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
+    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start",
+    End = "end" | "self-end" | "flex-end", Left = "left", Right = "right", Center = "center", Baseline = "baseline",
 });
 keywords!(AlignItems {
     Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
@@ -173,6 +242,13 @@ impl ImageRendering {
     }
 }
 keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
+// CSS UI 4, section 7.2. Each keyword except `none` gives a control the look of the engine.
+keywords!(Appearance {
+    None = "none", Auto = "auto", Textfield = "textfield", MenulistButton = "menulist-button", Button = "button",
+    Checkbox = "checkbox", Listbox = "listbox", Menulist = "menulist", Meter = "meter", ProgressBar = "progress-bar",
+    PushButton = "push-button", Radio = "radio", Searchfield = "searchfield", SliderHorizontal = "slider-horizontal",
+    SquareButton = "square-button", Textarea = "textarea",
+});
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
@@ -186,7 +262,9 @@ keywords!(BreakBetween {
 });
 keywords!(BreakInside { Auto = "auto", Avoid = "avoid" | "avoid-column", Other = "avoid-page" | "avoid-region" });
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
-keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
+keywords!(BorderRepeat { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" });
+// `Text` is only a value of `background-clip`.
+keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box", Text = "text" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
@@ -391,6 +469,9 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// `stretch`: the margin box has the size of the containing block (CSS Sizing 4). If that size is not
+    /// definite, it is the initial value of the property. `LayoutCx::stretch_width` and `stretch_height` give the size.
+    Stretch,
     /// `fit-content(L)`: the `fit-content` width with the limit `L` in the place of the available width.
     FitContentFn(LP),
     /// `calc-size()` with a basis that is not a length. Only `width` and `height` have this value.
@@ -462,6 +543,14 @@ impl Size {
             _ => None,
         }
     }
+    /// True for a size that needs the size of the containing block: a percentage, or `stretch`.
+    pub fn needs_base(&self) -> bool {
+        match self {
+            Size::Lp(lp) => lp.has_percent(),
+            Size::Stretch => true,
+            _ => false,
+        }
+    }
     /// The length in pixels, or `None` for `auto`, for a content keyword, and for a percentage of an unknown base.
     pub fn resolve(&self, base: Option<f32>) -> Option<f32> {
         match self {
@@ -484,9 +573,8 @@ impl FromSv for Size {
                 "max-content" | "-webkit-max-content" => Some(Size::MaxContent),
                 "fit-content"
                 | "-webkit-fit-content"
-                | "-moz-fit-content"
-                | "-webkit-fill-available"
-                | "stretch" => Some(Size::FitContent),
+                | "-moz-fit-content" => Some(Size::FitContent),
+                "stretch" | "-webkit-fill-available" => Some(Size::Stretch),
                 _ => None,
             },
             Sv::Len(l) => Some(Size::Lp(l.to_lp(ctx))),
@@ -588,6 +676,17 @@ impl FromSv for CssColor {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CssColor> {
         match sv {
             Sv::Color(c) => Some(c.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// `auto` is `None`.
+impl FromSv for Option<CssColor> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<CssColor>> {
+        match sv {
+            Sv::Color(c) => Some(Some(c.clone())),
+            Sv::Kw(_) => Some(None),
             _ => None,
         }
     }
@@ -738,6 +837,55 @@ impl FromSv for BgImage {
     }
 }
 
+/// A value of `border-image-slice`, `border-image-width`, or `border-image-outset` for one side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BorderImageEdge {
+    Auto,
+    /// Pixels of the image for a slice, and a multiple of the width of the border for the others.
+    Number(f32),
+    Lp(LP),
+}
+
+/// The values for the top, right, bottom, and left side.
+impl FromSv for [BorderImageEdge; 4] {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[BorderImageEdge; 4]> {
+        let Sv::List(list) = sv else { return None };
+        let mut out = [BorderImageEdge::Auto; 4];
+        for (edge, v) in out.iter_mut().zip(list) {
+            *edge = match v {
+                Sv::Num(n) => BorderImageEdge::Number(*n),
+                Sv::Len(l) => BorderImageEdge::Lp(l.to_lp(ctx)),
+                _ => BorderImageEdge::Auto,
+            };
+        }
+        Some(out)
+    }
+}
+
+/// `border-image-slice`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderSlice {
+    pub edges: [BorderImageEdge; 4],
+    pub fill: bool,
+}
+
+impl FromSv for BorderSlice {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<BorderSlice> {
+        let fill = matches!(sv, Sv::List(list) if list.len() > 4);
+        Some(BorderSlice { edges: FromSv::from_sv(sv, ctx)?, fill })
+    }
+}
+
+/// The modes of the horizontal sides and of the vertical sides.
+impl FromSv for (BorderRepeat, BorderRepeat) {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<(BorderRepeat, BorderRepeat)> {
+        match sv {
+            Sv::List(list) => Some((BorderRepeat::from_sv(list.first()?, ctx)?, BorderRepeat::from_sv(list.get(1)?, ctx)?)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BgSize {
     Cover,
@@ -836,6 +984,17 @@ impl FromSv for ClipPath<LP> {
             ClipPath::Ellipse(rx, ry, at) => ClipPath::Ellipse(radius(rx), radius(ry), at.each_ref().map(lp)),
             ClipPath::Polygon(points, even_odd) => ClipPath::Polygon(points.iter().map(|p| p.each_ref().map(lp)).collect(), *even_odd),
         })
+    }
+}
+
+/// The value of `clip`: `None` is `auto`. The offsets of the top, right, bottom, and left edges of the clip are from
+/// the top left corner of the border box, and an offset without a value is the edge of the border box.
+pub type ClipRect = Option<[Option<f32>; 4]>;
+
+impl FromSv for ClipRect {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ClipRect> {
+        let Sv::ClipRect(rect) = sv else { return None };
+        Some(rect.as_ref().map(|edges| edges.each_ref().map(|e| e.as_ref().map(|l| l.to_lp(ctx).px))))
     }
 }
 
@@ -1249,6 +1408,11 @@ pub struct ComputedStyle {
     pub background_origin: Layers<BgBox>,
     pub background_clip: Layers<BgBox>,
     pub background_attachment: Layers<BgAttachment>,
+    pub border_image_source: BgImage,
+    pub border_image_slice: BorderSlice,
+    pub border_image_width: [BorderImageEdge; 4],
+    pub border_image_outset: [BorderImageEdge; 4],
+    pub border_image_repeat: (BorderRepeat, BorderRepeat),
     /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
     pub mask_image: Layers<BgImage>,
     pub mask_position: Layers<[LP; 2]>,
@@ -1304,6 +1468,7 @@ pub struct ComputedStyle {
     /// The shadows of the text. The spread is 0 and `inset` is false.
     pub text_shadow: Rc<[Shadow]>,
     pub clip_path: ClipPath<LP>,
+    pub clip: ClipRect,
     /// The lists of `filter` and `backdrop-filter`. An empty list is `none`.
     pub filter: Rc<[FilterFn<f32>]>,
     pub backdrop_filter: Rc<[FilterFn<f32>]>,
@@ -1361,6 +1526,17 @@ pub struct ComputedStyle {
     pub writing_mode: WritingMode,
     pub text_orientation: TextOrientation,
     pub text_combine_upright: TextCombine,
+    pub ruby_position: RubyPosition,
+    pub ruby_align: RubyAlign,
+    pub text_emphasis_style: TextEmphasisStyle,
+    pub text_emphasis_color: CssColor,
+    /// `-webkit-text-fill-color`: the color of the glyphs.
+    pub text_fill_color: CssColor,
+    /// `accent-color`. `auto` is `None`.
+    pub accent_color: Option<CssColor>,
+    pub appearance: Appearance,
+    pub text_emphasis_position: TextEmphasisPosition,
+    pub text_underline_position: TextUnderlinePosition,
     pub text_transform: TextTransform,
     pub white_space_collapse: WhiteSpaceCollapse,
     pub text_wrap_mode: TextWrapMode,
@@ -1500,7 +1676,12 @@ impl ComputedStyle {
             ListStyleType::Style(style) => style.bytes(),
             ListStyleType::Str(s) => part(s, s.len()),
         };
+        let emphasis = match &self.text_emphasis_style {
+            TextEmphasisStyle::Str(s) => part(s, s.len()),
+            _ => 0,
+        };
         list_type
+            + emphasis
             + images_bytes(&self.background_image)
             + layers_bytes(&self.background_position)
             + layers_bytes(&self.background_size)
@@ -1546,6 +1727,7 @@ impl ComputedStyle {
             + layers_bytes(&self.animation_play_state)
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
+            + image_bytes(&self.border_image_source)
             + quotes
             + svg(&self.fill)
             + svg(&self.stroke)
@@ -1610,14 +1792,19 @@ impl ComputedStyle {
             opacity: 1.0,
             background_color: CssColor::Rgba(Color::TRANSPARENT),
             background_image: Layers::one(BgImage::None),
-            background_position: Layers::one([LP::ZERO; 2]),
+            background_position: Layers::one([LP::ZERO_PERCENT; 2]),
             background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             background_repeat: Layers::one(BgRepeat::REPEAT),
             background_origin: Layers::one(BgBox::PaddingBox),
             background_clip: Layers::one(BgBox::BorderBox),
             background_attachment: Layers::one(BgAttachment::Scroll),
+            border_image_source: BgImage::None,
+            border_image_slice: BorderSlice { edges: [BorderImageEdge::Lp(LP::percent(1.0)); 4], fill: false },
+            border_image_width: [BorderImageEdge::Number(1.0); 4],
+            border_image_outset: [BorderImageEdge::Number(0.0); 4],
+            border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
             mask_image: Layers::one(BgImage::None),
-            mask_position: Layers::one([LP::ZERO; 2]),
+            mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
             mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             mask_repeat: Layers::one(BgRepeat::REPEAT),
             text_decoration_line: DecorLines(0),
@@ -1667,6 +1854,7 @@ impl ComputedStyle {
             box_shadow: Rc::from(Vec::new()),
             text_shadow: Rc::from(Vec::new()),
             clip_path: ClipPath::None,
+            clip: None,
             filter: Rc::from(Vec::new()),
             backdrop_filter: Rc::from(Vec::new()),
             mix_blend_mode: crate::paint::BlendMode::Normal,
@@ -1711,6 +1899,15 @@ impl ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             text_orientation: TextOrientation::Mixed,
             text_combine_upright: TextCombine::None,
+            ruby_position: RubyPosition::Alternate,
+            ruby_align: RubyAlign::SpaceAround,
+            text_emphasis_style: TextEmphasisStyle::None,
+            text_emphasis_color: CssColor::Current,
+            text_fill_color: CssColor::Current,
+            accent_color: None,
+            appearance: Appearance::None,
+            text_emphasis_position: TextEmphasisPosition::OverRight,
+            text_underline_position: TextUnderlinePosition::Auto,
             text_transform: TextTransform::None,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
@@ -1774,6 +1971,14 @@ impl ComputedStyle {
             writing_mode: parent.writing_mode,
             text_orientation: parent.text_orientation,
             text_combine_upright: parent.text_combine_upright,
+            ruby_position: parent.ruby_position,
+            ruby_align: parent.ruby_align,
+            text_emphasis_style: parent.text_emphasis_style.clone(),
+            text_emphasis_color: parent.text_emphasis_color.clone(),
+            text_fill_color: parent.text_fill_color.clone(),
+            accent_color: parent.accent_color.clone(),
+            text_emphasis_position: parent.text_emphasis_position,
+            text_underline_position: parent.text_underline_position,
             text_transform: parent.text_transform,
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
@@ -1826,6 +2031,10 @@ impl ComputedStyle {
         if self.text_combine_upright == TextCombine::All && self != new {
             return false;
         }
+        // The layout makes the style of the emphasis marks from the style of the text (`layout::ruby::Mark`).
+        if self.text_emphasis_style != TextEmphasisStyle::None && self != new {
+            return false;
+        }
         let mut s = self.clone();
         macro_rules! copy {
             ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };
@@ -1836,8 +2045,10 @@ impl ComputedStyle {
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
-            text_decoration_line text_decoration_color decor_lines decor_color
-            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
+            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color text_fill_color
+            accent_color appearance
+            border_image_slice border_image_width border_image_outset border_image_repeat
+            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function transition_behavior
@@ -1846,9 +2057,15 @@ impl ComputedStyle {
             fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
             stroke_linejoin stroke_miterlimit stroke_dasharray stroke_dashoffset fill_rule clip_rule stop_color stop_opacity
         );
-        // A filter is a paint property, but `none` and a list give different containing blocks.
+        // A filter is a paint property, but `none` and a list give different containing blocks. The same is true for
+        // a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for the boxes.
         if self.filter.is_empty() == new.filter.is_empty() {
             s.filter = new.filter.clone();
+        }
+        // The fragments of an inline box with an image have their place in the full box (`Slice`).
+        let image = |s: &ComputedStyle| s.display == Display::Inline && s.border_image_source != BgImage::None;
+        if image(self) == image(new) {
+            s.border_image_source = new.border_image_source.clone();
         }
         if self.backdrop_filter.is_empty() == new.backdrop_filter.is_empty() {
             s.backdrop_filter = new.backdrop_filter.clone();
@@ -1860,13 +2077,33 @@ impl ComputedStyle {
     pub fn anonymous(parent: &ComputedStyle, display: Display) -> ComputedStyle {
         let mut s = ComputedStyle::inherit(parent);
         s.display = display;
+        if display == Display::RubyBase {
+            s.unicode_bidi = UnicodeBidi::Isolate;
+        }
         s
     }
 
-    /// Calls `f` with the URL of each image that the style shows: the background, the list marker, and the
-    /// images of `content`.
+    /// The style of the anonymous box for the content of a `fieldset` with a rendered legend: it has the properties
+    /// that lay out the content (HTML Standard, section 15.3.13). The box of the `fieldset` keeps the padding and
+    /// the overflow.
+    pub fn fieldset_content(parent: &ComputedStyle, display: Display) -> ComputedStyle {
+        let mut s = ComputedStyle::anonymous(parent, display);
+        macro_rules! copy {
+            ($($field:ident)*) => { $(s.$field = parent.$field.clone();)* };
+        }
+        copy!(
+            align_content align_items justify_content justify_items flex_direction flex_wrap row_gap column_gap
+            grid_template_columns grid_template_rows grid_template_areas grid_auto_columns grid_auto_rows grid_auto_flow
+            column_count column_width column_fill column_rule_width column_rule_style column_rule_color
+            text_overflow unicode_bidi
+        );
+        s
+    }
+
+    /// Calls `f` with the URL of each image that the style shows: the background, the border, the list marker, and
+    /// the images of `content`.
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
-        for image in self.background_image.0.iter().chain([&self.list_style_image]) {
+        for image in self.background_image.0.iter().chain([&self.list_style_image, &self.border_image_source]) {
             if let BgImage::Url(u) = image {
                 f(u);
             }
@@ -1884,6 +2121,11 @@ impl ComputedStyle {
                 }
             }
         }
+    }
+
+    /// The color of the glyphs of the text.
+    pub fn glyph_color(&self) -> Color {
+        self.text_fill_color.resolve(self.color)
     }
 
     /// The used border widths. A border with style `none` or `hidden` has no width.
@@ -1972,14 +2214,27 @@ impl ComputedStyle {
 
     /// True if the box makes a stacking context.
     pub fn is_stacking_context(&self) -> bool {
+        self.stacks(false)
+    }
+
+    /// `is_stacking_context` for a box. `inline` is true for an inline box: a transform has no effect on it.
+    pub(crate) fn stacks(&self, inline: bool) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
             || self.clip_path != ClipPath::None
-            || self.has_transform()
+            || (self.has_transform() && !inline)
             || self.position == Position::Fixed
             || self.has_filter()
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
             || self.isolation == Isolation::Isolate
+    }
+
+    /// True if a box with this style is the containing block of its descendants with `position: absolute` and
+    /// `fixed` that no box between them contains. `root` is true for the box of the root element: a filter of the
+    /// root element does not make a containing block, and a transform does (CSS Transforms 1, section 2).
+    /// `inline` is true for an inline box: a transform has no effect on it.
+    pub(crate) fn contains_fixed(&self, root: bool, inline: bool) -> bool {
+        (self.has_transform() && !inline) || (self.has_filter() && !root)
     }
 
     /// True if `filter` or `backdrop-filter` is not `none`. Such a box is the containing block of its

@@ -21,6 +21,7 @@ pub mod text;
 mod controls;
 pub(crate) mod editing;
 pub(crate) mod focus;
+pub(crate) mod gauge;
 mod history;
 mod picker;
 pub(crate) mod pointer;
@@ -37,7 +38,7 @@ use crate::geom::{Edges, Point, Rect};
 use crate::host::Clipboard;
 use crate::layout::fragment::Fragment;
 use crate::page::{Key, Modifiers, Page, PointerButton};
-use crate::paint::DisplayItem;
+use crate::paint::{build, DisplayItem};
 use crate::style::Position;
 use std::collections::HashMap;
 
@@ -337,7 +338,9 @@ pub fn parse_key(text: &str) -> Option<(Key, Modifiers)> {
 /// The box of an element on the screen.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BoxGeom {
-    /// The border box in the viewport, after all scroll offsets.
+    /// The border box in the viewport, after all scroll offsets. With a transform, the box has the size of the
+    /// layout, and its place is the top left corner of its bounds on the screen. Thus the place of a point in a
+    /// box that a transform moved is exact, and in a box that a transform scaled or rotated it is not.
     pub rect: Rect,
     pub border: Edges,
     pub padding: Edges,
@@ -352,7 +355,9 @@ impl BoxGeom {
 impl Page {
     /// The first box of each element, in the coordinates of the viewport.
     pub(crate) fn boxes(&self) -> HashMap<NodeId, BoxGeom> {
-        fn walk(page: &Page, f: &Fragment, off: Point, top: bool, out: &mut HashMap<NodeId, BoxGeom>) {
+        type Map = Option<[f32; 6]>;
+        // `map` has the transforms of the boxes around `f`.
+        fn walk(page: &Page, f: &Fragment, off: Point, top: bool, mut map: Map, out: &mut HashMap<NodeId, BoxGeom>) {
             if crate::guard::stack_low() {
                 return;
             }
@@ -360,8 +365,16 @@ impl Page {
             let pos = Point::new(off.x + o.x, off.y + o.y);
             let mut scroll = Point::default();
             if let Some(b) = f.as_box() {
+                let mut rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+                if b.style.has_transform() && !b.inline {
+                    let own = build::transform_matrix(&b.style, &rect);
+                    map = Some(map.map_or(own, |m| build::mul(m, own)));
+                }
+                if let Some(m) = &map {
+                    let bounds = build::bounds(m, rect);
+                    (rect.x, rect.y) = (bounds.x, bounds.y);
+                }
                 if let Some(n) = b.node {
-                    let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
                     out.entry(n).or_insert(BoxGeom { rect, border: b.border, padding: b.padding });
                 }
                 scroll = if b.role == "viewport" {
@@ -374,13 +387,13 @@ impl Page {
                 // A fixed box does not scroll with the viewport.
                 let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
                 let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
-                walk(page, c, child_off, false, out);
+                walk(page, c, child_off, false, map, out);
             }
         }
         let mut out = HashMap::new();
         self.c.update_sticky(&self.dom);
         if let Some(f) = self.c.current_fragment(&self.dom) {
-            walk(self, f, Point::default(), true, &mut out);
+            walk(self, f, Point::default(), true, None, &mut out);
         }
         out
     }

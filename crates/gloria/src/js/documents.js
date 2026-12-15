@@ -432,27 +432,33 @@
       // `$.parseFragment` makes a `body` element for a context that is not an element.
       return $.parseFragment($.kind(s) === 1 ? s : parentOf(s) || s, text);
     }
-    // The box around the text nodes and the elements of the range. The box of a text node is the box of all
-    // its text: the offsets of the range in a text node do not make it smaller.
-    getClientRects() {
+    // The rectangles of each element that the range has in full and whose parent it does not have in full, and
+    // the rectangles of the part of each text node in the range (CSSOM View, section 8).
+    getClientRects() { return S.rectList(this.#rects()); }
+    getBoundingClientRect() {
+      const list = this.#rects();
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      for (let i = 0; i < list.length; i += 4) {
+        if (list[i + 2] === 0 && list[i + 3] === 0) continue;
+        left = Math.min(left, list[i]); top = Math.min(top, list[i + 1]);
+        right = Math.max(right, list[i] + list[i + 2]); bottom = Math.max(bottom, list[i + 1] + list[i + 3]);
+      }
+      if (left !== Infinity) return S.rectList([left, top, right - left, bottom - top])[0];
+      return S.rectList(list.length === 0 ? [0, 0, 0, 0] : list)[0];
+    }
+    #rects() {
       const out = [];
-      let inner = null;
+      const add = (list) => { for (let i = 0; i < list.length; i++) out.push(list[i]); };
+      let outer = null;
       for (const n of this.#nodes()) {
-        // An element that the range has in full includes the boxes of its descendants.
-        if (inner !== null && tree.contains(inner, n)) continue;
-        inner = null;
-        let r = null;
-        if ($.kind(n) === 3) r = $.textRect(n);
-        else if ($.kind(n) === 1 && compare(parentOf(n), index(n) + 1, this.#e, this.#eo) !== 1) { r = $.rect(n); inner = n; }
-        if (r !== null && (r[2] !== 0 || r[3] !== 0)) out.push(new win.DOMRect(r[0], r[1], r[2], r[3]));
+        if ($.kind(n) === 3) {
+          add($.textRects(n, n === this.#s ? this.#so : 0, n === this.#e ? this.#eo : dataOf(n).length));
+        } else if ($.kind(n) === 1 && (outer === null || !tree.contains(outer, n)) && compare(parentOf(n), index(n) + 1, this.#e, this.#eo) !== 1) {
+          add($.rects(n));
+          outer = n;
+        }
       }
       return out;
-    }
-    getBoundingClientRect() {
-      const rects = RP.getClientRects.call(this);
-      if (rects.length === 0) return new win.DOMRect(0, 0, 0, 0);
-      const left = Math.min(...rects.map((r) => r.left)), top = Math.min(...rects.map((r) => r.top));
-      return new win.DOMRect(left, top, Math.max(...rects.map((r) => r.right)) - left, Math.max(...rects.map((r) => r.bottom)) - top);
     }
   }
   for (const [name, value] of [['START_TO_START', 0], ['START_TO_END', 1], ['END_TO_END', 2], ['END_TO_START', 3]]) {

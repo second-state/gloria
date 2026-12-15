@@ -139,10 +139,12 @@ pub trait TextHost {
     fn remove_font(&mut self, _font: WebFontId) {}
     /// The outlines of the glyphs of a text on one line, as the host draws the text at this size. The 2D
     /// context of a canvas fills or strokes them (`fillText`, `strokeText`): the engine draws a canvas itself,
-    /// so it needs the shapes of the glyphs. The fill rule is `nonzero`. `letter_spacing` is the space after
+    /// so it needs the shapes of the glyphs. The page also clips a background to them (`background-clip: text`).
+    /// The text can start with U+202E: then its characters go from right to left. The fill rule is `nonzero`. `letter_spacing` is the space after
     /// each character and `word_spacing` is the more space after each space character, as for
     /// `DisplayItem::Text`. A glyph without an outline (a color glyph, for example) gives no command.
-    /// The default returns `None`: the host gives no outlines, and the text of a canvas does not show.
+    /// The default returns `None`: the host gives no outlines, the text of a canvas does not show, and a text
+    /// with a clipped background has one color.
     fn outline(&mut self, _font: FontId, _size: f32, _text: &str, _letter_spacing: f32, _word_spacing: f32) -> Option<Vec<OutlineCommand>> {
         None
     }

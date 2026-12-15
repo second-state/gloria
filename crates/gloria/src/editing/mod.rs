@@ -84,7 +84,7 @@ pub(crate) fn element_of(dom: &Dom, n: NodeId) -> Option<NodeId> {
 pub(crate) fn is_block(dom: &Dom, n: NodeId) -> bool {
     dom.is_element(n)
         && dom.style(n).is_some_and(|s| {
-            !matches!(s.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable | Display::TableCell | Display::Contents | Display::None)
+            !s.display.is_inline_box() && !matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable | Display::TableCell | Display::Contents | Display::None)
         })
 }
 

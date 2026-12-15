@@ -2,7 +2,9 @@
 //!
 //! The host reads the list and draws it. All coordinates are CSS pixels. The host multiplies by the device pixel ratio.
 
+mod border_image;
 pub mod build;
+pub(crate) mod text_clip;
 
 use crate::geom::{Color, Edges, Point, Radii, Rect};
 use crate::host::FontId;

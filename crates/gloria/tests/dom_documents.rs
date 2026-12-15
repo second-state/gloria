@@ -257,7 +257,7 @@ fn a_range_has_a_box_and_the_window_has_a_selection() {
     );
     assert_eq!(
         out,
-        r#"[true,true,true,true,true,true,3,[0,"None","",null,true,true],[1,"Range","Hello big world",true,3,false],["Hello big worldsec",true,true,false,true],["ello big worldseco",true,1,"backward"],["Caret",1,""],"ello",[0,3,"ello"],"H ","[object Selection]"]"#
+        r#"[true,true,true,true,true,true,4,[0,"None","",null,true,true],[1,"Range","Hello big world",true,3,false],["Hello big worldsec",true,true,false,true],["ello big worldseco",true,1,"backward"],["Caret",1,""],"ello",[0,3,"ello"],"H ","[object Selection]"]"#
     );
 }
 
