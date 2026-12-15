@@ -493,7 +493,7 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// True for a replaced element with a ratio and without a natural size: an SVG image with only a view box.
-    fn ratio_only(r: &Replaced) -> bool {
+    pub(super) fn ratio_only(r: &Replaced) -> bool {
         match r {
             Replaced::Svg { width: None, height: None, ratio: Some(_) } => true,
             Replaced::Image { info: Some(info), .. } => info.ratio_only,
@@ -501,10 +501,15 @@ impl<'a> LayoutCx<'a> {
         }
     }
 
-    /// `replaced_size`, with the width `fill` for an `auto` width of a box that has only a ratio.
-    fn replaced_size_in(&self, b: &LayoutBox, r: &Replaced, cb: Cb, dims: &Dims, fill: f32) -> GSize {
+    /// The width of a replaced element whose height is `height`, from its ratio and its limits.
+    pub(super) fn replaced_width_of(&self, b: &LayoutBox, r: &Replaced, height: f32, cb: Cb, dims: &Dims) -> f32 {
+        let width = height * self.replaced_ratio(b, r).unwrap_or(0.0);
+        self.replaced_size_in(b, r, cb, dims, width).width
+    }
+
+    /// The ratio of the width to the height of a replaced element.
+    fn replaced_ratio(&self, b: &LayoutBox, r: &Replaced) -> Option<f32> {
         let style = &b.style;
-        let content = r;
         let (iw, ih) = self.replaced_intrinsic(b, r);
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
@@ -515,11 +520,19 @@ impl<'a> LayoutCx<'a> {
             _ => ratio,
         };
         // `aspect-ratio` replaces the ratio of the content, unless it has `auto` and the content has a ratio.
-        let ratio = match style.aspect_ratio {
+        match style.aspect_ratio {
             AspectRatio { auto: true, .. } if ratio.is_some() => ratio,
             AspectRatio { ratio: Some(r), .. } => Some(r),
             _ => ratio,
-        };
+        }
+    }
+
+    /// `replaced_size`, with the width `fill` for an `auto` width of a box that has only a ratio.
+    fn replaced_size_in(&self, b: &LayoutBox, r: &Replaced, cb: Cb, dims: &Dims, fill: f32) -> GSize {
+        let style = &b.style;
+        let content = r;
+        let (iw, ih) = self.replaced_intrinsic(b, r);
+        let ratio = self.replaced_ratio(b, r);
         let w_spec = self.definite_width(style, cb.width, dims);
         let h_spec = self.definite_height(style, cb.height, dims);
         let min_w = Self::width_of(style, style.min_width, cb.width, dims).unwrap_or(0.0);
@@ -606,22 +619,19 @@ impl<'a> LayoutCx<'a> {
             return (w, w);
         }
         match &b.kind {
-            // CSS Sizing 3, section 5.1: a replaced element with a ratio and no natural size has the min-content
-            // width zero. Its max-content width is the width that a minimum size gives, or the width of the
-            // initial containing block.
-            BoxKind::Replaced(r) if Self::ratio_only(r) && b.style.height == Size::Auto && (b.style.width == Size::Auto || b.style.width.needs_base()) => {
-                let icb = b.style.space.size(self.viewport).width;
-                if b.style.width.needs_base() {
-                    return (0.0, icb);
-                }
+            // A replaced element with a ratio and no natural size adds only the width that a minimum size gives.
+            // CSS Sizing 3, section 5.1, gives it the width of the initial containing block as its max-content
+            // width. No browser does that, and an icon in a float would be as wide as the page.
+            BoxKind::Replaced(r) if Self::ratio_only(r) && b.style.height == Size::Auto && b.style.width == Size::Auto => {
                 let dims = self.dims(&b.style, 0.0);
                 let min = self.replaced_size_in(b, r, Cb { width: 0.0, height: None }, &dims, 0.0).width;
-                if min > 0.0 {
-                    return (min, min);
-                }
-                // For the max-content width, a percentage in `max-width` is `none`, as in `shrink_width`.
-                let base = if b.style.max_width.needs_base() { 1.0e9 } else { 0.0 };
-                (0.0, self.replaced_size_in(b, r, Cb { width: base, height: None }, &dims, icb).width)
+                (min, min)
+            }
+            // With a definite height, a percentage in `width` is `auto` for the max-content width.
+            BoxKind::Replaced(r) if Self::ratio_only(r) && b.style.width.needs_base() => {
+                let height = self.definite_height(&b.style, None, &self.dims(&b.style, 0.0));
+                let ratio = self.replaced_ratio(b, r).unwrap_or(0.0);
+                (0.0, height.map_or(self.replaced_intrinsic(b, r).0, |h| h * ratio))
             }
             BoxKind::Replaced(r) => {
                 // A replaced element with a percentage width or with `stretch` can shrink to zero.
@@ -1008,7 +1018,7 @@ impl<'a> LayoutCx<'a> {
         match &b.kind {
             // For the max-content width, `stretch` is `auto`.
             BoxKind::Replaced(_) if !available.is_finite() && b.style.width == Size::Stretch => self.intrinsic(b).1,
-            BoxKind::Replaced(r) if !available.is_finite() && Self::ratio_only(r) && b.style.height == Size::Auto => self.intrinsic(b).1,
+            BoxKind::Replaced(r) if !available.is_finite() && Self::ratio_only(r) => self.intrinsic(b).1,
             BoxKind::Replaced(r) => {
                 // CSS Sizing 3, section 5.2.1: for the max-content width, a percentage in `max-width` is `none`.
                 let no_limit = !available.is_finite()
@@ -1186,6 +1196,15 @@ impl<'a> LayoutCx<'a> {
 
         // The width.
         let width = match &b.kind {
+            // A box with only a ratio fills the width from its static position or between its offsets.
+            BoxKind::Replaced(r) if Self::ratio_only(r) => {
+                let used = match (left, right) {
+                    (None, None) if static_rtl => cb_rect.x + cb.width - static_pos.x,
+                    (None, None) => static_pos.x - cb_rect.x,
+                    _ => left.unwrap_or(0.0) + right.unwrap_or(0.0),
+                };
+                self.replaced_size_in(b, r, cb, &dims, (cb.width - used - margin_h - dims.bp_h()).max(0.0)).width
+            }
             BoxKind::Replaced(r) => self.replaced_size(b, r, cb, &dims).width,
             _ => match (style.width.of_auto(), left, right) {
                 (Some(calc), Some(l), Some(r)) if self.control_size(b).0.is_none() && b.kind != BoxKind::Table => {

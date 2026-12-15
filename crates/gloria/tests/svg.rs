@@ -340,9 +340,8 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
 
 #[test]
 fn a_view_box_without_a_size_in_a_box_that_shrinks_to_fit() {
-    // CSS Sizing 3, section 5.1: a replaced element with a ratio and no natural size has a min-content size of
-    // zero, and a max-content size of the initial containing block (400 by 300 here), unless a minimum size
-    // gives it a size. With a definite width around it, it fills that width (CSS 2.2, section 10.3.2).
+    // The sizes are the sizes of Chrome. The element adds no width to a box that shrinks to fit, unless a minimum
+    // size gives it one. Then it fills the width that the box has (CSS 2.2, section 10.3.2).
     let files = [("/box.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 1'/>")];
     let svg = |id: &str, style: &str| format!("<svg id={id} viewBox='0 0 2 1' style='{style}'></svg>");
     let html = format!(
@@ -351,7 +350,13 @@ fn a_view_box_without_a_size_in_a_box_that_shrinks_to_fit() {
         <div class=w><div class=f>{}</div></div><div class=w><div class=f>{}</div></div><div class=w style='width:900px'><div class=f>{}</div></div>
         <div class=w><div class=f style='width:min-content'>{}</div></div><div class=w style='display:flex'>{}<div style='flex:none;width:150px'></div></div>
         <div class=w><img id=img class=f src=/box.svg></div><div class=w><div class=f><img id=inner src=/box.svg></div></div>
-        <div class=w style='width:900px'><div class=f>{}</div></div>",
+        <div class=w style='width:900px'><div class=f>{}</div></div>
+        <div class=w><div class=f><div style='width:120px;height:5px'></div>{}</div></div>
+        <div class=w style='width:900px'><div class=f>{}</div></div><div class=w style='width:900px'><div class=f>{}</div></div>
+        <div class=w style='height:90px'>{}</div><div class=w style='height:90px'>{}</div>
+        <div class=w style='display:flex;height:30px'>{}</div><div class=w style='display:flex;height:30px;align-items:center'>{}</div>
+        <div style='display:inline-flex'>{}<div style='width:40px;height:9px'></div></div>
+        <div class=w style='width:900px'><div class=f>{}</div></div><div class=w style='display:flex;flex-direction:column'>{}</div>",
         svg("float", "float:left"),
         svg("inline", "display:inline-block"),
         svg("abs", "position:absolute"),
@@ -362,14 +367,32 @@ fn a_view_box_without_a_size_in_a_box_that_shrinks_to_fit() {
         svg("least", ""),
         svg("squeezed", ""),
         svg("most", "max-width:100px"),
+        svg("beside", ""),
+        svg("percent", "width:100%"),
+        svg("half", "width:50%"),
+        svg("left", "position:absolute;left:30px"),
+        svg("inset", "position:absolute;left:10px;right:10px"),
+        svg("header", ""),
+        svg("centered", ""),
+        svg("row", ""),
+        svg("high", "width:100%;height:24px"),
+        svg("column", "height:100%"),
     );
     let h = load(&html, &files);
-    for id in ["float", "inline", "abs", "item", "shrink", "img", "inner"] {
+    for id in ["float", "inline", "abs", "item", "img", "centered", "column"] {
         assert_eq!(size(&h, id), (200.0, 100.0), "{id}");
     }
-    assert_eq!(size(&h, "icb"), (400.0, 200.0));
+    for id in ["shrink", "inner", "icb", "most", "least"] {
+        assert_eq!(size(&h, id), (0.0, 0.0), "{id}");
+    }
     assert_eq!(size(&h, "min"), (40.0, 20.0));
-    assert_eq!(size(&h, "least"), (0.0, 0.0));
     assert_eq!(size(&h, "squeezed"), (50.0, 25.0));
-    assert_eq!(size(&h, "most"), (100.0, 50.0));
+    assert_eq!(size(&h, "beside"), (120.0, 60.0));
+    assert_eq!(size(&h, "percent"), (300.0, 150.0));
+    assert_eq!(size(&h, "half"), (150.0, 75.0));
+    assert_eq!(size(&h, "left"), (170.0, 85.0));
+    assert_eq!(size(&h, "inset"), (180.0, 90.0));
+    assert_eq!(size(&h, "header"), (60.0, 30.0));
+    assert_eq!(size(&h, "row"), (20.0, 10.0));
+    assert_eq!(size(&h, "high"), (48.0, 24.0));
 }

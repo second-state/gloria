@@ -626,7 +626,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`cargo run --release -p gloria --example deflate_tool`).
 - SVG: the engine draws SVG itself into an RGBA image (`crates/gloria/src/svg/`; `docs/browser-design.md`, section 6,
   "SVG"). An SVG file is an image in each place for an image, and an `svg` element of a document is a replaced box
-  whose children get their styles from the cascade of the page. The display list has no item for SVG.
+  whose children get their styles from the cascade of the page. An `svg` element with only a `viewBox` has the sizes of
+  Chrome, not the sizes of CSS Sizing 3, section 5.1 (`LayoutCx::ratio_only`). The display list has no item for SVG.
   `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
   does not show. Text in SVG, `image`, `filter`, `pattern`, `marker`, and animations are not drawn. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
