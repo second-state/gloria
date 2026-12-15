@@ -23,6 +23,8 @@ pub const DEFAULT_ENTRY_BYTES: usize = 8 << 20;
 const ENTRY_OVERHEAD: usize = 256;
 /// The longest heuristic freshness lifetime, in seconds.
 const MAX_HEURISTIC_SECONDS: i64 = 86_400;
+/// The largest number of stored responses for one key (see the design, "The key").
+pub const MAX_VARIANTS: usize = 8;
 
 /// One stored response. A host that keeps the cache between runs writes these records and gives them back
 /// (`HttpCache::records`, `HttpCache::restore`). The times are seconds since 1970-01-01T00:00:00Z.
@@ -71,7 +73,10 @@ struct Slot {
 }
 
 struct Inner {
-    entries: HashMap<Key, Slot>,
+    /// The stored responses of a key: one for each set of values of the request headers that `Vary` names.
+    entries: HashMap<Key, Vec<Slot>>,
+    /// The number of stored responses.
+    count: usize,
     /// The keys from the least recently used to the most recently used: the responses of the documents of the
     /// pages, and the responses of the foreign documents.
     order: [BTreeMap<u64, Key>; 2],
@@ -103,12 +108,37 @@ fn size_of(record: &CacheRecord) -> usize {
 }
 
 impl Inner {
-    fn remove(&mut self, key: &Key) -> Option<Rc<CacheRecord>> {
-        let slot = self.entries.remove(key)?;
-        let class = slot.record.foreign as usize;
-        self.order[class].remove(&slot.used);
-        self.bytes[class] -= slot.size;
-        Some(slot.record)
+    /// Removes the stored responses of a key that `pick` selects. The result is the last one.
+    fn take(&mut self, key: &Key, pick: &dyn Fn(&Slot) -> bool) -> Option<Rc<CacheRecord>> {
+        let list = self.entries.get_mut(key)?;
+        let mut out = None;
+        let mut i = 0;
+        while i < list.len() {
+            if pick(&list[i]) {
+                let slot = list.swap_remove(i);
+                let class = slot.record.foreign as usize;
+                self.order[class].remove(&slot.used);
+                self.bytes[class] -= slot.size;
+                self.count -= 1;
+                out = Some(slot.record);
+            } else {
+                i += 1;
+            }
+        }
+        if list.is_empty() {
+            self.entries.remove(key);
+        }
+        out
+    }
+
+    /// Removes each stored response of a key.
+    fn remove(&mut self, key: &Key) {
+        self.take(key, &|_| true);
+    }
+
+    /// Removes the stored responses of a key that a request with these headers can get.
+    fn remove_matching(&mut self, key: &Key, request: &[(String, String)]) {
+        self.take(key, &|slot| vary_matches(&slot.record, request));
     }
 
     /// Removes the least recently used response of a class (`None`: of the two classes). False: there is none.
@@ -119,26 +149,33 @@ impl Inner {
             None => [first(0), first(1)].into_iter().flatten().min_by_key(|(used, _)| *used),
         };
         match oldest {
-            Some((_, key)) => self.remove(&key).is_some(),
+            Some((used, key)) => self.take(&key, &|slot| slot.used == used).is_some(),
             None => false,
         }
     }
 
     fn store(&mut self, record: Rc<CacheRecord>) -> bool {
         let key = key_of(&record);
-        self.remove(&key);
+        // A response for the same values of the request headers takes the place of the stored one. A response
+        // without `Vary` is the response for each request, and it is the newest: no request gets the others.
+        self.take(&key, &|slot| record.vary.is_empty() || slot.record.vary == record.vary);
         let size = size_of(&record);
         let class = record.foreign as usize;
         let cap = if record.foreign { self.limit / 2 } else { self.limit };
         if size > self.entry_limit.min(cap) || !matches!(record.method.as_str(), "GET" | "HEAD") {
             return false;
         }
+        // A key has a limited number of responses: the least recently used one goes away.
+        while let Some(used) = self.entries.get(&key).filter(|list| list.len() >= MAX_VARIANTS).and_then(|list| list.iter().map(|slot| slot.used).min()) {
+            self.take(&key, &|slot| slot.used == used);
+        }
         while record.foreign && self.bytes[1] + size > cap && self.evict(Some(1)) {}
         while self.bytes[0] + self.bytes[1] + size > self.limit && self.evict(None) {}
         self.tick += 1;
         self.order[class].insert(self.tick, key.clone());
         self.bytes[class] += size;
-        self.entries.insert(key, Slot { record, used: self.tick, size });
+        self.count += 1;
+        self.entries.entry(key).or_default().push(Slot { record, used: self.tick, size });
         true
     }
 
@@ -157,7 +194,7 @@ impl HttpCache {
 
     /// A cache that holds at most `bytes` bytes.
     pub fn with_limit(bytes: usize) -> HttpCache {
-        HttpCache(Rc::new(RefCell::new(Inner { entries: HashMap::new(), order: Default::default(), bytes: [0, 0], limit: bytes, entry_limit: DEFAULT_ENTRY_BYTES, tick: 0 })))
+        HttpCache(Rc::new(RefCell::new(Inner { entries: HashMap::new(), count: 0, order: Default::default(), bytes: [0, 0], limit: bytes, entry_limit: DEFAULT_ENTRY_BYTES, tick: 0 })))
     }
 
     /// Sets the byte limit. The cache removes the least recently used responses above the limit.
@@ -174,13 +211,14 @@ impl HttpCache {
 
     pub fn memory(&self) -> CacheMemory {
         let inner = self.0.borrow();
-        CacheMemory { bytes: inner.bytes[0] + inner.bytes[1], foreign_bytes: inner.bytes[1], limit: inner.limit, entries: inner.entries.len() }
+        CacheMemory { bytes: inner.bytes[0] + inner.bytes[1], foreign_bytes: inner.bytes[1], limit: inner.limit, entries: inner.count }
     }
 
     /// Removes all responses.
     pub fn clear(&self) {
         let mut inner = self.0.borrow_mut();
         inner.entries.clear();
+        inner.count = 0;
         inner.order = Default::default();
         inner.bytes = [0, 0];
     }
@@ -188,7 +226,7 @@ impl HttpCache {
     /// The stored responses, from the least recently used to the most recently used.
     pub fn records(&self) -> Vec<CacheRecord> {
         let inner = self.0.borrow();
-        let mut slots: Vec<&Slot> = inner.entries.values().collect();
+        let mut slots: Vec<&Slot> = inner.entries.values().flatten().collect();
         slots.sort_by_key(|s| s.used);
         slots.into_iter().map(|s| (*s.record).clone()).collect()
     }
@@ -198,11 +236,13 @@ impl HttpCache {
         self.0.borrow_mut().store(Rc::new(record))
     }
 
-    fn lookup(&self, key: &Key) -> Option<Rc<CacheRecord>> {
-        let mut inner = self.0.borrow_mut();
+    /// The stored response of a key for a request with these headers (RFC 9111, section 4.1). If more than one
+    /// matches, it is the one that came last.
+    fn lookup(&self, key: &Key, request: &[(String, String)]) -> Option<Rc<CacheRecord>> {
+        let inner = &mut *self.0.borrow_mut();
         inner.tick += 1;
         let tick = inner.tick;
-        let slot = inner.entries.get_mut(key)?;
+        let slot = inner.entries.get_mut(key)?.iter_mut().filter(|slot| vary_matches(&slot.record, request)).max_by_key(|slot| (slot.record.response_time, slot.used))?;
         let (old, class, record) = (slot.used, slot.record.foreign as usize, slot.record.clone());
         slot.used = tick;
         inner.order[class].remove(&old);
@@ -212,6 +252,10 @@ impl HttpCache {
 
     fn remove(&self, key: &Key) {
         self.0.borrow_mut().remove(key);
+    }
+
+    fn remove_matching(&self, key: &Key, request: &[(String, String)]) {
+        self.0.borrow_mut().remove_matching(key, request);
     }
 
     /// Removes the responses for a URL in a partition.
@@ -448,8 +492,9 @@ struct Sent {
 enum State {
     /// The layer waits for the start of the response.
     Wait(Sent),
-    /// The layer collects the body of a response that it stores.
-    Body(CacheRecord, usize),
+    /// The layer collects the body of a response that it stores: the record, the entry limit, and the headers
+    /// of the request.
+    Body(CacheRecord, usize, Vec<(String, String)>),
     /// The rest of the response: the page gets no event.
     Hide,
     /// A request with an unsafe method: its response removes the stored responses for the URL.
@@ -530,7 +575,7 @@ impl Layer {
             return self.without_cache(id, mode, out);
         }
         let key: Key = (partition, request.method == "HEAD", bare(&request.url));
-        let stored = cache.lookup(&key).filter(|r| vary_matches(r, &request.headers));
+        let stored = cache.lookup(&key, &request.headers);
         let sent = |old: Option<Rc<CacheRecord>>| Sent { key: key.clone(), request_headers: request.headers.clone(), request_time: now, foreign: how.foreign, old };
         let Some(record) = stored.filter(|_| mode != CacheMode::Reload) else {
             if mode == CacheMode::OnlyIfCached {
@@ -634,15 +679,19 @@ impl Layer {
                 let Sent { key, request_time, old, .. } = sent;
                 // The slot of the cache gives its reference away, so the body has no copy if no other request
                 // validates the same response.
-                let stored = cache.0.borrow_mut().remove(&key);
-                // Another request stored a newer response in the time of this one: that response stays.
-                let newer = stored.filter(|s| !old.as_ref().is_some_and(|o| Rc::ptr_eq(s, o)));
-                let mut record = old.map(|o| Rc::try_unwrap(o).unwrap_or_else(|shared| (*shared).clone()))?;
+                let old = old?;
+                let had = cache.0.borrow_mut().take(&key, &|slot| Rc::ptr_eq(&slot.record, &old)).is_some();
+                // Another request stored a newer response for the same request headers in the time of this
+                // one: that response stays.
+                let newer = !had && cache.0.borrow().entries.get(&key).is_some_and(|list| list.iter().any(|slot| slot.record.vary == old.vary));
+                let mut record = Rc::try_unwrap(old).unwrap_or_else(|shared| (*shared).clone());
                 merge_304(&mut record.headers, &headers);
                 record.request_time = request_time;
                 record.response_time = now;
                 let record = Rc::new(record);
-                cache.0.borrow_mut().store(newer.unwrap_or_else(|| record.clone()));
+                if !newer {
+                    cache.0.borrow_mut().store(record.clone());
+                }
                 if !silent {
                     // The cookies of the 304 response are for this answer. The cache does not store them.
                     let cookies: Vec<(String, String)> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie")).cloned().collect();
@@ -671,18 +720,19 @@ impl Layer {
                     if crate::net::http::is_redirect_status(status) && has(&headers, "location") {
                         // The page follows a redirect at the start of the response, and it stops the request.
                         // A redirect has no body that a document reads.
+                        cache.remove_matching(&sent.key, &sent.request_headers);
                         cache.0.borrow_mut().store(Rc::new(record));
                         if silent {
                             self.active.insert(id, Active { state: State::Hide, silent });
                         }
                     } else {
-                        self.active.insert(id, Active { state: State::Body(record, limit), silent });
+                        self.active.insert(id, Active { state: State::Body(record, limit, sent.request_headers), silent });
                     }
                 } else {
                     // The stored response is not the response of the server any more. An error of the server
                     // (5xx) says nothing about it.
                     if status < 500 {
-                        cache.remove(&sent.key);
+                        cache.remove_matching(&sent.key, &sent.request_headers);
                     }
                     if silent {
                         self.active.insert(id, Active { state: State::Hide, silent });
@@ -694,24 +744,27 @@ impl Layer {
                 self.active.insert(id, Active { state: State::Wait(sent), silent });
                 show(event)
             }
-            (State::Body(mut record, limit), NetworkEvent::Data(bytes)) => {
+            (State::Body(mut record, limit, request), NetworkEvent::Data(bytes)) => {
                 if record.body.len() + bytes.len() > limit {
-                    cache.remove(&key_of(&record));
+                    cache.remove_matching(&key_of(&record), &request);
                     if silent {
                         self.active.insert(id, Active { state: State::Hide, silent });
                     }
                 } else {
                     record.body.extend_from_slice(&bytes);
-                    self.active.insert(id, Active { state: State::Body(record, limit), silent });
+                    self.active.insert(id, Active { state: State::Body(record, limit, request), silent });
                 }
                 show(NetworkEvent::Data(bytes))
             }
-            (State::Body(record, _), NetworkEvent::Done) => {
+            (State::Body(record, _, request), NetworkEvent::Done) => {
+                // The new response is the response of the server for this request: each stored response that
+                // the request can get goes away.
+                cache.remove_matching(&key_of(&record), &request);
                 cache.0.borrow_mut().store(Rc::new(record));
                 show(NetworkEvent::Done)
             }
-            (State::Body(record, limit), event) => {
-                self.active.insert(id, Active { state: State::Body(record, limit), silent });
+            (State::Body(record, limit, request), event) => {
+                self.active.insert(id, Active { state: State::Body(record, limit, request), silent });
                 show(event)
             }
         }
@@ -786,7 +839,7 @@ mod tests {
         };
         let urls = || cache.records().iter().map(|r| r.url.rsplit('/').next().unwrap_or("").to_string()).collect::<Vec<_>>().join(",");
         assert!(put("a", false) && put("b", false) && put("c", false));
-        assert!(cache.lookup(&("https://a.test".into(), false, "https://a.test/a".into())).is_some());
+        assert!(cache.lookup(&("https://a.test".into(), false, "https://a.test/a".into()), &[]).is_some());
         assert!(put("d", false) && put("e", false));
         assert_eq!(urls(), "c,a,d,e");
         // The foreign documents have one half: a third response of them removes their first one.
@@ -800,5 +853,30 @@ mod tests {
         assert_eq!(urls(), "e");
         cache.clear();
         assert_eq!(cache.memory().entries, 0);
+    }
+
+    #[test]
+    fn a_key_has_a_limited_number_of_variants() {
+        let cache = HttpCache::new();
+        let key: Key = ("https://a.test".into(), false, "https://a.test/x".into());
+        let put = |value: &str| {
+            let mut r = record(&[("Vary", "X-Kind")], 10);
+            r.vary = vec![("x-kind".to_string(), Some(value.to_string()))];
+            cache.restore(r)
+        };
+        for i in 0..MAX_VARIANTS {
+            assert!(put(&i.to_string()));
+        }
+        // The first variant is the most recently used one now, so the next store removes the second one.
+        assert!(cache.lookup(&key, &h(&[("X-Kind", "0")])).is_some());
+        assert!(put("new") && put("new"));
+        assert_eq!(cache.memory().entries, MAX_VARIANTS);
+        assert!(cache.lookup(&key, &h(&[("X-Kind", "0")])).is_some());
+        assert!(cache.lookup(&key, &h(&[("X-Kind", "1")])).is_none());
+        assert!(cache.lookup(&key, &h(&[("x-kind", "new")])).is_some());
+        assert!(cache.lookup(&key, &[]).is_none());
+        let bytes = cache.memory().bytes;
+        cache.invalidate("https://a.test", "https://a.test/x#f");
+        assert_eq!((cache.memory().entries, cache.memory().bytes), (0, 0), "{bytes}");
     }
 }

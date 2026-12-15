@@ -4239,10 +4239,22 @@ fonts, `fetch`, `XMLHttpRequest`, and the script of a worker. A `keepalive` requ
 not use the cache.
 
 **The key.** The key of a stored response is (the partition, the method, the URL without its fragment). The method
-is `GET` or `HEAD`; the two have different responses. The cache has one response for a key. If the `Vary` header
-of the stored response names a request header, the cache keeps the value of that header in the request. A request
-with another value does not get the stored response, and its response takes the place of the stored response.
-`Vary: *` is not stored.
+is `GET` or `HEAD`; the two have different responses.
+
+A key has more than one stored response if the server sends `Vary` (RFC 9111, section 4.1). If the `Vary` header
+of a response names request headers, the cache keeps the values of those headers in the request with the
+response. A request gets a stored response only if it has the same values. If more than one stored response
+matches, the request gets the one that came last.
+
+- A new response takes the place of each stored response that its request can get. A stored response for other
+  values stays. A new response without `Vary` takes the place of all of them.
+- A 304 response updates only the stored response that the conditional request selected.
+- A key has at most 8 stored responses (`MAX_VARIANTS`). Above that, the least recently used response of the
+  key goes away. Thus a script cannot make the search of a key slow with many values of a header.
+- Each stored response counts its own bytes, has its own mark of a foreign document, and has its own place in
+  the order of use. The byte limits and the half part of the foreign documents apply to each one.
+- An unsafe request removes each stored response of the key.
+- `Vary: *` is not stored.
 
 **The partition.** The partition is the origin of the document of the top frame of the page that sends the
 request (`cache::partition_of`, from `Core::top_url`): scheme, host, and port. The request for the document of
@@ -4375,7 +4387,7 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 
 **Not implemented.**
 
-- More than one stored response for one URL (one for each value of a `Vary` header).
+- A conditional request with the `ETag` values of all stored responses of a key, when none matches the request.
 - The storage of a 206 response, and the answer to a `Range` request from a full stored response.
 - `stale-if-error`, and the request directives `max-stale`, `min-fresh`, and `only-if-cached` of `Cache-Control`.
 - The use of a stored `GET` response for a `HEAD` request.
