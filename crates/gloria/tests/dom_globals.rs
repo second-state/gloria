@@ -55,7 +55,7 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
-    CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
+    CSSStyleSheet CSSRule CSSImportRule CSSLayerBlockRule CSSLayerStatementRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     HTMLOutputElement HTMLMeterElement HTMLProgressElement HTMLLegendElement HTMLObjectElement HTMLEmbedElement HTMLDataListElement
     HTMLTableCaptionElement HTMLTableColElement HTMLDListElement HTMLQuoteElement HTMLModElement HTMLTimeElement HTMLDataElement HTMLMapElement
     HTMLPictureElement HTMLSourceElement HTMLTrackElement HTMLParamElement HTMLMenuElement HTMLDirectoryElement HTMLFontElement HTMLFrameSetElement

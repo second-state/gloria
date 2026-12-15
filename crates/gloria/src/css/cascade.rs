@@ -3,13 +3,13 @@
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
 use super::select::{Impl, Matcher};
-use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, Stylesheet};
+use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, Stylesheet};
 use super::values::{CssColor, Ctx};
 use crate::animate::{Animator, KeyframeSource};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector};
-use std::borrow::{Borrow, Cow};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -29,6 +29,8 @@ struct Rule {
     specificity: u32,
     /// The number of the rule in cascade order. All selectors of one rule have the same number.
     order: u32,
+    /// The place of the cascade layer of the rule in the layer order of its origin (`LayerTree::ranks`).
+    layer: u32,
     origin: Origin,
     declarations: Rc<Vec<Declaration>>,
 }
@@ -47,13 +49,159 @@ const AUTHOR_IMPORTANT: u8 = 4;
 const UA_IMPORTANT: u8 = 6;
 
 /// The place of a declaration in the cascade: the level, the rank of the tree of its rule, 1 for a declaration of
-/// the `style` attribute, the specificity, and the order of the rule. The declaration with the largest key wins.
+/// the `style` attribute, the cascade layer, the specificity, and the order of the rule. The declaration with the
+/// largest key wins.
 ///
 /// The rank orders the trees of the rules that can match one element (CSS Scoping, section 3.3). The tree of the
 /// element has the rank 0. A tree outside of it (a rule with `::part()`) has a larger rank, and a tree inside of
 /// it (`::slotted()`, then `:host`) has a smaller rank. For a declaration with `!important` the key has the
 /// rank times -1: there the inner tree wins.
-type Key = (u8, i32, u8, u32, u32);
+///
+/// The layer is the place of the layer of the rule in the layer order of its origin and its tree
+/// (`LayerTree::ranks`): the unlayered rules have the largest number. For a declaration with `!important` the
+/// key has the bitwise complement of the number: there the first layer wins, and the unlayered rules lose.
+type Key = (u8, i32, u8, u32, u32, u32);
+
+/// The part of a key that names a cascade layer of one origin and one tree: the level, the rank, the flag of the
+/// `style` attribute, and the layer.
+type LayerKey = (u8, i32, u8, u32);
+
+fn layer_key(key: &Key) -> LayerKey {
+    (key.0, key.1, key.2, key.3)
+}
+
+/// The declarations below the first layer key remain when a declaration with this key rolls back the cascade,
+/// except the declarations with the second layer key (CSS Cascade 5, sections 7.3.4 and 7.3.5). `revert` rolls
+/// back to the origin before its origin: for the author origin, also before the presentational hints.
+/// `revert-layer` rolls back to the layers before the normal declarations of its layer; in an important
+/// declaration, this also removes the declarations between the normal and the important declarations of the
+/// layer. The important declarations of the `style` attribute are the exception: they remove only the
+/// declarations of the attribute.
+fn rollback_bound(key: &Key, layer: bool) -> (LayerKey, Option<LayerKey>) {
+    let (level, rank, attr, layer_rank, ..) = *key;
+    let normal = |level| (level, -rank, attr, !layer_rank);
+    match (layer, level) {
+        (false, UA | UA_IMPORTANT) => ((UA, i32::MIN, 0, 0), None),
+        (false, _) => ((HINT, i32::MIN, 0, 0), None),
+        (true, AUTHOR_IMPORTANT) if attr == 1 => (layer_key(key), Some(normal(AUTHOR))),
+        (true, AUTHOR_IMPORTANT) => (normal(AUTHOR), None),
+        (true, UA_IMPORTANT) => (normal(UA), None),
+        (true, _) => (layer_key(key), None),
+    }
+}
+
+/// A declaration of the cascade, with its key. A declaration of a keyframe has no key.
+trait Cascaded {
+    fn declaration(&self) -> &Declaration;
+    fn key(&self) -> Option<&Key>;
+}
+
+impl Cascaded for Declaration {
+    fn declaration(&self) -> &Declaration {
+        self
+    }
+    fn key(&self) -> Option<&Key> {
+        None
+    }
+}
+
+impl Cascaded for (Key, Cow<'_, Declaration>) {
+    fn declaration(&self) -> &Declaration {
+        &self.1
+    }
+    fn key(&self) -> Option<&Key> {
+        Some(&self.0)
+    }
+}
+
+/// Finds the value that a `revert` or a `revert-layer` at `from` rolls back to. `keys` gives the key of each
+/// item, and `revert` tells if an item is `revert` (`Some(false)`) or `revert-layer` (`Some(true)`). The function
+/// takes the last item before `from` that has the same property (`same`) and whose layer key is below the
+/// bound; if that item rolls back too, it continues from there. `None`: no declaration remains, and the property
+/// takes its inherited or initial value. Each step goes back, so the work is linear in the number of items.
+fn roll_back(from: usize, key: impl Fn(usize) -> Option<Key>, revert: impl Fn(usize) -> Option<bool>, same: impl Fn(usize) -> bool) -> Option<usize> {
+    let mut at = from;
+    while let Some(layer) = revert(at) {
+        let (bound, skip) = rollback_bound(&key(at)?, layer);
+        at = (0..at).rev().find(|&i| same(i) && key(i).is_some_and(|k| layer_key(&k) < bound && Some(layer_key(&k)) != skip))?;
+    }
+    Some(at)
+}
+
+/// The cascade layers of one origin in one tree, in the order of their first declaration (CSS Cascade 5,
+/// section 6.4.3). Node 0 is the root: the rules without a layer.
+struct LayerTree {
+    children: Vec<Vec<u32>>,
+    /// The node of each segment below a node.
+    index: HashMap<(u32, Rc<str>), u32>,
+}
+
+impl LayerTree {
+    fn new() -> LayerTree {
+        LayerTree { children: vec![Vec::new()], index: HashMap::new() }
+    }
+
+    /// The node of a name below the node `from`. With `create`, the function adds the missing nodes.
+    fn node(&mut self, from: u32, name: &[Rc<str>], create: bool) -> Option<u32> {
+        let mut node = from;
+        for segment in name {
+            let key = (node, segment.clone());
+            node = match self.index.get(&key) {
+                Some(n) => *n,
+                None if create => {
+                    let next = self.children.len() as u32;
+                    self.children[node as usize].push(next);
+                    self.children.push(Vec::new());
+                    self.index.insert(key, next);
+                    next
+                }
+                None => return None,
+            };
+        }
+        Some(node)
+    }
+
+    /// The node of the layer prefix of a sheet. `cache` has the node of each prefix that the function found.
+    fn prefix_node(&mut self, prefix: Option<&Rc<LayerPrefix>>, create: bool, cache: &mut HashMap<*const LayerPrefix, u32>) -> Option<u32> {
+        let mut chain = Vec::new();
+        let mut at = prefix;
+        let mut node = 0;
+        while let Some(p) = at {
+            if let Some(n) = cache.get(&Rc::as_ptr(p)) {
+                node = *n;
+                break;
+            }
+            chain.push(p);
+            at = p.outer.as_ref();
+        }
+        for p in chain.into_iter().rev() {
+            node = self.node(node, &p.segments, create)?;
+            cache.insert(Rc::as_ptr(p), node);
+        }
+        Some(node)
+    }
+
+    /// The place of each node in the layer order: the sub-layers of a layer come before the layer, in the order of
+    /// their declarations, and the root is last. The walk has its own stack: a long name makes a deep tree.
+    fn ranks(&self) -> Vec<u32> {
+        let mut ranks = vec![0; self.children.len()];
+        let mut next = 0;
+        let mut stack = vec![(0u32, 0usize)];
+        while let Some((node, child)) = stack.pop() {
+            match self.children[node as usize].get(child) {
+                Some(&c) => {
+                    stack.push((node, child + 1));
+                    stack.push((c, 0));
+                }
+                None => {
+                    ranks[node as usize] = next;
+                    next += 1;
+                }
+            }
+        }
+        ranks
+    }
+}
 
 /// The rank of the rules with `:host` of the shadow tree of the element.
 const HOST_RANK: i32 = i32::MIN / 2;
@@ -167,8 +315,9 @@ pub(crate) struct RuleSet {
     part_rules: Vec<u32>,
     /// True for each pseudo-element that a selector has.
     has_pseudo: [bool; Pseudo::COUNT],
-    /// The `@keyframes` rules whose media queries match. The last rule with a name wins.
-    keyframes: HashMap<String, Rc<Keyframes>>,
+    /// The `@keyframes` rules whose media queries match, with the place of their layer. The rule of the last
+    /// layer wins, and in one layer the last rule wins.
+    keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
     pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
     sheets: Vec<(Origin, Rc<Stylesheet>)>,
@@ -214,8 +363,50 @@ impl RuleSet {
             device,
             features: Features::default(),
         };
+        // The layer order of each origin, from the layer declarations in the order of the text. A sheet that an
+        // `@import` rule loaded comes before the importing sheet in `sheets`: it belongs to the next sheet that no
+        // `@import` rule loaded, and its `import_path` gives its place in the text of that sheet. A declaration
+        // in an `@media` rule that does not match declares nothing.
+        let mut trees = [LayerTree::new(), LayerTree::new()];
+        let mut decls: Vec<(usize, u32)> = Vec::new();
+        for (i, (_, sheet)) in sheets.iter().enumerate() {
+            let matching = sheet.layer_decls.iter().enumerate().filter(|(_, d)| d.media.iter().all(|m| m.matches(&device)));
+            decls.extend(matching.map(|(j, _)| (i, j as u32)));
+        }
+        if !decls.is_empty() {
+            let mut top = vec![0; sheets.len()];
+            let mut next = sheets.len();
+            for i in (0..sheets.len()).rev() {
+                if sheets[i].1.import_path.is_empty() {
+                    next = i;
+                }
+                top[i] = next;
+            }
+            let place = |(i, j): (usize, u32)| (top[i], sheets[i].1.import_path.iter().copied().chain([2 * j + 1]));
+            decls.sort_by(|a, b| {
+                let ((ta, pa), (tb, pb)) = (place(*a), place(*b));
+                ta.cmp(&tb).then_with(|| pa.cmp(pb))
+            });
+            let mut cache = [HashMap::new(), HashMap::new()];
+            for (i, j) in decls {
+                let (origin, sheet) = &sheets[i];
+                let (tree, cache) = (&mut trees[*origin as usize], &mut cache[*origin as usize]);
+                let name = &sheet.layer_names[sheet.layer_decls[j as usize].name as usize];
+                if let Some(base) = tree.prefix_node(sheet.layer_prefix.as_ref(), true, cache) {
+                    tree.node(base, name, true);
+                }
+            }
+        }
+        let ranks = trees.each_ref().map(LayerTree::ranks);
+        let mut cache = [HashMap::new(), HashMap::new()];
         let mut order = 0;
         for (origin, sheet) in sheets {
+            let (tree, ranks, cache) = (&mut trees[*origin as usize], &ranks[*origin as usize], &mut cache[*origin as usize]);
+            // A layer that has no declaration that matches has no rule that matches.
+            let base = tree.prefix_node(sheet.layer_prefix.as_ref(), false, cache).unwrap_or(0);
+            let layers: Vec<u32> = sheet.layer_names.iter().map(|n| tree.node(base, n, false).map_or(ranks[0], |node| ranks[node as usize])).collect();
+            let unlayered = ranks[base as usize];
+            let layer_of = |l: Option<u32>| l.map_or(unlayered, |l| layers[l as usize]);
             for rule in &sheet.rules {
                 order += 1;
                 if !rule.media.iter().all(|m| m.matches(&device)) {
@@ -247,6 +438,7 @@ impl RuleSet {
                         pseudo,
                         specificity: selector.specificity(),
                         order,
+                        layer: layer_of(rule.layer),
                         origin: *origin,
                         declarations: rule.declarations.clone(),
                     });
@@ -254,7 +446,10 @@ impl RuleSet {
             }
             for k in &sheet.keyframes {
                 if k.media.iter().all(|m| m.matches(&device)) {
-                    set.keyframes.insert(k.name.clone(), k.clone());
+                    let layer = layer_of(k.layer);
+                    if set.keyframes.get(&k.name).is_none_or(|(l, _)| *l <= layer) {
+                        set.keyframes.insert(k.name.clone(), (layer, k.clone()));
+                    }
                 }
             }
             set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
@@ -696,10 +891,10 @@ impl<'a> Cx<'a> {
             }
             for d in rule.declarations.iter() {
                 let key = match (rule.origin, d.important) {
-                    (Origin::UserAgent, false) => (UA, 0, 0, rule.specificity, rule.order),
-                    (Origin::UserAgent, true) => (UA_IMPORTANT, 0, 0, rule.specificity, rule.order),
-                    (Origin::Author, false) => (AUTHOR, rank, 0, rule.specificity, rule.order),
-                    (Origin::Author, true) => (AUTHOR_IMPORTANT, -rank, 0, rule.specificity, rule.order),
+                    (Origin::UserAgent, false) => (UA, 0, 0, rule.layer, rule.specificity, rule.order),
+                    (Origin::UserAgent, true) => (UA_IMPORTANT, 0, 0, !rule.layer, rule.specificity, rule.order),
+                    (Origin::Author, false) => (AUTHOR, rank, 0, rule.layer, rule.specificity, rule.order),
+                    (Origin::Author, true) => (AUTHOR_IMPORTANT, -rank, 0, !rule.layer, rule.specificity, rule.order),
                 };
                 matched.push((key, Cow::Borrowed(d)));
             }
@@ -758,9 +953,9 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// The declarations that apply to the element (or to its pseudo-element), in cascade order.
+    /// The declarations that apply to the element (or to its pseudo-element), in cascade order, with their keys.
     /// A declaration of a rule is a reference: the function does not copy it.
-    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Vec<Cow<'a, Declaration>> {
+    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Vec<(Key, Cow<'a, Declaration>)> {
         let mut matched: Vec<(Key, Cow<'a, Declaration>)> = Vec::new();
         let rules: &'a RuleSet = self.rules;
         // The shadow root of the tree of the element. The author rules of the document match only the elements
@@ -775,22 +970,23 @@ impl<'a> Cx<'a> {
         }
         if pseudo.is_none() {
             for d in presentational_hints(dom, node, &rules.device) {
-                matched.push(((HINT, 0, 0, 0, 0), Cow::Owned(d)));
+                matched.push(((HINT, 0, 0, 0, 0, 0), Cow::Owned(d)));
             }
             if let Some(text) = dom.attr(node, "style") {
+                // The declarations of the attribute have no layer.
                 for d in parse_style_attribute(text, self.quirks) {
-                    let level = if d.important { AUTHOR_IMPORTANT } else { AUTHOR };
-                    matched.push(((level, 0, 1, 0, 0), Cow::Owned(d)));
+                    let key = if d.important { (AUTHOR_IMPORTANT, 0, 1, 0, 0, 0) } else { (AUTHOR, 0, 1, u32::MAX, 0, 0) };
+                    matched.push((key, Cow::Owned(d)));
                 }
             }
         }
         matched.sort_by_key(|(key, _)| *key);
-        matched.into_iter().map(|(_, d)| d).collect()
+        matched
     }
 
     fn compute(
         &self,
-        decls: &[Cow<Declaration>],
+        decls: &[(Key, Cow<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
     ) -> ComputedStyle {
@@ -798,10 +994,28 @@ impl<'a> Cx<'a> {
 
         // Step 1: the custom properties.
         let mut declared: Vec<(&str, &str)> = Vec::new();
-        for d in decls {
-            if let Decl::Custom(name, value) = &d.decl {
+        let custom = |i: usize| match &decls[i].1.decl {
+            Decl::Custom(name, value) => Some((name.as_str(), value.as_str())),
+            _ => None,
+        };
+        let revert = |i: usize| {
+            let value = custom(i)?.1.trim_ascii();
+            if value.eq_ignore_ascii_case("revert") {
+                Some(false)
+            } else if value.eq_ignore_ascii_case("revert-layer") {
+                Some(true)
+            } else {
+                None
+            }
+        };
+        for (i, d) in decls.iter().enumerate() {
+            if let Decl::Custom(name, _) = &d.1.decl {
                 declared.retain(|(n, _)| n != name);
-                declared.push((name, value));
+                // `revert` and `revert-layer` roll back to a declaration before; without one, the value inherits.
+                let from = if revert(i).is_some() { roll_back(i, |i| Some(decls[i].0), revert, |j| custom(j).is_some_and(|c| c.0 == name)) } else { Some(i) };
+                if let Some((_, value)) = from.and_then(custom) {
+                    declared.push((name, value));
+                }
             }
         }
         if !declared.is_empty() {
@@ -843,11 +1057,12 @@ impl<'a> Cx<'a> {
 
     /// Applies the declarations that are not custom properties to a style, in order. `style` has its custom
     /// properties. Returns the longhands that the declarations set.
-    fn apply_declarations<D: Borrow<Declaration>>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
-        // Step 2: the declarations with `var()` become longhands.
+    fn apply_declarations<D: Cascaded>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
+        // Step 2: the declarations with `var()` become longhands. Each longhand has the index of its declaration.
         let mut longhands: Vec<(Prop, Cow<PValue>)> = Vec::new();
-        for d in decls {
-            match &d.borrow().decl {
+        let mut from: Vec<u32> = Vec::new();
+        for (i, d) in decls.iter().enumerate() {
+            match &d.declaration().decl {
                 Decl::Longhand(p, v) => longhands.push((*p, Cow::Borrowed(v))),
                 Decl::WithVar(name, text) => {
                     let mut out = Vec::new();
@@ -864,6 +1079,10 @@ impl<'a> Cx<'a> {
                 }
                 Decl::Custom(..) => {}
             }
+            from.resize(longhands.len(), i as u32);
+        }
+        if longhands.iter().any(|(_, v)| matches!(**v, PValue::Revert | PValue::RevertLayer)) {
+            roll_back_longhands(&mut longhands, |i| decls[from[i] as usize].key().copied());
         }
 
         // Step 3: the font size and the font weight first. Other lengths in `em` need the font size.
@@ -928,7 +1147,7 @@ impl<'a> Cx<'a> {
                 }
                 PValue::Value(_) => return,
                 PValue::Initial => &self.initial,
-                PValue::Inherit | PValue::Unset => parent,
+                PValue::Inherit | PValue::Unset | PValue::Revert | PValue::RevertLayer => parent,
             };
             style.color = from.color;
             style.color_wide = from.color_wide;
@@ -938,7 +1157,9 @@ impl<'a> Cx<'a> {
             PValue::Value(sv) => p.apply(style, sv, ctx),
             PValue::Inherit => p.copy(style, parent),
             PValue::Initial => p.copy(style, &self.initial),
-            PValue::Unset => {
+            // `revert` and `revert-layer` remain only where the cascade has nothing to roll back to, and in a
+            // keyframe: there they act as `unset`.
+            PValue::Unset | PValue::Revert | PValue::RevertLayer => {
                 if p.inherited() {
                     p.copy(style, parent)
                 } else {
@@ -955,18 +1176,43 @@ impl KeyframeSource for Cx<'_> {
         // rule with `:host`), then the rules of the document.
         if let Some((tree, own)) = self.scope {
             for root in [tree, own].into_iter().flatten() {
-                if let Some(k) = self.scopes.get(&root).and_then(|set| set.keyframes.get(name)) {
+                if let Some((_, k)) = self.scopes.get(&root).and_then(|set| set.keyframes.get(name)) {
                     return Some(k);
                 }
             }
         }
-        self.rules.keyframes.get(name).map(|k| &**k)
+        self.rules.keyframes.get(name).map(|(_, k)| &**k)
     }
 
     fn keyframe_style(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> (ComputedStyle, Vec<Prop>) {
         let mut style = base.clone();
         let props = self.apply_declarations(&mut style, decls, parent, false);
         (style, props)
+    }
+}
+
+/// Replaces each `revert` and `revert-layer` that is the last value of its longhand with the value that the
+/// cascade rolls back to (`roll_back`), or with `unset` if no value remains. `key` gives the key of the
+/// declaration of a longhand; a declaration of a keyframe has none, and there the keyword stays (`Cx::apply`).
+fn roll_back_longhands(longhands: &mut [(Prop, Cow<PValue>)], key: impl Fn(usize) -> Option<Key>) {
+    let mut last: HashMap<Prop, usize> = HashMap::new();
+    for (i, (p, _)) in longhands.iter().enumerate() {
+        last.insert(*p, i);
+    }
+    for (p, i) in last {
+        let revert = |j: usize| match *longhands[j].1 {
+            PValue::Revert => Some(false),
+            PValue::RevertLayer => Some(true),
+            _ => None,
+        };
+        if revert(i).is_none() || key(i).is_none() {
+            continue;
+        }
+        let value = match roll_back(i, &key, revert, |j| longhands[j].0 == p) {
+            Some(j) => longhands[j].1.clone(),
+            None => Cow::Owned(PValue::Unset),
+        };
+        longhands[i].1 = value;
     }
 }
 

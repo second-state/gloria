@@ -7,7 +7,7 @@
 
 use crate::css::cascade::{Origin, RuleSet, Scopes};
 use crate::css::invalidate;
-use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
+use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
@@ -285,7 +285,8 @@ pub(crate) enum Pending {
     /// The document of a navigation. `crate::navigate` keeps its bytes and handles its events.
     Document,
     /// A style sheet for a slot. `media` applies to all its rules. `depth` is the number of `@import` steps.
-    Sheet { slot: usize, media: Vec<Rc<MediaList>>, depth: u32 },
+    /// `layers` are the cascade layers that the `@import` rule gives to the sheet.
+    Sheet { slot: usize, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers },
     Image,
     /// The index of the script in `Page::scripts`.
     Script(usize),
@@ -1182,21 +1183,26 @@ impl Core {
         slot
     }
 
-    fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32) {
+    fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
         if let Some(bytes) = data_url(target) {
             let css = String::from_utf8_lossy(&bytes).into_owned();
-            self.install_sheet(slot, &css, "", media, depth);
+            self.install_sheet(slot, &css, "", media, depth, &layers);
         } else {
-            self.request(target, Pending::Sheet { slot, media, depth });
+            self.request(target, Pending::Sheet { slot, media, depth, layers });
         }
     }
 
-    /// Parses a style sheet into a slot and starts the loads of its imports.
-    fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32) {
+    /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
+    /// the `@import` rule of the sheet gives to it.
+    fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
         let mut sheet = parse_stylesheet(css, self.quirks);
         sheet.resolve_urls(base);
+        sheet.enter_layers(layers);
         for rule in &mut sheet.rules {
             rule.media.extend(media.iter().cloned());
+        }
+        for decl in &mut sheet.layer_decls {
+            decl.media.extend(media.iter().cloned());
         }
         for face in &mut sheet.font_faces {
             if let Some(face) = Rc::get_mut(face) {
@@ -1204,12 +1210,13 @@ impl Core {
             }
         }
         if depth < MAX_IMPORT_DEPTH {
-            let imports: Vec<(String, Rc<MediaList>)> = sheet.imports.iter().map(|i| (i.url.clone(), i.media.clone())).collect();
-            for (target, import_media) in imports {
+            let imports: Vec<(String, Rc<MediaList>, ImportLayers)> =
+                sheet.imports.iter().enumerate().map(|(n, i)| (i.url.clone(), i.media.clone(), sheet.import_layers(n))).collect();
+            for (target, import_media, layers) in imports {
                 let mut all = media.clone();
                 all.push(import_media);
                 let child = self.new_slot(Some(slot));
-                self.load_sheet(child, &target, all, depth + 1);
+                self.load_sheet(child, &target, all, depth + 1, layers);
             }
         }
         self.slots[slot].sheet = Some(Rc::new(sheet));
@@ -1268,7 +1275,7 @@ impl Core {
     /// Finishes the load of a style sheet or of an image.
     fn finish(&mut self, load: Load, ok: bool) {
         match load.what {
-            Pending::Sheet { slot, media, depth } => {
+            Pending::Sheet { slot, media, depth, layers } => {
                 // A response with an error status has no style sheet.
                 let ok = ok && !(400..600).contains(&load.status);
                 if depth == 0 {
@@ -1276,7 +1283,7 @@ impl Core {
                 }
                 if ok {
                     let css = crate::navigate::decode_subresource(&load.data, self.encoding);
-                    self.install_sheet(slot, &css, &load.url, media, depth);
+                    self.install_sheet(slot, &css, &load.url, media, depth, &layers);
                 }
             }
             Pending::Image => {
@@ -1482,10 +1489,10 @@ impl Core {
                         let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
                         let slot = self.new_slot(None);
                         match link {
-                            Some(target) => self.load_sheet(slot, &target, media, 0),
+                            Some(target) => self.load_sheet(slot, &target, media, 0, ImportLayers::default()),
                             None => {
                                 let base = self.base_url.clone();
-                                self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0);
+                                self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0, &ImportLayers::default());
                             }
                         }
                         slot
@@ -1520,7 +1527,7 @@ impl Core {
                     let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] };
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
-                    self.install_sheet(slot, text, &base, media, 0);
+                    self.install_sheet(slot, text, &base, media, 0, &ImportLayers::default());
                     slot
                 });
                 if scope.is_none() {
