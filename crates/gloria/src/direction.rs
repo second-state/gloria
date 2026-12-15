@@ -153,3 +153,12 @@ pub fn principal(dom: &Dom) -> Direction {
     let body = if dom.is_html(root, "html") { dom.children(root).find(|c| dom.is_html(*c, "body")) } else { None };
     body.and_then(|b| dom.style(b)).or_else(|| dom.style(root)).map_or(Direction::Ltr, |s| s.direction)
 }
+
+/// The principal writing mode of the document that the page shows: the writing mode of the viewport, of the
+/// initial containing block, and of the root element. It comes from the `body` element of an HTML document,
+/// or from the root element if no `body` element is there (CSS Writing Modes 4, section 8).
+pub fn principal_mode(dom: &Dom) -> crate::writing::Mode {
+    let Some(root) = dom.root_element() else { return crate::writing::Mode::Htb };
+    let body = if dom.is_html(root, "html") { dom.children(root).find(|c| dom.is_html(*c, "body")) } else { None };
+    body.and_then(|b| dom.style(b)).or_else(|| dom.style(root)).map_or(crate::writing::Mode::Htb, |s| crate::writing::Mode::of(s.writing_mode))
+}

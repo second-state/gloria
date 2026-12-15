@@ -294,7 +294,7 @@ fn into_view(how: u8, start: f32, size: f32, view: f32, now: f32) -> f32 {
 /// `$.scrollIntoView(el, block, inline)`: scrolls each scroll container around the element, and then the
 /// viewport, so that the element shows (CSSOM View, section 6). `block` and `inline` are 0 for `start`, 1 for
 /// `center`, 2 for `end`, and 3 for `nearest`. The start of the inline axis is the right edge in a scroll
-/// container from right to left.
+/// container from right to left, and the block axis is the horizontal axis in a vertical scroll container.
 fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let block = vm.to_number(arg(args, 1))? as u8;
@@ -302,13 +302,23 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     with_core(vm, |vm, c| c.update_layout(vm));
     let Some(target) = vm.layout_rect(el) else { return Ok(Value::UNDEFINED) };
     super::node::count_ancestors(vm, el)?;
-    // The physical side of the inline axis for the direction of a scrollport.
-    let physical = |how: u8, rtl: bool| match how {
-        0 if rtl => 2,
-        2 if rtl => 0,
-        other => other,
+    // The alignments on the horizontal axis and on the vertical axis for the writing mode and the direction
+    // of a scrollport.
+    let physical = |mode: crate::writing::Mode, rtl: bool| {
+        use crate::writing::Mode;
+        let flip = |how: u8, yes: bool| match how {
+            0 if yes => 2,
+            2 if yes => 0,
+            other => other,
+        };
+        match mode {
+            Mode::Htb => (flip(inline, rtl), block),
+            Mode::Vrl => (flip(block, true), flip(inline, rtl)),
+            Mode::Vlr => (block, flip(inline, rtl)),
+            Mode::Slr => (block, flip(inline, !rtl)),
+        }
     };
-    let rtl_of = |vm: &Vm, n: NodeId| vm.style(n).is_some_and(|s| s.direction == crate::style::Direction::Rtl);
+    let rtl_of = |s: &crate::style::ComputedStyle| s.direction == crate::style::Direction::Rtl;
     // The rectangles of the layout have no scroll offsets. Thus the offset of each scroll container that puts
     // the element at its place does not depend on the offsets of the other scroll containers.
     let mut cur = vm.flat_parent_element(el);
@@ -323,8 +333,9 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let border = style.border_widths();
         let port = rect.inset(&border);
         let now = vm.scroll_offset(p);
-        let x = into_view(physical(inline, rtl_of(vm, p)), target.x - port.x, target.width, port.width, now.x);
-        let y = into_view(block, target.y - port.y, target.height, port.height, now.y);
+        let (how_x, how_y) = physical(crate::writing::Mode::of(style.writing_mode), rtl_of(&style));
+        let x = into_view(how_x, target.x - port.x, target.width, port.width, now.x);
+        let y = into_view(how_y, target.y - port.y, target.height, port.height, now.y);
         let to = range.clamp(Point::new(x, y));
         if to != now {
             vm.set_scroll_offset(p, to);
@@ -332,10 +343,11 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         }
     }
     let rtl = crate::direction::principal(vm) == crate::style::Direction::Rtl;
+    let (how_x, how_y) = physical(crate::direction::principal_mode(vm), rtl);
     with_core(vm, |_, c| {
         let (w, h) = (c.viewport.width, c.viewport.height);
-        let x = into_view(physical(inline, rtl), target.x, target.width, w, c.scroll.x);
-        let y = into_view(block, target.y, target.height, h, c.scroll.y);
+        let x = into_view(how_x, target.x, target.width, w, c.scroll.x);
+        let y = into_view(how_y, target.y, target.height, h, c.scroll.y);
         c.scroll_to(x, y);
         if changed {
             c.mark_paint();

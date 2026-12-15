@@ -102,42 +102,29 @@ pub enum Decl {
 pub struct Declaration {
     pub decl: Decl,
     pub important: bool,
-    /// The name is a name of the inline axis (`margin-inline-start`, `padding-inline`). The parser gives the
-    /// longhands for `direction: ltr`; the cascade puts the right longhand in the place of the left one for
-    /// `direction: rtl` (`Prop::mirrored`).
+    /// The name is a flow-relative name (`margin-inline-start`, `block-size`). The parser gives the longhands
+    /// for `writing-mode: horizontal-tb` and `direction: ltr`; the cascade puts the longhand of the physical
+    /// side in its place for the writing mode and the direction of the element (`Prop::physical`).
     pub logical: bool,
 }
 
-/// True for the names of properties of the inline axis whose longhands depend on `direction`.
-pub fn is_inline_logical(name: &str) -> bool {
-    matches!(
-        name,
-        "margin-inline-start"
-            | "margin-inline-end"
-            | "-webkit-margin-start"
-            | "-webkit-margin-end"
-            | "padding-inline-start"
-            | "padding-inline-end"
-            | "-webkit-padding-start"
-            | "-webkit-padding-end"
-            | "inset-inline-start"
-            | "inset-inline-end"
-            | "margin-inline"
-            | "padding-inline"
-            | "inset-inline"
-            | "border-inline"
-            | "border-inline-start"
-            | "border-inline-end"
-            | "border-inline-width"
-            | "border-inline-style"
-            | "border-inline-color"
-            | "border-inline-start-width"
-            | "border-inline-start-style"
-            | "border-inline-start-color"
-            | "border-inline-end-width"
-            | "border-inline-end-style"
-            | "border-inline-end-color"
-    )
+/// True for the flow-relative names of properties: the longhands depend on `writing-mode` and on `direction`.
+pub fn is_logical(name: &str) -> bool {
+    name.contains("inline")
+        || name.contains("block")
+        || matches!(
+            name,
+            "border-start-start-radius"
+                | "border-start-end-radius"
+                | "border-end-start-radius"
+                | "border-end-end-radius"
+                | "-webkit-margin-start"
+                | "-webkit-margin-end"
+                | "-webkit-margin-before"
+                | "-webkit-margin-after"
+                | "-webkit-padding-start"
+                | "-webkit-padding-end"
+        )
 }
 
 /// The syntax of the value of a longhand.
@@ -220,21 +207,34 @@ macro_rules! properties {
         impl Prop {
             pub const ALL: &'static [Prop] = &[$(Prop::$var),*];
 
-            /// The longhand on the other side of the inline axis: `margin-right` for `margin-left`.
-            pub fn mirrored(self) -> Prop {
+            /// The physical longhand of a flow-relative longhand. `self` is the longhand that the name has
+            /// for `horizontal-tb` and `ltr`.
+            pub fn physical(self, mode: crate::writing::Mode, direction: crate::style::Direction) -> Prop {
+                use crate::writing::physical_side;
+                for sides in [MARGIN, PADDING, INSET, BORDER_WIDTH, BORDER_STYLE, BORDER_COLOR] {
+                    if let Some(i) = sides.iter().position(|p| *p == self) {
+                        return sides[physical_side(mode, direction, i)];
+                    }
+                }
+                if let Some(i) = RADIUS.iter().position(|p| *p == self) {
+                    // The corners in the order of `RADIUS`: the block side and the inline side of each.
+                    const CORNERS: [(usize, usize); 4] = [(0, 3), (0, 1), (2, 1), (2, 3)];
+                    let (b, i) = (physical_side(mode, direction, CORNERS[i].0), physical_side(mode, direction, CORNERS[i].1));
+                    let at = CORNERS.iter().position(|c| (c.0 == b && c.1 == i) || (c.0 == i && c.1 == b));
+                    return RADIUS[at.unwrap_or(0)];
+                }
+                if !mode.is_vertical() {
+                    return self;
+                }
                 match self {
-                    Prop::MarginLeft => Prop::MarginRight,
-                    Prop::MarginRight => Prop::MarginLeft,
-                    Prop::PaddingLeft => Prop::PaddingRight,
-                    Prop::PaddingRight => Prop::PaddingLeft,
-                    Prop::Left => Prop::Right,
-                    Prop::Right => Prop::Left,
-                    Prop::BorderLeftWidth => Prop::BorderRightWidth,
-                    Prop::BorderRightWidth => Prop::BorderLeftWidth,
-                    Prop::BorderLeftStyle => Prop::BorderRightStyle,
-                    Prop::BorderRightStyle => Prop::BorderLeftStyle,
-                    Prop::BorderLeftColor => Prop::BorderRightColor,
-                    Prop::BorderRightColor => Prop::BorderLeftColor,
+                    Prop::Width => Prop::Height,
+                    Prop::Height => Prop::Width,
+                    Prop::MinWidth => Prop::MinHeight,
+                    Prop::MinHeight => Prop::MinWidth,
+                    Prop::MaxWidth => Prop::MaxHeight,
+                    Prop::MaxHeight => Prop::MaxWidth,
+                    Prop::OverflowX => Prop::OverflowY,
+                    Prop::OverflowY => Prop::OverflowX,
                     other => other,
                 }
             }
@@ -413,6 +413,9 @@ properties! {
     LineHeight, "line-height", line_height, true, Syn::LineHeight;
     TextAlign, "text-align", text_align, true, kw!(TextAlign);
     Direction, "direction", direction, true, kw!(Direction);
+    WritingMode, "writing-mode", writing_mode, true, kw!(WritingMode);
+    TextOrientation, "text-orientation", text_orientation, true, kw!(TextOrientation);
+    TextCombineUpright, "text-combine-upright", text_combine_upright, true, kw!(TextCombine);
     TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
     WhiteSpaceCollapse, "white-space-collapse", white_space_collapse, true, kw!(WhiteSpaceCollapse);
     TextWrapMode, "text-wrap-mode", text_wrap_mode, true, kw!(TextWrapMode);

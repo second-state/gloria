@@ -663,13 +663,16 @@ A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage
 arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
 have a percentage, the function compares only their pixel parts.
 
-The logical properties map to the physical properties of a horizontal writing mode:
+The logical properties map to the physical properties for the writing mode and the direction of the element:
 `margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
 `block-end` (for the border also with `-width`, `-style`, and `-color`), `inline-size`, `block-size` and their `min-`
 and `max-` forms, `overflow-inline`, `overflow-block`, and the four `border-start-start-radius` forms.
-The parser gives the longhands for `direction: ltr`, and the declaration records that its name is of the inline axis
-(`Declaration::logical`). The cascade computes `direction` first; for `rtl` it puts the right longhand in the place of
-the left one (`Prop::mirrored`). The four `border-start-start-radius` forms stay those of `ltr`.
+The parser gives the longhands for `horizontal-tb` and `direction: ltr`, and the declaration records that its name
+is flow-relative (`Declaration::logical`). The cascade computes `writing-mode` and `direction` first; then it puts
+each such longhand in the place of the physical longhand for the element (`Prop::physical`). The rollback of
+`revert` runs after that change, so a `revert` of `margin-left` finds a declaration of `margin-inline-start` only
+if that is the left side for the element. `getComputedStyle` gives a flow-relative name the value of its physical
+property. The style sheet of the user agent has the margins of the blocks as `margin-block` and `margin-inline`.
 
 `direction` and `unicode-bidi` (with all six values) are properties. The `dir` attribute, `bdi`, `bdo`, and the
 elements that isolate their content get the rules of the user agent of the HTML Standard, section 15.3.5.
@@ -717,11 +720,12 @@ a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-availabl
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
 regions). `background-clip: text` does not parse.
-A property that the engine does not know does not parse, so the answer is false (`writing-mode`, and so on).
+`text-combine-upright: digits` does not parse.
+A property that the engine does not know does not parse, so the answer is false (`ruby-position`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
 Later rounds: 3D transforms,
-writing modes, `@container`, `::first-line`.
+`@container`, `::first-line`.
 
 ### Counter styles
 
@@ -1424,6 +1428,142 @@ The limits of multi-column layout:
 The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol-*.html`, and
 `crates/gloria-ref/pages/multicol.html`.
 
+### Vertical writing
+
+`writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`, `sideways-rl`, `sideways-lr`), `text-orientation`
+(`mixed`, `upright`, `sideways`), and `text-combine-upright` (`none`, `all`) are CSS Writing Modes 4
+(`crates/gloria/src/writing/`, `layout/flip.rs`, `layout/tree.rs`). The three properties are inherited. The old
+values `tb`, `tb-rl`, `tb-lr`, `lr`, `lr-tb`, `rl`, `rl-tb`, and `sideways-right` are aliases.
+
+**One layout code for all writing modes.** The layout of a formatting context works in the logical space of its
+writing mode (`writing::Mode`): x is the inline axis and y is the block axis. The block, inline, flex, grid,
+table, and multi-column code has no case for a writing mode. Two steps connect the logical space to the screen:
+
+- Before the layout, `tree::modes` gives each box of a vertical formatting context a copy of its style in which
+  each physical property is in the place of the property of the same logical side (`writing::logical_style`).
+  For `vertical-rl`, `margin-right` is in the place of `margin-top`, `height` is in the place of `width`, and
+  `overflow-y` is in the place of `overflow-x`. `aspect-ratio` is inverted, and the two lengths of
+  `border-spacing` change places. The copy records its writing mode (`ComputedStyle::space`) and the style that
+  it comes from (`ComputedStyle::physical`). A box of a horizontal formatting context keeps the style of the
+  cascade. One copy serves all boxes with the same style, and its bytes are in the layout meter.
+- After the layout, `flip::reframe` changes each rectangle, border, and padding of the fragment tree to the
+  physical space, and each fragment gets the style of the cascade again. Thus the paint, the hit test, the
+  scroll ranges, `getBoundingClientRect`, and the incremental update of paint properties read physical
+  fragments with the usual styles. `BoxFrag::flow` keeps the writing mode of the content of a box, and
+  `TextFrag::flow` keeps the form of a text. `reframe` uses a list of work, not recursion.
+
+The maps of a mode (`Mode::rect_out`, `rect_in`, `sides_in`, `sides_out`):
+
+| Mode | The inline axis | The block axis |
+|---|---|---|
+| `vertical-rl`, `sideways-rl` | from top to bottom | from right to left |
+| `vertical-lr` | from top to bottom | from left to right |
+| `sideways-lr` | from bottom to top | from left to right |
+
+`direction: rtl` turns the inline axis, as in a horizontal line. A percentage of `width` is a part of the
+physical width of the containing block, and a percentage of a margin or of a padding is a part of its inline
+size (CSS Writing Modes 4, section 7.2). A replaced box keeps its physical size: the layout reads its intrinsic
+sizes with the axes exchanged.
+
+**The principal writing mode** (`direction::principal_mode`) comes from the `body` element, or from the root
+element if no `body` element is there (section 8 of the specification). The viewport, the initial containing
+block, and the box of the root element have it. The fragment of the viewport keeps the size of the viewport, and
+the content overflows at the block end: a `vertical-rl` document scrolls to the left with negative offsets
+("Overflow and scrolling"). `scrollIntoView` reads the writing mode of each scrollport.
+
+**Orthogonal flows.** A block container, a flex container, a grid, or a table whose writing mode is not the
+writing mode of the formatting context around it gets a second box in `tree::modes`: `BoxKind::Orthogonal`
+with the style for the outer mode, around the box itself with the style for its own mode. For a table cell and a
+caption, the second box is around the content of the cell, so that the table still reads the cell.
+`LayoutCx::layout_orthogonal` lays out the inner box in its own space and changes the result to the outer space.
+
+- The two modes have different inline axes (`vertical-rl` in `horizontal-tb`): the size of the outer box on the
+  outer inline axis is the block size of the flow, so `auto` is the size of the content (`orthogonal_width`).
+  The inline size that is available to the flow is the block size of the containing block if that is definite,
+  and the size of the viewport on that axis if not (section 7.3.1). The inline size of the flow shrinks to fit.
+  The intrinsic sizes of the outer box are the same number: the block size of the flow at that inline size.
+- The two modes have the same inline axis (`vertical-lr` in `vertical-rl`): the box has the sizes that it has
+  without the change (`layout::parallel`), and only the order of its lines and the form of its text change.
+- An inline box with another writing mode than its parent has the computed `display: inline-block`
+  (section 3.1). In a horizontal line, the bottom margin edge of a vertical box is on the baseline. In a
+  vertical line, the center of the box is on the center line of the upright text.
+- An absolutely positioned box is laid out in the space of the box that has its static position, and the
+  result changes to the space of its containing block (`resolve_abs`).
+
+**Text.** `writing::text_flow` gives each character of a vertical line one of the forms of `TextFlow`:
+
+- `Upright`: the character stands. This is the form of a character with the Unicode property
+  Vertical_Orientation `U`, `Tu`, or `Tr` for `text-orientation: mixed`, and of each character for `upright`.
+  A cell has the height of the font size plus `letter-spacing`; a mark and a character after a zero width joiner
+  are in the cell of the character before them (`writing::cells`). Upright text is from left to right
+  (section 5.1). The Text interface is not asked for the length of upright text.
+- `Sideways`: the text is a horizontal line that is turned 90 degrees clockwise. This is the form of the other
+  characters for `mixed`, and of each character for `text-orientation: sideways` and for `sideways-rl`.
+- `SidewaysLeft`: the text is turned 90 degrees counter-clockwise, and it goes up. This is the form of each
+  character for `sideways-lr`.
+
+The table of Vertical_Orientation is `writing/tables.rs` (UAX 50, Unicode 17.0.0). `scripts/gen-vertical-tables.py`
+writes it from `VerticalOrientation.txt` and `UnicodeData.txt` of `scripts/get-ucd.sh`. The inline layout makes
+one text fragment for each run of one form, so a word with ideographs and Latin letters is two fragments.
+The side of the ascenders of a line is the right side for `vertical-rl` and `vertical-lr`, and the left side for
+`sideways-lr`.
+
+`text-combine-upright: all` in a vertical line: `tree::modes` puts the text of each text node into an
+inline-block with horizontal text, the width of 1 em, and the line height of 1 em. The paint makes a text that
+is wider than 1 em narrower with a scale transform. In a horizontal line the property has no effect.
+
+**The text items.** The host contract for `DisplayItem::Text` with `flow` (`docs/embedding.md` has the same):
+
+| `flow` | `origin` | How the host draws |
+|---|---|---|
+| `Horizontal` | The left end of the baseline. | As before. |
+| `Sideways` | The top end of the baseline. The baseline is vertical. | The horizontal text, turned 90 degrees clockwise around `origin`. |
+| `SidewaysLeft` | The bottom end of the baseline. | The horizontal text, turned 90 degrees counter-clockwise around `origin`. |
+| `Upright` | The middle of the top side of the first cell. | Each cell below the cell before it, with the glyph in the middle of the cell. The step is `size + letter_spacing`. |
+
+`width` is the length of the text along its line. With `rtl`, sideways text is from right to left on its turned
+baseline, as in a horizontal line. A host that has the vertical glyphs of a font (the `vert` feature) uses them
+for upright text. `gloria::writing::orientation` gives the property of a character and `writing::cell_starts`
+gives the cells, for a host that has no vertical glyphs: the reference backend turns a `Tr` character (a
+bracket, a long vowel mark) in its cell, and it moves the ideographic comma and full stop to the top right.
+
+**Decorations, the selection, and the caret.** An underline is at the left of vertical text and an overline is at
+the right (at the right and at the left for `sideways-lr`). The highlight of the selection and the caret of an
+editing host follow the line: the caret of a vertical line is a horizontal bar. `editing::geom::Map` works in
+the plane of the writing mode of each line (`Mode::plane_in`), in which the line is horizontal. In a vertical
+line, the keys of the vertical axis move along the line, and the keys of the horizontal axis move to the next
+line and to the line before it (`input/select.rs`).
+
+**Other parts.** A multi-column container in a vertical formatting context has its columns one below the other,
+and the rule between two columns is horizontal. The first length of `border-spacing` stays the horizontal
+distance. `ResizeObserverSize` gives the inline size and the block size for the writing mode of the element.
+
+The limits:
+
+- The form controls (`input`, `select`, `textarea`, `button`) are horizontal: the style sheet of the user agent
+  gives them `writing-mode: horizontal-tb` with `!important`. A control in a vertical line is an orthogonal flow.
+- The engine reads no vertical metrics of a font. The advance of an upright character is the font size, and the
+  center line of upright text is the middle between the ascent and the descent of the font. The glyph for
+  vertical text and its place in the cell are the work of the host.
+- `text-combine-upright`: only `none` and `all`. The cell is one text node: text in two elements is two cells,
+  and the white space at the ends of the text node is in the cell. The text of a cell does not break.
+- The baseline of the box of an orthogonal flow in a vertical line is its center line, not a baseline of its
+  content. A fragment keeps no baseline after the change to the physical space, so a later stage reads none.
+- In `vertical-lr`, an inline box whose left and right borders or paddings are different has a border box that
+  is not at the place of its content by the difference.
+- The available inline size of an orthogonal flow is not limited by the size of a scroll container around it,
+  and a multi-column container does not get columns from an orthogonal flow (section 7.3.2, the two last rules).
+- `Selection.modify` with `left` and `right` moves along the line in a vertical line, and with `line` it moves
+  to the next line of the block.
+- A wheel event keeps its axes: a vertical wheel does not scroll a `vertical-rl` document on the horizontal axis.
+- The flow-relative values of `float`, `clear`, `caption-side`, and `resize` are not done. `text-align` has
+  `start` and `end`; `left` is the top end of a vertical line, and the bottom end for `sideways-lr`.
+- Ruby, `text-emphasis`, `text-underline-position`, and `glyph-orientation-vertical` are not done.
+
+The tests are `crates/gloria/tests/vertical.rs`, the unit tests of `writing/mod.rs`, the pages
+`tests/pages/vertical-*.html`, the case `orthogonal_flows` of `tests/layout_time.rs`, and
+`crates/gloria-ref/pages/vertical.html`.
+
 ### Table layout
 
 - The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.
@@ -1496,6 +1636,10 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   `x` is from a negative number to zero, and content at the right of the padding box cannot be reached.
   `paint::build::ScrollRange` is the range of a box (`overflow_range`, `scroll_range`, `viewport_range`). The code
   that applies an offset subtracts it from the place of the content; it has no case for the direction.
+- The content of a box with a vertical writing mode overflows at its block end and at its inline end: at the left
+  and at the bottom for `vertical-rl` (`x` is from a negative number to zero), at the right and at the bottom for
+  `vertical-lr`, at the right and at the top for `sideways-lr`. With `direction: rtl` the inline end is the other
+  side of the vertical axis (`overflow_sides` in `paint/build.rs`).
 - The direction of the viewport and of the initial containing block is the principal direction of the document
   (`direction::principal`): the computed `direction` of the `body` element, or of the root element if there is no
   `body` element (CSS Writing Modes 4, section 8). The box of the root element keeps its own direction.
@@ -2345,7 +2489,7 @@ pub enum DisplayItem {
     Border { rect: Rect, widths: Edges, colors: [Color; 4], styles: [BorderStyle; 4], radii: Radii },
     Gradient { rect: Rect, radii: Radii, gradient: Gradient },
     Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
-    Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32, rtl: bool },
+    Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32, rtl: bool, flow: TextFlow },
     Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
     Image { rect: Rect, image: ImageId, source: Rect, radii: Radii, sampling: Sampling },   // one tile; repeat makes more items
     PushClip { rect: Rect, radii: Radii },
@@ -2368,6 +2512,8 @@ pub enum DisplayItem {
   right end. The `TextHost` interface has no direction: the width of a run does not depend on its direction.
   The item carries the string, not glyphs: the host shapes the string at paint time with the same font selection that measured it.
   The item also carries the width that layout used.
+  `flow` is `Horizontal` for all text of a horizontal line. The text of a vertical line has another value, and
+  then `origin` and `width` have another meaning (section 6, "Vertical writing", "The text items").
 - An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
   `source` is in pixels of the image, and `rect` is in CSS pixels: an image with a pixel density of 2 has a `source`
   that is two times as large as its `rect`. `sampling` is `Sampling::Smooth` or `Sampling::Nearest` (`image-rendering`):
@@ -4594,7 +4740,8 @@ Implemented:
   flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`);
   grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`);
   multi-column layout (section 6, "Multi-column layout"; the tests are `tests/multicol.rs`, the three `multicol-*.html`
-  pages, and `gloria-ref/pages/multicol.html`); tables with automatic and fixed layout,
+  pages, and `gloria-ref/pages/multicol.html`); vertical writing modes (section 6, "Vertical writing"; the tests are
+  `tests/vertical.rs`, the four `vertical-*.html` pages, and `gloria-ref/pages/vertical.html`); tables with automatic and fixed layout,
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
   (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
@@ -4610,8 +4757,8 @@ Implemented:
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
 - The selection of text outside of a text control.
-- Vertical writing modes. For bidirectional text, the parts of `direction: rtl` that are not done are in section 6,
-  "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
+- For vertical writing modes, the parts that are not done are in section 6, "Vertical writing". For bidirectional
+  text, the parts of `direction: rtl` that are not done are in section 6, "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
   and Myanmar text without spaces.
 - For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
   "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of

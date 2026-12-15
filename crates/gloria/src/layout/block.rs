@@ -74,6 +74,7 @@ impl<'a> LayoutCx<'a> {
         let w = match (&b.kind, style.width) {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
             (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
+            (BoxKind::Orthogonal, _) if !super::parallel(b) => return self.auto_or_specified_width(b, cb, available, dims),
             (_, Size::Auto) => available - dims.margin.horizontal() - dims.bp_h(),
             // `calc-size(auto, ...)`: `size` is the width that `auto` gives.
             (_, Size::Calc(c)) if c.basis == SizeBasis::Auto && b.control.is_none() => {
@@ -453,6 +454,7 @@ impl<'a> LayoutCx<'a> {
                                 ascent: m.ascent,
                                 justify: 0.0,
                                 rtl: run_rtl,
+                                flow: crate::writing::text_flow(style, 'A'),
                                 src: (0, 0),
                             })),
                             Vec::new(),
@@ -483,6 +485,7 @@ impl<'a> LayoutCx<'a> {
                             last_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
+                            flow: Default::default(),
                             role: "marker",
                         },
                     );
@@ -506,6 +509,7 @@ impl<'a> LayoutCx<'a> {
                             last_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
+                            flow: Default::default(),
                             role: "marker",
                         },
                     )

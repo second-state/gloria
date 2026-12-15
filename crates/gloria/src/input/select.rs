@@ -10,6 +10,7 @@ use crate::geom::{Color, Rect};
 use crate::page::{DomEvent, Key, Modifiers, Page};
 use crate::paint::build::{SelectionPaint, TextMark};
 use crate::style::{Direction, UserSelect};
+use crate::writing::Mode;
 use std::cmp::Ordering;
 
 /// A selection that the pointer makes in the document while the primary button is down.
@@ -199,6 +200,16 @@ impl Page {
         let rtl = editing::element_of(dom, focus.node).and_then(|e| dom.style(e)).is_some_and(|s| s.direction == Direction::Rtl);
         let place = map.place(dom, text, focus);
         let mut column = None;
+        // In a vertical line, the keys of the vertical axis move along the line, and the keys of the horizontal
+        // axis move to the next line of the block and to the line before it.
+        let key = &match (place.map_or(Mode::Htb, |p| p.mode), key) {
+            (Mode::Htb, key) => key.clone(),
+            (Mode::Slr, Key::ArrowUp) | (Mode::Vrl | Mode::Vlr, Key::ArrowDown) => Key::ArrowRight,
+            (Mode::Slr, Key::ArrowDown) | (Mode::Vrl | Mode::Vlr, Key::ArrowUp) => Key::ArrowLeft,
+            (Mode::Vrl, Key::ArrowLeft) | (Mode::Vlr | Mode::Slr, Key::ArrowRight) => Key::ArrowDown,
+            (Mode::Vrl, Key::ArrowRight) | (Mode::Vlr | Mode::Slr, Key::ArrowLeft) => Key::ArrowUp,
+            (_, key) => key.clone(),
+        };
         let to = match key {
             Key::ArrowLeft | Key::ArrowRight => {
                 let forward = (*key == Key::ArrowRight) != rtl;
@@ -217,7 +228,7 @@ impl Page {
             }
             Key::ArrowUp | Key::ArrowDown => {
                 let down = *key == Key::ArrowDown;
-                let x = self.input.column.or(place.map(|p| p.rect.x)).unwrap_or(0.0);
+                let x = self.input.column.or(place.map(|p| p.along())).unwrap_or(0.0);
                 column = Some(x);
                 // Above the first line the caret goes to the start, and below the last line to the end.
                 Some(map.vertical(dom, text, focus, down, x, root).unwrap_or_else(|| map.edge(dom, text, root, down)))
@@ -370,11 +381,11 @@ impl Page {
         let color = editing::element_of(&self.dom, focus.node).and_then(|e| self.dom.style(e)).map_or(Color::BLACK, |s| s.color);
         match (place.leaf.and_then(|at| map.leaf_key(at)), place.boxed) {
             (Some((key, rect)), _) => {
-                out.text.entry(key).or_insert_with(TextMark::default).caret = Some((place.rect.x - rect.x, color));
+                out.text.entry(key).or_insert_with(TextMark::default).caret = Some((place.along_in(rect), color));
             }
             (None, Some(n)) => {
                 if let Some(rect) = map.box_rect(n) {
-                    out.caret = Some((n, Rect::new(place.rect.x - rect.x, place.rect.y - rect.y, 1.0, place.rect.height), color));
+                    out.caret = Some((n, Rect::new(place.rect.x - rect.x, place.rect.y - rect.y, place.rect.width, place.rect.height), color));
                 }
             }
             _ => {}

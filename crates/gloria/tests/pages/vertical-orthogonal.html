@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<title>vertical-orthogonal</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px} .v{writing-mode:vertical-rl} .h{writing-mode:horizontal-tb} .l{writing-mode:vertical-lr} p{margin:0}
+#a{height:60px;padding:2px;border:1px solid} #c{width:70px;margin:3px} #e{position:relative;width:100px;height:50px}
+#f{position:absolute;right:4px;bottom:6px;width:10px;height:12px} #g{position:absolute} td{padding:1px}
+</style><div id=a class=v>&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;<div id=b class=h>aa bb cc dd ee</div><div id=c class=h>aa bb cc dd ee</div><div id=d class=l>&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;&#x65E5;</div></div>
+<p>ab<span class=v>&#x65E5;&#x672C;</span>cd<span class=v style="display:inline-block;height:50px">abcdefgh</span></p>
+<div id=e class=v>&#x65E5;<div id=f></div><span id=g>x</span><div class=h>ab<span id=i style="position:absolute">y</span></div></div>
+<table><tr><td class=v>&#x65E5;&#x672C;</td><td>ab</td></tr></table>
+<div style="display:flex"><div class=v>&#x65E5;&#x672C;&#x8A9E;</div><div class=l style="flex:1">ab&#x65E5;</div></div>
+<div class=v style="float:left">&#x65E5;&#x672C;</div><div class=v style="float:right;height:30px">abcdefghi</div>

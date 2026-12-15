@@ -1,6 +1,6 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
-use super::{BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape};
+use super::{BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
@@ -151,7 +151,8 @@ fn find_path<'f>(f: &'f Fragment, target: *const Fragment, path: &mut Vec<&'f Fr
 ///
 /// The scroll origin is the start of the content (CSSOM View, "scrolling area"). The content of a box from
 /// left to right overflows to the right: `min.x` is zero. The content of a box with `direction: rtl` overflows
-/// to the left: `max.x` is zero, and `min.x` is zero or negative.
+/// to the left: `max.x` is zero, and `min.x` is zero or negative. The same is true for the block axis of a box
+/// with `writing-mode: vertical-rl`, and for the inline axis of each vertical writing mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollRange {
     pub min: Point,
@@ -169,6 +170,19 @@ impl ScrollRange {
     }
 }
 
+/// The sides at which the content of a box overflows: true for the left side (and not the right side), and true
+/// for the top side (and not the bottom side). The content overflows at the block end and at the inline end.
+fn overflow_sides(f: &Fragment) -> (bool, bool) {
+    use crate::writing::Mode;
+    let rtl = f.as_box().is_some_and(|b| b.style.direction == crate::style::Direction::Rtl);
+    match f.flow() {
+        Mode::Htb => (rtl, false),
+        Mode::Vrl => (true, rtl),
+        Mode::Vlr => (false, rtl),
+        Mode::Slr => (false, !rtl),
+    }
+}
+
 /// The range of the scroll offset that a box fragment has if it is a scroll container: the part of its
 /// scrollable overflow that is not in its padding box, on the end sides.
 pub fn overflow_range(f: &Fragment) -> ScrollRange {
@@ -177,25 +191,37 @@ pub fn overflow_range(f: &Fragment) -> ScrollRange {
     let o = b.overflow;
     // Content that stays inside the border box does not scroll.
     let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
-    let mut range = ScrollRange { min: Point::default(), max: Point::new(0.0, over(o.bottom(), f.rect.height, p.bottom())) };
-    if b.style.direction == crate::style::Direction::Rtl {
+    let (left, top) = overflow_sides(f);
+    let mut range = ScrollRange::default();
+    if left {
         range.min.x = if o.x < 0.0 { o.x - p.x } else { 0.0 };
     } else {
         range.max.x = over(o.right(), f.rect.width, p.right());
     }
+    if top {
+        range.min.y = if o.y < 0.0 { o.y - p.y } else { 0.0 };
+    } else {
+        range.max.y = over(o.bottom(), f.rect.height, p.bottom());
+    }
     range
 }
 
-/// The range of the scroll offset of the viewport, from the fragment of the viewport. The direction of the
-/// fragment is the principal direction of the document.
+/// The range of the scroll offset of the viewport, from the fragment of the viewport. The direction and the
+/// writing mode of the fragment are the principal direction and the principal writing mode of the document.
 pub fn viewport_range(f: &Fragment, view: GSize) -> ScrollRange {
     let Some(b) = f.as_box() else { return ScrollRange::default() };
     let o = b.overflow;
-    let mut range = ScrollRange { min: Point::default(), max: Point::new(0.0, (o.bottom() - view.height).max(0.0)) };
-    if b.style.direction == crate::style::Direction::Rtl {
+    let (left, top) = overflow_sides(f);
+    let mut range = ScrollRange::default();
+    if left {
         range.min.x = o.x.min(0.0);
     } else {
         range.max.x = (o.right() - view.width).max(0.0);
+    }
+    if top {
+        range.min.y = o.y.min(0.0);
+    } else {
+        range.max.y = (o.bottom() - view.height).max(0.0);
     }
     range
 }
@@ -858,15 +884,32 @@ impl<'a> Builder<'a> {
             return;
         }
         let mark = t.node.and_then(|n| self.input.selection.text.get(&(n, t.src.0, t.src.1)));
-        let selected = mark.and_then(|m| m.range).map(|(a, b, background, color)| (Rect::new(pos.x + a.min(b), pos.y, (a - b).abs(), f.rect.height), background, color));
+        // The rectangle of the part of the fragment between two distances from the start of its line: from the
+        // left end, from the top end of vertical text, or from the bottom end of text that goes up.
+        let (w, h) = (f.rect.width, f.rect.height);
+        let part = |a: f32, b: f32| match t.flow {
+            TextFlow::Horizontal => Rect::new(pos.x + a.min(b), pos.y, (a - b).abs(), h),
+            TextFlow::Upright | TextFlow::Sideways => Rect::new(pos.x, pos.y + a.min(b), w, (a - b).abs()),
+            TextFlow::SidewaysLeft => Rect::new(pos.x, pos.y + h - a.max(b), w, (a - b).abs()),
+        };
+        let selected = mark.and_then(|m| m.range).map(|(a, b, background, color)| (part(a, b), background, color));
         if let Some((rect, background, _)) = selected {
             self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
         }
         if let Some((x, color)) = mark.and_then(|m| m.caret) {
-            self.items.push(DisplayItem::Rect { rect: Rect::new((pos.x + x).round(), pos.y, 1.0, f.rect.height), color, radii: Radii::ZERO });
+            let at = part(x, x);
+            let rect = if t.flow.is_vertical() { Rect::new(at.x, at.y.round(), w, 1.0) } else { Rect::new(at.x.round(), at.y, 1.0, h) };
+            self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
         }
         if t.text.is_empty() {
             return;
+        }
+        // The text of `text-combine-upright` is horizontal in a cell with the width of the font size: a text
+        // that is wider has narrow glyphs.
+        let combined = style.text_combine_upright == TextCombine::All && style.writing_mode == WritingMode::HorizontalTb && w > style.font_size + 0.01;
+        if combined {
+            let scale = style.font_size / w;
+            self.items.push(DisplayItem::PushTransform { matrix: [scale, 0.0, 0.0, 1.0, pos.x * (1.0 - scale), 0.0] });
         }
         // The first shadow of the list is the top shadow. All shadows are below the text.
         for s in style.text_shadow.iter().rev() {
@@ -892,8 +935,16 @@ impl<'a> Builder<'a> {
         self.text_items(f, t, pos, None);
         if let Some((a, b, color)) = mark.and_then(|m| m.underline) {
             // The same line as under the composition of a text control (`input::text`).
-            let y = (pos.y + t.ascent + style.font_size * 0.12).round() + 0.5;
-            self.items.push(DisplayItem::Line { from: Point::new(pos.x + a.min(b), y), to: Point::new(pos.x + a.max(b), y), width: 1.0, color, style: BorderStyle::Solid });
+            let r = part(a, b);
+            let (from, to) = match t.flow {
+                TextFlow::Horizontal => {
+                    let y = (pos.y + t.ascent + style.font_size * 0.12).round() + 0.5;
+                    (Point::new(r.x, y), Point::new(r.right(), y))
+                }
+                // The line is at the left side of vertical text.
+                _ => (Point::new(pos.x + 0.5, r.y), Point::new(pos.x + 0.5, r.bottom())),
+            };
+            self.items.push(DisplayItem::Line { from, to, width: 1.0, color, style: BorderStyle::Solid });
         }
         if let Some((rect, background, Some(color))) = selected {
             // The selected part with its color: the text again, only in the rectangle of the part. The host
@@ -903,45 +954,62 @@ impl<'a> Builder<'a> {
             self.text_items(f, t, pos, Some(color));
             self.items.push(DisplayItem::PopClip);
         }
+        if combined {
+            self.items.push(DisplayItem::PopTransform);
+        }
     }
 
     /// Makes the items of a text fragment and of its decoration lines. A shadow gives its color to all of them.
     fn text_items(&mut self, f: &Fragment, t: &TextFrag, pos: Point, shadow: Option<Color>) {
         let style = &t.style;
-        let baseline = pos.y + t.ascent;
+        let (w, h) = (f.rect.width, f.rect.height);
+        // The origin of the item, and the place of the baseline on the axis across the line.
+        let (origin, baseline) = match t.flow {
+            TextFlow::Horizontal => (Point::new(pos.x, pos.y + t.ascent), pos.y + t.ascent),
+            TextFlow::Sideways => (Point::new(pos.x + w - t.ascent, pos.y), pos.x + w - t.ascent),
+            TextFlow::SidewaysLeft => (Point::new(pos.x + t.ascent, pos.y + h), pos.x + t.ascent),
+            TextFlow::Upright => (Point::new(pos.x + w / 2.0, pos.y), pos.x + w / 2.0),
+        };
         if !t.text.chars().all(|c| c == ' ') {
             self.items.push(DisplayItem::Text {
-                origin: Point::new(pos.x, baseline),
+                origin,
                 text: t.text.clone(),
                 font: t.font,
                 size: style.font_size,
                 color: shadow.unwrap_or(style.color),
                 letter_spacing: style.letter_spacing,
                 word_spacing: style.word_spacing + t.justify,
-                width: f.rect.width,
+                width: if t.flow.is_vertical() { h } else { w },
                 rtl: t.rtl,
+                flow: t.flow,
             });
         }
         let lines = style.decor_lines.0;
         if lines != 0 {
             let thickness = (style.font_size / 16.0).max(1.0).round();
-            let mut line = |y: f32| {
-                self.items.push(DisplayItem::Line {
-                    from: Point::new(pos.x, y),
-                    to: Point::new(pos.x + f.rect.width, y),
-                    width: thickness,
-                    color: shadow.unwrap_or(style.decor_color),
-                    style: BorderStyle::Solid,
-                });
+            let vertical = t.flow.is_vertical();
+            // `at` is the place of the line on the axis across the line of text.
+            let mut line = |at: f32| {
+                let (from, to) = if vertical { (Point::new(at, pos.y), Point::new(at, pos.y + h)) } else { (Point::new(pos.x, at), Point::new(pos.x + w, at)) };
+                self.items.push(DisplayItem::Line { from, to, width: thickness, color: shadow.unwrap_or(style.decor_color), style: BorderStyle::Solid });
+            };
+            // The places of the lines under the text, above the text, and through the text. The side under
+            // vertical text is the left side; the side under text that goes up is the right side.
+            let size = style.font_size;
+            let (under, over, through) = match t.flow {
+                TextFlow::Horizontal => ((baseline + size * 0.12).round() + thickness / 2.0, pos.y + thickness / 2.0, (baseline - size * 0.28).round() + thickness / 2.0),
+                TextFlow::Sideways => ((baseline - size * 0.12).round() - thickness / 2.0, pos.x + w - thickness / 2.0, (baseline + size * 0.28).round() - thickness / 2.0),
+                TextFlow::SidewaysLeft => ((baseline + size * 0.12).round() + thickness / 2.0, pos.x + thickness / 2.0, (baseline - size * 0.28).round() + thickness / 2.0),
+                TextFlow::Upright => ((baseline - size * 0.5).round() + thickness / 2.0, (baseline + size * 0.5).round() - thickness / 2.0, baseline.round()),
             };
             if lines & DecorLines::UNDERLINE != 0 {
-                line((baseline + style.font_size * 0.12).round() + thickness / 2.0);
+                line(under);
             }
             if lines & DecorLines::OVERLINE != 0 {
-                line(pos.y + thickness / 2.0);
+                line(over);
             }
             if lines & DecorLines::LINE_THROUGH != 0 {
-                line((baseline - style.font_size * 0.28).round() + thickness / 2.0);
+                line(through);
             }
         }
     }
@@ -1147,6 +1215,18 @@ impl<'a> Builder<'a> {
         let scroll = self.scroll_of(f);
         let color = style.column_rule_color.resolve(style.color);
         for gap in f.children.iter().filter(|c| c.as_box().is_some_and(|g| g.role == crate::layout::multicol::RULE)) {
+            if f.flow().is_vertical() {
+                // The columns of a vertical container are one below the other: the rule is horizontal.
+                let y = pos.y - scroll.y + gap.rect.y + (gap.rect.height - width) / 2.0;
+                self.items.push(DisplayItem::Border {
+                    rect: Rect::new(pos.x - scroll.x + gap.rect.x, y, gap.rect.width, width),
+                    widths: Edges::new(width, 0.0, 0.0, 0.0),
+                    colors: [color; 4],
+                    styles: [style.column_rule_style, BorderStyle::None, BorderStyle::None, BorderStyle::None],
+                    radii: Radii::ZERO,
+                });
+                continue;
+            }
             let x = pos.x - scroll.x + gap.rect.x + (gap.rect.width - width) / 2.0;
             self.items.push(DisplayItem::Border {
                 rect: Rect::new(x, pos.y - scroll.y + gap.rect.y, width, gap.rect.height),

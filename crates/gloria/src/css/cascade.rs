@@ -1148,8 +1148,8 @@ impl<'a> Cx<'a> {
     /// properties. Returns the longhands that the declarations set.
     fn apply_declarations<D: Cascaded>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
         // Step 2: the declarations with `var()` become longhands. Each longhand has the index of its declaration.
-        // A longhand of a name of the inline axis (`margin-inline-start`) is the longhand for `direction: ltr`:
-        // step 4 mirrors it for `rtl`.
+        // A longhand of a flow-relative name (`margin-inline-start`) is the longhand for `horizontal-tb` and
+        // `ltr`: step 4 puts the physical longhand in its place.
         let mut longhands: Vec<(Prop, Cow<PValue>)> = Vec::new();
         let mut from: Vec<u32> = Vec::new();
         let mut logical: Vec<bool> = Vec::new();
@@ -1174,14 +1174,17 @@ impl<'a> Cx<'a> {
             from.resize(longhands.len(), i as u32);
             logical.resize(longhands.len(), d.declaration().logical);
         }
-        // The rollback compares the longhands before step 4 mirrors them: a `revert` of a name of the inline
-        // axis in `direction: rtl` finds the declarations of the `ltr` longhand.
-        if longhands.iter().any(|(_, v)| matches!(**v, PValue::Revert | PValue::RevertLayer)) {
-            roll_back_longhands(&mut longhands, |i| decls[from[i] as usize].key().copied());
+        // The rollback of the properties that step 3 reads. The rollback of the other properties is after the
+        // change of the flow-relative longhands: a `revert` of `margin-left` finds a declaration of
+        // `margin-inline-start` only if that is the left side for the element.
+        let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode);
+        let reverts = longhands.iter().any(|(_, v)| matches!(**v, PValue::Revert | PValue::RevertLayer));
+        if reverts {
+            roll_back_longhands(&mut longhands, |i| decls[from[i] as usize].key().copied(), first);
         }
 
-        // Step 3: the font size, the font weight, and the direction first. Other lengths in `em` need the font
-        // size, and the longhands of the inline axis need the direction.
+        // Step 3: the font size, the font weight, the direction, and the writing mode first. Other lengths in
+        // `em` need the font size, and the flow-relative longhands need the direction and the writing mode.
         let mut ctx = self.ctx;
         ctx.em = parent.font_size;
         if is_root {
@@ -1198,19 +1201,24 @@ impl<'a> Cx<'a> {
                 (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "lighter" => {
                     style.font_weight = lighter(parent.font_weight)
                 }
-                (Prop::FontSize | Prop::FontWeight | Prop::Direction, v) => {
+                (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode, v) => {
                     self.apply(style, *p, v, parent, &ctx)
                 }
                 _ => {}
             }
         }
-        // The longhands of the names of the inline axis, for the direction of the element.
-        if style.direction == crate::style::Direction::Rtl {
+        // The flow-relative longhands, for the writing mode and the direction of the element.
+        let mode = crate::writing::Mode::of(style.writing_mode);
+        if style.direction == crate::style::Direction::Rtl || mode.is_vertical() {
             for ((p, _), logical) in longhands.iter_mut().zip(&logical) {
                 if *logical {
-                    *p = p.mirrored();
+                    *p = p.physical(mode, style.direction);
                 }
             }
+        }
+
+        if reverts {
+            roll_back_longhands(&mut longhands, |i| decls[from[i] as usize].key().copied(), |p| !first(p));
         }
 
         // Step 4: the other properties in cascade order.
@@ -1222,6 +1230,11 @@ impl<'a> Cx<'a> {
             if !matches!(p, Prop::FontSize | Prop::FontWeight) {
                 self.apply(style, *p, v, parent, &ctx);
             }
+        }
+        // An inline box with another writing mode than its parent is an inline-block (CSS Writing Modes 4,
+        // section 3.2).
+        if style.display == Display::Inline && crate::writing::Mode::of(parent.writing_mode) != mode {
+            style.display = Display::InlineBlock;
         }
         longhands.into_iter().map(|(p, _)| p).collect()
     }
@@ -1296,12 +1309,15 @@ impl KeyframeSource for Cx<'_> {
 }
 
 /// Replaces each `revert` and `revert-layer` that is the last value of its longhand with the value that the
-/// cascade rolls back to (`roll_back`), or with `unset` if no value remains. `key` gives the key of the
+/// cascade rolls back to (`roll_back`), or with `unset` if no value remains, for the longhands that `wanted`
+/// names. `key` gives the key of the
 /// declaration of a longhand; a declaration of a keyframe has none, and there the keyword stays (`Cx::apply`).
-fn roll_back_longhands(longhands: &mut [(Prop, Cow<PValue>)], key: impl Fn(usize) -> Option<Key>) {
+fn roll_back_longhands(longhands: &mut [(Prop, Cow<PValue>)], key: impl Fn(usize) -> Option<Key>, wanted: impl Fn(Prop) -> bool) {
     let mut last: HashMap<Prop, usize> = HashMap::new();
     for (i, (p, _)) in longhands.iter().enumerate() {
-        last.insert(*p, i);
+        if wanted(*p) {
+            last.insert(*p, i);
+        }
     }
     for (p, i) in last {
         let revert = |j: usize| match *longhands[j].1 {

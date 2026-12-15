@@ -572,6 +572,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
                         last_baseline: None,
                         overflow: Rect::default(),
                         sticky: Default::default(),
+                        flow: Default::default(),
                         role: RULE,
                     },
                 ));

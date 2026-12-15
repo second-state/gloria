@@ -50,6 +50,12 @@ keywords!(TextAlign {
     Justify = "justify", End = "end",
 });
 keywords!(Direction { Ltr = "ltr", Rtl = "rtl" });
+keywords!(WritingMode {
+    HorizontalTb = "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb", VerticalRl = "vertical-rl" | "tb" | "tb-rl",
+    VerticalLr = "vertical-lr" | "tb-lr", SidewaysRl = "sideways-rl", SidewaysLr = "sideways-lr",
+});
+keywords!(TextOrientation { Mixed = "mixed", Upright = "upright", Sideways = "sideways" | "sideways-right" });
+keywords!(TextCombine { None = "none", All = "all" });
 keywords!(UnicodeBidi {
     Normal = "normal", Embed = "embed", Isolate = "isolate" | "-webkit-isolate", BidiOverride = "bidi-override",
     IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
@@ -1296,6 +1302,9 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// The inline base direction (CSS Writing Modes 3, section 2.1).
     pub direction: Direction,
+    pub writing_mode: WritingMode,
+    pub text_orientation: TextOrientation,
+    pub text_combine_upright: TextCombine,
     pub text_transform: TextTransform,
     pub white_space_collapse: WhiteSpaceCollapse,
     pub text_wrap_mode: TextWrapMode,
@@ -1341,6 +1350,12 @@ pub struct ComputedStyle {
     pub decor_lines: DecorLines,
     /// The color of the lines in `decor_lines`.
     pub decor_color: Color,
+    /// The space of the physical properties of this style. A style of the cascade has `Htb`: its properties
+    /// are physical. The layout of a vertical formatting context reads a copy of the style in which the
+    /// physical properties have the values of the logical sides (`crate::writing::logical_style`).
+    pub space: crate::writing::Mode,
+    /// For a copy that `crate::writing::logical_style` made: the style of the cascade.
+    pub physical: Option<Rc<ComputedStyle>>,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -1636,6 +1651,9 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             direction: Direction::Ltr,
+            writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
+            text_combine_upright: TextCombine::None,
             text_transform: TextTransform::None,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
@@ -1675,6 +1693,8 @@ impl ComputedStyle {
             custom: Rc::new(HashMap::new()),
             decor_lines: DecorLines(0),
             decor_color: Color::BLACK,
+            space: crate::writing::Mode::Htb,
+            physical: None,
         }
     }
 
@@ -1693,6 +1713,9 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             direction: parent.direction,
+            writing_mode: parent.writing_mode,
+            text_orientation: parent.text_orientation,
+            text_combine_upright: parent.text_combine_upright,
             text_transform: parent.text_transform,
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
@@ -1739,6 +1762,11 @@ impl ComputedStyle {
     /// or they are different only in properties that paint reads and layout does not read. A property that is not
     /// in the list of this function counts as a property that layout reads.
     pub(crate) fn same_layout(&self, new: &ComputedStyle) -> bool {
+        // The box tree has a copy of the style for the cell of `text-combine-upright` (`layout::tree::modes`),
+        // and no fragment has the style of the element for its text.
+        if self.text_combine_upright == TextCombine::All && self != new {
+            return false;
+        }
         let mut s = self.clone();
         macro_rules! copy {
             ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };

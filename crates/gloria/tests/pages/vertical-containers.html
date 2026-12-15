@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<title>vertical-containers</title>
+<style>html{writing-mode:vertical-rl} html,body{margin:0;font-size:10px;line-height:12px} p,ul{margin:0}
+.f{display:flex;gap:2px;width:30px;height:120px} .f>*{flex:1;width:10px} .f>:last-child{align-self:flex-end;flex:2}
+.g{display:grid;grid-template-columns:20px 1fr 30px;grid-template-rows:10px auto;gap:1px 2px;height:100px} .g>:nth-child(4){grid-column:2/4}
+table{border-spacing:2px} td{padding:1px;border:1px solid} caption{caption-side:bottom}
+.m{columns:2;column-gap:10px;column-rule:2px solid;height:90px} .fl{float:left;width:8px;height:20px} .fr{float:right;width:8px;height:20px}
+.s{width:40px;height:60px;overflow:scroll} .s div{width:100px;height:100px} ul{padding-inline-start:20px}
+</style><div class=f><div></div><div></div><div></div></div>
+<div class=g><div>a</div><div>b</div><div>c</div><div>d</div><div>e</div></div>
+<table><caption>&#x8868;</caption><tr><td>&#x4E00;</td><td rowspan=2>&#x4E8C;</td></tr><tr><td>abc</td></tr></table>
+<div class=m>&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;</div>
+<p><span class=fl></span><span class=fr></span>&#x65E5;&#x672C;&#x8A9E;&#x65E5;&#x672C;&#x8A9E;</p>
+<div class=s><div></div></div><ul><li>&#x4E00;<li>ab</ul>
+<p style="width:40px">&#x65E5;<img style="width:12px;height:30px"><input type=checkbox style="margin:1px 2px 3px 4px"><button style="font:10px/12px monospace;padding:0;border:0">ok</button></p>

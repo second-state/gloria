@@ -127,6 +127,7 @@ pub(crate) fn push_line(out: &mut Vec<DisplayItem>, host: &mut dyn TextHost, fon
             word_spacing: 0.0,
             width: run.width,
             rtl: run.rtl,
+            flow: Default::default(),
         });
     }
 }
@@ -521,6 +522,7 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
                     word_spacing: 0.0,
                     width: layout.measure(host, start, end),
                     rtl: run.rtl,
+                    flow: Default::default(),
                 });
             }
         }

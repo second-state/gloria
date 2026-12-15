@@ -9,12 +9,12 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, noscript, p
 [hidden], dialog:not([open]), input[type=hidden i] { display: none; }
 
 body { margin: 8px; }
-p, dl { margin: 1em 0; }
-blockquote, figure { margin: 1em 40px; }
+p, dl { margin-block: 1em; }
+blockquote, figure { margin-block: 1em; margin-inline: 40px; }
 address, cite, dfn, em, i, var { font-style: italic; }
 b, strong, th { font-weight: bolder; }
 center { text-align: -webkit-center; }
-pre, listing, plaintext, xmp { white-space: pre; margin: 1em 0; }
+pre, listing, plaintext, xmp { white-space: pre; margin-block: 1em; }
 code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace; }
 big { font-size: larger; }
 small { font-size: smaller; }
@@ -43,18 +43,18 @@ pre[dir=auto i] { unicode-bidi: plaintext; }
 a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
 a:link:active { color: #ff0000; }
 
-h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold; }
-h2 { font-size: 1.5em; margin: 0.83em 0; font-weight: bold; }
-h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold; }
-h4 { font-size: 1em; margin: 1.33em 0; font-weight: bold; }
-h5 { font-size: 0.83em; margin: 1.67em 0; font-weight: bold; }
-h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; }
-:is(article, aside, nav, section) h1 { font-size: 1.5em; margin: 0.83em 0; }
-:is(article, aside, nav, section) :is(article, aside, nav, section) h1 { font-size: 1.17em; margin: 1em 0; }
+h1 { font-size: 2em; margin-block: 0.67em; font-weight: bold; }
+h2 { font-size: 1.5em; margin-block: 0.83em; font-weight: bold; }
+h3 { font-size: 1.17em; margin-block: 1em; font-weight: bold; }
+h4 { font-size: 1em; margin-block: 1.33em; font-weight: bold; }
+h5 { font-size: 0.83em; margin-block: 1.67em; font-weight: bold; }
+h6 { font-size: 0.67em; margin-block: 2.33em; font-weight: bold; }
+:is(article, aside, nav, section) h1 { font-size: 1.5em; margin-block: 0.83em; }
+:is(article, aside, nav, section) :is(article, aside, nav, section) h1 { font-size: 1.17em; margin-block: 1em; }
 
-dir, menu, ul { list-style-type: disc; margin: 1em 0; padding-inline-start: 40px; }
-ol { list-style-type: decimal; margin: 1em 0; padding-inline-start: 40px; }
-:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) { margin-top: 0; margin-bottom: 0; }
+dir, menu, ul { list-style-type: disc; margin-block: 1em; padding-inline-start: 40px; }
+ol { list-style-type: decimal; margin-block: 1em; padding-inline-start: 40px; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) { margin-block: 0; }
 :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
 li { display: list-item; }
@@ -64,9 +64,9 @@ details > summary:first-of-type { display: list-item; counter-increment: list-it
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 slot { display: contents; }
 
-hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden; }
-fieldset { margin: 0 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em; min-width: min-content; }
-legend { padding: 0 2px; }
+hr { color: gray; border: 1px inset; margin-block: 0.5em; margin-inline: auto; overflow: hidden; }
+fieldset { margin-inline: 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em; min-width: min-content; }
+legend { padding-inline: 2px; }
 iframe { border: 2px inset; }
 img, video, canvas, iframe, embed, object, svg { display: inline-block; }
 
@@ -89,6 +89,7 @@ input, select, textarea, button {
   display: inline-block; font-family: system-ui, sans-serif; font-size: 13.3333px; font-weight: normal; font-style: normal;
   line-height: normal; color: #000000; text-align: start; text-transform: none; text-indent: 0; letter-spacing: normal;
   word-spacing: normal; white-space: nowrap; margin: 0; cursor: default; box-sizing: border-box;
+  writing-mode: horizontal-tb !important; text-combine-upright: none;
 }
 input, textarea, select { background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; }
 input { padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden; }

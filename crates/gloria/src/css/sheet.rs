@@ -593,7 +593,7 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
         }]);
     }
     let name = name.to_ascii_lowercase();
-    let logical = super::properties::is_inline_logical(&name);
+    let logical = super::properties::is_logical(&name);
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
     if has_var(&mut parser) {

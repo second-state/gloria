@@ -6,6 +6,7 @@ pub mod build;
 
 use crate::geom::{Color, Edges, Point, Radii, Rect};
 use crate::host::FontId;
+pub use crate::writing::TextFlow;
 
 /// A decoded image of the page. `Page::image` returns the pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -210,6 +211,8 @@ pub enum DisplayItem {
         word_spacing: f32,
         width: f32,
         rtl: bool,
+        /// The form of vertical text, or `Horizontal`. See `TextFlow` for what the host draws.
+        flow: TextFlow,
     },
     /// A straight line, for text decorations.
     Line {

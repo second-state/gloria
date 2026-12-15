@@ -2,7 +2,8 @@
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
 use gloria::filter::Edge;
-use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling};
+use gloria::host::TextHost;
+use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling, TextFlow};
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
@@ -101,7 +102,7 @@ impl Renderer<'_, '_> {
             DisplayItem::Shadow { rect, radii, offset, blur, spread, color, inset } => {
                 self.shadow(*rect, radii, *offset, *blur, *spread, *color, *inset)
             }
-            DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width: _, rtl } => {
+            DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width: _, rtl, flow } => {
                 let run = TextRun {
                     origin: *origin,
                     text,
@@ -113,8 +114,20 @@ impl Renderer<'_, '_> {
                     rtl: *rtl,
                 };
                 let transform = self.transform();
-                let layer = self.layers.last_mut().expect("a layer");
-                self.text.draw_text(layer, self.clips.last(), transform, &run);
+                match flow {
+                    TextFlow::Horizontal => {
+                        let layer = self.layers.last_mut().expect("a layer");
+                        self.text.draw_text(layer, self.clips.last(), transform, &run);
+                    }
+                    // A line of horizontal text, turned around the start of its baseline.
+                    TextFlow::Sideways | TextFlow::SidewaysLeft => {
+                        let turn = if *flow == TextFlow::Sideways { Transform::from_row(0.0, 1.0, -1.0, 0.0, origin.x, origin.y) } else { Transform::from_row(0.0, -1.0, 1.0, 0.0, origin.x, origin.y) };
+                        let run = TextRun { origin: Point::new(0.0, 0.0), ..run };
+                        let layer = self.layers.last_mut().expect("a layer");
+                        self.text.draw_text(layer, self.clips.last(), transform.pre_concat(turn), &run);
+                    }
+                    TextFlow::Upright => self.upright(&run, transform),
+                }
             }
             DisplayItem::Line { from, to, width, color, style } => self.line(*from, *to, *width, *color, *style),
             DisplayItem::Image { rect, image, source, radii, sampling } => self.image(rect, *image, source, radii, *sampling),
@@ -599,6 +612,39 @@ impl Renderer<'_, '_> {
         let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
         let place = transform.pre_translate(x, y).pre_scale(1.0 / resolution, 1.0 / resolution);
         self.layers.last_mut().expect("a layer").draw_pixmap(0, 0, picture.as_ref(), &paint, place, Some(&mask));
+    }
+
+    /// Draws vertical text with upright characters. Each cell has the height of the font size and the letter
+    /// spacing, and `origin` is the middle of the top side of the first cell. A character is in the middle of
+    /// its cell. This backend does not read the vertical glyphs of a font: a character that needs one (a
+    /// bracket, a long vowel mark) is rotated, and a comma or a full stop moves to the top right of its cell.
+    fn upright(&mut self, run: &TextRun, transform: Transform) {
+        use gloria::writing::{cell_starts, orientation, Orientation};
+        let metrics = self.text.metrics(run.font, run.size);
+        let starts = cell_starts(run.text);
+        let step = run.size + run.letter_spacing;
+        let count = starts.len();
+        for (i, start) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).copied().unwrap_or(run.text.len());
+            let cell = &run.text[*start..end];
+            let Some(first) = cell.chars().next() else { continue };
+            // The first cell of text from right to left is the last cell of the line.
+            let place = if run.rtl { count - 1 - i } else { i };
+            let top = run.origin.y + place as f32 * step;
+            let width = self.text.measure(run.font, run.size, cell);
+            let part = TextRun { text: cell, letter_spacing: 0.0, word_spacing: 0.0, rtl: false, origin: Point::new(0.0, 0.0), ..*run };
+            let layer = self.layers.last_mut().expect("a layer");
+            if orientation(first) == Orientation::Tr {
+                let x = run.origin.x - (metrics.ascent - metrics.descent) / 2.0;
+                let turn = Transform::from_row(0.0, 1.0, -1.0, 0.0, x, top + (run.size - width) / 2.0);
+                self.text.draw_text(layer, self.clips.last(), transform.pre_concat(turn), &part);
+                continue;
+            }
+            let shift = if matches!(first, '\u{3001}' | '\u{3002}' | '\u{FF0C}' | '\u{FF0E}') { run.size * 0.55 } else { 0.0 };
+            let x = run.origin.x - width / 2.0 + shift;
+            let y = top + (run.size + metrics.ascent - metrics.descent) / 2.0 - shift;
+            self.text.draw_text(layer, self.clips.last(), transform, &TextRun { origin: Point::new(x, y), ..part });
+        }
     }
 
     fn line(&mut self, from: Point, to: Point, width: f32, color: Color, style: BorderStyle) {

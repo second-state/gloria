@@ -217,6 +217,10 @@ the fonts that it has, and the page asks for no font file. A host that implement
 
 `gloria_ref::CosmicText` implements them for TrueType, OpenType, and WOFF 1 (`gloria_ref::woff`).
 
+The page measures the text of a vertical line with the same functions. Sideways text has the length that
+`measure` gives. Upright text has one cell with the height of the font size for each character, and the page
+does not call `measure` for it (section 3.2 has the text items of a vertical line).
+
 `gloria::host::FixedText` is a Text interface for tests: each character is 0.5 em wide (1 em for a wide character).
 `gloria_ref::CosmicText` is an implementation with cosmic-text and the fonts of the system.
 
@@ -249,7 +253,7 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 | `Border { rect, widths, colors, styles, radii }` | `rect` is the border box. Draw the four sides between the border box and the box that is smaller by `widths`. A side with the style `None` or `Hidden` is not drawn (`BorderStyle::is_visible`). `Solid` is the minimum; a host can draw `Dashed`, `Dotted`, `Double`, `Groove`, `Ridge`, `Inset`, and `Outset` as `Solid` at first. Two sides with different colors meet at a diagonal line in the corner. |
 | `Gradient { rect, radii, gradient }` | Fill the rounded rectangle with a gradient. `gradient.shape` is `Linear { start, end }`, `Radial { center, radius_x, radius_y }`, or `Conic { center, angle }`; the points are in the same coordinates as `rect`. A stop is `(position, color)`. Position 0 is at `start`, at the center, or at `angle` degrees clockwise from the top; position 1 is at `end`, on the ellipse, or after one turn. A position can be outside of 0 to 1. Before the first stop and after the last stop the color stays; if `gradient.repeating` is true, the part between them repeats. Mix two colors with premultiplied alpha. |
 | `Shadow { rect, radii, offset, blur, spread, color, inset }` | An outer shadow (`inset` false): `rect` is the border box. Grow it by `spread`, move it by `offset`, blur it with a Gaussian blur of standard deviation `blur / 2`, and draw it only outside of the border box. An inset shadow: `rect` is the padding box, and the shadow is drawn only inside of it. A host without blur draws nothing, or a rectangle with a low alpha. |
-| `Text { origin, text, font, size, color, letter_spacing, word_spacing, width, rtl }` | One run of text on one line. `origin` is the left end of the baseline. Shape `text` with the font selection `font` at `size` CSS pixels, and draw it in `color`. Add `letter_spacing` after each character and `word_spacing` after each space. `width` is the width that the layout used: a host can use it to check its shaping. If `rtl` is false, draw the characters from left to right. If `rtl` is true, `text` is in logical order: draw each character from right to left, with the mirrored glyph of a bracket, so the first character is at the right end. Do not run the bidirectional algorithm again on the run: a Latin letter in a run with `rtl` goes from right to left too. The engine has already put the runs of a line in visual order. |
+| `Text { origin, text, font, size, color, letter_spacing, word_spacing, width, rtl, flow }` | One run of text on one line. This cell is for `flow: TextFlow::Horizontal`, which is the value for all text of a page without a vertical writing mode; the list after the table has the other values. `origin` is the left end of the baseline. Shape `text` with the font selection `font` at `size` CSS pixels, and draw it in `color`. Add `letter_spacing` after each character and `word_spacing` after each space. `width` is the width that the layout used: a host can use it to check its shaping. If `rtl` is false, draw the characters from left to right. If `rtl` is true, `text` is in logical order: draw each character from right to left, with the mirrored glyph of a bracket, so the first character is at the right end. Do not run the bidirectional algorithm again on the run: a Latin letter in a run with `rtl` goes from right to left too. The engine has already put the runs of a line in visual order. |
 | `Line { from, to, width, color, style }` | A straight line for a text decoration, with the center on the two points. `style` is `Solid`, `Dashed`, `Dotted`, or `Double`. |
 | `Image { rect, image, source, radii, sampling }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. `sampling` is the filter for an image that is drawn larger or smaller than its pixels: `Sampling::Smooth` (bilinear or better) or `Sampling::Nearest` (the nearest pixel, for `image-rendering: pixelated`). |
 | `PushClip { rect, radii }` … `PopClip` | The items between the two are drawn only inside of the rounded rectangle. Clips nest: the result is the intersection. |
@@ -258,6 +262,25 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 | `PushBlur { radius, bounds }` … `PopBlur` | Draw the items between the two into a separate layer. Blur the layer with a Gaussian function with a standard deviation of `radius / 2`. Then draw the layer. `bounds` contains the items before the blur. The engine uses this for `text-shadow`. A host that cannot blur can draw the items without a layer. |
 | `PushOpacity { opacity, bounds }` … `PopOpacity` | Draw the items between the two into a separate layer. Then blend the layer with the opacity. `bounds` contains all the items: a host can make the layer of this size. |
 | `PushEffect { bounds, opacity, filters, blend, backdrop }` … `PopEffect` | The group of `filter`, `backdrop-filter`, and `mix-blend-mode`. 1. Start a new transparent layer. 2. If `backdrop` is not `None`: copy the layer below, apply `backdrop.filters` to the copy (a blur reads the copy mirrored at its edges), and draw the copy into the new layer inside `backdrop.rect` with `backdrop.radii`. 3. Draw the items between the two into the new layer. 4. Apply `filters` to the layer in order. 5. Multiply the layer by `opacity`. 6. Composite the layer into the layer below with the blend mode `blend`, through the clips that were open at the push. A `Filter` has its lengths in CSS pixels: the argument `linear` of `apply` gives the scale of the open transforms and of the device pixel ratio. `gloria::filter::apply` does step 4 in software, and `gloria::filter::color_matrix` gives the matrix of a color function. A host that cannot draw the effects draws the items without a layer. |
+
+A text item of a vertical line (`writing-mode`) has another `flow`. Then `width` is the length of the text along
+the line, and the y axis is the axis of the line:
+
+- `TextFlow::Sideways`: `origin` is the top end of the baseline, and the baseline is vertical. Draw the text as
+  for `Horizontal` with the origin (0, 0) under a rotation of 90 degrees clockwise around `origin`
+  (`matrix(0, 1, -1, 0, origin.x, origin.y)`). The ascenders point to the right.
+- `TextFlow::SidewaysLeft`: `origin` is the bottom end of the baseline. Draw the text under a rotation of 90
+  degrees counter-clockwise (`matrix(0, -1, 1, 0, origin.x, origin.y)`). The text goes up.
+- `TextFlow::Upright`: `origin` is the middle of the top side of the first cell. Each cell has the height
+  `size + letter_spacing`, and the cells go down. `gloria::writing::cell_starts(text)` gives the byte offset of
+  each cell: a mark is in the cell of its base character. Draw the glyphs of a cell upright, with their center on
+  the vertical line through `origin`. Use the vertical glyphs of the font (the OpenType feature `vert`) if the
+  shaper has them. Without them, `gloria::writing::orientation(c)` tells which characters need another form:
+  rotate a character with `Orientation::Tr` (a bracket, a long vowel mark) by 90 degrees in its cell, and move
+  the ideographic comma and full stop to the top right of the cell. `gloria-ref` does this (`upright` in `crates/gloria-ref/src/raster.rs`).
+
+With `rtl`, sideways text is from right to left on its rotated baseline, as in a horizontal line. A host that
+draws only `Horizontal` shows a page without vertical writing modes correctly.
 
 - The push items and the pop items are balanced.
 - The enum is `#[non_exhaustive]`. A host must ignore an item that it does not know.
@@ -801,6 +824,9 @@ impl Page {
   negative. `scroll_range` gives the two ends for each document, so a host needs no rule of its own: the place of
   the thumb of a horizontal scroll bar is `(scroll_offset().x - min.x) / (max.x - min.x)`. A negative `dx` of a
   wheel event moves to the left in each document. The `y` axis does not change.
+  A document with `writing-mode: vertical-rl` overflows to the left too, also from left to right. In a vertical
+  document from right to left, and in a `sideways-lr` document from left to right, the content overflows at the
+  top, and the range of `y` is from a negative number to zero.
 - The scroll offset is in the display list: a scroll makes a new list at the next `pump` (only the paint stage
   runs). There are no scroll layers.
 - The page scrolls itself for: a fragment (`#id`), the focus, `scrollIntoView`, a history entry that comes back.

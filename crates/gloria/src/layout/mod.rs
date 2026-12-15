@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod flex;
+pub mod flip;
 pub mod float;
 pub mod fragment;
 pub mod grid;
@@ -19,6 +20,7 @@ use crate::style::*;
 use float::FloatCtx;
 use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
 use std::collections::HashMap;
+use crate::writing::Mode;
 use std::rc::Rc;
 use tree::{BoxKind, Control, LayoutBox, Replaced};
 
@@ -139,18 +141,26 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         plain: None,
         root: root as *const LayoutBox,
     };
+    // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
+    let mode = root.style.space;
+    let viewport = mode.size(viewport);
     let cb = Cb { width: viewport.width, height: Some(viewport.height) };
     let mut floats = FloatCtx::new();
     // The top margin of the root box collapses with the margins of its first children, as for other boxes.
     let top = cx.top_margin_chain(root, cb.width).value();
     let mut style = ComputedStyle::initial();
     style.direction = direction;
-    let style = Rc::new(style);
+    let style = crate::writing::logical_style(&Rc::new(style), mode);
     let placed = cx.layout_block_level(root, cb, &mut floats, Point::new(0.0, 0.0), 0.0, Some(&style));
     let mut frag = placed.fragment;
     frag.rect.y = top;
     cx.shift_abs(0, 0.0, top);
-    let height = (frag.rect.bottom() + placed.bottom_margin.value()).max(floats.bottom() + top).max(viewport.height);
+    let mut height = (frag.rect.bottom() + placed.bottom_margin.value()).max(floats.bottom() + top).max(viewport.height);
+    if mode.is_vertical() {
+        // The fragment of the viewport has the size of the viewport: the content that is longer overflows at
+        // the block end, which is the left side for `vertical-rl`.
+        height = viewport.height;
+    }
     let mut view = Fragment::new_box(
         Rect::new(0.0, 0.0, viewport.width, height),
         BoxFrag {
@@ -164,6 +174,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
             last_baseline: None,
             overflow: Rect::default(),
             sticky: Default::default(),
+            flow: Default::default(),
             role: "viewport",
         },
     );
@@ -171,10 +182,18 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
     // The initial containing block has the size of the viewport.
     let icb = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     cx.resolve_abs(0, &mut view, icb, true);
+    flip::reframe(&mut view, mode, Mode::Htb, None);
     view.compute_overflow();
     // The table of the widths goes away with this function.
     meter::sub(cx.widths_bytes);
     view
+}
+
+/// True for the box of a flow (`BoxKind::Orthogonal`) whose writing mode has the inline axis of the formatting
+/// context around it: `vertical-lr` in `vertical-rl`, for example. Only the direction of an axis is different,
+/// so the box has the sizes that it has without the change.
+pub(super) fn parallel(b: &LayoutBox) -> bool {
+    b.children.first().is_some_and(|inner| inner.style.space.is_vertical() == b.style.space.is_vertical())
 }
 
 impl<'a> LayoutCx<'a> {
@@ -216,6 +235,26 @@ impl<'a> LayoutCx<'a> {
         if text.is_empty() {
             return 0.0;
         }
+        if style.space.is_vertical() && !(text.is_ascii() && crate::writing::text_flow(style, 'A') != crate::writing::TextFlow::Upright) {
+            // Vertical text: the length of the text along the line. An upright character has a cell with the
+            // height of the font size. Sideways text has the width that it has in a horizontal line.
+            let mut sum = 0.0;
+            for (from, to, flow) in crate::writing::flow_runs(style, text) {
+                let part = &text[from..to];
+                sum += if flow == crate::writing::TextFlow::Upright {
+                    let spaces = part.chars().filter(|c| *c == ' ' || *c == '\u{00A0}').count() as f32;
+                    crate::writing::cells(part) as f32 * (style.font_size + style.letter_spacing) + spaces * style.word_spacing
+                } else {
+                    self.measure_run(style, part)
+                };
+            }
+            return sum;
+        }
+        self.measure_run(style, text)
+    }
+
+    /// The width of text that has the form of horizontal text.
+    fn measure_run(&mut self, style: &ComputedStyle, text: &str) -> f32 {
         let font = self.font(style);
         // The table keeps the widths of words. A long text does not come again, and the parts of a long word
         // that breaks between its characters would fill the table with copies of the word.
@@ -267,6 +306,7 @@ impl<'a> LayoutCx<'a> {
                 last_baseline: None,
                 overflow: Rect::default(),
                 sticky: Default::default(),
+                flow: Default::default(),
                 role,
             },
         )
@@ -373,8 +413,19 @@ impl<'a> LayoutCx<'a> {
         h.max(0.0)
     }
 
-    /// The intrinsic size of a replaced element: width, height.
-    fn replaced_intrinsic(&self, r: &Replaced) -> (f32, f32) {
+    /// The intrinsic size of a replaced element in the space of the style of its box: width, height. In a
+    /// vertical formatting context, the width of that space is the height of the picture.
+    fn replaced_intrinsic(&self, b: &LayoutBox, r: &Replaced) -> (f32, f32) {
+        let (w, h) = self.replaced_physical(r);
+        if b.style.space.is_vertical() {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
+
+    /// The intrinsic size of a replaced element on the screen: width, height.
+    fn replaced_physical(&self, r: &Replaced) -> (f32, f32) {
         match r {
             Replaced::Image { info: Some(info), density } => (info.width as f32 / density, info.height as f32 / density),
             Replaced::Image { info: None, .. } => (24.0, 24.0),
@@ -397,11 +448,12 @@ impl<'a> LayoutCx<'a> {
     /// The used content-box size of a replaced element (CSS 2.2 sections 10.3.2, 10.6.2, and 10.4).
     pub fn replaced_size(&self, b: &LayoutBox, r: &Replaced, cb: Cb, dims: &Dims) -> GSize {
         let style = &b.style;
-        let (iw, ih) = self.replaced_intrinsic(r);
+        let (iw, ih) = self.replaced_intrinsic(b, r);
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
         let ratio = match r {
+            Replaced::Svg { ratio, .. } if style.space.is_vertical() => ratio.map(|r| 1.0 / r),
             Replaced::Svg { ratio, .. } => *ratio,
             _ => ratio,
         };
@@ -521,11 +573,19 @@ impl<'a> LayoutCx<'a> {
                 let has_percent = matches!(b.style.width, Size::Lp(lp) if lp.has_percent())
                     || matches!(b.style.max_width, Size::Lp(lp) if lp.has_percent());
                 if has_percent {
-                    return (0.0, self.replaced_intrinsic(r).0);
+                    return (0.0, self.replaced_intrinsic(b, r).0);
                 }
                 let dims = self.dims(&b.style, 0.0);
                 let size = self.replaced_size(b, r, Cb { width: 0.0, height: None }, &dims);
                 (size.width, size.width)
+            }
+            BoxKind::Orthogonal if parallel(b) => match b.children.first() {
+                Some(inner) => self.intrinsic(inner),
+                None => (0.0, 0.0),
+            },
+            BoxKind::Orthogonal => {
+                let w = self.orthogonal_width(b, None);
+                (w, w)
             }
             BoxKind::Flex => flex::intrinsic(self, b),
             BoxKind::Grid => grid::intrinsic(self, b),
@@ -651,6 +711,14 @@ impl<'a> LayoutCx<'a> {
     /// a positioned box, a table cell content. `available` is the width that the margin box can have.
     pub fn auto_or_specified_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
+        if b.kind == BoxKind::Orthogonal && !parallel(b) {
+            // The width is the block size of the orthogonal flow: the content gives it.
+            let w = match style.width {
+                Size::Lp(_) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
+                _ => self.orthogonal_width(b, Some(cb)),
+            };
+            return self.clamp_width(b, w, cb.width, dims);
+        }
         // `calc-size()`: the width of its basis first, then the calculation.
         let calc = match style.width {
             Size::Calc(c) => Some(c),
@@ -713,6 +781,9 @@ impl<'a> LayoutCx<'a> {
     }
 
     fn layout_box_kind(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+        if b.kind == BoxKind::Orthogonal {
+            return self.layout_orthogonal(b, content_w, cb, forced_height);
+        }
         let mark = self.abs.len();
         let dims = self.dims(&b.style, cb.width);
         let mut frag = match &b.kind {
@@ -763,8 +834,107 @@ impl<'a> LayoutCx<'a> {
 
     /// Lays out a float, an inline-block, or another box whose width shrinks to fit. Returns the fragment at (0, 0).
     pub fn layout_shrink(&mut self, b: &'a LayoutBox, cb: Cb, available: f32) -> Fragment {
+        let w = self.shrink_width(b, cb, available);
+        self.layout_box(b, w, cb, None)
+    }
+
+    /// The containing block of an orthogonal flow in the logical space of the flow. `cb` is the containing block
+    /// in the space of the formatting context around the flow. The inline size that is available is the block
+    /// size of the containing block if it is definite, and the size of the viewport if not (CSS Writing Modes 4,
+    /// section 7.3.1).
+    fn orthogonal_cb(&self, inner: &LayoutBox, cb: Option<Cb>) -> Cb {
+        let fallback = inner.style.space.size(self.viewport).width;
+        match cb {
+            Some(cb) => Cb { width: cb.height.unwrap_or(fallback), height: Some(cb.width).filter(|w| w.is_finite()) },
+            None => Cb { width: fallback, height: None },
+        }
+    }
+
+    /// The content-box width of the box of an orthogonal flow whose `width` is `auto`: the block size that
+    /// the content has when its inline size shrinks to fit (CSS Writing Modes 4, section 7.3.2).
+    fn orthogonal_width(&mut self, b: &'a LayoutBox, cb: Option<Cb>) -> f32 {
+        let Some(inner) = b.children.first() else { return 0.0 };
+        if crate::guard::stack_low() {
+            return 0.0;
+        }
+        let cb_in = self.orthogonal_cb(inner, cb);
+        let dims = self.dims(&inner.style, cb_in.width);
+        // The layout of the flow is not a part of the search for an intrinsic width around it.
+        let sizing = std::mem::take(&mut self.sizing);
+        let mark = self.abs.len();
+        let frag = self.layout_shrink(inner, cb_in, cb_in.width);
+        self.abs.truncate(mark);
+        self.sizing = sizing;
+        (frag.rect.height - dims.bp_v()).max(0.0)
+    }
+
+    /// Lays out the box of an orthogonal flow (`BoxKind::Orthogonal`). The layout of the content is in the
+    /// logical space of the flow; the fragment comes back in the space of the formatting context around it.
+    /// `content_w` is the block size of the flow, and `forced_height` is its inline size.
+    fn layout_orthogonal(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+        let Some(inner) = b.children.first() else {
+            let dims = self.dims(&b.style, cb.width);
+            return self.make_box(b, GSize::new(content_w, forced_height.unwrap_or(0.0)), &dims, "block");
+        };
+        let (from, to) = (inner.style.space, b.style.space);
+        if parallel(b) {
+            // The two writing modes have the same inline axis: the sizes are the same in the two spaces.
+            let mark = self.abs.len();
+            let mut frag = self.layout_box(inner, content_w, cb, forced_height);
+            let size = GSize::new(frag.rect.width, frag.rect.height);
+            for e in &mut self.abs[mark..] {
+                e.pos = flip::repoint(e.pos, from, to, size);
+            }
+            flip::reframe(&mut frag, from, to, None);
+            if let Some(bf) = frag.as_box_mut() {
+                bf.style = b.style.clone();
+                bf.flow = Some(from);
+            }
+            return frag;
+        }
+        let cb_in = self.orthogonal_cb(inner, Some(cb));
+        let dims = self.dims(&inner.style, cb_in.width);
+        let sizing = std::mem::take(&mut self.sizing);
+        let mark = self.abs.len();
+        let w = match forced_height {
+            Some(h) => h,
+            None => self.shrink_width(inner, cb_in, cb_in.width),
+        };
+        let mut frag = self.layout_box(inner, w, cb_in, None);
+        if (frag.rect.height - dims.bp_v() - content_w).abs() > 0.01 {
+            // The formatting context around the flow gave the box another block size.
+            self.abs.truncate(mark);
+            frag = self.layout_box(inner, w, cb_in, Some(content_w));
+        }
+        self.sizing = sizing;
+        // The positioned boxes that wait for a containing block around the flow.
+        let size = GSize::new(frag.rect.width, frag.rect.height);
+        for e in &mut self.abs[mark..] {
+            e.pos = flip::repoint(e.pos, from, to, size);
+        }
+        flip::reframe(&mut frag, from, to, None);
+        if let Some(bf) = frag.as_box_mut() {
+            // The fragment has the style of the box for the formatting context around the flow, and it keeps
+            // the writing mode of its content.
+            bf.style = b.style.clone();
+            bf.flow = Some(from);
+        }
+        if to.is_vertical() {
+            // In a vertical line, the center of the box is on the center line of the upright text around it.
+            let m = self.metrics(&b.style);
+            let baseline = (frag.rect.height + m.ascent - m.descent) / 2.0;
+            if let Some(bf) = frag.as_box_mut() {
+                bf.first_baseline = Some(baseline);
+                bf.last_baseline = Some(baseline);
+            }
+        }
+        frag
+    }
+
+    /// The content-box width of a float, an inline-block, or another box whose width shrinks to fit.
+    pub fn shrink_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32) -> f32 {
         let dims = self.dims(&b.style, cb.width);
-        let w = match &b.kind {
+        match &b.kind {
             BoxKind::Replaced(r) => {
                 // CSS Sizing 3, section 5.2.1: for the max-content width, a percentage in `max-width` is `none`.
                 let no_limit = !available.is_finite()
@@ -819,8 +989,7 @@ impl<'a> LayoutCx<'a> {
                 }
             }
             _ => self.auto_or_specified_width(b, cb, available, &dims),
-        };
-        self.layout_box(b, w, cb, None)
+        }
     }
 
     /// Records what a subgrid gets from the grid of its parent. The parent calls this before it lays out the box.
@@ -879,13 +1048,21 @@ impl<'a> LayoutCx<'a> {
         let pending: Vec<AbsPending<'a>> = self.abs.drain(mark..).collect();
         let mut keep = Vec::new();
         let cb_rtl = frag.as_box().is_some_and(|b| b.style.direction == Direction::Rtl);
+        // The space of `frag` and of `cb_rect`: the logical space of the writing mode of the box.
+        let space = frag.as_box().map_or(Mode::Htb, |b| b.style.space);
+        let outer = GSize::new(frag.rect.width, frag.rect.height);
         for entry in pending {
             if !all && entry.b.style.position == Position::Fixed {
                 keep.push(entry);
                 continue;
             }
             let inner_mark = self.abs.len();
-            let mut child = self.layout_absolute(entry.b, cb_rect, cb_rtl, entry.pos, entry.rtl);
+            // The style of the box is for the writing mode of its parent. If that is not the writing mode of
+            // the containing block, the layout is in the space of the parent, and the result goes to `space`.
+            let own = entry.b.style.space;
+            let outer_own = own.size(space.size(outer));
+            let (cb_rect, pos) = (flip::rerect(cb_rect, space, own, outer), flip::repoint(entry.pos, space, own, outer));
+            let mut child = self.layout_absolute(entry.b, cb_rect, cb_rtl && own == space, pos, entry.rtl);
             if all {
                 // This is the viewport or a box with a filter: it is also the containing block of the fixed boxes
                 // inside `child`.
@@ -896,6 +1073,12 @@ impl<'a> LayoutCx<'a> {
                 // A fixed box inside `child` stays in the list for the viewport. Its position was relative to `child`.
                 let (dx, dy) = (child.rect.x, child.rect.y);
                 self.shift_abs(inner_mark, dx, dy);
+            }
+            if own != space {
+                for e in &mut self.abs[inner_mark..] {
+                    e.pos = flip::repoint(e.pos, own, space, outer_own);
+                }
+                flip::reframe(&mut child, own, space, Some(outer_own));
             }
             child.compute_overflow();
             frag.children.push(child);
