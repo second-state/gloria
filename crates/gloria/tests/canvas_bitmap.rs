@@ -152,12 +152,13 @@ fn a_bitmap_counts_in_the_memory_of_the_canvases() {
     let mut h = page("", &[]);
     h.page.set_canvas_limit(1024 * 1024);
     let before = h.page.canvas_memory();
-    assert_eq!(wait(&mut h, "const o = new OffscreenCanvas(100, 100); o.getContext('2d').fillRect(0, 0, 1, 1); globalThis.list = []; keep(createImageBitmap(o), (b) => { list.push(b); return 1; })"), "1");
+    // A global holds the canvas: a collection must not free it before the count.
+    assert_eq!(wait(&mut h, "globalThis.o = new OffscreenCanvas(100, 100); o.getContext('2d').fillRect(0, 0, 1, 1); globalThis.list = []; keep(createImageBitmap(o), (b) => { list.push(b); return 1; })"), "1");
     assert_eq!(h.page.canvas_memory() - before, 2 * 100 * 100 * 4);
     // The page has no room for a large bitmap.
     assert_eq!(wait(&mut h, "keep(createImageBitmap(list[0], { resizeWidth: 1000, resizeHeight: 1000 }))"), "rejects InvalidStateError");
     // A bitmap and a canvas that no script holds give their memory back.
-    eval(&mut h, "list.length = 0; return 0");
+    eval(&mut h, "list.length = 0; delete globalThis.o; return 0");
     h.page.gc();
     assert_eq!(h.page.canvas_memory(), before);
 }
