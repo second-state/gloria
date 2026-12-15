@@ -257,6 +257,13 @@ impl Finder {
         self.push(Entry::new(Class::SP, false), false);
     }
 
+    /// Takes away the space at the end of the text in work: the white space at the end of a ruby base goes away.
+    pub fn drop_space(&mut self) {
+        if self.entries.last().is_some_and(|e| e.class() == Class::SP) {
+            self.entries.pop();
+        }
+    }
+
     /// Ends the text in work: a forced line break is here.
     pub fn boundary(&mut self) {
         let start = self.breaks.len();

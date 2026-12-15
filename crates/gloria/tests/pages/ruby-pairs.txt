@@ -1,0 +1,109 @@
+viewport <anon> 0,0 400x314
+  block <html> 0,20 400x294
+    block <body> 0,20 400x294
+      block <p> 0,20 400x30
+        line 0,20 400x30
+          inline <ruby> 0,30 40x20
+            inline <anon> 0,30 40x20
+              text "日本" 0,30 40x20
+            ruby-text <rt> 0,20 40x10
+              line 0,20 40x10
+                text "に" 1.67,20 10x10
+                text "ほ" 15,20 10x10
+                text "ん" 28.33,20 10x10
+          text "語と" 40,30 40x20
+          inline <ruby> 80,30 40x20
+            inline <anon> 80,30 20x20
+              text "漢" 80,30 20x20
+            ruby-text <rt> 80,20 20x10
+              line 80,20 20x10
+                text "かん" 80,20 20x10
+            inline <anon> 100,30 20x20
+              text "字" 100,30 20x20
+            ruby-text <rt> 100,20 20x10
+              line 100,20 20x10
+                text "じ" 105,20 10x10
+          text "。" 120,30 20x20
+      block <p> 0,70 90x60
+        line 0,70 90x30
+          inline <ruby> 0,80 80x20
+            inline <rb> 0,80 20x20
+              text "東" 0,80 20x20
+            ruby-text <rt> 0,70 20x10
+              line 0,70 20x10
+                text "とう" 0,70 20x10
+            inline <rb> 20,80 20x20
+              text "南" 20,80 20x20
+            ruby-text <rt> 20,70 20x10
+              line 20,70 20x10
+                text "なん" 20,70 20x10
+            inline <rb> 40,80 20x20
+              text "西" 40,80 20x20
+            ruby-text <rt> 40,70 20x10
+              line 40,70 20x10
+                text "せい" 40,70 20x10
+            inline <rb> 60,80 20x20
+              text "北" 60,80 20x20
+            ruby-text <rt> 60,70 20x10
+              line 60,70 20x10
+                text "ほく" 60,70 20x10
+        line 0,100 90x30
+          inline <ruby> 0,110 30x20
+            inline <rb> 0,110 30x20
+              text "中" 5,110 20x20
+            ruby-text <rt> 0,100 30x10
+              line 0,100 30x10
+                text "ちゅう" 0,100 30x10
+      block <p> 0,150 400x44
+        line 0,150 400x44
+          inline <ruby> 0,162 40x20
+            inline <anon> 0,162 40x20
+              inline <rb> 0,162 20x20
+                text "東" 0,162 20x20
+              ruby-text <rt> 0,152 20x10
+                line 0,152 20x10
+                  text "とう" 0,152 20x10
+              inline <rb> 20,162 20x20
+                text "南" 20,162 20x20
+              ruby-text <rt> 20,152 20x10
+                line 20,152 20x10
+                  text "なん" 20,152 20x10
+            ruby-text <anon> 0,182 40x10
+              line 0,182 40x10
+                text "SE" 15,182 10x10
+      block <p> 0,214 400x50
+        line 0,214 400x50
+          inline <ruby> 0,234 20x20
+            inline <anon> 0,234 20x20
+              text "下" 0,234 20x20
+            ruby-text <rt> 0,254 20x10
+              line 0,254 20x10
+                text "した" 0,254 20x10
+          text " " 20,234 10x20
+          inline <ruby> 30,234 60x20
+            inline <anon> 30,234 60x20
+              text "語語語" 30,234 60x20
+            ruby-text <rt> 30,224 60x10
+              line 30,224 60x10
+                text "ご" 30,224 10x10
+          text " " 90,234 10x20
+          inline <ruby> 100,234 20x20
+            inline <anon> 100,234 20x20
+              inline <ruby> 100,234 20x20
+                inline <anon> 100,234 20x20
+                  text "日" 100,234 20x20
+                ruby-text <rt> 100,224 20x10
+                  line 100,224 20x10
+                    text "a" 107.5,224 5x10
+            ruby-text <rt> 100,214 20x10
+              line 100,214 20x10
+                text "b" 107.5,214 5x10
+      flex <div> 0,284 400x30
+        block <ruby> 0,284 20x30
+          line 0,284 20x30
+            inline <anon> 0,294 20x20
+              inline <anon> 0,294 20x20
+                text "本" 0,294 20x20
+              ruby-text <rt> 0,284 20x10
+                line 0,284 20x10
+                  text "ほん" 0,284 20x10

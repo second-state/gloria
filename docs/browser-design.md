@@ -696,7 +696,7 @@ pseudo-element only on an element that can use it, and only if a selector of an 
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
+`outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`.
 
@@ -714,14 +714,14 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
 `css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
-`supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
+`supports` is false for them. The list now: `display: -webkit-box`,
 `hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
 a gradient in `list-style-image`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
 regions). `background-clip: text` does not parse.
 `text-combine-upright: digits` does not parse.
-A property that the engine does not know does not parse, so the answer is false (`ruby-position`, and so on).
+A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
 Later rounds: 3D transforms,
@@ -1580,11 +1580,89 @@ The limits:
 - A wheel event keeps its axes: a vertical wheel does not scroll a `vertical-rl` document on the horizontal axis.
 - The flow-relative values of `float`, `clear`, `caption-side`, and `resize` are not done. `text-align` has
   `start` and `end`; `left` is the top end of a vertical line, and the bottom end for `sideways-lr`.
-- Ruby, `text-emphasis`, `text-underline-position`, and `glyph-orientation-vertical` are not done.
+- `glyph-orientation-vertical` is not done.
 
 The tests are `crates/gloria/tests/vertical.rs`, the unit tests of `writing/mod.rs`, the pages
 `tests/pages/vertical-*.html`, the case `orthogonal_flows` of `tests/layout_time.rs`, and
 `crates/gloria-ref/pages/vertical.html`.
+
+### Ruby and emphasis marks
+
+Ruby is CSS Ruby Annotation Layout 1. The emphasis marks and `text-underline-position` are CSS Text Decoration 3.
+The host draws an annotation and a mark as usual text items: the host interface does not change. All places are
+in the logical space of the line, so the rules are the same for horizontal and for vertical lines: the over side is
+the right side of a vertical line.
+
+**The box tree** (`layout/ruby.rs`). `display` has `ruby`, `ruby-base`, `ruby-text`, `ruby-base-container`, and
+`ruby-text-container`. The tree builder gives the children of a `ruby` box to `ruby::pairs` after it made them:
+
+- A segment is a row of bases and the levels of annotations after it. Annotation n of a level belongs to base n.
+  Consecutive `rt` children of the `ruby` element are one level, and each `rtc` element is one level.
+- A base with annotations is a `BoxKind::RubyPair`: the first child is the base, an inline box, and the other
+  children are the annotations, block containers with the display `ruby-text`. A base without an annotation is usual
+  inline content. An annotation without a base gets an empty base.
+- Text that is not in a ruby box is an anonymous base. Text in an `rtc` is an anonymous annotation. If it is the
+  only content of the `rtc`, it spans all bases of its segment: the base of its pair contains the pairs of the bases.
+- White space at the ends of a `ruby` element and before an annotation goes away, and white space between two bases
+  or two segments stays. The white space at the two ends of a base or of an annotation goes away in the inline layout.
+- A replaced element or a form control with a ruby display is usual inline content.
+- Ruby boxes without a `ruby` box around them get an anonymous one. The content of a ruby box is inline-level: the
+  cascade changes `block` to `inline-block` there (`fix_display`). A `ruby` element that is a float or the item of
+  a flex container has `display: block ruby`: a block container with one anonymous `ruby` box.
+
+**The inline layout** (`layout/inline/ruby.rs`). The text of a base is text of the line: the units of the base are
+between `Unit::PairOpen` and `Unit::PairClose`, and the selection, the caret, and the break opportunities read it as
+all other text.
+
+- `place_pairs` lays out each annotation with its max-content width. The width of a pair is the width of its widest
+  part. The narrower parts get `Unit::Gap` units as `ruby-align` says. A justification opportunity is at each space
+  and at the two sides of each wide character (`linebreak::is_wide`); Latin text has none, so it is in the middle.
+- The line breaks before a pair if the text permits a break before the first character of the base. It does not
+  break in a pair. A forced line break in a base or in an annotation does nothing.
+- The annotations do not change the height of the line if `line-height` of the `ruby` element has room for the
+  base and the annotations. If not, the box gets the missing room, first at the top (`Extent::room`). An annotation
+  can thus be in the room of the line before: equal lines do not overlap (CSS Ruby 1, section 3.4).
+- `ruby-position`: `over`, `under`, and `alternate` (the initial value), which puts each level at the side opposite
+  to the level before it. Two levels at one side go outward in the order of the levels.
+- Each ruby box is isolated for the bidirectional algorithm. A `PairOpen` has the level of the text around the
+  pair, so that the reordering moves each pair alone.
+- In `editing::geom`, the line of an annotation knows the block of its base (`Line::base`). The arrow keys go along
+  the line of the base, and the pointer can put the caret into an annotation.
+
+**The emphasis marks** (`layout/inline/emphasis.rs`). A run of text with `text-emphasis-style` has a `Mark`: the
+text of the mark and a style with one half of the font size and the color `text-emphasis-color`. Each mark is a text
+fragment without a node, a child of the fragment of its text, in the middle of its character. The paint draws the
+marks after the text; the hit test and the selection do not see them.
+
+- Each typographic character unit has one mark, but not the spaces, the control characters, the characters without
+  an assignment, and the punctuation (the categories Z, Cc, Cf, Cn, and P). The symbols that the specification
+  names (`#`, `%`, `&`, `@`, U+00A7, U+00B6, and others) have a mark.
+- A mark in vertical text is upright. The cell of `text-combine-upright` has one mark.
+- `text-emphasis-position`: the engine reads `over` and `under` in horizontal lines and in the `sideways` modes, and
+  `left` and `right` in vertical lines. The style sheet of the user agent gives `under right` for `lang=zh`.
+- The marks need room in the line by the same rule as the annotations. In a ruby pair, a mark at the side of an
+  annotation is outside of the annotation.
+
+**`text-underline-position`** changes only the paint (`paint::build::text_items`). `under` puts the underline below
+the descent in horizontal lines. In vertical lines, the underline is at the left side for `under` and `left`, and at
+the right side for `right`; the overline is then at the left side.
+
+The limits:
+
+- `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are not done: they do not parse. An
+  annotation that is wider than its base makes the pair wide, and it does not go over the text next to the pair.
+- An annotation with the same text as its base shows (the specification hides it).
+- `rtc` and `rbc` give only their styles to their content. They have no fragment, so their borders, their
+  backgrounds, and `getBoundingClientRect` show nothing.
+- An annotation that spans bases is outside of the other levels at its side, also if its level comes first. The
+  line does not break between the bases that it spans.
+- `writing-mode` of a `ruby` or `rb` element has no effect. An `rt` element with another writing mode is an
+  orthogonal flow.
+- `text-underline-position: from-font` and `text-decoration-skip-ink` are not done.
+- A string of `text-emphasis-style` draws its first typographic character unit only.
+
+The tests are `crates/gloria/tests/ruby.rs`, the pages `tests/pages/ruby-*.html` and `emphasis.html`, the cases
+`layout-deep-ruby*` of the stack probe, and `crates/gloria-ref/pages/ruby.html`.
 
 ### Table layout
 
@@ -4777,7 +4855,8 @@ Implemented:
   grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`);
   multi-column layout (section 6, "Multi-column layout"; the tests are `tests/multicol.rs`, the three `multicol-*.html`
   pages, and `gloria-ref/pages/multicol.html`); vertical writing modes (section 6, "Vertical writing"; the tests are
-  `tests/vertical.rs`, the four `vertical-*.html` pages, and `gloria-ref/pages/vertical.html`); tables with automatic and fixed layout,
+  `tests/vertical.rs`, the four `vertical-*.html` pages, and `gloria-ref/pages/vertical.html`); ruby, emphasis marks, and
+  `text-underline-position` (section 6, "Ruby and emphasis marks"; the tests are `tests/ruby.rs` and `gloria-ref/pages/ruby.html`); tables with automatic and fixed layout,
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
   (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;

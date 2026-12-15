@@ -30,3 +30,7 @@ Use one name for one concept. Read this page before you write documents or code.
 | logical space | The coordinates in which the layout of a formatting context works: x is the inline axis and y is the block axis of its writing mode (`writing::Mode`). For `horizontal-tb` it is the physical space. | logical coordinates, flow space, abstract space |
 | orthogonal flow | The content of a box whose writing mode is not the writing mode of the formatting context around it. The box is `BoxKind::Orthogonal` around the box of the content. | island, rotated box |
 | upright, sideways | The two forms of a character in a vertical line: it stands, or it is turned 90 degrees with its line (`writing::TextFlow`). | rotated text, vertical glyph (for the form) |
+| base, annotation | The text of ruby, and the small text next to it. The elements are `rb` and `rt`. | ruby text (for the annotation), furigana |
+| pair | A base and its annotations (`BoxKind::RubyPair`). A line does not break in a pair. | ruby column, ruby segment (a segment is a row of pairs) |
+| level | The annotations of one segment at one place: a row of `rt` elements, or one `rtc` element. | |
+| emphasis mark | A small sign next to a character (`text-emphasis`). | accent mark, boten |

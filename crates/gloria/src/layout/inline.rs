@@ -3,7 +3,7 @@
 use super::block::Flow;
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
-use super::linebreak::{cluster_start, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR};
+use super::linebreak::{cluster_start, is_wide, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR};
 use super::tree::{BoxKind, LayoutBox};
 use super::{Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
@@ -14,6 +14,12 @@ use crate::style::*;
 use crate::writing::TextFlow;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+mod emphasis;
+mod ruby;
+
+use emphasis::Mark;
+use ruby::{place_pairs, spread, Extent, Pair};
 
 /// The text of one text box, with the data that all its words share.
 struct Run {
@@ -29,6 +35,8 @@ struct Run {
     break_anywhere: bool,
     /// The min-content width of the text reads the breaks of `break_anywhere` (`overflow-wrap: anywhere`).
     anywhere_min: bool,
+    /// The emphasis mark of the characters.
+    mark: Option<Box<Mark>>,
 }
 
 /// One inline box.
@@ -37,6 +45,8 @@ struct IBox<'a> {
     dims: Dims,
     metrics: FontMetrics,
     line_height: f32,
+    /// The box is the base of a ruby pair.
+    pair: Option<usize>,
 }
 
 impl IBox<'_> {
@@ -84,6 +94,12 @@ enum Unit<'a> {
     Abs(&'a LayoutBox),
     /// A float that a line placed already.
     Done,
+    /// The start and the end of the base of a ruby pair (`ruby`). The level is the level of the text around the
+    /// pair, or `None` if the bidirectional algorithm did not run.
+    PairOpen(usize, Option<u8>),
+    PairClose(usize),
+    /// Empty space in a ruby base or in an annotation.
+    Gap { width: f32, level: u8 },
 }
 
 struct Collector<'a, 'c> {
@@ -91,6 +107,9 @@ struct Collector<'a, 'c> {
     units: Vec<Unit<'a>>,
     runs: Vec<Run>,
     boxes: Vec<IBox<'a>>,
+    pairs: Vec<Pair<'a>>,
+    /// Not zero in a ruby base and in an annotation: a forced line break does nothing there.
+    one_line: usize,
     state: SegState,
     /// The characters of the content, for the break opportunities.
     finder: Finder,
@@ -147,6 +166,7 @@ impl<'a> Collector<'a, '_> {
             }
             match &c.kind {
                 BoxKind::Text(text) => self.text(c, text),
+                BoxKind::Br if self.one_line > 0 => {}
                 BoxKind::Br => {
                     let mark = c.node.map(|_| {
                         self.runs.push(Run {
@@ -158,6 +178,7 @@ impl<'a> Collector<'a, '_> {
                             hyphens: false,
                             break_anywhere: false,
                             anywhere_min: false,
+                            mark: None,
                         });
                         super::meter::add(std::mem::size_of::<Run>());
                         self.bytes += std::mem::size_of::<Run>();
@@ -175,7 +196,7 @@ impl<'a> Collector<'a, '_> {
                     let dims = self.cx.dims(&c.style, self.cb.width);
                     let metrics = self.cx.metrics(&c.style);
                     let line_height = self.cx.line_height(&c.style);
-                    self.boxes.push(IBox { b: c, dims, metrics, line_height });
+                    self.boxes.push(IBox { b: c, dims, metrics, line_height, pair: None });
                     self.push(Unit::Open(k));
                     // When the stack is low (`gloria_js::guard`), the inline box is empty.
                     if !crate::guard::stack_low() {
@@ -183,6 +204,7 @@ impl<'a> Collector<'a, '_> {
                     }
                     self.push(Unit::Close(k));
                 }
+                BoxKind::RubyPair(sides) => self.pair(c, sides),
                 _ => {
                     // An atomic inline: an inline-block, a replaced element, an inline table, an inline flex container.
                     let start = self.cx.abs.len();
@@ -228,6 +250,7 @@ impl<'a> Collector<'a, '_> {
             let run = match run {
                 Some(run) => run,
                 None => {
+                    let mark = emphasis::mark(self.cx, style).map(Box::new);
                     self.runs.push(Run {
                         style: style.clone(),
                         node: c.node,
@@ -238,6 +261,7 @@ impl<'a> Collector<'a, '_> {
                         break_anywhere: mode.wrap
                             && (style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord),
                         anywhere_min: style.overflow_wrap == OverflowWrap::Anywhere || style.word_break == WordBreak::BreakWord,
+                        mark,
                     });
                     *run.insert(self.runs.len() - 1)
                 }
@@ -250,6 +274,7 @@ impl<'a> Collector<'a, '_> {
                         let width = self.cx.measure(style, &seg.text);
                         self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, solid: mode.break_spaces, level: 0, src });
                     }
+                    SegKind::Newline if self.one_line > 0 => {}
                     SegKind::Newline => self.push(Unit::Newline(Clear::None, Some((run, src.0)))),
                 }
             }
@@ -539,6 +564,8 @@ fn resolve_paragraph<'a>(
             Unit::Atomic { b, frag, dims, break_before, abs, .. } => {
                 out.push(Unit::Atomic { b, frag, dims, break_before, abs, level: levels[start] });
             }
+            // The next character is the isolate initiator of the base.
+            Unit::PairOpen(k, _) => out.push(Unit::PairOpen(k, Some(levels.get(start).copied().unwrap_or(resolved.level)))),
             other => out.push(other),
         }
     }
@@ -615,7 +642,9 @@ struct Leaf<'a> {
 
 enum LeafKind<'a> {
     /// A word or a space: the unit has the text.
-    Text { unit: usize, run: usize, space: bool },
+    Text { unit: usize, run: usize, space: bool, pair: Option<usize> },
+    /// Empty space in a ruby base or in an annotation.
+    Gap,
     Atom { b: &'a LayoutBox, frag: Fragment, dims: Dims, abs: (usize, usize), v: AtomV },
     /// The place of an absolutely positioned box.
     Abs { b: &'a LayoutBox, block_level: bool, sy: f32 },
@@ -636,11 +665,13 @@ const BALANCE_TRIES: usize = 24;
 /// the lines as the loop of `layout_inline` does: change the two together. `None`: more than `BALANCE_LINES`
 /// lines, a float, a part without a break opportunity that is wider than the line, or an inline box whose end is
 /// after `full`, the end of the line box.
-fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], indent: f32, avail: f32, full: f32) -> Option<usize> {
+fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], pairs: &[Pair], indent: f32, avail: f32, full: f32) -> Option<usize> {
     let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indent);
     let mut last_break: Option<usize> = None;
     let (mut has_content, mut after_solid) = (false, false);
     let mut shy_before: Option<usize> = None;
+    // The ruby pair around the unit: the line has the width of the pair already.
+    let mut in_pair: Option<usize> = None;
     let mut read = 0;
     let count = loop {
         let Some(unit) = units.get(j) else { break Some(lines) };
@@ -651,6 +682,14 @@ fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], 
             Unit::Newline(..) => break Some(lines),
             Unit::Float(_) => break None,
             Unit::Done | Unit::Raw { .. } | Unit::Abs(_) => 0.0,
+            Unit::PairClose(k) => {
+                if in_pair == Some(*k) {
+                    in_pair = None;
+                }
+                0.0
+            }
+            _ if in_pair.is_some() => 0.0,
+            Unit::Gap { width, .. } => *width,
             Unit::Open(k) => boxes[*k].start_edge(),
             Unit::Close(k) => {
                 let edge = boxes[*k].end_edge();
@@ -670,8 +709,9 @@ fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], 
                 (after_solid, shy_before) = (false, None);
                 if has_content || !*collapsible { *width } else { 0.0 }
             }
-            Unit::Word { .. } | Unit::Atomic { .. } => {
+            Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) => {
                 let (width, break_before, shy) = match unit {
+                    Unit::PairOpen(k, _) => (pairs[*k].width, pairs[*k].break_before, None),
                     Unit::Word { width, break_before, shy, run, .. } => (*width, *break_before, shy.then_some(*run)),
                     Unit::Atomic { frag, dims, break_before, .. } => {
                         (frag.as_ref().map_or(0.0, |f| f.rect.width) + dims.margin.horizontal(), *break_before, None)
@@ -692,7 +732,7 @@ fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], 
                 width
             }
         };
-        let text = matches!(unit, Unit::Word { .. } | Unit::Atomic { .. } | Unit::Space { solid: true, .. });
+        let text = in_pair.is_none() && matches!(unit, Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) | Unit::Space { solid: true, .. });
         match last_break {
             Some(at) if text && w + width > avail + 0.01 => {
                 lines += 1;
@@ -705,6 +745,9 @@ fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], 
             _ => {
                 w += width;
                 j += 1;
+                if let (Unit::PairOpen(k, _), None) = (unit, in_pair) {
+                    in_pair = Some(*k);
+                }
             }
         }
     };
@@ -714,15 +757,15 @@ fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], 
 
 /// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
 /// of lines that it has in the width `avail`. `None`: the paragraph has the lines of `auto`.
-fn balanced_width(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], indent: f32, avail: f32) -> Option<f32> {
-    let lines = count_lines(cx, units, runs, boxes, indent, avail, avail).filter(|n| *n > 1)?;
+fn balanced_width(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], pairs: &[Pair], indent: f32, avail: f32) -> Option<f32> {
+    let lines = count_lines(cx, units, runs, boxes, pairs, indent, avail, avail).filter(|n| *n > 1)?;
     let (mut low, mut high) = (0.0, avail);
     for _ in 0..BALANCE_TRIES {
         if high - low <= 0.5 || super::meter::over() {
             break;
         }
         let middle = (low + high) / 2.0;
-        match count_lines(cx, units, runs, boxes, indent, middle, avail) {
+        match count_lines(cx, units, runs, boxes, pairs, indent, middle, avail) {
             Some(n) if n == lines => high = middle,
             _ => low = middle,
         }
@@ -744,12 +787,16 @@ pub fn layout_inline<'a>(
     // The finder of the layout pass keeps its lists from one inline formatting context to the next. A context
     // in an atomic inline of this one makes its own.
     let finder = std::mem::take(&mut cx.finder);
-    let (mut units, runs, boxes, unit_bytes, mut finder) = {
+    // An annotation of ruby is one line.
+    let annotation = b.style.display == Display::RubyText;
+    let (mut units, runs, boxes, mut pairs, unit_bytes, mut finder) = {
         let mut col = Collector {
             cx,
             units: Vec::new(),
             runs: Vec::new(),
             boxes: Vec::new(),
+            pairs: Vec::new(),
+            one_line: usize::from(annotation),
             state: SegState { after_space: true, in_word: false, space_wraps: None },
             finder,
             cb,
@@ -758,13 +805,22 @@ pub fn layout_inline<'a>(
             bytes: 0,
         };
         col.collect(&b.children);
-        (col.units, col.runs, col.boxes, col.bytes, col.finder)
+        if annotation {
+            col.trim(0);
+        }
+        (col.units, col.runs, col.boxes, col.pairs, col.bytes, col.finder)
     };
     let word_bytes = split_words(cx, &mut units, &runs, &mut finder);
     finder.clear();
     cx.finder = finder;
     let (para_levels, bidi_bytes) = resolve_bidi(cx, &mut units, &runs, &boxes, &b.style);
-    let unit_bytes = unit_bytes + word_bytes + bidi_bytes;
+    let mut unit_bytes = unit_bytes + word_bytes + bidi_bytes;
+    unit_bytes += place_pairs(cx, &mut units, &runs, &boxes, &mut pairs, cb);
+    if annotation && width.is_finite() && !cx.is_sizing() {
+        // The annotation has the width of its pair.
+        let level = para_levels.first().copied().unwrap_or(0);
+        spread(cx, &mut units, 0, width, b.style.ruby_align, level, &runs, &boxes, &mut unit_bytes);
+    }
     // The paragraph of the line in work: a forced line break ends a paragraph.
     let mut para = 0usize;
 
@@ -795,11 +851,11 @@ pub fn layout_inline<'a>(
             (l - origin.x, r - origin.x)
         };
         let (mut left, mut right) = band(floats, y);
-        let indent = if first_line { style.text_indent.resolve(cb.width) } else { 0.0 };
-        if balance && std::mem::take(&mut new_para) {
+        let indent = if first_line && !annotation { style.text_indent.resolve(cb.width) } else { 0.0 };
+        if balance && !annotation && std::mem::take(&mut new_para) {
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
-            let width = if alone { balanced_width(cx, &units[i..], &runs, &boxes, indent, right - left) } else { None };
+            let width = if alone { balanced_width(cx, &units[i..], &runs, &boxes, &pairs, indent, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
         }
         let mut w = indent;
@@ -814,9 +870,11 @@ pub fn layout_inline<'a>(
         let mut shy_before: Option<usize> = None;
         // True if the last unit with text was a space of `break-spaces`.
         let mut after_solid = false;
+        // The ruby pair around the unit: the line has the width of the pair already.
+        let mut in_pair: Option<usize> = None;
         let mut j = i;
         while j < units.len() {
-            let avail = (right - left).min(limit);
+            let avail = if annotation { f32::INFINITY } else { (right - left).min(limit) };
             match &units[j] {
                 Unit::Newline(clear, _) => {
                     line_clear = *clear;
@@ -851,6 +909,13 @@ pub fn layout_inline<'a>(
                 }
                 Unit::Done | Unit::Raw { .. } => {}
                 Unit::Abs(_) => {}
+                Unit::PairClose(k) => {
+                    if in_pair == Some(*k) {
+                        in_pair = None;
+                    }
+                }
+                _ if in_pair.is_some() => {}
+                Unit::Gap { width, .. } => w += *width,
                 Unit::Open(k) => w += boxes[*k].start_edge(),
                 Unit::Close(k) => w += boxes[*k].end_edge(),
                 Unit::Space { width: sw, solid: true, .. } => {
@@ -882,7 +947,7 @@ pub fn layout_inline<'a>(
                     after_solid = false;
                     shy_before = None;
                 }
-                Unit::Word { .. } | Unit::Atomic { .. } => {
+                Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) => {
                     let (uw, break_before, splittable, shy) = match &units[j] {
                         Unit::Word { width, break_before, run, text, shy, .. } => {
                             let r = &runs[*run];
@@ -895,6 +960,7 @@ pub fn layout_inline<'a>(
                             false,
                             None,
                         ),
+                        Unit::PairOpen(k, _) => (pairs[*k].width, pairs[*k].break_before, false, None),
                         _ => unreachable!(),
                     };
                     // The hyphen of a soft hyphen must fit on the line, if the line has another place to end.
@@ -968,6 +1034,9 @@ pub fn layout_inline<'a>(
                     w += uw;
                     has_content = true;
                     after_solid = false;
+                    if let Unit::PairOpen(k, _) = &units[j] {
+                        in_pair = Some(*k);
+                    }
                 }
             }
             j += 1;
@@ -990,6 +1059,7 @@ pub fn layout_inline<'a>(
                 units: &mut units,
                 runs: &runs,
                 boxes: &boxes,
+                pairs: &mut pairs,
                 range: (i, end),
                 open: &mut open,
                 strut: &strut,
@@ -1038,6 +1108,7 @@ struct LineInput<'a, 'u> {
     units: &'u mut Vec<Unit<'a>>,
     runs: &'u [Run],
     boxes: &'u [IBox<'a>],
+    pairs: &'u mut [Pair<'a>],
     range: (usize, usize),
     /// The inline boxes that are open at the start of the line. The function updates the list for the next line.
     open: &'u mut Vec<usize>,
@@ -1061,8 +1132,9 @@ struct Line {
 }
 
 /// The vertical data of one atomic inline on a line.
-#[derive(Clone, Copy)]
 struct AtomV {
+    /// The emphasis mark of a cell with horizontal text in a vertical line, and the content below the mark.
+    mark: Option<Box<(Mark, Extent, Option<usize>)>>,
     /// The distance from the baseline of the line up to the top of the margin box. `None` for `top` and `bottom`.
     above: Option<f32>,
     height: f32,
@@ -1070,7 +1142,7 @@ struct AtomV {
 }
 
 fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Line> {
-    let LineInput { b, units, runs, boxes, range, open, strut, strut_lh, left, right, y, forced, para_level, is_last, container_width, cb } =
+    let LineInput { b, units, runs, boxes, pairs, range, open, strut, strut_lh, left, right, y, forced, para_level, is_last, container_width, cb } =
         input;
     let style = &b.style;
     let (start, end) = range;
@@ -1102,6 +1174,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 first_content.get_or_insert(start + idx);
             }
             Unit::Space { collapsible: false, .. } => {
+                last_content = Some(start + idx);
+                first_content.get_or_insert(start + idx);
+            }
+            Unit::PairClose(_) => {
                 last_content = Some(start + idx);
                 first_content.get_or_insert(start + idx);
             }
@@ -1153,9 +1229,64 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         enter(*k, &mut stack, &mut max_a, &mut max_d);
     }
     let mut atoms: Vec<AtomV> = Vec::new();
+    // The ruby pairs that are open, with the content that they have: the base and its annotations.
+    let mut open_pairs: Vec<Extent> = Vec::new();
+    // The extents of the outermost pairs of the line, and the heights of the emphasis marks in the pair in work.
+    let mut extents: HashMap<usize, Extent> = HashMap::new();
+    let mut pair_marks = (0.0f32, 0.0f32);
+    let mut outer_pair: Option<usize> = None;
+    // The room that `line-height` gives to the innermost inline box.
+    let room_of = |stack: &Vec<(usize, f32)>| -> (f32, f32) {
+        match stack.last() {
+            Some((k, shift)) => {
+                let (a, d) = leaded(&boxes[*k].metrics, boxes[*k].line_height);
+                (a + shift, d - shift)
+            }
+            None => (strut_a, strut_d),
+        }
+    };
     for u in units[start..end].iter() {
         match u {
-            Unit::Open(k) => enter(*k, &mut stack, &mut max_a, &mut max_d),
+            Unit::PairOpen(k, _) => {
+                outer_pair.get_or_insert(*k);
+                open_pairs.push(Extent::EMPTY);
+            }
+            Unit::PairClose(k) => {
+                let Some(mut extent) = open_pairs.pop() else { continue };
+                pairs[*k].stack(&mut extent);
+                if let Some(outer) = open_pairs.last_mut() {
+                    outer.add(extent);
+                    continue;
+                }
+                outer_pair = None;
+                extents.insert(*k, extent);
+                let (over, under) = std::mem::take(&mut pair_marks);
+                let (a, d) = room_of(&stack);
+                let (a, d) = Extent { top: extent.top + over, bottom: extent.bottom + under }.room(a, d);
+                max_a = max_a.max(a);
+                max_d = max_d.max(d);
+            }
+            Unit::Word { run, .. } => {
+                let Some(mark) = &runs[*run].mark else { continue };
+                let (over, under) = if mark.under { (0.0, mark.height()) } else { (mark.height(), 0.0) };
+                if !open_pairs.is_empty() {
+                    pair_marks = (pair_marks.0.max(over), pair_marks.1.max(under));
+                    continue;
+                }
+                let shift = stack.last().map_or(0.0, |s| s.1);
+                let m = &runs[*run].metrics;
+                let (a, d) = room_of(&stack);
+                let (a, d) = Extent { top: m.ascent + shift + over, bottom: m.descent - shift + under }.room(a, d);
+                max_a = max_a.max(a);
+                max_d = max_d.max(d);
+            }
+            Unit::Open(k) => {
+                enter(*k, &mut stack, &mut max_a, &mut max_d);
+                if let (Some(pair), Some((_, shift))) = (open_pairs.last_mut(), stack.last()) {
+                    let (m, d) = (&boxes[*k].metrics, &boxes[*k].dims);
+                    pair.add(Extent { top: m.ascent + shift + d.padding.top + d.border.top, bottom: m.descent - shift + d.padding.bottom + d.border.bottom });
+                }
+            }
             Unit::Close(_) => {
                 stack.pop();
             }
@@ -1183,8 +1314,23 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 if let Some(a) = above {
                     max_a = max_a.max(a);
                     max_d = max_d.max(h - a);
+                    if let Some(pair) = open_pairs.last_mut() {
+                        pair.add(Extent { top: a, bottom: h - a });
+                    }
                 }
-                atoms.push(AtomV { above, height: h, align });
+                let mark = emphasis::cell_mark(cx, ab).map(|mark| {
+                    let (over, under) = if mark.under { (0.0, mark.height()) } else { (mark.height(), 0.0) };
+                    if !open_pairs.is_empty() {
+                        pair_marks = (pair_marks.0.max(over), pair_marks.1.max(under));
+                    } else {
+                        let (a, d) = room_of(&stack);
+                        let (a, d) = Extent { top: pm.ascent + pshift + over, bottom: pm.descent - pshift + under }.room(a, d);
+                        max_a = max_a.max(a);
+                        max_d = max_d.max(d);
+                    }
+                    Box::new((mark, Extent { top: pm.ascent + pshift, bottom: pm.descent - pshift }, outer_pair))
+                });
+                atoms.push(AtomV { mark, above, height: h, align });
             }
             _ => {}
         }
@@ -1225,6 +1371,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let mut spaces = 0usize;
     {
         let mut seen = false;
+        let mut depth = 0usize;
         for (idx, u) in units[start..end].iter().enumerate() {
             let idx = start + idx;
             match u {
@@ -1244,13 +1391,20 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         }
                     } else if !*collapsible || inside {
                         content_width += width;
-                        if inside {
+                        // The justification does not change a ruby pair.
+                        if inside && depth == 0 {
                             spaces += text.len();
                         }
                     }
                 }
                 Unit::Open(k) => content_width += boxes[*k].start_edge(),
                 Unit::Close(k) => content_width += boxes[*k].end_edge(),
+                Unit::PairOpen(..) => {
+                    depth += 1;
+                    seen = true;
+                }
+                Unit::PairClose(_) => depth -= 1,
+                Unit::Gap { width, .. } => content_width += width,
                 _ => {}
             }
         }
@@ -1329,8 +1483,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         enter(*k, false, &mut stack, &mut lines);
     }
     let mut seen = false;
-    let mut atom_index = 0;
+    let mut atoms = atoms.into_iter();
     let mut prev_level = para_level;
+    // The outermost ruby pair around the unit.
+    let mut in_pair: Option<usize> = None;
     #[allow(clippy::needless_range_loop)] // The body reads and replaces units by index.
     for idx in start..end {
         let node = stack.last().copied();
@@ -1338,7 +1494,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             Unit::Word { width, run, level, .. } => {
                 seen = true;
                 prev_level = *level;
-                let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: false }, width: *width, level: *level, node };
+                let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: false, pair: in_pair }, width: *width, level: *level, node };
                 add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
             }
             Unit::Space { text, width, run, collapsible, level, .. } => {
@@ -1349,10 +1505,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         hang_left -= w;
                         w
                     } else {
-                        *width + if inside { justify * text.len() as f32 } else { 0.0 }
+                        *width + if inside && in_pair.is_none() { justify * text.len() as f32 } else { 0.0 }
                     };
                     prev_level = *level;
-                    let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: true }, width: w, level: *level, node };
+                    let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: true, pair: in_pair }, width: w, level: *level, node };
                     add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
                     if !*collapsible {
                         seen = true;
@@ -1382,8 +1538,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             Unit::Atomic { b: ab, frag, dims, abs, level, .. } => {
                 seen = true;
                 let Some(frag) = frag.take() else { continue };
-                let v = atoms[atom_index];
-                atom_index += 1;
+                let Some(v) = atoms.next() else { continue };
                 prev_level = *level;
                 let width = frag.rect.width + dims.margin.horizontal();
                 let leaf = Leaf { kind: LeafKind::Atom { b: ab, frag, dims: *dims, abs: *abs, v }, width, level: *level, node };
@@ -1404,6 +1559,25 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     let leaf = Leaf { kind: LeafKind::Mark { run, at }, width: 0.0, level: para_level, node };
                     add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
                 }
+            }
+            Unit::PairOpen(k, level) => {
+                seen = true;
+                in_pair.get_or_insert(*k);
+                if let Some(level) = *level {
+                    // The text between two isolates: the reordering moves each pair alone.
+                    let leaf = Leaf { kind: LeafKind::Gap, width: 0.0, level, node };
+                    add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+                }
+            }
+            Unit::PairClose(k) => {
+                if in_pair == Some(*k) {
+                    in_pair = None;
+                }
+            }
+            Unit::Gap { width, level } => {
+                prev_level = *level;
+                let leaf = Leaf { kind: LeafKind::Gap, width: *width, level: *level, node };
+                add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
             }
             Unit::Float(_) | Unit::Done | Unit::Raw { .. } => {}
         }
@@ -1449,6 +1623,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         hang: bool,
         /// The form of the text, or `None` for a word of vertical text with characters of two forms.
         flow: Option<TextFlow>,
+        /// The outermost ruby pair around the text.
+        pair: Option<usize>,
     }
     // The form of a text with the style of a run.
     let flow_of = |run: usize, text: &str| -> Option<TextFlow> {
@@ -1469,7 +1645,18 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let run = &runs[p.run];
         let shift = frames.last().map_or(0.0, |f| f.shift);
         let rtl = p.level % 2 == 1;
-        let make = |text: String, x: f32, width: f32, src: (u32, u32), flow: TextFlow| {
+        let justify = if p.pair.is_some() { 0.0 } else { justify };
+        let top = shift + run.metrics.ascent;
+        let make = |cx: &mut LayoutCx, text: String, x: f32, width: f32, src: (u32, u32), flow: TextFlow| {
+            let marks = match &run.mark {
+                Some(mark) => {
+                    // The marks are outside of the annotations of the pair.
+                    let own = Extent { top, bottom: run.metrics.descent - shift };
+                    let extent = p.pair.and_then(|k| extents.get(&k)).copied().unwrap_or(own);
+                    mark.fragments(cx, &run.style, &text, width, justify, rtl, extent, top)
+                }
+                None => Vec::new(),
+            };
             Fragment::new(
                 Rect::new(x, baseline - shift - run.metrics.ascent, width, run.metrics.ascent + run.metrics.descent),
                 FragKind::Text(Box::new(TextFrag {
@@ -1483,12 +1670,12 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     flow,
                     src,
                 })),
-                Vec::new(),
+                marks,
             )
         };
         let mut frags = Vec::new();
         match p.flow {
-            Some(flow) => frags.push(make(p.text, p.x, p.width, p.src, flow)),
+            Some(flow) => frags.push(make(cx, p.text.clone(), p.x, p.width, p.src, flow)),
             None => {
                 // One word of vertical text with upright characters and with sideways characters: each part
                 // with one form is a fragment.
@@ -1511,7 +1698,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     } else {
                         (p.src.0 + (from as u32).min(len), if last { p.src.1 } else { p.src.0 + (to as u32).min(len) })
                     };
-                    frags.push(make(part.to_string(), x, w, src, flow));
+                    frags.push(make(cx, part.to_string(), x, w, src, flow));
                 }
                 // The children of a line are in visual order.
                 if rtl {
@@ -1524,7 +1711,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             None => line_children.extend(frags),
         }
     };
-    let close_frame = |x: &mut f32, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, cx: &LayoutCx| {
+    let mut close_frame = |x: &mut f32, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, cx: &mut LayoutCx| {
         let Some(frame) = frames.pop() else { return };
         let ib = &boxes[frame.k];
         let d = &ib.dims;
@@ -1570,9 +1757,25 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         if frame.right_edge {
             *x += d.margin.right;
         }
-        match frames.last_mut() {
-            Some(f) => f.children.push(frag),
-            None => line_children.push(frag),
+        let children = match frames.last_mut() {
+            Some(f) => &mut f.children,
+            None => line_children,
+        };
+        children.push(frag);
+        // The annotations of the base.
+        let Some(pair) = ib.pair else { return };
+        let left = frame.x - if frame.left_edge { d.margin.left } else { 0.0 };
+        for a in &mut pairs[pair].annotations {
+            let Some(mut frag) = a.frag.take() else { continue };
+            frag.rect.x = left + a.x + a.dims.margin.left;
+            frag.rect.y = baseline - a.above + a.dims.margin.top;
+            let (s, e) = a.abs;
+            let e = e.min(cx.abs.len());
+            for entry in &mut cx.abs[s.min(e)..e] {
+                entry.pos.x += frag.rect.x;
+                entry.pos.y += frag.rect.y + y;
+            }
+            children.push(frag);
         }
     };
 
@@ -1630,7 +1833,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         }
         let leaf = &mut leaves[li];
         match &mut leaf.kind {
-            LeafKind::Text { unit, run, .. } => {
+            LeafKind::Gap => {
+                flush(&mut pending, &mut frames, &mut line_children, cx);
+                x += leaf.width;
+            }
+            LeafKind::Text { unit, run, pair, .. } => {
                 let (Unit::Word { text, src, .. } | Unit::Space { text, src, .. }) = &units[*unit] else { unreachable!() };
                 let src = *src;
                 let flow = flow_of(*run, text);
@@ -1648,7 +1855,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     }
                     _ => {
                         flush(&mut pending, &mut frames, &mut line_children, cx);
-                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src, hang, flow });
+                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src, hang, flow, pair: *pair });
                     }
                 }
                 x += leaf.width;
@@ -1664,6 +1871,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let (rx, ry) = cx.relative_offset(&ab.style, cb, style.direction == Direction::Rtl);
                 frag.rect.x = x + dims.margin.left + rx;
                 frag.rect.y = top + dims.margin.top + ry;
+                let mark = v.mark.take().map(|mark| {
+                    let (mark, own, pair) = *mark;
+                    let extent = pair.and_then(|k| extents.get(&k)).copied().unwrap_or(own);
+                    mark.fragment(x + (frag.rect.width + dims.margin.horizontal()) / 2.0, mark.y(extent, baseline))
+                });
                 x += frag.rect.width + dims.margin.horizontal();
                 // The positioned boxes inside the atomic inline: their static positions move with it.
                 let (s, e) = *abs;
@@ -1673,8 +1885,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     entry.pos.y += frag.rect.y + y;
                 }
                 match frames.last_mut() {
-                    Some(f) => f.children.push(frag),
-                    None => line_children.push(frag),
+                    Some(f) => f.children.extend([Some(frag), mark].into_iter().flatten()),
+                    None => line_children.extend([Some(frag), mark].into_iter().flatten()),
                 }
             }
             LeafKind::Abs { b: ab, block_level, sy } => {
@@ -1690,7 +1902,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
             LeafKind::Mark { run, at } => {
                 flush(&mut pending, &mut frames, &mut line_children, cx);
-                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at), hang: false, flow: flow_of(*run, "") });
+                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at), hang: false, flow: flow_of(*run, ""), pair: None });
                 flush(&mut pending, &mut frames, &mut line_children, cx);
             }
             LeafKind::Empty => {}
@@ -1794,6 +2006,13 @@ fn cut_line(cx: &mut LayoutCx, children: &mut Vec<Fragment>, limit: f32, left: b
                     t.src = (t.src.0 + from as u32, t.src.0 + to as u32);
                 }
                 t.text = t.text[from..to].to_string();
+                // The emphasis marks of the characters that go away.
+                let start = if left { far - x - width } else { 0.0 };
+                c.children.retain_mut(|mark| {
+                    mark.rect.x -= start;
+                    let center = mark.rect.x + mark.rect.width / 2.0;
+                    (0.0..=width).contains(&center)
+                });
                 c.rect.width = width;
                 if left {
                     c.rect.x = far - width;
