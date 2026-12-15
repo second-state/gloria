@@ -718,6 +718,51 @@ fn operator_precedence_and_associativity() {
     bad("async function f() { await a ** b }");
 }
 
+/// The parser reads a chain of `=` or of `**` with a loop (`parse_assign_tail`, `parse_exp_right`). The trees and
+/// the early errors are the same as from a recursive read.
+#[test]
+fn chains_of_assignments_and_exponents() {
+    assert_eq!(show("a = b += c ||= d.e = f"), "(= a (Add= b (Or= c (= (. d e) f))))");
+    assert_eq!(show("a = [b] = {c} = d"), "(= a (= [b] (= {c:c} d)))");
+    assert_eq!(show("a = b ** c ** d"), "(= a (Exp b (Exp c d)))");
+    assert_eq!(show("a = (b) = c"), "(= a (= b c))");
+    assert_eq!(show("a ** b ** c * d ** e"), "(Mul (Exp a (Exp b c)) (Exp d e))");
+    assert_eq!(show("a ** (-b) ** c ** d"), "(Exp a (Exp (Neg b) (Exp c d)))");
+    ok("function* g() { a = b = yield c = d }");
+    ok("a = b = x => c = d");
+    ok("a = b = async x => c = d");
+    ok_both("a = b = c = 1");
+    for src in [
+        "a = b + c = d",
+        "a = b = 1 = c",
+        "a = b = (c = d) = e",
+        "a = b = ([c]) = d",
+        "a = b = {c = 1}",
+        "a = b = {c = 1}.d = e",
+        "a = b ** c = d",
+        "a = [b] += c",
+        "a = {b} ||= c",
+        "a = b = c ?? d || e",
+        "a ** b ** -c ** d",
+        "a ** b ** typeof c ** d",
+        "a ** b ** #c in d",
+        "a = b = x => c = d = 1 = e",
+    ] {
+        bad(src);
+    }
+    sloppy_only("a = b = eval = c");
+    sloppy_only("a = b = arguments += c");
+    bad("async function f() { a = await b = c }");
+    bad("async function f() { a ** b ** await c ** d }");
+    // The error is at the same place as in a recursive read.
+    for (src, at) in [("a = b = c + d = e", 8), ("a ** b ** -c ** d", 13), ("a = b = (c) = 1 = d", 14)] {
+        match parse_script(src, false) {
+            Err(ParseError::Syntax { pos, .. }) => assert_eq!(pos, at, "{src}"),
+            other => panic!("`{src}`: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn members_calls_and_optional_chains() {
     assert_eq!(

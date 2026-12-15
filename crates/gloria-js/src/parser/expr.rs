@@ -75,6 +75,22 @@ enum Op {
     Log(LogicalOp),
 }
 
+/// The links of a chain of assignments while the parser reads it (`Parser::parse_assign_tail`).
+struct AssignLinks {
+    /// The operator and the target of each assignment, from the left.
+    links: Vec<(Option<AssignOp>, Pattern)>,
+    /// The longest chain in an operand. Each assignment adds one level to the tree above its operands.
+    top: u32,
+}
+
+/// An operand on the right side of an assignment (`Parser::parse_assign_operand`).
+enum Operand {
+    /// The target of the next assignment of the chain, and the operator of that assignment.
+    Target(Option<AssignOp>, Pattern),
+    /// The last value of the chain.
+    Value(Expr),
+}
+
 /// A prefix operator of a unary expression.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prefix {
@@ -86,6 +102,8 @@ enum Prefix {
 const PREC_BITOR: u8 = 3;
 const PREC_REL: u8 = 7;
 const PREC_EXP: u8 = 11;
+/// The error for `-a ** b`.
+const EXP_UNARY: &str = "the left side of `**` must not be a unary expression; add parentheses";
 
 pub(super) fn str_eq(s: &[u16], t: &str) -> bool {
     s.len() == t.len() && s.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16)
@@ -101,6 +119,17 @@ fn binary_expr(op: BinaryOp, left: Expr, right: Expr) -> Expr {
 #[inline(never)]
 fn assign_expr(op: Option<AssignOp>, target: Pattern, value: Expr) -> Expr {
     Expr::Assign { op, target: Box::new(target), value: Box::new(value) }
+}
+
+/// The tree of a chain of assignments: `links[0]` gets the assignment of `links[1]`, and so on. The last link gets
+/// `value`.
+#[inline(never)]
+fn assign_links(mut links: Vec<(Option<AssignOp>, Pattern)>, value: Expr) -> Expr {
+    let mut e = value;
+    while let Some((op, target)) = links.pop() {
+        e = assign_expr(op, target, e);
+    }
+    e
 }
 
 /// The property of a method, a getter (`Some(true)`), or a setter (`Some(false)`).
@@ -207,17 +236,19 @@ impl<'a> Parser<'a> {
     /// The chain has one more link. A chain such as `a + b + c` or `a.b.c` adds one level to the syntax tree for each link.
     fn chain_link(&mut self, left: u32) -> R<()> {
         self.chain = self.chain.max(left) + 1;
-        if self.chain > MAX_CHAIN || self.chain as usize * CHAIN_LINK_STACK > crate::guard::stack_remaining() {
+        self.check_chain(self.chain)
+    }
+
+    /// A chain of `len` links is too long for the limits of the parser.
+    fn check_chain(&self, len: u32) -> R<()> {
+        if len > MAX_CHAIN || len as usize * CHAIN_LINK_STACK > crate::guard::stack_remaining() {
             return self.err(self.tok.start, "expression too long");
         }
         Ok(())
     }
 
     fn parse_assign_inner(&mut self, cover: Cv) -> R<Expr> {
-        if self.tok.kind == Tk::Ident && self.tok.kw == Kw::Yield && self.f.yield_kw {
-            if self.tok.escaped {
-                return self.err(self.tok.start, "a keyword must not contain an escape");
-            }
+        if self.at_yield() {
             return self.parse_yield();
         }
         let mut own = Cover::default();
@@ -255,19 +286,90 @@ impl<'a> Parser<'a> {
     }
 
     /// The part of an assignment expression after the left side: the operator and the right side, if they are
-    /// present. `c` has the records of the left side. The frame of this function is on the stack once for each
-    /// assignment in a chain such as `a = b = c`, so the target is made in a function of its own.
+    /// present. `c` has the records of the left side.
+    ///
+    /// Assignment is right-associative: in `a = b = c`, the right side of the first `=` is `b = c`. A loop reads
+    /// the targets of a chain into a list, and after the last value it makes the tree from the right. Thus a chain
+    /// does not use one level of the stack for each link, and the limits of a chain apply (`check_chain`). Each
+    /// operand gets the same steps as from a recursive read (`parse_assign_operand`), so the trees and the errors
+    /// are the same.
     #[inline(never)]
     fn parse_assign_tail(&mut self, left: Expr, start: u32, is_own: bool, c: &mut Cover) -> R<Expr> {
         let Some(op) = self.assign_op() else {
             return self.assign_none(left, is_own, c);
         };
-        match self.assign_target(left, start, op, c) {
-            Ok(target) => match self.parse_assign(None) {
-                Ok(value) => Ok(assign_expr(op, target, value)),
+        let mut links = self.assign_first(left, start, op, c)?;
+        loop {
+            self.chain = 0;
+            let step = match self.parse_assign_operand() {
+                Ok(operand) => self.assign_link(&mut links, operand),
                 Err(e) => Err(e),
-            },
+            };
+            match step {
+                Ok(Some(e)) => return Ok(e),
+                Ok(None) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// The first link of a chain of assignments, from its left side. Read the operator.
+    #[inline(never)]
+    fn assign_first(&mut self, left: Expr, start: u32, op: Option<AssignOp>, c: &mut Cover) -> R<AssignLinks> {
+        let target = self.assign_target(left, start, op, c)?;
+        let links = AssignLinks { links: vec![(op, target)], top: self.chain };
+        self.check_chain(links.top + 1)?;
+        Ok(links)
+    }
+
+    /// Add the operand that was read last to the chain. If it is the last value, return the tree of the chain.
+    #[inline(never)]
+    fn assign_link(&mut self, links: &mut AssignLinks, operand: Operand) -> R<Option<Expr>> {
+        links.top = links.top.max(self.chain);
+        match operand {
+            Operand::Target(op, target) => {
+                links.links.push((op, target));
+                self.check_chain(links.top + links.links.len() as u32)?;
+                Ok(None)
+            }
+            Operand::Value(value) => {
+                self.chain = links.top + links.links.len() as u32;
+                self.check_chain(self.chain)?;
+                Ok(Some(assign_links(std::mem::take(&mut links.links), value)))
+            }
+        }
+    }
+
+    /// One operand on the right side of an assignment, with the steps of `parse_assign_inner` without a cover of
+    /// the caller.
+    #[inline(never)]
+    fn parse_assign_operand(&mut self) -> R<Operand> {
+        if self.at_yield() {
+            return match self.parse_yield() {
+                Ok(e) => Ok(Operand::Value(e)),
+                Err(e) => Err(e),
+            };
+        }
+        let mut own = Cover::default();
+        let start = self.tok.start;
+        if matches!(self.tok.kind, Tk::LParen | Tk::Ident) {
+            self.potential_arrow_at = start;
+        }
+        match self.parse_cond(Some(&mut own)) {
+            Ok(left) => self.assign_operand_end(left, start, &mut own),
             Err(e) => Err(e),
+        }
+    }
+
+    /// The operand `left` of a chain of assignments is the target of the next assignment, or it is the last value.
+    #[inline(never)]
+    fn assign_operand_end(&mut self, left: Expr, start: u32, c: &mut Cover) -> R<Operand> {
+        match self.assign_op() {
+            None => {
+                self.check_expr_errors(c)?;
+                Ok(Operand::Value(left))
+            }
+            Some(op) => Ok(Operand::Target(op, self.assign_target(left, start, op, c)?)),
         }
     }
 
@@ -366,8 +468,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The current token starts a `yield` expression.
+    fn at_yield(&self) -> bool {
+        self.tok.kind == Tk::Ident && self.tok.kw == Kw::Yield && self.f.yield_kw
+    }
+
+    /// A `yield` expression. The current token is `yield`.
     #[inline(never)]
     fn parse_yield(&mut self) -> R<Expr> {
+        if self.tok.escaped {
+            return self.err(self.tok.start, "a keyword must not contain an escape");
+        }
         self.track.yield_expr.get_or_insert(self.tok.start);
         self.next()?;
         if self.tok.nl_before {
@@ -492,10 +603,7 @@ impl<'a> Parser<'a> {
             left = match op {
                 Op::Bin(BinaryOp::Exp) => {
                     if left_unary {
-                        return self.err(
-                            pos,
-                            "the left side of `**` must not be a unary expression; add parentheses",
-                        );
+                        return self.err(pos, EXP_UNARY);
                     }
                     last = None;
                     self.parse_exp_right(left)?
@@ -522,18 +630,82 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    /// `left ** right`. The current token is `**`. The right side is one more level.
+    /// `left ** right`. The current token is `**`.
+    ///
+    /// `**` is right-associative: in `a ** b ** c`, the right side of the first `**` is `b ** c`. The steps are the
+    /// steps of a recursive read, where the right side is `parse_binary(PREC_EXP)` (the operand, and then the
+    /// loop of `parse_binary_ops` for the `**` after it), but a list holds the left sides that wait for their right
+    /// side. Thus a chain does not use one level of the stack for each link. Its links count in the chain
+    /// (`chain_link`), in the same order as from a recursive read.
+    // A `?` here makes the frame larger (release build).
+    #[allow(clippy::question_mark)]
     #[inline(never)]
     fn parse_exp_right(&mut self, left: Expr) -> R<Expr> {
-        self.next()?;
-        self.enter()?;
-        match self.parse_binary(PREC_EXP, None) {
-            Ok(right) => {
-                self.leave();
-                Ok(binary_expr(BinaryOp::Exp, left, right))
+        // The left side of each open `**`, and the chain of the left side when its level continues after the
+        // `**` (`None` for the first `**`: the caller continues after it).
+        let mut open = match self.exp_open(left) {
+            Ok(open) => open,
+            Err(e) => return Err(e),
+        };
+        loop {
+            match self.parse_exp_operand() {
+                Ok(operand) => match self.exp_link(&mut open, operand) {
+                    Ok(Some(e)) => return Ok(e),
+                    Ok(None) => {}
+                    Err(e) => return Err(e),
+                },
+                Err(e) => return Err(e),
             }
-            Err(e) => Err(e),
         }
+    }
+
+    /// The list of the open `**` of `parse_exp_right`, with the first `**`. Read the `**`.
+    #[inline(never)]
+    fn exp_open(&mut self, left: Expr) -> R<Vec<(Expr, Option<u32>)>> {
+        self.next()?;
+        Ok(vec![(left, None)])
+    }
+
+    /// An operand on the right side of `**`: the first step of `parse_binary(PREC_EXP)`. The second item tells if
+    /// the operand is a unary expression without parentheses.
+    #[inline(never)]
+    fn parse_exp_operand(&mut self) -> R<(Expr, bool)> {
+        if self.is(Tk::Private) {
+            self.parse_private_in(PREC_EXP)
+        } else {
+            self.parse_unary(None)
+        }
+    }
+
+    /// The steps after the operand that `parse_exp_operand` read. If a `**` follows, it opens one more level: read
+    /// the `**`, and the result is `None`. If not, close the open levels from the right. The result is the
+    /// complete first `**`, or `None` if a level continues with a `**`.
+    #[inline(never)]
+    fn exp_link(&mut self, open: &mut Vec<(Expr, Option<u32>)>, operand: (Expr, bool)) -> R<Option<Expr>> {
+        let (mut right, unary) = operand;
+        if !self.just_arrow(&right) && self.is(Tk::StarStar) {
+            let left_chain = std::mem::take(&mut self.chain);
+            if unary {
+                return self.err(self.tok.start, EXP_UNARY);
+            }
+            open.push((right, Some(left_chain)));
+            self.next()?;
+            return Ok(None);
+        }
+        while let Some((left, left_chain)) = open.pop() {
+            right = binary_expr(BinaryOp::Exp, left, right);
+            let Some(left_chain) = left_chain else {
+                return Ok(Some(right));
+            };
+            self.chain_link(left_chain)?;
+            if self.is(Tk::StarStar) {
+                let left_chain = std::mem::take(&mut self.chain);
+                open.push((right, Some(left_chain)));
+                self.next()?;
+                return Ok(None);
+            }
+        }
+        unreachable!("the item of the first `**` closes the chain")
     }
 
     /// `left op right` for a binary operator other than `**`. The current token is the operator.

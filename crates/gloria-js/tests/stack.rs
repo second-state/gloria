@@ -32,7 +32,7 @@ fn is_syntax_error(r: &Result<String, EngineError>, text: &str) -> bool {
 
 #[test]
 fn deep_source_is_a_syntax_error() {
-    let forms = [("(", "1", ")"), ("[", "1", "]"), ("{", "", "}"), ("!", "1", ""), ("a = ", "1", ""), ("x => ", "1", ""), ("(function(){", "", "})"), ("`${", "1", "}`"), ("if (x) ", ";", ""), ("x ? 1 : ", "2", "")];
+    let forms = [("(", "1", ")"), ("[", "1", "]"), ("{", "", "}"), ("!", "1", ""), ("x => ", "1", ""), ("(function(){", "", "})"), ("`${", "1", "}`"), ("if (x) ", ";", ""), ("x ? 1 : ", "2", "")];
     let results = eval_small(forms.iter().map(|(open, mid, close)| nested(open, mid, close, 1900)).collect());
     for (r, form) in results.iter().zip(forms) {
         assert!(is_syntax_error(r, "nesting too deep"), "{form:?}: {r:?}");
@@ -41,7 +41,7 @@ fn deep_source_is_a_syntax_error() {
 
 #[test]
 fn long_chain_is_a_syntax_error() {
-    let units = [" + 1", ".b", "()", "[0]", " || a", "?.b"];
+    let units = [" + 1", ".b", "()", "[0]", " || a", "?.b", " = a", " ** 1", " += a"];
     let results = eval_small(units.iter().map(|u| format!("var a = {{}}; a{}", u.repeat(9000))).collect());
     for (r, unit) in results.iter().zip(units) {
         assert!(is_syntax_error(r, "expression too long"), "{unit}: {r:?}");
@@ -65,6 +65,30 @@ fn a_long_operator_chain_runs_on_a_small_stack() {
     assert_eq!(results[2], Ok("end".to_string()));
     assert_eq!(results[3], Ok("end".to_string()));
     assert_eq!(results[4], Ok("601".to_string()));
+}
+
+#[test]
+fn a_long_chain_of_assignments_or_exponents_runs_on_a_small_stack() {
+    // The parser, the scope analysis, and the compiler read a chain of assignments or of `**` with a loop. Before,
+    // each link was one more level of recursion: 646 links of `=` and 661 links of `**` parsed on a thread of 512 KB
+    // of a release build, and 926 and 525 links on the 2 MB thread of a debug build.
+    let n = if cfg!(debug_assertions) { 3000 } else { 600 };
+    let sources = vec![
+        format!("var a; {}7", "a = ".repeat(n)),
+        format!("var a, b = {{}}; {}7; a + b.c", "a = b.c ||= ".repeat(n / 2)),
+        format!("var a = 0; {}1", "a += ".repeat(n)),
+        format!("var a, b; {}[b] = [7]; a", "[a] = ".repeat(n)),
+        format!("var a = null, b = {{c: 2}}; {}3; a + b.c", "a ??= b.c = a = ".repeat(n / 3)),
+        format!("2 ** {}0", "1 ** ".repeat(n)),
+        format!("var x = 1; function f() {{ var y = 2; return y ** {}y }} f()", "x ** ".repeat(n)),
+        format!("var s = ''; function v(x) {{ s += x; return 1 }} {}v(9); s", (0..n).map(|i| format!("v({}) ** ", i % 9)).collect::<String>()),
+    ];
+    let results = eval_small(sources);
+    let order: String = (0..n).map(|i| (i % 9).to_string()).collect::<String>() + "9";
+    let expected = ["7", "14", "1", "7", "6", "2", "2", &order];
+    for (i, (r, e)) in results.iter().zip(expected).enumerate() {
+        assert_eq!(r.as_deref(), Ok(e), "source {i}");
+    }
 }
 
 #[test]

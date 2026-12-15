@@ -329,25 +329,20 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
         Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg) | Expr::ImportCall(arg) | Expr::OptionalChain(arg) => {
             walk_expr(v, arg)
         }
-        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-            // A chain `a + b + c` is a loop: the left side of each link is the link before it.
-            let mut rights = vec![&**right];
-            let mut first = &**left;
-            while let Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } = first {
-                if !v.expr(first) {
-                    break;
+        Expr::Binary { .. } | Expr::Logical { .. } => walk_operators(v, e),
+        Expr::Assign { .. } => {
+            // A chain `a = b = c` is a loop: the value of each link is the next link.
+            let mut x = e;
+            while let Expr::Assign { target, value, .. } = x {
+                walk_pattern(v, target, false);
+                if !matches!(**value, Expr::Assign { .. }) {
+                    walk_expr(v, value);
+                } else if !too_deep() && v.expr(value) {
+                    x = value;
+                    continue;
                 }
-                rights.push(right);
-                first = left;
+                break;
             }
-            if !matches!(first, Expr::Binary { .. } | Expr::Logical { .. }) {
-                walk_expr(v, first);
-            }
-            rights.iter().rev().for_each(|e| walk_expr(v, e));
-        }
-        Expr::Assign { target, value, .. } => {
-            walk_pattern(v, target, false);
-            walk_expr(v, value);
         }
         Expr::Cond { .. } => {
             // A chain `a ? b : c ? d : e` is a loop: the third operand of each link is the next link.
@@ -429,6 +424,39 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
             if let Some(o) = options {
                 walk_expr(v, o);
             }
+        }
+    }
+}
+
+/// Walk a binary or logical expression `e`. `walk_expr` called `v.expr(e)`.
+///
+/// A chain is a loop, with the same order of the calls of `v` as a recursive walk. In `a + b + c`, the left side of
+/// each link is the link before it. In `a ** b ** c`, the right side of each link is the next link: a list holds
+/// the right sides that wait.
+fn walk_operators<'e>(v: &mut dyn Visitor, e: &'e Expr) {
+    // The expressions to walk. The pop takes the next one. `true`: the steps of `walk_expr` before the `match` did
+    // not run for the item.
+    let mut todo: Vec<(&'e Expr, bool)> = vec![(e, false)];
+    while let Some((e, start)) = todo.pop() {
+        let (Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. }) = e else {
+            walk_expr(v, e);
+            continue;
+        };
+        if start && (too_deep() || !v.expr(e)) {
+            continue;
+        }
+        // The right side of the outer link goes into the list first: the walk reads it last.
+        todo.push((right, true));
+        let mut first = &**left;
+        while let Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } = first {
+            if !v.expr(first) {
+                break;
+            }
+            todo.push((right, true));
+            first = left;
+        }
+        if !matches!(first, Expr::Binary { .. } | Expr::Logical { .. }) {
+            walk_expr(v, first);
         }
     }
 }

@@ -330,6 +330,68 @@ fn is_anon_fn(e: &Expr) -> bool {
     }
 }
 
+/// A chain of binary operators while the compiler reads it (`Compiler::binary_chain`).
+struct OpChain<'e> {
+    /// The links in the order of the evaluation: the operator and the right side.
+    links: Vec<(BinaryOp, &'e Expr)>,
+    /// The left side of the first link.
+    first: &'e Expr,
+    dst: Reg,
+    /// The value of the links before the current link.
+    acc: Reg,
+    /// The current link.
+    i: usize,
+    /// The state of the current link while its right side compiles.
+    wait: Option<OpWait>,
+}
+
+impl OpChain<'_> {
+    /// The register that the current link writes.
+    fn out(&self) -> Reg {
+        if self.i + 1 == self.links.len() {
+            self.dst
+        } else {
+            self.acc
+        }
+    }
+}
+
+/// A link of a chain of binary operators whose right side compiles.
+struct OpWait {
+    /// The registers to release after the link.
+    link_mark: Reg,
+    /// The left side.
+    a: Reg,
+    /// The right side.
+    b: Reg,
+    /// The registers to release after the right side.
+    expr_mark: Reg,
+}
+
+/// The code of an assignment after its value (`Compiler::assign_end`). `t` holds the value.
+enum AssignEnd<'e> {
+    /// `name = value`, where a dynamic scope can hold `name`. `env` holds the scope object or `undefined`.
+    Dyn { name: &'e Name, env: Reg, t: Reg },
+    /// The value is in the register of the variable. It is also the end of `name op= value` for a local variable.
+    Local { reg: Reg },
+    /// `name = value` in strict code. `had` tells if the global binding existed before the value.
+    Global { name: &'e Name, t: Reg, had: Reg },
+    /// `name = value`.
+    Var { name: &'e Name, t: Reg },
+    /// `(name) = value`.
+    ParenVar { name: &'e Name, r: Ref, had: Option<Reg>, t: Reg },
+    /// The other targets that are expressions (`a.b = value`). It is also the end of `a.b op= 1`.
+    Ref { r: Ref, t: Reg },
+    /// A destructuring pattern.
+    Pattern { pat: &'e Pattern, t: Reg },
+    /// `name op= value` for a plain local variable. `a` holds the old value, and `b` gets the value.
+    LocalOp { op: BinaryOp, reg: Reg, a: Reg, b: Reg },
+    /// `target op= value`. `a` holds the old value, and `b` gets the value.
+    RefOp { op: BinaryOp, r: Ref, a: Reg, b: Reg },
+    /// `target &&= value`, `||=`, and `??=`. `jump` skips the value and the write.
+    Logical { r: Ref, a: Reg, jump: usize },
+}
+
 /// The state of the compile of one class body (`Compiler::class_inner`).
 struct ClassBuild {
     ctor: Reg,
@@ -3723,35 +3785,74 @@ impl<'h> Compiler<'h> {
     /// Compile a chain of binary operators, such as `a + b + c`, with a loop. In the syntax tree, the left side of
     /// each link is the link before it. A recursive compile used one frame of `expr_inner` for each link
     /// (19.7 KB in a debug build), so a chain of 70 links was too deep for the stack.
+    ///
+    /// In `a ** b ** c`, the right side of a link is a chain too. The loop also goes into such a right side, and a
+    /// list holds the chains that wait for its value. The steps and the registers are those of a recursive compile
+    /// with `expr_any` for each right side.
     fn binary_chain(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let mut open: Vec<OpChain> = Vec::new();
+        let mut cur = self.op_chain(e, dst)?;
+        loop {
+            if cur.i == cur.links.len() {
+                // The chain is complete. It was the right side of a link of the chain before it.
+                let Some(outer) = open.pop() else {
+                    return Ok(());
+                };
+                cur = outer;
+                let Some(w) = cur.wait.take() else {
+                    return Err("internal error: a chain of operators does not wait".into());
+                };
+                self.release(w.expr_mark);
+                let out = cur.out();
+                self.emit(Instr::Bin { op: cur.links[cur.i].0, dst: out, a: w.a, b: w.b });
+                self.release(w.link_mark);
+                cur.i += 1;
+                continue;
+            }
+            let (op, right) = cur.links[cur.i];
+            let out = cur.out();
+            let m = self.mark();
+            let a = match cur.i {
+                // The right side can change a local variable of the first operand: then read a copy.
+                0 if is_simple(right) => self.expr_any(cur.first)?,
+                0 => self.expr_tmp(cur.first)?,
+                // The value of the links before the current link.
+                _ => cur.acc,
+            };
+            if let Some(imm) = int_literal(right) {
+                self.emit(Instr::BinI { op, dst: out, a, imm });
+            } else if matches!(right, Expr::Binary { .. }) {
+                // The steps of `expr_any`, `expr_tmp`, `expr`, and `expr_inner` for the right side.
+                let b = self.alloc()?;
+                let expr_mark = self.mark();
+                if scope::too_deep() {
+                    return Err(TOO_DEEP.into());
+                }
+                cur.wait = Some(OpWait { link_mark: m, a, b, expr_mark });
+                let inner = self.op_chain(right, b)?;
+                open.push(std::mem::replace(&mut cur, inner));
+                continue;
+            } else {
+                let b = self.expr_any(right)?;
+                self.emit(Instr::Bin { op, dst: out, a, b });
+            }
+            self.release(m);
+            cur.i += 1;
+        }
+    }
+
+    /// The links of the chain of binary operators `e` (`binary_chain`).
+    fn op_chain<'e>(&mut self, e: &'e Expr, dst: Reg) -> R<OpChain<'e>> {
         let mut links = Vec::new();
         let mut first = e;
         while let Expr::Binary { op, left, right } = first {
             links.push((*op, &**right));
             first = left;
         }
+        links.reverse();
         // The value of the links before the current link. Only the last link writes `dst`.
         let acc = if links.len() > 1 { self.alloc()? } else { dst };
-        let mut left = None;
-        for (i, (op, right)) in links.iter().rev().enumerate() {
-            let out = if i + 1 == links.len() { dst } else { acc };
-            let m = self.mark();
-            let a = match left {
-                Some(a) => a,
-                // The right side can change a local variable of the first operand: then read a copy.
-                None if is_simple(right) => self.expr_any(first)?,
-                None => self.expr_tmp(first)?,
-            };
-            if let Some(imm) = int_literal(right) {
-                self.emit(Instr::BinI { op: *op, dst: out, a, imm });
-            } else {
-                let b = self.expr_any(right)?;
-                self.emit(Instr::Bin { op: *op, dst: out, a, b });
-            }
-            self.release(m);
-            left = Some(acc);
-        }
-        Ok(())
+        Ok(OpChain { links, first, dst, acc, i: 0, wait: None })
     }
 
     fn logical_jump(&mut self, op: LogicalOp, r: Reg) -> usize {
@@ -3883,8 +3984,77 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
-    fn assign(&mut self, op: &Option<AssignOp>, target: &Pattern, value: &Expr, dst: Reg) -> R<()> {
-        match op {
+    /// Compile an assignment: `assign_start` emits the code before the value, and `assign_end` the code after it.
+    /// The frame of this function is on the stack once for each level of an expression in the value of an
+    /// assignment, so a chain is in a function of its own.
+    fn assign<'e>(&mut self, op: &'e Option<AssignOp>, target: &'e Pattern, value: &'e Expr, dst: Reg) -> R<()> {
+        if let Expr::Assign { .. } = value {
+            return self.assign_chain(op, target, value, dst);
+        }
+        match self.assign_start(op, target, value, dst) {
+            Ok(Some((end, reg, name))) => {
+                let r = match name {
+                    Some(n) => self.expr_named(value, reg, n),
+                    None => self.expr(value, reg),
+                };
+                match r {
+                    Ok(()) => self.assign_end(end, dst),
+                    Err(e) => Err(e),
+                }
+            }
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Compile a chain of assignments with a loop.
+    ///
+    /// Assignment is right-associative: in `a = b = c`, the value of the first link is the next link. For each
+    /// link, `assign_start` emits the code before the value, and the loop goes into the value if it is the next
+    /// link. After the last value, `assign_end` emits the code after the value of each link, from the last link to
+    /// the first. The steps and the registers are those of a recursive compile with `expr` for each value.
+    #[inline(never)]
+    fn assign_chain<'e>(&mut self, op: &'e Option<AssignOp>, target: &'e Pattern, value: &'e Expr, dst: Reg) -> R<()> {
+        // The links whose value is not complete: the end of the link, its destination, and the mark of `expr`.
+        let mut open: Vec<(AssignEnd<'e>, Reg, Reg)> = Vec::new();
+        let (mut op, mut target, mut value, mut dst) = (op, target, value, dst);
+        while let Some((end, reg, name)) = self.assign_start(op, target, value, dst)? {
+            if let Expr::Assign { op: next_op, target: next_target, value: next_value } = value {
+                // The steps of `expr` and `expr_inner` for the value, before the next link.
+                let m = self.mark();
+                if scope::too_deep() {
+                    return Err(TOO_DEEP.into());
+                }
+                open.push((end, dst, m));
+                (op, target, value, dst) = (next_op, next_target, next_value, reg);
+                continue;
+            }
+            match name {
+                Some(n) => self.expr_named(value, reg, n)?,
+                None => self.expr(value, reg)?,
+            }
+            self.assign_end(end, dst)?;
+            break;
+        }
+        while let Some((end, dst, m)) = open.pop() {
+            self.release(m);
+            self.assign_end(end, dst)?;
+        }
+        Ok(())
+    }
+
+    /// The code of an assignment before its value. The result is `None` if the assignment is complete. Otherwise
+    /// it is the step after the value, the register for the value, and the name for an anonymous function in the
+    /// value (`expr_named`).
+    #[inline(never)]
+    fn assign_start<'e>(
+        &mut self,
+        op: &'e Option<AssignOp>,
+        target: &'e Pattern,
+        value: &'e Expr,
+        dst: Reg,
+    ) -> R<Option<(AssignEnd<'e>, Reg, Option<&'e Name>)>> {
+        Ok(Some(match op {
             None => match target {
                 Pattern::Ident(n) => {
                     let dyns = self.dyn_scopes(n);
@@ -3892,32 +4062,19 @@ impl<'h> Compiler<'h> {
                         // Find the scope before the value is evaluated.
                         let env = self.dyn_resolve(n, &dyns)?;
                         let t = self.alloc()?;
-                        self.expr_named(value, t, n)?;
-                        self.dyn_set(n, env, t)?;
-                        self.emit(Instr::Move { dst, src: t });
-                        return Ok(());
+                        return Ok(Some((AssignEnd::Dyn { name: n, env, t }, t, Some(n))));
                     }
                     if writes_dst_last(value) || is_anon_fn(value) {
                         if let Loc::Reg { reg, kind: LKind::Var, .. } = self.resolve(n)? {
-                            self.expr_named(value, reg, n)?;
-                            if reg != dst {
-                                self.emit(Instr::Move { dst, src: reg });
-                            }
-                            return Ok(());
+                            return Ok(Some((AssignEnd::Local { reg }, reg, Some(n))));
                         }
                     }
                     if let Some(had) = self.global_ref_check(n, value)? {
                         let t = self.alloc()?;
-                        self.expr_named(value, t, n)?;
-                        let name = self.atom(n);
-                        self.emit(Instr::SetGlobalChecked { name, src: t, had });
-                        self.emit(Instr::Move { dst, src: t });
-                        return Ok(());
+                        return Ok(Some((AssignEnd::Global { name: n, t, had }, t, Some(n))));
                     }
                     let t = self.alloc()?;
-                    self.expr_named(value, t, n)?;
-                    self.store_var(n, t)?;
-                    self.emit(Instr::Move { dst, src: t });
+                    (AssignEnd::Var { name: n, t }, t, Some(n))
                 }
                 Pattern::Expr(e) if matches!(&**e, Expr::Ident(_)) => {
                     // A name in parentheses. The value does not get the name.
@@ -3925,28 +4082,16 @@ impl<'h> Compiler<'h> {
                     let r = self.var_ref(n)?;
                     let had = if matches!(r, Ref::Var(_)) { self.global_ref_check(n, value)? } else { None };
                     let t = self.alloc()?;
-                    self.expr(value, t)?;
-                    match had {
-                        Some(had) => {
-                            let name = self.atom(n);
-                            self.emit(Instr::SetGlobalChecked { name, src: t, had });
-                        }
-                        None => self.ref_set(&r, t)?,
-                    }
-                    self.emit(Instr::Move { dst, src: t });
+                    (AssignEnd::ParenVar { name: n, r, had, t }, t, None)
                 }
                 Pattern::Expr(e) => {
                     let r = self.prepare_ref_expr(e)?;
                     let t = self.alloc()?;
-                    self.expr(value, t)?;
-                    self.ref_set(&r, t)?;
-                    self.emit(Instr::Move { dst, src: t });
+                    (AssignEnd::Ref { r, t }, t, None)
                 }
                 pat => {
                     let t = self.alloc()?;
-                    self.expr(value, t)?;
-                    self.bind_pattern(pat, t, Bind::Assign)?;
-                    self.emit(Instr::Move { dst, src: t });
+                    (AssignEnd::Pattern { pat, t }, t, None)
                 }
             },
             Some(AssignOp::Binary(bop)) => {
@@ -3962,14 +4107,14 @@ impl<'h> Compiler<'h> {
                         };
                         if let Some(imm) = int_literal(value) {
                             self.emit(Instr::BinI { op: *bop, dst: reg, a, imm });
-                        } else {
-                            let b = self.expr_any(value)?;
+                        } else if let Some(b) = self.local_reg(value)? {
                             self.emit(Instr::Bin { op: *bop, dst: reg, a, b });
+                        } else {
+                            let b = self.alloc()?;
+                            return Ok(Some((AssignEnd::LocalOp { op: *bop, reg, a, b }, b, None)));
                         }
-                        if reg != dst {
-                            self.emit(Instr::Move { dst, src: reg });
-                        }
-                        return Ok(());
+                        self.assign_end(AssignEnd::Local { reg }, dst)?;
+                        return Ok(None);
                     }
                 }
                 let r = self.prepare_ref(target)?;
@@ -3978,28 +4123,84 @@ impl<'h> Compiler<'h> {
                 self.ref_get(&r, a)?;
                 if let Some(imm) = int_literal(value) {
                     self.emit(Instr::BinI { op: *bop, dst: a, a, imm });
-                } else {
-                    let b = self.expr_tmp(value)?;
-                    self.emit(Instr::Bin { op: *bop, dst: a, a, b });
+                    self.assign_end(AssignEnd::Ref { r, t: a }, dst)?;
+                    return Ok(None);
                 }
-                self.ref_set(&r, a)?;
-                self.emit(Instr::Move { dst, src: a });
+                let b = self.alloc()?;
+                (AssignEnd::RefOp { op: *bop, r, a, b }, b, None)
             }
             Some(AssignOp::Logical(lop)) => {
                 let r = self.prepare_ref(target)?;
                 let a = self.alloc()?;
                 self.ref_key_once(&r);
                 self.ref_get(&r, a)?;
-                let j = self.logical_jump(*lop, a);
-                match target {
-                    Pattern::Ident(n) => self.expr_named(value, a, n)?,
-                    _ => self.expr(value, a)?,
-                }
-                self.ref_set(&r, a)?;
-                self.patch_here(j);
-                self.emit(Instr::Move { dst, src: a });
+                let jump = self.logical_jump(*lop, a);
+                let name = match target {
+                    Pattern::Ident(n) => Some(n),
+                    _ => None,
+                };
+                (AssignEnd::Logical { r, a, jump }, a, name)
             }
-        }
+        }))
+    }
+
+    /// The code of an assignment after its value. `dst` gets the value of the assignment.
+    #[inline(never)]
+    fn assign_end(&mut self, end: AssignEnd, dst: Reg) -> R<()> {
+        let src = match end {
+            AssignEnd::Dyn { name, env, t } => {
+                self.dyn_set(name, env, t)?;
+                t
+            }
+            AssignEnd::Local { reg } => {
+                if reg != dst {
+                    self.emit(Instr::Move { dst, src: reg });
+                }
+                return Ok(());
+            }
+            AssignEnd::Global { name, t, had } => {
+                let name = self.atom(name);
+                self.emit(Instr::SetGlobalChecked { name, src: t, had });
+                t
+            }
+            AssignEnd::Var { name, t } => {
+                self.store_var(name, t)?;
+                t
+            }
+            AssignEnd::ParenVar { name, r, had, t } => {
+                match had {
+                    Some(had) => {
+                        let name = self.atom(name);
+                        self.emit(Instr::SetGlobalChecked { name, src: t, had });
+                    }
+                    None => self.ref_set(&r, t)?,
+                }
+                t
+            }
+            AssignEnd::Ref { r, t } => {
+                self.ref_set(&r, t)?;
+                t
+            }
+            AssignEnd::Pattern { pat, t } => {
+                self.bind_pattern(pat, t, Bind::Assign)?;
+                t
+            }
+            AssignEnd::LocalOp { op, reg, a, b } => {
+                self.emit(Instr::Bin { op, dst: reg, a, b });
+                return self.assign_end(AssignEnd::Local { reg }, dst);
+            }
+            AssignEnd::RefOp { op, r, a, b } => {
+                self.emit(Instr::Bin { op, dst: a, a, b });
+                self.ref_set(&r, a)?;
+                a
+            }
+            AssignEnd::Logical { r, a, jump } => {
+                self.ref_set(&r, a)?;
+                self.patch_here(jump);
+                a
+            }
+        };
+        self.emit(Instr::Move { dst, src });
         Ok(())
     }
 

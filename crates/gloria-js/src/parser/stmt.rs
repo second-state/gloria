@@ -19,6 +19,13 @@ pub(super) enum Ctx {
     LabelBody,
 }
 
+/// A `switch` statement while the parser reads its clauses.
+struct SwitchHead {
+    disc: Expr,
+    cases: Vec<SwitchCase>,
+    has_default: bool,
+}
+
 enum ForHead {
     None,
     Decl(VarKind, Vec<Declarator>),
@@ -403,6 +410,9 @@ impl<'a> Parser<'a> {
         self.parse_expr_stmt()
     }
 
+    /// An expression statement. It is not inlined, so its locals are not in the frame of `parse_statement_inner`
+    /// for the other statements.
+    #[inline(never)]
     fn parse_expr_stmt(&mut self) -> R<Stmt> {
         match self.parse_expression(None) {
             Ok(e) => self.expr_stmt_end(e),
@@ -853,44 +863,81 @@ impl<'a> Parser<'a> {
         None
     }
 
+    /// The frame of this function is on the stack once for each level of nested `switch` statements. Thus the
+    /// steps before and after the statements of a clause are functions of their own.
+    // A `?` here makes the frame larger (release build).
+    #[allow(clippy::question_mark)]
     fn parse_switch(&mut self) -> R<Stmt> {
+        let mut sw = match self.parse_switch_head() {
+            Ok(sw) => sw,
+            Err(e) => return Err(e),
+        };
+        while !self.is(Tk::RBrace) {
+            let test = match self.parse_case_head(&mut sw) {
+                Ok(test) => test,
+                Err(e) => return Err(e),
+            };
+            let mut body = Vec::new();
+            while !(self.is(Tk::RBrace) || self.is_kw(Kw::Case) || self.is_kw(Kw::Default)) {
+                let pos = self.tok.start;
+                let stmt = self.parse_statement(Ctx::List);
+                self.case_stmt(&mut body, pos, stmt)?;
+            }
+            sw.cases.push(SwitchCase { test, body });
+        }
+        self.parse_switch_end(sw)
+    }
+
+    /// `switch (disc) {`.
+    #[inline(never)]
+    fn parse_switch_head(&mut self) -> R<SwitchHead> {
         self.next()?;
         let disc = self.parse_paren_expr()?;
         self.expect(Tk::LBrace)?;
         self.push_scope(false);
         self.f.breakable += 1;
-        let mut cases = Vec::new();
-        let mut has_default = false;
-        while !self.is(Tk::RBrace) {
-            let test = if self.eat_kw(Kw::Case)? {
-                Some(self.parse_expression(None)?)
-            } else if self.is_kw(Kw::Default) {
-                if has_default {
-                    return self.err(self.tok.start, "a `switch` can have only one `default`");
-                }
-                has_default = true;
-                self.next()?;
-                None
-            } else {
-                return self.unexpected();
-            };
-            self.expect(Tk::Colon)?;
-            let mut body = Vec::new();
-            while !(self.is(Tk::RBrace) || self.is_kw(Kw::Case) || self.is_kw(Kw::Default)) {
-                let pos = self.tok.start;
-                let stmt = self.parse_statement(Ctx::List)?;
-                if matches!(&stmt, Stmt::VarDecl(d) if d.kind.is_using()) {
-                    return self.err(pos, "a `using` declaration is not permitted directly in a `case` clause");
-                }
-                body.push(Stmt::Pos(pos));
-                body.push(stmt);
+        Ok(SwitchHead { disc, cases: Vec::new(), has_default: false })
+    }
+
+    /// `case test:` or `default:`. The result is the test.
+    #[inline(never)]
+    fn parse_case_head(&mut self, sw: &mut SwitchHead) -> R<Option<Expr>> {
+        let test = if self.eat_kw(Kw::Case)? {
+            Some(self.parse_expression(None)?)
+        } else if self.is_kw(Kw::Default) {
+            if sw.has_default {
+                return self.err(self.tok.start, "a `switch` can have only one `default`");
             }
-            cases.push(SwitchCase { test, body });
+            sw.has_default = true;
+            self.next()?;
+            None
+        } else {
+            return self.unexpected();
+        };
+        self.expect(Tk::Colon)?;
+        Ok(test)
+    }
+
+    /// A statement of a `case` clause at `pos`, or the error of its parse. The result of the parse comes here, so
+    /// the frame of `parse_switch` does not hold it.
+    #[inline(never)]
+    fn case_stmt(&mut self, body: &mut Vec<Stmt>, pos: u32, stmt: R<Stmt>) -> R<()> {
+        let stmt = stmt?;
+        if matches!(&stmt, Stmt::VarDecl(d) if d.kind.is_using()) {
+            return self.err(pos, "a `using` declaration is not permitted directly in a `case` clause");
         }
+        body.push(Stmt::Pos(pos));
+        body.push(stmt);
+        Ok(())
+    }
+
+    /// The `}` of a `switch` statement.
+    #[inline(never)]
+    fn parse_switch_end(&mut self, sw: SwitchHead) -> R<Stmt> {
         self.next()?;
         self.f.breakable -= 1;
         self.pop_scope();
-        Ok(Stmt::Switch { disc, cases })
+        Ok(Stmt::Switch { disc: sw.disc, cases: sw.cases })
     }
 
     fn parse_try(&mut self) -> R<Stmt> {

@@ -799,20 +799,21 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
 - **Each recursive function checks at its entry**, and it gives the error that its interface has for input that
   is too deep:
   - The parser (`Parser::enter`): `SyntaxError: nesting too deep`, the error of `MAX_DEPTH` (2000 levels).
-    A chain of binary operators, member accesses, or calls is a loop in the parser, but each link is one more
-    level of the syntax tree. The parser counts the links (`MAX_CHAIN`, 10000) and also needs
+    A chain of binary operators, member accesses, calls, assignments, or `**` is a loop in the parser, but each
+    link is one more level of the syntax tree. The parser counts the links (`MAX_CHAIN`, 10000) and also needs
     `CHAIN_LINK_STACK` (256 bytes) of free stack for each link, because the drop of the tree and the other
     readers of member and call chains are recursive: `SyntaxError: expression too long`. The scope analysis
     (`walk_expr`) and the compiler read these chains with a loop: a chain of binary or logical operators
-    (`binary_chain`, `logical_chain`), a chain of member accesses and calls such as `a.b(c).d[e]`
+    (`binary_chain`, `logical_chain`; in `a ** b ** c` the loop also goes into the right side), a chain of
+    assignments such as `a = b.c += d` (`assign_chain`), a chain of member accesses and calls such as `a.b(c).d[e]`
     (`access_chain`), and a chain of conditional operators `a ? b : c ? d : e` (`cond_chain`). A comma sequence
     is a list in the syntax tree. All links of an access chain use the same two registers. A recursive compile
     needed this stack for each link (measured with the longest chain that compiles with two stack budgets):
     in a debug build 19.0 KB for `.b`, 22.0 KB for `()` and `.b()`, and 18.3 KB for `? :`; in a release build
     0.4 KB for `.b` and 0.6 KB for `()`. On the thread of 2 MB of a debug test, a chain of 96 member accesses
     was too deep. Now the parser is the limit of these chains. The compiler still recurses for each level of
-    the other forms: `**` and assignments (their right side is the next level), parentheses, unary operators, `new`,
-    tagged templates, and the expressions in the arguments, the keys, and the literals.
+    the other forms: parentheses, unary operators, `new`, tagged templates, and the expressions in the arguments,
+    the keys, and the literals.
   - The scope analysis and the compiler: `scope.rs` sets a flag, the compiler returns `TOO_DEEP`, and the
     caller makes the same SyntaxError. The parser stops first in almost all cases.
   - A call from a native function into the interpreter (`call_native`, `run_nested`, getters, proxies, bound
@@ -848,7 +849,7 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   `Parser::parse_unary` from 0.3 KB to 0.7 KB. The parse of the scripts of the bindings then needed more than
   the 76 KB that the guard gives on the thread of 128 KB of the probe. Now each arm of these functions is a call
   of a function with `#[inline(never)]` (`parse_if`, `parse_prefix`, `parse_postfix`, and the others), and only
-  the frame of the arm that runs is on the stack. `parse_statement_inner` has a frame of 0.2 KB, and
+  the frame of the arm that runs is on the stack. `parse_statement_inner` has a frame of 0.1 KB, and
   `parse_unary` has no frame. At the deepest point of the parse of the largest script of the bindings, the probe
   thread uses 67 KB with rustc 1.100.1 and 68 KB with rustc 1.96.0 (85 KB and 75 KB before the change). A new
   arm of these functions calls a function.
@@ -916,12 +917,37 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   | `1 ** 1 ** ...` | 297 → 527 | 884 → 665 (884 → 665) |
   | `switch (x) { case 1:` | 277 → 336 | 479 → 457 (479 → 457) |
 
-  The last three forms need more stack in a release build now: the optimizer had inlined all steps of an
-  assignment and of a binary operator into one function, and now one level is two frames. The parser is still
-  the limit of a nested function or class: with the parse outside of the budget, 386 levels of function
-  expressions compile on the thread of 2 MB of a debug test (129 before), and 233 levels of methods of classes
-  (106). The parser gives the same syntax trees and the compiler the same bytecode as before for each file of
+  After this change, the last three forms needed more stack in a release build: the optimizer had inlined all
+  steps of an assignment and of a binary operator into one function, and one level was two frames. Now the
+  parser reads a chain of assignments and a chain of `**` with a loop (`parse_assign_tail`, `parse_exp_right`).
+  Each operand gets the same steps as from a recursive read, and a list holds the targets or the left sides that
+  wait for their right side. The links count as the links of a chain (`MAX_CHAIN`, `CHAIN_LINK_STACK`): a chain
+  that is too long gives `SyntaxError: expression too long`, not `nesting too deep`. The scope analysis
+  (`walk_expr`, `walk_operators`) and the compiler (`assign_chain`, `binary_chain`) read these chains with a loop
+  too. `parse_switch` keeps the steps before and after the statements of a clause in functions of their own
+  (`parse_switch_head`, `parse_case_head`, `case_stmt`, `parse_switch_end`): its frame in a release build was
+  960 bytes and is 608 bytes now. `parse_expr_stmt` is not inlined into `parse_statement_inner` any more: the frame
+  of `parse_statement_inner` was 304 bytes in a release build and is 96 bytes now. The levels before and after
+  (the forms `var a; a = a = ... 1`, `1 ** 1 ** ... 1`, and `var x; switch (x) { case 1: ...`; parse, and parse
+  with compile):
+
+  | Form | Debug, 2 MB | Release, 512 KB |
+  |---|---|---|
+  | `a = a = ...`, parse | 926 → 7344 | 646 → 1816 |
+  | `a = a = ...`, compile | 286 → 7339 | 646 → 1814 |
+  | `1 ** 1 ** ...`, parse | 525 → 7331 | 661 → 1816 |
+  | `1 ** 1 ** ...`, compile | 524 → 7325 | 660 → 1815 |
+  | `switch (x) { case 1:`, parse | 335 → 657 | 454 → 692 |
+  | `switch (x) { case 1:`, compile | 335 → 562 | 454 → 691 |
+
+  The chains now have the limits of `1 + 1 + ...` (a parse of 7341 links in a debug build and 1817 links in a
+  release build). The other forms of the table above and the forms `a = function () {`, `a = (`, `1 ** (`, and
+  `a += function () {` need the same stack as before, or less. The parser is still the limit of a nested
+  function or class: with the parse outside of the budget, 386 levels of function expressions compile on the
+  thread of 2 MB of a debug test (129 before), and 233 levels of methods of classes (106). The parser gives the same syntax trees and the compiler the same bytecode as before for each file of
   Test262 (`test` and `harness`) and each script of the bindings, as a script, as strict code, and as a module.
+  The loops of the chains also give the same syntax trees, errors, and bytecode for 18000 generated chains of
+  assignments, `**`, and the other operators.
 - The test runner, the agents of `$262.agent`, and the tests of the count limits run on threads with large
   stacks, and they state the size. Thus the count limits are the limits there, and the results of Test262 do
   not depend on the guard.
