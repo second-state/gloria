@@ -348,19 +348,25 @@
   // ---- Timers and animation frames ----
 
   const timers = new Map();
-  function setTimer(repeat, handler, delay, args) {
+  // `script`: a script made the timer, so a script can clear it. A script can guess each id, and the bindings have
+  // timers too: a part of PBKDF2, a message of a port, the time limit of a request.
+  function setTimer(repeat, handler, delay, args, script = false) {
     if (typeof handler !== 'function') {
       const source = str(handler);
       handler = () => (0, eval)(source);
     }
     // The delay is a `long` (HTML Standard): ToInt32. A fraction of a millisecond goes away.
     const id = $.setTimer(num(delay) | 0, repeat);
-    timers.set(id, { handler, args, repeat });
+    timers.set(id, { handler, args, repeat, script });
     return id;
   }
   const clearTimer = (id) => {
     id = num(id);
     if (timers.delete(id)) $.clearTimer(id);
+  };
+  const clearScriptTimer = (id) => {
+    id = num(id);
+    if (timers.get(id)?.script) clearTimer(id);
   };
   hooks.runTimer = (id) => {
     const t = timers.get(id);
@@ -380,10 +386,10 @@
     if (!t.repeat) timers.delete(id);
     return [t.handler, ...t.args];
   };
-  expose('setTimeout', (handler, delay, ...args) => setTimer(false, handler, delay, args));
-  expose('setInterval', (handler, delay, ...args) => setTimer(true, handler, delay, args));
-  expose('clearTimeout', clearTimer);
-  expose('clearInterval', clearTimer);
+  expose('setTimeout', (handler, delay, ...args) => setTimer(false, handler, delay, args, true));
+  expose('setInterval', (handler, delay, ...args) => setTimer(true, handler, delay, args, true));
+  expose('clearTimeout', clearScriptTimer);
+  expose('clearInterval', clearScriptTimer);
   expose('queueMicrotask', (callback) => {
     if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
     Promise.resolve().then(() => {
@@ -496,6 +502,9 @@
   // File object (`name` is null for a Blob), or null. `make(bytes, hold, type, name, lastModified)`: a new object
   // with these bytes; `hold` undefined takes the bytes from the budget of the page.
   const blobs = { parts: () => null, make: null };
+  // `crypto.js` sets the two functions. `is(value)`: the value is a CryptoKey. `make(key)`: gives the interface of this
+  // realm to a key that Rust made.
+  const keys = { is: () => false, make: null };
   // The text of a list of bytes for a record of the session history, and the bytes of such a text.
   // `$.btoa` reads the bytes of the buffer. A string with one character for each byte, and an array with one
   // string for each byte, filled the heap for a Blob of a few MiB.
@@ -549,6 +558,12 @@
         const [bytes, hold, type, name, time] = blob;
         r.push(name === null ? 'Blob' : 'File', text ? base64Of(bytes) : bytes, text ? null : hold, type);
         if (name !== null) r.push(name, time);
+        return [id];
+      }
+      // A CryptoKey (Web Cryptography API, section 13): in one heap the record has a new object with the same key.
+      // `packData` (`common.js`) gives the key to another heap as bytes that no script gets.
+      if (keys.is(v)) {
+        r.push('CryptoKey', text ? base64Of(new Uint8Array($.keyPack(v))) : $.keyClone(v));
         return [id];
       }
       // An ImageBitmap (HTML Standard, section 8.10): in one heap the record has an object that shares the pixels.
@@ -688,6 +703,12 @@
         case 'Offscreen':
           if ($.isOffscreen(r[1])) return (made[id] = r[1]);
           break;
+        case 'CryptoKey':
+          // A key of this heap, the bytes of another heap, or a text. Rust checks the bytes.
+          if (keys.is(r[1])) return (made[id] = keys.make(r[1]));
+          if (isArrayBuffer(r[1])) return (made[id] = keys.make($.keyUnpack(r[1])));
+          if (typeof r[1] === 'string') return (made[id] = keys.make($.keyUnpack(bytesOf(r[1]).buffer)));
+          break;
         case 'View': {
           if (!viewTypes.has(r[1])) break;
           const buffer = dec(r[2]);
@@ -730,7 +751,7 @@
   expose('navigator', navigator);
 
   // The values that the other parts of the bindings use.
-  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
+  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
     handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem, trimAscii, trimHttp };
   return hooks;

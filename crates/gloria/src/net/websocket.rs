@@ -7,7 +7,7 @@ use super::http::{base64_encode, is_header_name, isomorphic_decode};
 use super::mime::is_http_token;
 use super::url::Url;
 use crate::ascii::trim_http_tab_space;
-use crate::js::digest::sha1;
+use crate::js::digest::{digest, Algorithm};
 
 /// The largest number of bytes of the response of the opening handshake.
 pub const MAX_HEAD: usize = 64 * 1024;
@@ -91,7 +91,7 @@ impl Handshake {
 
 /// The value of `Sec-WebSocket-Accept` for the value of `Sec-WebSocket-Key`.
 pub fn accept_of(key: &str) -> String {
-    base64_encode(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()))
+    base64_encode(&digest(Algorithm::Sha1, format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()))
 }
 
 /// Reads the start of the response of the opening handshake. `Ok(None)`: more bytes must come.

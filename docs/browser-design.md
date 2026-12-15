@@ -5428,7 +5428,8 @@ Not implemented:
   objects, arrays, `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed arrays, `DataView`, Error objects,
   `DOMException`, the wrapper objects of primitive values, and cycles. Two views of one buffer share one buffer in
   the copy. `Blob` and `File` objects are copied with their type, their name, their time, and their bytes (see
-  "The memory of messages and of Blob objects" in section 9). A function, a symbol, a DOM node, `FormData`, and
+  "The memory of messages and of Blob objects" in section 9). A `CryptoKey` is copied with its bytes, its usages, and
+  its `extractable` flag ("`crypto.subtle`" in this section). A function, a symbol, a DOM node, `FormData`, and
   each other platform object give `DataCloneError`. An object with the members or the prototype of a Blob is not a
   Blob: the clone reads the private state of the object. The transfer list moves `ArrayBuffer` objects and
   message ports.
@@ -5554,7 +5555,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
@@ -5583,15 +5584,89 @@ Notes on the table:
 - `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
   rest of the document are not implemented.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
-  interface gives the seed of `Math.random`, the boundary of a multipart body, and the names of `blob:` URLs.
-- `crypto.subtle` has only `digest`. The hash functions are in `js/digest.rs`. The promise resolves in a
-  microtask: the page computes the digest at the call. `btoa` and `atob` are native functions.
+  interface gives the seed of `Math.random`, the boundary of a multipart body, the names of `blob:` URLs, the keys
+  of `crypto.subtle.generateKey`, and the seed of RSA-OAEP.
+- `crypto.subtle` is the next part. The promise of `digest` resolves in a microtask: the page computes the digest at
+  the call. `btoa` and `atob` are native functions.
   Measured in a release build for 100 kB (`tests/dom_hash.rs`): MD5 in the script of a page 25 ms, SHA-256 in
   the script of a page 91 ms, `btoa` and then `atob` 3 ms.
 - `NodeIterator` does not move its reference node when a script removes that node.
 - An error that no code of the page handles, and a promise that is rejected without a handler, give
   `PageEvent::ScriptError` and a line in the console log. Both have the URL, the line, and the column
   ("The positions of errors" in section 9).
+
+### `crypto.subtle`
+
+The functions of the Web Cryptography API for a page that derives a key from a password, or that encrypts a password
+with the public key of its server. A document and a worker have them. `js/crypto.js` has the conversions and the order of
+the steps, `js/crypto.rs` has the keys, and `crates/gloria/src/crypto/` has the algorithms. All of it is code of this
+repository without `unsafe`.
+
+| Algorithm | Operations | Formats of a key |
+|---|---|---|
+| SHA-1, SHA-256, SHA-384, SHA-512 | `digest` | |
+| AES-CBC, AES-CTR, AES-GCM | `encrypt`, `decrypt`, `wrapKey`, `unwrapKey`, `generateKey`, `importKey`, `exportKey` | `raw`, `jwk` |
+| AES-KW | `wrapKey`, `unwrapKey`, `generateKey`, `importKey`, `exportKey` | `raw`, `jwk` |
+| HMAC | `sign`, `verify`, `generateKey`, `importKey`, `exportKey` | `raw`, `jwk` |
+| PBKDF2, HKDF | `deriveBits`, `deriveKey`, `importKey` | `raw` (import only) |
+| RSA-OAEP | `encrypt`, `wrapKey`, `importKey`, `exportKey` | `spki`, `jwk` (public keys only) |
+| RSASSA-PKCS1-v1_5, RSA-PSS | `verify`, `importKey`, `exportKey` | `spki`, `jwk` (public keys only) |
+| ECDSA with P-256 | `verify`, `importKey`, `exportKey` | `raw`, `spki`, `jwk` (public keys only) |
+
+**No private asymmetric keys.** The operations with a private key of RSA or of a curve (`decrypt` and `unwrapKey` with
+RSA-OAEP, `sign` with RSA and ECDSA, ECDH, the generation of a key pair, the format `pkcs8`, and a JSON Web Key with
+`d`) reject with `NotSupportedError`. They need arithmetic with big numbers in constant time and a review, and the
+repository has neither. The arithmetic of `bignum.rs` and `ecdsa.rs` has branches that depend on the exponent and on the
+scalar, so it must not get a secret one. The curves P-384 and P-521 are not supported, and a point in the
+compressed form is a `DataError`.
+
+**What is constant time.** "Constant time" here means: no branch and no memory address depends on the secret. No
+test measures it, and the compiler gives no guarantee.
+
+- AES is bitsliced: it calculates the S-box with logic operations, and it has no table. The key schedule, CBC, CTR, GCM,
+  and the key wrap use it. GHASH uses integer multiplications and no table.
+- SHA, HMAC, HKDF, and PBKDF2 have no branch that depends on the data. The lengths are not secret.
+- The comparison of a tag, of a MAC, and of the check value of the key wrap reads all bytes (`crypto::equal`).
+- The check of the padding of AES-CBC is not protected against a padding oracle: the API itself tells a script that the
+  padding is not valid (`OperationError`).
+- RSA and ECDSA work with public values and are not constant time. RSA-OAEP has one secret, the padded message. The
+  exponentiation has branches on the exponent, which is public, and the multiplication has no branch on the message.
+- The conversions of a key to and from base64url, hexadecimal, and JSON are not constant time.
+- The engine does not clear the memory of a key when it frees the key.
+
+**A key.** A `CryptoKey` object is a host object, and the bytes of the key are only in its host data. Each operation
+reads the algorithm, the usages, and the `extractable` flag from there. The objects that the attributes `algorithm` and
+`usages` give are copies: a script can change them, and the key does not change. A script gets the bytes only from
+`exportKey` and `wrapKey`, and both need the flag. The structured clone gives a key to another document, to a worker,
+to a channel, and to the state of the history. The flag and the usages stay. In one heap the clone is a new object. For another
+heap the bytes are in a buffer of the message, and no script gets that buffer; Rust checks them when they arrive
+(`unpack`). The bits for a derived key and the bytes of a wrapped key never resolve a promise inside of the bindings:
+a promise reads `then` of its value, and a script can define `then` on `Object.prototype`.
+
+**The arguments.** The conversion of a dictionary reads its members in the alphabetical order, and it copies the bytes of
+each buffer after the last getter. The copy of the data comes after that. A getter that detaches a buffer gives an
+empty buffer, not an error of the memory. The name of an algorithm ignores the case of ASCII letters only. A secret key
+without a usage is a `SyntaxError`, and this check is the last one: an error of the length or of the data comes first.
+A number of a JSON Web Key with a leading zero byte is a `DataError` (RFC 7518, section 2).
+
+**The work.** Each operation counts its work as steps of the task, with the costs of `js/crypto.rs` (one step is about 5 ns).
+An AES-CBC encryption has 150 steps for each block, so the default budget is sufficient for about 20 MB in one task.
+The conversion of a JSON Web Key has one step for each byte of its texts, and each use of a key counts the copy of its
+bytes. All operations except PBKDF2 run in the call. PBKDF2 runs in parts of 4 000 000 steps (about 25 000 iterations, 20 ms),
+or of half the step budget if that is less. The first part runs in the call, and each other part is a new task of a timer. The
+page can paint and handle events between them, and a new document stops the work. `clearTimeout` and
+`cancelIdleCallback` stop only the timers of scripts (`clearScriptTimer` in `prelude.js`): a script that clears each id
+does not stop a derivation, the message of a port, or the time limit of a request. A salt counts one time, not for each block of the
+result. `cargo test --release -p gloria --lib -- --ignored --nocapture crypto::tests::times` prints the times.
+
+**The limits.** A modulus of RSA has 512 to 16384 bits, and an exponent has at most 33 bits and is odd and more than 1: each other key is a
+`DataError`. The results and the keys count for the heap limit (a `RangeError`).
+
+**Secure contexts.** The standard defines `crypto.subtle` only in a secure context. Gloria defines it in each document and
+in each worker, as it did for `digest`: the first use is the login page of a network, and such a page often has the scheme `http:`.
+
+The tests are the unit tests of `crypto/*.rs` (the official vectors, with their sources), `tests/subtle.rs`, the
+attack tests of `tests/subtle_security.rs`, and the tests of an independent review (`tests/subtle_review.rs`).
 
 ### Interaction, forms, and navigation
 

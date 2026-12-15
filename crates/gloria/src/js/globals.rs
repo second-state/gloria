@@ -179,7 +179,7 @@ fn digest(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let Some(algorithm) = super::digest::Algorithm::from_name(&name) else { return Ok(Value::NULL) };
     let bytes = vm.array_buffer_bytes(arg(args, 1)).unwrap_or_default();
     // The work counts as steps of the task: a script cannot make the page calculate without end.
-    vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
+    vm.tick(super::crypto::hash_steps(algorithm, bytes.len()))?;
     vm.new_array_buffer(&super::digest::digest(algorithm, &bytes)).map(Value::obj)
 }
 
