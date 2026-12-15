@@ -279,8 +279,9 @@ fn target(vm: &mut Vm, doc: NodeId, edit: &Edit) -> Option<Target> {
 }
 
 /// Dispatches a `beforeinput` or an `input` event of an edit at the editing host.
-/// `transfer` has the plain text and the HTML of the `dataTransfer` of the event.
-fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, data: Option<&str>, transfer: Option<(&str, &str)>, cancelable: bool, user: bool) -> JsResult<bool> {
+/// `content` has the `data` of the event, and the plain text and the HTML of its `dataTransfer`.
+fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, content: (Option<&str>, Option<(&str, &str)>), cancelable: bool, user: bool) -> JsResult<bool> {
+    let (data, transfer) = content;
     let (k, i) = (vm.str(kind), vm.str(input_type));
     let d = match data {
         Some(d) => vm.str(d),
@@ -521,7 +522,7 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
     if before {
         // A listener cannot cancel the text of a composition (Input Events, section 5.1.1).
         let cancelable = input_type != "insertCompositionText" && input_type != "deleteCompositionText";
-        if !fire_input(vm, &t, "beforeinput", input_type, data.as_deref(), parts, cancelable, user)? {
+        if !fire_input(vm, &t, "beforeinput", input_type, (data.as_deref(), parts), cancelable, user)? {
             return Ok(true);
         }
         // The listeners can change the tree and the selection.
@@ -551,7 +552,7 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
         vm.doc_data_mut(doc).edits = edits;
     }
     if vm.is_connected(t.host) {
-        fire_input(vm, &t, "input", input_type, data.as_deref(), parts, false, user)?;
+        fire_input(vm, &t, "input", input_type, (data.as_deref(), parts), false, user)?;
     }
     Ok(true)
 }
