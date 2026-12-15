@@ -94,62 +94,246 @@ impl FontFaceRule {
         };
         // A later descriptor with a valid value replaces an earlier one.
         for (name, value) in descriptors {
-            let mut input = ParserInput::new(value);
-            let mut parser = Parser::new(&mut input);
-            match name.as_str() {
-                "font-family" => {
-                    if let Some(family) = parse_family(&mut parser) {
-                        rule.family = family;
-                    }
-                }
-                "src" => {
-                    let sources = parse_src(&mut parser);
-                    if !sources.is_empty() {
-                        rule.sources = sources;
-                    }
-                }
-                "font-weight" => {
-                    if let Some(weight) = parse_weight(&mut parser) {
-                        rule.weight = weight;
-                    }
-                }
-                "font-style" => {
-                    if let Ok(word) = parser.expect_ident_cloned() {
-                        match word.to_ascii_lowercase().as_str() {
-                            "normal" | "auto" => rule.italic = false,
-                            "italic" | "oblique" => rule.italic = true,
-                            _ => {}
-                        }
-                    }
-                }
-                "unicode-range" => {
-                    let ranges = parser.parse_comma_separated(|i| UnicodeRange::parse(i).map(|r| (r.start, r.end)).map_err(cssparser::ParseError::<()>::from));
-                    if let Ok(ranges) = ranges {
-                        rule.ranges = ranges;
-                    }
-                }
-                "font-display" => {
-                    if let Ok(word) = parser.expect_ident_cloned() {
-                        rule.display = match word.to_ascii_lowercase().as_str() {
-                            "auto" => FontDisplay::Auto,
-                            "block" => FontDisplay::Block,
-                            "swap" => FontDisplay::Swap,
-                            "fallback" => FontDisplay::Fallback,
-                            "optional" => FontDisplay::Optional,
-                            _ => rule.display,
-                        };
-                    }
-                }
-                _ => {}
-            }
+            rule.apply(name, value);
         }
         (!rule.family.is_empty() && !rule.sources.is_empty()).then_some(rule)
+    }
+
+    /// Reads one descriptor of the block: the name in lower case, and the text of the value. A value that the
+    /// function does not read leaves the rule as it is.
+    fn apply(&mut self, name: &str, value: &str) {
+        let mut input = ParserInput::new(value);
+        let mut parser = Parser::new(&mut input);
+        match name {
+            "font-family" => {
+                if let Some(family) = parse_family(&mut parser) {
+                    self.family = family;
+                }
+            }
+            "src" => {
+                let sources = parse_src(&mut parser);
+                if !sources.is_empty() {
+                    self.sources = sources;
+                }
+            }
+            "font-weight" => {
+                if let Some(weight) = parse_weight(&mut parser) {
+                    self.weight = weight;
+                }
+            }
+            "font-style" => {
+                if let Ok(word) = parser.expect_ident_cloned() {
+                    match word.to_ascii_lowercase().as_str() {
+                        "normal" | "auto" => self.italic = false,
+                        "italic" | "oblique" => self.italic = true,
+                        _ => {}
+                    }
+                }
+            }
+            "unicode-range" => {
+                let ranges = parser.parse_comma_separated(|i| UnicodeRange::parse(i).map(|r| (r.start, r.end)).map_err(cssparser::ParseError::<()>::from));
+                if let Ok(ranges) = ranges {
+                    self.ranges = ranges;
+                }
+            }
+            "font-display" => {
+                if let Ok(word) = parser.expect_ident_cloned() {
+                    self.display = match word.to_ascii_lowercase().as_str() {
+                        "auto" => FontDisplay::Auto,
+                        "block" => FontDisplay::Block,
+                        "swap" => FontDisplay::Swap,
+                        "fallback" => FontDisplay::Fallback,
+                        "optional" => FontDisplay::Optional,
+                        _ => self.display,
+                    };
+                }
+            }
+            _ => {}
+        }
     }
 
     /// True if a range of the rule has the character.
     pub fn has_char(&self, c: char) -> bool {
         self.ranges.iter().any(|(first, last)| (*first..=*last).contains(&(c as u32)))
     }
+}
+
+/// The descriptors of a `FontFace` of a script (CSS Font Loading, section 2.1): the name of the attribute, and
+/// the name of the descriptor of `@font-face`. The order is the order of the members of `FontFaceDescriptors`.
+pub(crate) const SCRIPT_DESCRIPTORS: [(&str, &str); 10] = [
+    ("ascentOverride", "ascent-override"),
+    ("descentOverride", "descent-override"),
+    ("display", "font-display"),
+    ("featureSettings", "font-feature-settings"),
+    ("lineGapOverride", "line-gap-override"),
+    ("stretch", "font-stretch"),
+    ("style", "font-style"),
+    ("unicodeRange", "unicode-range"),
+    ("variationSettings", "font-variation-settings"),
+    ("weight", "font-weight"),
+];
+
+impl FontFaceRule {
+    /// The rule of a `FontFace` of a script. The family is the text of the script, as it is. `src` is the text of
+    /// a list of `url()` entries, or `None` for a face whose bytes the script gave. `descriptors` has the name of
+    /// a descriptor of `@font-face` and the text of its value. `Err`: a value does not match the grammar of its
+    /// descriptor, or `src` has no `url()` entry.
+    pub(crate) fn for_script(family: &str, src: Option<&str>, descriptors: &[(&str, String)]) -> Result<FontFaceRule, ()> {
+        let mut rule = FontFaceRule {
+            family: family.to_string(),
+            sources: Vec::new(),
+            weight: (400, 400),
+            italic: false,
+            ranges: vec![(0, 0x10FFFF)],
+            display: FontDisplay::Auto,
+            media: Vec::new(),
+        };
+        if let Some(src) = src {
+            let mut input = ParserInput::new(src);
+            rule.sources = parse_src(&mut Parser::new(&mut input));
+            if rule.sources.is_empty() {
+                return Err(());
+            }
+        }
+        for (name, value) in descriptors {
+            rule.set_descriptor(name, value)?;
+        }
+        Ok(rule)
+    }
+
+    /// Sets one descriptor of the rule of a `FontFace` of a script. `Err`: the value does not match the grammar of
+    /// the descriptor, and the rule stays as it is.
+    pub(crate) fn set_descriptor(&mut self, name: &str, value: &str) -> Result<(), ()> {
+        if !valid_descriptor(name, value) {
+            return Err(());
+        }
+        self.apply(name, value);
+        Ok(())
+    }
+
+    /// The text of a descriptor of the rule for the attribute of its `FontFace`: the values that the engine
+    /// reads. A descriptor that the engine does not read has the text `normal`.
+    pub(crate) fn descriptor_text(&self, name: &str) -> String {
+        match name {
+            "font-style" => (if self.italic { "italic" } else { "normal" }).to_string(),
+            "font-weight" => match self.weight {
+                (400, 400) => "normal".to_string(),
+                (low, high) if low == high => low.to_string(),
+                (low, high) => format!("{low} {high}"),
+            },
+            "unicode-range" => {
+                let one = |(first, last): &(u32, u32)| if first == last { format!("U+{first:X}") } else { format!("U+{first:X}-{last:X}") };
+                self.ranges.iter().map(one).collect::<Vec<_>>().join(", ")
+            }
+            "font-display" => match self.display {
+                FontDisplay::Auto => "auto",
+                FontDisplay::Block => "block",
+                FontDisplay::Swap => "swap",
+                FontDisplay::Fallback => "fallback",
+                FontDisplay::Optional => "optional",
+            }
+            .to_string(),
+            _ => "normal".to_string(),
+        }
+    }
+}
+
+/// True if a value matches the grammar of a descriptor of `@font-face` (CSS Fonts Level 4, section 4, and the
+/// overrides of Level 5). A `FontFace` of a script checks each value with it. The rules of a sheet are not checked
+/// so: the parser of a sheet reads the part of a value that it knows.
+pub(crate) fn valid_descriptor(name: &str, value: &str) -> bool {
+    let mut input = ParserInput::new(value);
+    let mut p = Parser::new(&mut input);
+    let ok = match name {
+        "font-style" => valid_style(&mut p),
+        "font-weight" => return parse_weight(&mut p).is_some(),
+        "font-stretch" => {
+            p.try_parse(|i| i.expect_ident_matching("auto")).is_ok() || (stretch_value(&mut p) && (p.is_exhausted() || stretch_value(&mut p)))
+        }
+        "unicode-range" => p.parse_comma_separated(|i| UnicodeRange::parse(i).map(|_| ()).map_err(cssparser::ParseError::<()>::from)).is_ok(),
+        "font-feature-settings" => normal_or_list(&mut p, |i| {
+            opentype_tag(i)?;
+            let _: Result<(), cssparser::ParseError<()>> = i.try_parse(|i| match i.next()?.clone() {
+                Token::Number { int_value: Some(n), .. } if n >= 0 => Ok(()),
+                Token::Ident(word) if word.eq_ignore_ascii_case("on") || word.eq_ignore_ascii_case("off") => Ok(()),
+                _ => Err(i.new_custom_error(())),
+            });
+            Ok(())
+        }),
+        "font-variation-settings" => normal_or_list(&mut p, |i| {
+            opentype_tag(i)?;
+            i.expect_number()?;
+            Ok(())
+        }),
+        "font-display" => p.expect_ident_cloned().is_ok_and(|w| ["auto", "block", "swap", "fallback", "optional"].iter().any(|k| w.eq_ignore_ascii_case(k))),
+        "ascent-override" | "descent-override" | "line-gap-override" => override_value(&mut p) && (p.is_exhausted() || override_value(&mut p)),
+        _ => false,
+    };
+    ok && p.is_exhausted()
+}
+
+/// `auto | normal | italic | oblique [ <angle [-90deg,90deg]>{1,2} ]?`
+fn valid_style(p: &mut Parser) -> bool {
+    let Ok(word) = p.expect_ident_cloned() else { return false };
+    match word.to_ascii_lowercase().as_str() {
+        "auto" | "normal" | "italic" => true,
+        "oblique" => {
+            for _ in 0..2 {
+                if p.is_exhausted() {
+                    break;
+                }
+                let degrees = match p.next() {
+                    Ok(Token::Dimension { value, unit, .. }) => match unit.to_ascii_lowercase().as_str() {
+                        "deg" => *value,
+                        "grad" => *value * 0.9,
+                        "rad" => value.to_degrees(),
+                        "turn" => *value * 360.0,
+                        _ => return false,
+                    },
+                    _ => return false,
+                };
+                if !(-90.0..=90.0).contains(&degrees) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `normal | <percentage [0,∞]>` and the keywords of `font-stretch`, for one value.
+fn stretch_value(p: &mut Parser) -> bool {
+    const WORDS: [&str; 9] = ["normal", "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"];
+    match p.next() {
+        Ok(Token::Ident(word)) => WORDS.iter().any(|k| word.eq_ignore_ascii_case(k)),
+        Ok(Token::Percentage { unit_value, .. }) => *unit_value >= 0.0,
+        _ => false,
+    }
+}
+
+/// `normal | <percentage [0,∞]>`: one value of `ascent-override`, `descent-override`, or `line-gap-override`.
+fn override_value(p: &mut Parser) -> bool {
+    match p.next() {
+        Ok(Token::Ident(word)) => word.eq_ignore_ascii_case("normal"),
+        Ok(Token::Percentage { unit_value, .. }) => *unit_value >= 0.0,
+        _ => false,
+    }
+}
+
+/// `<opentype-tag>`: a string of four characters from U+20 to U+7E.
+fn opentype_tag<'i>(p: &mut Parser<'i, '_>) -> Result<(), cssparser::ParseError<'i, ()>> {
+    let tag = p.expect_string()?.clone();
+    if tag.chars().count() == 4 && tag.chars().all(|c| (' '..='~').contains(&c)) {
+        Ok(())
+    } else {
+        Err(p.new_custom_error(()))
+    }
+}
+
+/// `normal`, or a list with commas whose entries `entry` reads.
+fn normal_or_list(p: &mut Parser, entry: impl for<'i, 't> FnMut(&mut Parser<'i, 't>) -> Result<(), cssparser::ParseError<'i, ()>>) -> bool {
+    p.try_parse(|i| i.expect_ident_matching("normal")).is_ok() || p.parse_comma_separated(entry).is_ok()
 }
 
 /// The value of `font-family` in a rule: one string, or identifiers with spaces between them.

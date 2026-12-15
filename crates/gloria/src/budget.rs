@@ -2,7 +2,7 @@
 //!
 //! A page has four budgets: the memory of the canvases (`Page::set_canvas_limit`), the messages that wait
 //! (`Page::set_message_limit`; also the bodies of requests that the host did not send), the Blob objects with the
-//! `blob:` URLs (`Page::set_blob_limit`), and the states of the session history (`Page::set_history_limit`).
+//! `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`), and the states of the session history (`Page::set_history_limit`).
 //! Each thing that holds bytes owns a `Charge`. The bytes go back to the budget when the `Charge` drops, so the
 //! number of a budget is always the sum of the things that exist.
 

@@ -1113,7 +1113,53 @@ uses (`PageText`). The engine does not read a font file: the host gets the bytes
   each face under a private name that no style can select. cosmic-text keeps the bytes of a face that it
   shaped, so `remove_font` does not free them in the reference backend.
 
-`document.fonts` and `FontFace` are not defined. The tests are `crates/gloria/tests/fonts.rs` (with `FixedText::with_web_fonts`)
+**The CSS Font Loading API.** `FontFace`, `FontFaceSet` (`document.fonts`), and `FontFaceSetLoadEvent` are in
+`js/fonts.js` and `js/fonts.rs`. A face of a script is a face of the `FontSet` of its document, as the face of a
+rule is: each face has a number (`font::FaceId`), and the `FontFace` object of a script holds a handle of its face.
+
+- **The source.** A string is a list of `url()` entries with the grammar of `src`; the base URL of the document
+  resolves a relative URL. A string without a `url()` entry is a syntax error: `local()` is never used, as for a
+  rule. An ArrayBuffer, a SharedArrayBuffer, or a view is the data of a font: the constructor gives a copy of the
+  bytes to `TextHost::add_font` at once, and the status is `loaded` or `error` when the constructor returns.
+- **The descriptors.** `css/font_face.rs` checks each value with the grammar of its descriptor
+  (`valid_descriptor`): `style`, `weight`, `stretch`, `unicodeRange`, `featureSettings`, `variationSettings`,
+  `display`, `ascentOverride`, `descentOverride`, and `lineGapOverride`. A value that does not match makes the face
+  fail in the constructor (status `error`, each attribute the empty string, `loaded` rejected with a `SyntaxError`),
+  and a setter throws a `SyntaxError`. The family is the text of the script, as it is. An attribute gives the text
+  that the script gave. The engine reads the family, the weight, the style, the ranges, and `display`; the host gets
+  the family, the weight, the style, and the ranges with the bytes.
+- **The set.** `document.fonts` has the faces of the rules of the document first, in the order of the rules, then
+  the faces that a script added, in the order of `add`. A face of a rule ("CSS-connected") gets its object when a
+  script reads the set; the set reads the faces of the rules after the style is current. `add` of such a face
+  throws `InvalidModificationError`, and `delete` gives false. A face of a script that is in the set takes part in
+  the font matching of its document as the face of a later rule does: `FontSet` gives the host its font in the
+  same list, and a face that waits loads when text uses it. A face that leaves the set leaves the font matching.
+  The iterators of the set are iterators of a copy of its list.
+- **The states.** Rust changes the state of a face; the page calls `hooks.fontsUpdate` at the next `pump` after a
+  change (`Core::fonts_changed`, after the update of style and layout). The hook settles the promises of the
+  faces, updates the lists of the set (CSS Font Loading, section 2.4), and fires the events. The set is `loaded`
+  when no face of the set loads and the document is complete; `ready` is then resolved. The set fires `loading`
+  when it switches to `loading` because a face of the set loads, and then `loadingdone` and `loadingerror` when it
+  switches back. A switch that only waited for the document fires no event.
+- **`check` and `load`.** The font is a value of the `font` property (`css::cascade::canvas_font`); a keyword
+  that each property has, `!important`, and a value that does not parse give a `SyntaxError`. The faces are the
+  faces of the set that the font matching of the layout selects (`FontSet::matching`): for each family before
+  the first generic family, the faces with the best fit, whose ranges have a character of the text. `check` is true
+  if each such face is loaded; `load` loads them.
+- **The memory.** A face of a script has a record in Rust while its object lives: the collector frees the
+  handle, and the next new face removes the records of the freed handles and their fonts from the host. A
+  document has at most 1024 such faces at one time (`MAX_SCRIPT_FACES`). The data of a face counts in the Blob
+  budget ("The memory of messages and of Blob objects", section 9) while the host has its font: the data is
+  binary data of a script that the page keeps outside of the heap, as the bytes of a Blob are. Above the budget
+  or above the number of faces, the constructor throws a `RangeError`. Data larger than one font file
+  (`MAX_FONT_FILE_BYTES`) makes the face fail. A face from a URL has the limits of the files of a document, and
+  its request is the request of a rule (CORS mode, the credentials mode `same-origin`).
+- **Not implemented.** A setter of a face of a rule changes the text that the script reads, not the rule. A change
+  of `unicodeRange` after the host has the font does not reach the host. The set of a document that a script
+  made keeps a list only: it is always `loaded`, and `check` and `load` find no face. `new FontFaceSet()` throws a
+  `TypeError`. The API is not in the global scope of a worker (`self.fonts`, `FontFace`).
+
+The tests are `crates/gloria/tests/fonts.rs` (with `FixedText::with_web_fonts`), `crates/gloria/tests/font_loading.rs`,
 and `crates/gloria-ref/tests/web_fonts.rs`; the page is `crates/gloria-ref/pages/fonts.html`. Its font, "Gloria Blocks",
 is a font of this repository: the test makes its bytes.
 
@@ -2944,9 +2990,9 @@ another origin cannot take the memory that the page needs.
 | The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
 | The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
 | The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
-| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`); the copy of the body of a `keepalive` exchange for the fetch after the document went away, until the request ends (`KeptFetch`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
-| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates. A body: the host gives the first event of the request, or the request ends or is canceled | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
-| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning. A request does not go to the host: `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`); the copy of the body of a `keepalive` exchange for the fetch after the document went away, until the request ends (`KeptFetch`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type; the data of each `FontFace` whose source is binary data, while the host has its font (section 6, "Web fonts") |
+| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates. A body: the host gives the first event of the request, or the request ends or is canceled | The collector frees the Blob object or the `FontFace` object; `revokeObjectURL`; the global scope that made the URL goes away |
+| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning. A request does not go to the host: `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob`, `File`, and `FontFace` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
 | The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
 
 The rule for the bodies of requests: `net_start` reads the size of the body (`Vm::array_buffer_len`), makes all
@@ -3208,8 +3254,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The selection of text outside of a text control.
 - `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
 - Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
-- For web fonts: font collections in WOFF 2, `local()`, `document.fonts`, `FontFace`, the
-  descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
+- For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
+  "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
@@ -3543,7 +3589,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts") | The sheet of a `link` element (`link.sheet`), the `style` object of a rule |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |

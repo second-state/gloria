@@ -6,6 +6,9 @@
 //!   fragment tree after a layout and finds the faces that text uses and that the page did not ask for.
 //! - `PageText` is the Text interface that the page uses. It gives each `FontQuery` the fonts of the document
 //!   of the current frame, and it removes the fonts of a document that went away.
+//! - The `FontFace` objects of a script are faces of the `FontSet` too (`add_script_face`): a face that the
+//!   script put into `document.fonts` takes part in the font matching as a face of a rule does. Each face has a
+//!   number (`FaceId`) that the bindings use (`crate::js::fonts`).
 //!
 //! The engine does not read a font file. The host gets the bytes (`TextHost::add_font`).
 
@@ -23,6 +26,22 @@ pub const MAX_FONT_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FONT_FILES: usize = 16;
 /// The largest sum of the sizes of the font files of one document, in bytes.
 pub const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
+
+/// The largest number of `FontFace` objects of one document that a script can hold at one time.
+pub const MAX_SCRIPT_FACES: usize = 1024;
+
+/// The number of a face of a document. The faces of the rules and the faces of the scripts have numbers of one
+/// series; a number is never used again in the document.
+pub(crate) type FaceId = u32;
+
+/// The state of a face, as `FontFace.status` gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FaceStatus {
+    Unloaded = 0,
+    Loading = 1,
+    Loaded = 2,
+    Error = 3,
+}
 
 /// The time that `font-display: optional` gives a font to arrive, in milliseconds.
 const OPTIONAL_PERIOD_MS: f64 = 100.0;
@@ -83,11 +102,27 @@ enum FaceState {
 }
 
 struct Face {
+    id: FaceId,
     rule: Rc<FontFaceRule>,
     state: FaceState,
     /// The number of entries of `src` that the page used or passed. After a file that failed, the page asks
     /// for the next entry.
     tried: usize,
+    /// For a face of a script: the face is alive while its `FontFace` object is (`crate::js::fonts`).
+    script: Option<Weak<()>>,
+    /// For a face of a script: true while the face is in the set of the document (`document.fonts`).
+    in_set: bool,
+}
+
+impl Face {
+    fn status(&self) -> FaceStatus {
+        match self.state {
+            FaceState::Unloaded => FaceStatus::Unloaded,
+            FaceState::Loading(_) => FaceStatus::Loading,
+            FaceState::Loaded(_) => FaceStatus::Loaded,
+            FaceState::Failed => FaceStatus::Error,
+        }
+    }
 }
 
 /// The font faces of one document.
@@ -97,8 +132,15 @@ pub(crate) struct FontSet {
     rules: Vec<Rc<FontFaceRule>>,
     /// One face for each rule. Two rules with the same descriptors are one face.
     faces: Vec<Face>,
-    /// The indexes of the faces of each family. The key is the family name in lower case.
+    /// The faces of the `FontFace` objects of the scripts. The faces in the set of the document are in the
+    /// order in which the script put them into the set.
+    script: Vec<Face>,
+    /// The indexes of the faces of each family that take part in the font matching: the faces of the rules, then
+    /// the faces of the scripts in the set (an index after the faces of the rules is an index of `script`). The
+    /// key is the family name in lower case.
     families: HashMap<String, Vec<usize>>,
+    /// The number of the next face.
+    next_id: FaceId,
     /// The fonts that the host has, in the order of the rules. `PageText` has a copy of the pointer.
     loaded: Rc<Vec<LoadedFace>>,
     /// The fonts of this document are alive while the token is.
@@ -124,11 +166,17 @@ impl FontSet {
             }
             // The same rule, or a rule with the same text in a sheet that the page parsed again.
             let found = old.iter().position(|f| Rc::ptr_eq(&f.rule, rule)).or_else(|| old.iter().position(|f| f.rule == *rule));
-            let (state, tried) = found.map_or((FaceState::Unloaded, 0), |at| {
-                let face = old.swap_remove(at);
-                (face.state, face.tried)
-            });
-            self.faces.push(Face { rule: rule.clone(), state, tried });
+            let (id, state, tried) = match found {
+                Some(at) => {
+                    let face = old.swap_remove(at);
+                    (face.id, face.state, face.tried)
+                }
+                None => {
+                    self.next_id += 1;
+                    (self.next_id, FaceState::Unloaded, 0)
+                }
+            };
+            self.faces.push(Face { id, rule: rule.clone(), state, tried, script: None, in_set: true });
         }
         let mut lost = false;
         for face in old {
@@ -137,17 +185,39 @@ impl FontSet {
                 lost = true;
             }
         }
-        self.families.clear();
-        for (i, face) in self.faces.iter().enumerate() {
-            self.families.entry(face.rule.family.to_ascii_lowercase()).or_default().push(i);
-        }
         self.refresh(text);
         lost
     }
 
-    /// Makes the list of the fonts that the host has, and gives it to the Text interface.
+    /// The face at an index of `families`.
+    fn at(&self, index: usize) -> &Face {
+        self.faces.get(index).unwrap_or_else(|| &self.script[index - self.faces.len()])
+    }
+
+    fn at_mut(&mut self, index: usize) -> &mut Face {
+        let rules = self.faces.len();
+        self.faces.get_mut(index).unwrap_or_else(|| &mut self.script[index - rules])
+    }
+
+    /// The faces that take part in the font matching, with their indexes: the faces of the rules, then the
+    /// faces of the scripts in the set of the document.
+    fn matched(&self) -> impl Iterator<Item = (usize, &Face)> {
+        self.faces.iter().chain(&self.script).enumerate().filter(|(_, f)| f.in_set)
+    }
+
+    fn index_of(&self, id: FaceId) -> Option<usize> {
+        self.faces.iter().chain(&self.script).position(|f| f.id == id)
+    }
+
+    /// Makes the index of the families and the list of the fonts that the host has, and gives the list to the
+    /// Text interface.
     fn refresh(&mut self, text: &mut PageText) {
-        let loaded = self.faces.iter().filter_map(|f| match f.state {
+        let mut families: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, face) in self.matched() {
+            families.entry(face.rule.family.to_ascii_lowercase()).or_default().push(i);
+        }
+        self.families = families;
+        let loaded = self.matched().map(|(_, f)| f).filter_map(|f| match f.state {
             FaceState::Loaded(id) => Some(LoadedFace { id, family: f.rule.family.to_ascii_lowercase(), weight: f.rule.weight, italic: f.rule.italic }),
             _ => None,
         });
@@ -162,7 +232,7 @@ impl FontSet {
 
     /// True if a face waits for text that uses it, and the document can ask for one more file.
     pub(crate) fn can_load(&self) -> bool {
-        self.files < MAX_FONT_FILES && self.bytes < MAX_FONT_BYTES && self.faces.iter().any(|f| f.state == FaceState::Unloaded)
+        self.files < MAX_FONT_FILES && self.bytes < MAX_FONT_BYTES && self.matched().any(|(_, f)| f.state == FaceState::Unloaded)
     }
 
     /// The faces of a family list that fit a weight and a style best: for each family of the document before the
@@ -175,7 +245,7 @@ impl FontSet {
                 break;
             }
             let Some(faces) = self.families.get(&name) else { continue };
-            let of = |i: &usize| rank(self.faces[*i].rule.weight, self.faces[*i].rule.italic, weight, italic);
+            let of = |i: &usize| rank(self.at(*i).rule.weight, self.at(*i).rule.italic, weight, italic);
             let Some(best) = faces.iter().map(&of).min() else { continue };
             out.extend(faces.iter().copied().filter(|i| of(i) == best));
         }
@@ -184,8 +254,8 @@ impl FontSet {
 
     /// Finds the faces that the text of a fragment tree uses and that the page did not ask for. The walk
     /// reads the text fragments: text without a box (`display: none`) asks for no font. Returns the faces in
-    /// the order of the rules, not more than the document can load.
-    pub(crate) fn scan(&self, root: &Fragment) -> Vec<usize> {
+    /// the order of the set, not more than the document can load.
+    pub(crate) fn scan(&self, root: &Fragment) -> Vec<FaceId> {
         let mut wanted: Vec<usize> = Vec::new();
         // The faces of each font selection that are not loaded. The key has the address of the family list.
         let mut selections: HashMap<(usize, u16, bool), Vec<usize>> = HashMap::new();
@@ -198,11 +268,11 @@ impl FontSet {
             let key = (Rc::as_ptr(&t.style.font_family) as *const u8 as usize, t.style.font_weight, italic);
             let faces = selections.entry(key).or_insert_with(|| {
                 let mut faces = self.best(&t.style.font_family, t.style.font_weight, italic);
-                faces.retain(|i| self.faces[*i].state == FaceState::Unloaded);
+                faces.retain(|i| self.at(*i).state == FaceState::Unloaded);
                 faces
             });
             faces.retain(|i| {
-                let uses = t.text.chars().any(|c| self.faces[*i].rule.has_char(c));
+                let uses = t.text.chars().any(|c| self.at(*i).rule.has_char(c));
                 if uses {
                     wanted.push(*i);
                 }
@@ -212,13 +282,147 @@ impl FontSet {
         wanted.sort_unstable();
         wanted.dedup();
         wanted.truncate(MAX_FONT_FILES.saturating_sub(self.files));
-        wanted
+        wanted.into_iter().map(|i| self.at(i).id).collect()
+    }
+
+    /// The faces of the set that a font and a text select (CSS Font Loading, "find the matching font faces"):
+    /// for each family before the first generic family, the faces with the best fit whose ranges have a
+    /// character of the text. The faces are in the order of the set.
+    pub(crate) fn matching(&self, families: &[String], weight: u16, italic: bool, text: &str) -> Vec<FaceId> {
+        // The characters in order: a range finds a character with a binary search, so a long text with many
+        // faces does not take long.
+        let mut chars: Vec<u32> = text.chars().map(|c| c as u32).collect();
+        chars.sort_unstable();
+        chars.dedup();
+        let has = |(first, last): &(u32, u32)| chars.get(chars.partition_point(|c| c < first)).is_some_and(|c| c <= last);
+        let mut found = self.best(families, weight, italic);
+        found.retain(|i| self.at(*i).rule.ranges.iter().any(has));
+        found.sort_unstable();
+        found.dedup();
+        found.into_iter().map(|i| self.at(i).id).collect()
+    }
+
+    /// The faces of the rules, in the order of the rules.
+    pub(crate) fn rule_faces(&self) -> impl Iterator<Item = (FaceId, &FontFaceRule, FaceStatus)> {
+        self.faces.iter().map(|f| (f.id, &*f.rule, f.status()))
+    }
+
+    /// The state of each face of the document: the faces of the rules and the faces of the scripts.
+    pub(crate) fn states(&self) -> impl Iterator<Item = (FaceId, FaceStatus)> + '_ {
+        self.faces.iter().chain(&self.script).map(|f| (f.id, f.status()))
+    }
+
+    /// The state of a face. `None`: the document has no such face.
+    pub(crate) fn status(&self, id: FaceId) -> Option<FaceStatus> {
+        self.index_of(id).map(|i| self.at(i).status())
+    }
+
+    /// True if the face is a face of a script of the document.
+    pub(crate) fn is_script_face(&self, id: FaceId) -> bool {
+        self.script.iter().any(|f| f.id == id)
+    }
+
+    /// Adds the face of a new `FontFace` object of a script. The face is alive while `token` is. `None`: the
+    /// document has `MAX_SCRIPT_FACES` faces of scripts that are alive.
+    pub(crate) fn add_script_face(&mut self, rule: FontFaceRule, token: &Rc<()>, text: &mut PageText) -> Option<FaceId> {
+        self.sweep(text);
+        if self.script.len() >= MAX_SCRIPT_FACES {
+            return None;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        self.script.push(Face { id, rule: Rc::new(rule), state: FaceState::Unloaded, tried: 0, script: Some(Rc::downgrade(token)), in_set: false });
+        Some(id)
+    }
+
+    /// Removes the faces of the `FontFace` objects that the collector freed. The host loses their fonts.
+    fn sweep(&mut self, text: &mut PageText) {
+        let before = self.script.len();
+        self.script.retain(|f| {
+            let alive = f.script.as_ref().is_some_and(|t| t.strong_count() > 0);
+            if let (false, FaceState::Loaded(id)) = (alive, f.state) {
+                text.remove(id);
+            }
+            alive
+        });
+        if self.script.len() != before {
+            self.refresh(text);
+        }
+    }
+
+    /// Gives the host the bytes of the face of a script whose source is binary data. `Ok(n)`: the host has the
+    /// font, and it holds `n` bytes for it (the bytes, or the font of a WOFF 2 file). The face is then loaded,
+    /// or else it failed.
+    pub(crate) fn load_script_bytes(&mut self, id: FaceId, bytes: &[u8], text: &mut PageText) -> Result<usize, &'static str> {
+        let Some(face) = self.script.iter_mut().find(|f| f.id == id) else { return Err("the face is not a face of the document") };
+        face.state = FaceState::Failed;
+        if bytes.len() > MAX_FONT_FILE_BYTES {
+            return Err("the data is larger than the limit of a font file");
+        }
+        let decoded;
+        let bytes = if crate::woff2::is_woff2(bytes) && !text.font_formats().contains(FontFormats::WOFF2) {
+            decoded = crate::woff2::decode(bytes, MAX_FONT_BYTES).map_err(|_| "the WOFF 2 data is not correct, or the font is larger than the limit")?;
+            &decoded[..]
+        } else {
+            bytes
+        };
+        let descriptor = WebFontFace { family: &face.rule.family, weight: face.rule.weight, italic: face.rule.italic, unicode_ranges: &face.rule.ranges };
+        let id = text.add(&self.token, &descriptor, bytes).map_err(|_| "the data is not a font that the host can use")?;
+        face.state = FaceState::Loaded(id);
+        let held = bytes.len();
+        self.refresh(text);
+        Ok(held)
+    }
+
+    /// Puts the face of a script into the set of the document, or takes it out. A face that goes into the set
+    /// comes after the other faces of the set. Returns true if the font matching changed.
+    pub(crate) fn set_member(&mut self, id: FaceId, member: bool, text: &mut PageText) -> bool {
+        let Some(at) = self.script.iter().position(|f| f.id == id) else { return false };
+        if self.script[at].in_set == member {
+            return false;
+        }
+        let mut face = self.script.remove(at);
+        face.in_set = member;
+        self.script.push(face);
+        self.refresh(text);
+        true
+    }
+
+    /// The family of a face, for a message.
+    pub(crate) fn family(&self, id: FaceId) -> Option<String> {
+        self.index_of(id).map(|i| self.at(i).rule.family.clone())
+    }
+
+    /// The rule of a face of a script, for a change of a descriptor.
+    pub(crate) fn script_rule(&self, id: FaceId) -> Option<&FontFaceRule> {
+        self.script.iter().find(|f| f.id == id).map(|f| &*f.rule)
+    }
+
+    /// Gives the face of a script the descriptors of a new rule. The host keeps the ranges that it got with the
+    /// font. Returns true if the font matching changed.
+    pub(crate) fn set_script_rule(&mut self, id: FaceId, rule: FontFaceRule, text: &mut PageText) -> bool {
+        let Some(face) = self.script.iter_mut().find(|f| f.id == id) else { return false };
+        face.rule = Rc::new(rule);
+        let changed = face.in_set;
+        self.refresh(text);
+        changed
     }
 
     /// The rule of a face, and the first file of its `src` that the host reads. A file whose format is not
-    /// known counts as one that the host reads, if the host reads a format. `None` for the file: the face failed.
-    pub(crate) fn begin(&mut self, index: usize, formats: FontFormats, now: f64) -> Option<(Rc<FontFaceRule>, FontSource)> {
-        let face = self.faces.get_mut(index)?;
+    /// known counts as one that the host reads, if the host reads a format. `None` for the file: the face does
+    /// not wait, or it failed now. A face fails also when the document asked for `MAX_FONT_FILES` files or
+    /// got `MAX_FONT_BYTES` bytes (`scan` gives no more faces than the document can load).
+    pub(crate) fn begin(&mut self, id: FaceId, formats: FontFormats, now: f64) -> Option<(Rc<FontFaceRule>, FontSource)> {
+        let index = self.index_of(id)?;
+        if self.at(index).state != FaceState::Unloaded {
+            return None;
+        }
+        let full = self.files >= MAX_FONT_FILES || self.bytes >= MAX_FONT_BYTES;
+        let face = self.at_mut(index);
+        if full {
+            face.state = FaceState::Failed;
+            return None;
+        }
         let supported = |s: &&FontSource| match s.format() {
             Some(format) => formats.contains(format),
             None => formats != FontFormats::NONE,
@@ -228,8 +432,9 @@ impl FontSet {
             Some((at, source)) => {
                 face.tried = at + 1;
                 face.state = FaceState::Loading(now);
+                let rule = face.rule.clone();
                 self.files += 1;
-                Some((face.rule.clone(), source))
+                Some((rule, source))
             }
             None => {
                 face.state = FaceState::Failed;
@@ -240,9 +445,10 @@ impl FontSet {
 
     /// The file of a face arrived (`bytes`), or its request failed (`None`). Returns true if the host has a new
     /// font: then the text needs a new layout.
-    pub(crate) fn finish(&mut self, rule: &Rc<FontFaceRule>, bytes: Option<&[u8]>, now: f64, text: &mut PageText) -> Result<bool, &'static str> {
-        // The rule can be gone: a script removed its sheet while the request was open.
-        let Some(face) = self.faces.iter_mut().find(|f| (Rc::ptr_eq(&f.rule, rule) || f.rule == *rule) && matches!(f.state, FaceState::Loading(_))) else { return Ok(false) };
+    pub(crate) fn finish(&mut self, id: FaceId, bytes: Option<&[u8]>, now: f64, text: &mut PageText) -> Result<bool, &'static str> {
+        // The face can be gone: a script removed the sheet of its rule while the request was open, or the
+        // collector freed its `FontFace` object.
+        let Some(face) = self.faces.iter_mut().chain(&mut self.script).find(|f| f.id == id && matches!(f.state, FaceState::Loading(_))) else { return Ok(false) };
         let FaceState::Loading(start) = face.state else { return Ok(false) };
         // A file that fails makes the face wait again: the page then asks for the next entry of `src`. `begin`
         // makes the face fail when no entry is left.
