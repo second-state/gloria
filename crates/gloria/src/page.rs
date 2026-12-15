@@ -1182,6 +1182,11 @@ impl Core {
         whole_steps(wall_ns as f64 / 1e6 - self.now())
     }
 
+    /// The time of the Clock at the time origin of the document.
+    pub(crate) fn time_origin(&self) -> f64 {
+        self.time_origin
+    }
+
     pub(crate) fn clock_now(&self) -> f64 {
         self.hosts.clock.now()
     }
@@ -1837,7 +1842,7 @@ impl Core {
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
             // runs after it, so the old results go away first.
             self.drop_layout();
-            self.animator.sync(self.script_clock());
+            self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
             rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {
@@ -1846,7 +1851,7 @@ impl Core {
             styled = dom.composed_descendants(dom.document());
             self.layout_dirty = true;
         } else if !roots.is_empty() {
-            self.animator.sync(self.script_clock());
+            self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
             let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {

@@ -668,7 +668,7 @@ fn inline_decls(vm: &Vm, el: NodeId) -> Vec<Decl> {
     parse_decls(vm.attr(el, "style").unwrap_or(""))
 }
 
-fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
+pub(crate) fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
     let mut decls = inline_decls(vm, el);
     let value = value.trim_ascii();
     if value.is_empty() {
@@ -754,7 +754,7 @@ fn filters_text(list: &[crate::style::FilterFn<f32>], s: &ComputedStyle) -> Stri
 }
 
 /// The computed value of a property as text. The used value is given for `width` and `height` when the element has a box.
-fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<String> {
+pub(crate) fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<String> {
     let kw = |v: &dyn std::fmt::Debug| Some(kebab(&format!("{v:?}")));
     let border = |style: crate::style::BorderStyle, width: f32| {
         if matches!(style, crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden) {

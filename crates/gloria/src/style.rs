@@ -175,9 +175,12 @@ pub enum StepPosition {
 }
 
 /// A timing function of a transition or of an animation. `crate::animate` evaluates it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Easing {
     Linear,
+    /// `linear()` with stops (CSS Easing 2): the points of the function, each with its output and its input.
+    /// The inputs do not decrease. The list has two points or more.
+    LinearStops(Rc<[(f32, f32)]>),
     /// The two control points of the curve: x1, y1, x2, y2.
     CubicBezier(f32, f32, f32, f32),
     Steps(u32, StepPosition),
@@ -185,12 +188,38 @@ pub enum Easing {
 
 impl Easing {
     pub const EASE: Easing = Easing::CubicBezier(0.25, 0.1, 0.25, 1.0);
+
+    /// The serialization of the function.
+    pub fn text(&self) -> String {
+        match self {
+            Easing::Linear => "linear".to_string(),
+            Easing::LinearStops(points) => {
+                let list: Vec<String> = points.iter().map(|(o, i)| format!("{} {}%", o, i * 100.0)).collect();
+                format!("linear({})", list.join(", "))
+            }
+            Easing::CubicBezier(0.25, 0.1, 0.25, 1.0) => "ease".to_string(),
+            Easing::CubicBezier(0.42, 0.0, 1.0, 1.0) => "ease-in".to_string(),
+            Easing::CubicBezier(0.0, 0.0, 0.58, 1.0) => "ease-out".to_string(),
+            Easing::CubicBezier(0.42, 0.0, 0.58, 1.0) => "ease-in-out".to_string(),
+            Easing::CubicBezier(a, b, c, d) => format!("cubic-bezier({a}, {b}, {c}, {d})"),
+            Easing::Steps(n, StepPosition::End) => format!("steps({n})"),
+            Easing::Steps(n, p) => {
+                let p = match p {
+                    StepPosition::Start => "start",
+                    StepPosition::None => "jump-none",
+                    StepPosition::Both => "jump-both",
+                    StepPosition::End => "end",
+                };
+                format!("steps({n}, {p})")
+            }
+        }
+    }
 }
 
 impl FromSv for Easing {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Easing> {
         match sv {
-            Sv::Easing(e) => Some(*e),
+            Sv::Easing(e) => Some(e.clone()),
             _ => None,
         }
     }

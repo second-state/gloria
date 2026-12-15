@@ -1738,8 +1738,22 @@ fn parse_time(input: &mut Parser) -> PR<f32> {
     }
 }
 
-/// Parses a timing function: a keyword, `cubic-bezier()`, or `steps()`. `linear()` with stops is not implemented.
+/// The timing function of a text, or `None` if the text is not one.
+pub fn easing_from_text(text: &str) -> Option<Easing> {
+    if super::nests_too_deep(text) {
+        return None;
+    }
+    let mut input = ParserInput::new(text);
+    let mut parser = Parser::new(&mut input);
+    let easing = parse_easing(&mut parser).ok()?;
+    parser.expect_exhausted().ok()?;
+    Some(easing)
+}
+
+/// Parses a timing function: a keyword, `cubic-bezier()`, `steps()`, or `linear()` with stops (CSS Easing 2).
 pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
+    /// The largest number of points of `linear()`.
+    const MAX_LINEAR_STOPS: usize = 4096;
     if let Ok(word) = input.try_parse(parse_ident) {
         return Ok(match word.as_str() {
             "linear" => Easing::Linear,
@@ -1785,6 +1799,55 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                     return Err(());
                 }
                 Ok(Easing::Steps(count as u32, position))
+            }
+            "linear" => {
+                // Each stop: a number, and zero to two percentages before or after it.
+                let mut stops: Vec<(f32, Option<f32>)> = Vec::new();
+                loop {
+                    let percent = |i: &mut Parser| i.try_parse(|i| i.expect_percentage()).ok();
+                    let mut inputs: Vec<f32> = Vec::new();
+                    inputs.extend(percent(i));
+                    inputs.extend(percent(i));
+                    let output = parse_number(i)?;
+                    if inputs.is_empty() {
+                        inputs.extend(percent(i));
+                        inputs.extend(percent(i));
+                    }
+                    match inputs.as_slice() {
+                        [] => stops.push((output, None)),
+                        list => stops.extend(list.iter().map(|x| (output, Some(*x)))),
+                    }
+                    if stops.len() > MAX_LINEAR_STOPS {
+                        return Err(());
+                    }
+                    if i.try_parse(|i| i.expect_comma()).is_err() {
+                        break;
+                    }
+                }
+                if stops.len() < 2 {
+                    return Err(());
+                }
+                // The inputs that the text does not give (CSS Easing 2, section 2.1.1).
+                let last = stops.len() - 1;
+                stops[0].1.get_or_insert(0.0);
+                stops[last].1.get_or_insert(1.0);
+                let mut largest = f32::NEG_INFINITY;
+                for stop in stops.iter_mut() {
+                    if let Some(x) = &mut stop.1 {
+                        *x = x.max(largest);
+                        largest = *x;
+                    }
+                }
+                let mut at = 0;
+                while at < last {
+                    let next = (at + 1..=last).find(|k| stops[*k].1.is_some()).unwrap_or(last);
+                    let (a, b) = (stops[at].1.unwrap_or(0.0), stops[next].1.unwrap_or(1.0));
+                    for k in at + 1..next {
+                        stops[k].1 = Some(a + (b - a) * (k - at) as f32 / (next - at) as f32);
+                    }
+                    at = next;
+                }
+                Ok(Easing::LinearStops(stops.into_iter().map(|(o, x)| (o, x.unwrap_or(0.0))).collect()))
             }
             _ => Err(()),
         }
