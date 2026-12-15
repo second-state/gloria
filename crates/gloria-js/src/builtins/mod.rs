@@ -90,6 +90,7 @@ pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
         sym_replace: sym("replace", |r| r.sym_replace),
         sym_search: sym("search", |r| r.sym_search),
         sym_split: sym("split", |r| r.sym_split),
+        sym_metadata: sym("metadata", |r| r.sym_metadata),
         global,
         object_proto,
         function_proto,
@@ -1289,6 +1290,7 @@ pub fn install(vm: &mut Vm) {
         ("replace", r.sym_replace),
         ("search", r.sym_search),
         ("split", r.sym_split),
+        ("metadata", r.sym_metadata),
     ];
 
     // Global values and functions.

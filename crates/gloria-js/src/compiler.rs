@@ -399,17 +399,31 @@ struct ClassBuild {
     /// The array of the records of the decorated elements.
     elements: Option<Reg>,
     /// The field list. Its entries are triples: kind, key, value. Kinds: 0 public field, 1 private field,
-    /// 2 private method, 3 private getter, 4 private setter. Private methods come first.
+    /// 2 private method, 3 private getter, 4 private setter. Private methods come first. Kinds 6 and 7 are for
+    /// decorators (`builtins::decorators::FIELD_SLOT`, `METHOD_INITIALIZERS`).
     fields: Option<Reg>,
-    /// Static fields and static blocks: the register of the key (`None` for a block), the index of the function,
-    /// "the value gets the name of the key at run time", and "the key is a private name".
-    statics: Vec<(Option<Reg>, Option<u32>, bool, bool)>,
+    /// Static fields and static blocks, in source order.
+    statics: Vec<StaticElement>,
     /// For the static field of an accessor (the index in `statics`): the register of the key that gives its
     /// name to an anonymous function.
     static_names: Vec<(usize, Option<Reg>)>,
     /// The functions of decorated private methods stay in registers until the record is made: the index of the
     /// member, the kind, the register.
     kept: Vec<(usize, u8, Reg)>,
+}
+
+/// A static field or a static block (`ClassBuild::statics`).
+struct StaticElement {
+    /// The register of the key. `None` for a block.
+    key: Option<Reg>,
+    /// The index of the function.
+    func: Option<u32>,
+    /// The value gets the name of the key at run time.
+    late_name: bool,
+    /// The key is a private name.
+    private: bool,
+    /// The slot of the decorators (`Compiler::field_slot`).
+    slot: Option<Reg>,
 }
 
 /// The constructor of a class that has no constructor in its source.
@@ -4399,15 +4413,18 @@ impl<'h> Compiler<'h> {
         r
     }
 
-    /// Evaluate the decorators in order into a new array. Return the register of the array.
+    /// Evaluate the decorators in order into a new array: each decorator, then its `this` (the object of a member
+    /// expression, as for a call). Return the register of the array.
     fn decorator_list(&mut self, decorators: &[Expr]) -> R<Reg> {
         let arr = self.alloc()?;
         self.emit(Instr::NewArray { dst: arr });
         for d in decorators {
             let m = self.mark();
-            let t = self.alloc()?;
-            self.expr(d, t)?;
-            self.emit(Instr::ArrayPush { arr, src: t });
+            let base = self.alloc()?;
+            let this = self.alloc()?;
+            self.callee(d, base, this)?;
+            self.emit(Instr::ArrayPush { arr, src: base });
+            self.emit(Instr::ArrayPush { arr, src: this });
             self.release(m);
         }
         Ok(arr)
@@ -4415,7 +4432,8 @@ impl<'h> Compiler<'h> {
 
     /// Complete the record of a decorated element (see `builtins::decorators::apply`) and add it to `elements`.
     /// `record` holds the decorators. `name` is the key of a public element. `values` are the functions of the element.
-    fn decorator_record(&mut self, elements: Reg, record: Reg, m: &ClassMember, name: Option<Reg>, values: [Option<Reg>; 2]) -> R<()> {
+    /// `slot` is the slot of a field or an accessor (`field_slot`).
+    fn decorator_record(&mut self, elements: Reg, record: Reg, m: &ClassMember, name: Option<Reg>, values: [Option<Reg>; 2], slot: Option<Reg>) -> R<()> {
         use crate::builtins::decorators::{PRIVATE, STATIC};
         let mk = self.mark();
         let t = self.alloc()?;
@@ -4431,18 +4449,17 @@ impl<'h> Compiler<'h> {
         self.emit(Instr::LoadInt { dst: t, v: kind | if m.is_static { STATIC } else { 0 } | private });
         self.emit(Instr::ArrayPush { arr: record, src: t });
         match (&m.key, name) {
-            // The name of a private element is its description.
-            (PropName::Private(n), _) => {
-                let atom = self.atom(&format!("#{n}"));
-                self.emit(Instr::LoadStr { dst: t, atom });
-                self.emit(Instr::ArrayPush { arr: record, src: t });
+            // The key of a private element is its private name.
+            (PropName::Private(_), _) => {
+                let k = self.prop_key_reg(&m.key)?;
+                self.emit(Instr::ArrayPush { arr: record, src: k });
             }
             (_, Some(k)) => {
                 self.emit(Instr::ArrayPush { arr: record, src: k });
             }
             _ => return Err("internal error: a decorated element has no key".into()),
         }
-        for v in values {
+        for v in [values[0], values[1], slot] {
             match v {
                 Some(v) => {
                     self.emit(Instr::ArrayPush { arr: record, src: v });
@@ -4477,11 +4494,12 @@ impl<'h> Compiler<'h> {
         let name_atom = self.class_constructor(c, name, ctor, parent, proto)?;
         let mut b = ClassBuild { ctor, proto, elements, fields: None, statics: Vec::new(), static_names: Vec::new(), kept: Vec::new() };
         self.class_private_methods(c, &mut b)?;
+        self.class_method_initializers(c, &mut b)?;
         for (i, m) in c.members.iter().enumerate() {
             self.class_member(&mut b, i, m)?;
         }
-        self.class_end(c, b, class_decorators, name_atom)?;
-        self.emit(Instr::Move { dst, src: ctor });
+        let class = self.class_end(c, b, class_decorators, name_atom)?;
+        self.emit(Instr::Move { dst, src: class });
         self.pop_scope();
         Ok(())
     }
@@ -4629,6 +4647,47 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// The list of the extra initializers of the instance methods: an entry of the field list after the private
+    /// methods (`builtins::decorators::METHOD_INITIALIZERS`). Only a class with a decorated instance method, getter,
+    /// or setter has it.
+    #[inline(never)]
+    fn class_method_initializers(&mut self, c: &Class, b: &mut ClassBuild) -> R<()> {
+        let method = |m: &ClassMember| matches!(m.kind, ClassMemberKind::Method(_) | ClassMemberKind::Getter(_) | ClassMemberKind::Setter(_));
+        if b.elements.is_none() || !c.members.iter().any(|m| !m.is_static && !m.decorators.is_empty() && method(m)) {
+            return Ok(());
+        }
+        let arr = self.class_fields(b)?;
+        let mk = self.mark();
+        let t = self.alloc()?;
+        self.emit(Instr::LoadInt { dst: t, v: crate::builtins::decorators::METHOD_INITIALIZERS });
+        self.emit(Instr::ArrayPush { arr, src: t });
+        self.emit(Instr::NewArray { dst: t });
+        self.emit(Instr::ArrayPush { arr, src: t });
+        self.emit(Instr::LoadUndef { dst: t });
+        self.emit(Instr::ArrayPush { arr, src: t });
+        self.release(mk);
+        Ok(())
+    }
+
+    /// A new slot for the decorators of a field or an accessor: an array that `builtins::decorators::apply` fills.
+    /// An instance field gets an entry before its own entry in the field list `fields`
+    /// (`builtins::decorators::FIELD_SLOT`). The register of the slot stays in use.
+    fn field_slot(&mut self, fields: Option<Reg>) -> R<Reg> {
+        let slot = self.alloc()?;
+        self.emit(Instr::NewArray { dst: slot });
+        if let Some(arr) = fields {
+            let mk = self.mark();
+            let t = self.alloc()?;
+            self.emit(Instr::LoadInt { dst: t, v: crate::builtins::decorators::FIELD_SLOT });
+            self.emit(Instr::ArrayPush { arr, src: t });
+            self.emit(Instr::ArrayPush { arr, src: slot });
+            self.emit(Instr::LoadUndef { dst: t });
+            self.emit(Instr::ArrayPush { arr, src: t });
+            self.release(mk);
+        }
+        Ok(slot)
+    }
+
     /// The register of the field list of the class. The first call makes the list.
     fn class_fields(&mut self, b: &mut ClassBuild) -> R<Reg> {
         Ok(match b.fields {
@@ -4654,7 +4713,7 @@ impl<'h> Compiler<'h> {
             ClassMemberKind::Method(_) | ClassMemberKind::Getter(_) | ClassMemberKind::Setter(_) if matches!(m.key, PropName::Private(_)) => {
                 if let (Some(e), Some(r)) = (b.elements, record) {
                     let f = b.kept.iter().find(|k| k.0 == i).map(|k| k.2);
-                    self.decorator_record(e, r, m, None, [f, None])?;
+                    self.decorator_record(e, r, m, None, [f, None], None)?;
                 }
                 Ok(())
             }
@@ -4662,7 +4721,7 @@ impl<'h> Compiler<'h> {
             ClassMemberKind::Field(_) | ClassMemberKind::Accessor { .. } => self.class_field(b, i, m, record),
             ClassMemberKind::StaticBlock(f) => {
                 let idx = self.function(f, None, false)?;
-                b.statics.push((None, Some(idx), false, false));
+                b.statics.push(StaticElement { key: None, func: Some(idx), late_name: false, private: false, slot: None });
                 Ok(())
             }
         }
@@ -4683,7 +4742,7 @@ impl<'h> Compiler<'h> {
             _ => Instr::DefineSetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
         });
         if let (Some(e), Some(r)) = (b.elements, record) {
-            self.decorator_record(e, r, m, Some(k), [Some(fr), None])?;
+            self.decorator_record(e, r, m, Some(k), [Some(fr), None], None)?;
         }
         self.release(mk);
         Ok(())
@@ -4732,6 +4791,12 @@ impl<'h> Compiler<'h> {
         }
         // The register of a static key stays in use: the static field can need it for the name of a function.
         let static_key = if public && m.is_static { Some(self.prop_key_reg(&m.key)?) } else { None };
+        // The slot of the decorators stays in use too. An instance accessor gets the entry of its slot before its
+        // own entries in the field list.
+        let slot = match (elements, record) {
+            (Some(_), Some(_)) => Some(self.field_slot(if m.is_static { None } else { b.fields })?),
+            _ => None,
+        };
         let mk = self.mark();
         let k = match static_key {
             None if public => Some(self.prop_key_reg(&m.key)?),
@@ -4750,7 +4815,7 @@ impl<'h> Compiler<'h> {
             (g, s) = (Some(gr), Some(sr));
         }
         if let (Some(e), Some(r)) = (elements, record) {
-            self.decorator_record(e, r, m, k, [g, s])?;
+            self.decorator_record(e, r, m, k, [g, s], slot)?;
         }
         let storage_key = PropName::Private(storage.clone());
         // The key that gives its name to an anonymous function, if the name is not known now.
@@ -4759,7 +4824,7 @@ impl<'h> Compiler<'h> {
             self.release(mk);
             let sk = self.prop_key_reg(&storage_key)?;
             b.static_names.push((b.statics.len(), name_key));
-            b.statics.push((Some(sk), init_idx, false, true));
+            b.statics.push(StaticElement { key: Some(sk), func: init_idx, late_name: false, private: true, slot });
         } else if let Some(arr) = b.fields {
             let t = self.alloc()?;
             if let Some(k) = name_key {
@@ -4793,12 +4858,18 @@ impl<'h> Compiler<'h> {
         let (proto, elements) = (b.proto, b.elements);
         if m.is_static {
             let k = self.prop_key_reg(&m.key)?;
-            if let (Some(e), Some(r)) = (elements, record) {
-                self.decorator_record(e, r, m, Some(k), [None, None])?;
-            }
-            b.statics.push((Some(k), init_idx, late_name, matches!(m.key, PropName::Private(_))));
+            let slot = match (elements, record) {
+                (Some(e), Some(r)) => {
+                    let slot = self.field_slot(None)?;
+                    self.decorator_record(e, r, m, Some(k), [None, None], Some(slot))?;
+                    Some(slot)
+                }
+                _ => None,
+            };
+            b.statics.push(StaticElement { key: Some(k), func: init_idx, late_name, private: matches!(m.key, PropName::Private(_)), slot });
         } else {
             let arr = self.class_fields(b)?;
+            let slot = if elements.is_some() && record.is_some() { Some(self.field_slot(Some(arr))?) } else { None };
             let mk = self.mark();
             let t = self.alloc()?;
             let kind = if matches!(m.key, PropName::Private(_)) { 1 } else { 0 };
@@ -4807,7 +4878,7 @@ impl<'h> Compiler<'h> {
             let k = self.prop_key_reg(&m.key)?;
             self.emit(Instr::ArrayPush { arr, src: k });
             if let (Some(e), Some(r)) = (elements, record) {
-                self.decorator_record(e, r, m, Some(k), [None, None])?;
+                self.decorator_record(e, r, m, Some(k), [None, None], slot)?;
             }
             let fr = self.alloc()?;
             match init_idx {
@@ -4826,20 +4897,26 @@ impl<'h> Compiler<'h> {
     }
 
     /// The end of a class: the field list, the decorators, the name of the class, and the static fields and blocks.
+    /// Return the register of the class: a class decorator can give another class.
     #[inline(never)]
-    fn class_end(&mut self, c: &Class, b: ClassBuild, class_decorators: Option<Reg>, name_atom: Atom) -> R<()> {
+    fn class_end(&mut self, c: &Class, b: ClassBuild, class_decorators: Option<Reg>, name_atom: Atom) -> R<Reg> {
         let ctor = b.ctor;
         if let Some(arr) = b.fields {
             self.emit(Instr::SetFields { ctor, func: arr });
         }
+        // The class that the code after the decorators sees, and the lists of the extra initializers of the static
+        // methods and of the class. The registers stay in use.
+        let mut class = ctor;
+        let mut initializers = None;
         if let Some(elements) = b.elements {
             // The decorators run after the elements are defined, and before the name of the class is initialized.
-            let mk = self.mark();
             let class_decorators = match class_decorators {
                 Some(d) => {
+                    let mk = self.mark();
                     let t = self.alloc()?;
                     self.emit(Instr::LoadStr { dst: t, atom: name_atom });
                     self.emit(Instr::ArrayPush { arr: d, src: t });
+                    self.release(mk);
                     d
                 }
                 None => {
@@ -4848,13 +4925,20 @@ impl<'h> Compiler<'h> {
                     t
                 }
             };
-            self.emit(Instr::ApplyDecorators { elements, class: ctor, class_decorators });
-            self.release(mk);
+            class = self.alloc()?;
+            self.emit(Instr::Move { dst: class, src: ctor });
+            self.emit(Instr::ApplyDecorators { elements, class, class_decorators, derived: c.super_class.is_some() });
+            initializers = Some((elements, class_decorators));
         }
         if let Some(n) = &c.name {
-            self.init_lexical(n, ctor)?;
+            self.init_lexical(n, class)?;
         }
-        for (i, (k, idx, late_name, is_private)) in b.statics.into_iter().enumerate() {
+        if let Some((statics, _)) = initializers {
+            self.emit(Instr::RunInitializers { list: statics, this: class });
+        }
+        // The static fields and blocks run with the class of the decorators as `this`. Their home object is the
+        // class of the source.
+        for (i, StaticElement { key: k, func: idx, late_name, private: is_private, slot }) in b.statics.into_iter().enumerate() {
             let name_key = b.static_names.iter().find(|n| n.0 == i).and_then(|n| n.1);
             let mk = self.mark();
             let base = self.alloc()?;
@@ -4864,7 +4948,7 @@ impl<'h> Compiler<'h> {
                 Some(idx) => {
                     self.emit(Instr::Closure { dst: base, idx });
                     self.emit(Instr::SetHome { func: base, home: ctor });
-                    self.emit(Instr::Move { dst: this, src: ctor });
+                    self.emit(Instr::Move { dst: this, src: class });
                     self.emit(Instr::Call { dst: v, base, argc: 0 });
                 }
                 None => {
@@ -4878,14 +4962,23 @@ impl<'h> Compiler<'h> {
                 if let Some(nk) = name_key {
                     self.emit(Instr::SetFuncName { func: v, key: nk });
                 }
+                if let Some(slot) = slot {
+                    self.emit(Instr::FieldInitializers { slot, this: class, value: v, done: false });
+                }
                 if is_private {
-                    self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: v, kind: 0 });
+                    self.emit(Instr::DefinePrivate { obj: class, key: k, src: v, kind: 0 });
                 } else {
-                    self.emit(Instr::DefineIndexed { obj: ctor, key: k, src: v });
+                    self.emit(Instr::DefineIndexed { obj: class, key: k, src: v });
+                }
+                if let Some(slot) = slot {
+                    self.emit(Instr::FieldInitializers { slot, this: class, value: v, done: true });
                 }
             }
             self.release(mk);
         }
-        Ok(())
+        if let Some((_, class_initializers)) = initializers {
+            self.emit(Instr::RunInitializers { list: class_initializers, this: class });
+        }
+        Ok(class)
     }
 }
