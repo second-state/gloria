@@ -291,7 +291,10 @@ draws only `Horizontal` shows a page without vertical writing modes correctly.
   viewport from `scroll_offset`, `scroll_range`, and `viewport`.
 
 **The text of a canvas.** `outline` is optional. A script draws text on a `canvas` with `fillText` and
-`strokeText`, and the page draws it into the bitmap of the canvas itself, so it needs the shapes of the glyphs:
+`strokeText`, and the page draws it into the bitmap of the canvas itself, so it needs the shapes of the glyphs.
+The page also uses `outline` for `background-clip: text`: the display list then has a `PushClipPolygon` item with the
+outlines of the text, and no new kind of item.
+
 
 - `outline` gives the outline of a text on one line as a list of `OutlineCommand`. The coordinates are CSS pixels,
   the origin is the left end of the baseline, and y grows down. Each contour starts with `MoveTo` and ends with `Close`.
@@ -300,7 +303,10 @@ draws only `Horizontal` shows a page without vertical writing modes correctly.
 - The advance of the outline must agree with `measure`, as for the text of the display list.
 - A glyph without an outline (a color glyph) gives no command.
 - A host that returns `None` (the default) shows a canvas without its text, and the console log gets one warning.
-  `measureText` still works.
+  `measureText` still works. A text with `background-clip: text` then has one color: the color of the background, or
+  the middle color of its gradient.
+- The text can start with U+202E (RIGHT-TO-LEFT OVERRIDE). Then run the bidirectional algorithm on it: the first
+  character after the control is at the right end, as for a `Text` item with `rtl`. The control has no glyph and no width.
 - A host that wraps a `TextHost` in another type must forward `outline`. The default of the trait compiles without
   the forward, and the text of each canvas is then absent. `gloria_ref::CosmicText::outline` is the example.
 

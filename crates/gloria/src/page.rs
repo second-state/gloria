@@ -2191,6 +2191,7 @@ impl Core {
             image_size: &|_| None,
             svg: &|_, _, _| None,
             canvas: &|_| None,
+            outline: &|_, _| None,
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
@@ -4009,12 +4010,15 @@ impl Page {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
                     Some(svgs.borrow_mut().request_canvas(node, version, width, height))
                 };
+                let host = RefCell::new(core.hosts.text.as_mut());
+                let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
                     image_size: &image_size,
                     svg: &svg,
                     canvas: &canvas,
+                    outline: &outline,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,

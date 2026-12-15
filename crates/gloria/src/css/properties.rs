@@ -74,6 +74,8 @@ pub enum LayerSyn {
     Size,
     Repeat,
     Box,
+    /// A box or `text`.
+    Clip,
     Attachment,
 }
 
@@ -339,7 +341,7 @@ properties! {
     BackgroundSize, "background-size", background_size, false, Syn::Layers(LayerSyn::Size);
     BackgroundRepeat, "background-repeat", background_repeat, false, Syn::Layers(LayerSyn::Repeat);
     BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
-    BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Box);
+    BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Clip);
     BackgroundAttachment, "background-attachment", background_attachment, false, Syn::Layers(LayerSyn::Attachment);
     BorderImageSource, "border-image-source", border_image_source, false, Syn::Image;
     BorderImageSlice, "border-image-slice", border_image_slice, false, Syn::BorderSlice;
@@ -444,6 +446,7 @@ properties! {
     RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
     RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
     TextEmphasisStyle, "text-emphasis-style", text_emphasis_style, true, Syn::Emphasis;
+    TextFillColor, "-webkit-text-fill-color", text_fill_color, true, Syn::Color;
     TextEmphasisColor, "text-emphasis-color", text_emphasis_color, true, Syn::Color;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
@@ -1296,7 +1299,8 @@ fn parse_layer(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
             let y = input.try_parse(mode).unwrap_or(x);
             Ok(Sv::Repeat(x, y))
         }
-        LayerSyn::Box => ident_in(input, |s| BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Box => ident_in(input, |s| s != "text" && BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Clip => ident_in(input, |s| BgBox::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
     }
 }
@@ -2822,7 +2826,7 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
         (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
         (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
-        (P::BackgroundClip, LayerSyn::Box, kwv("border-box")),
+        (P::BackgroundClip, LayerSyn::Clip, kwv("border-box")),
         (P::BackgroundAttachment, LayerSyn::Attachment, kwv("scroll")),
     ];
     const POSITION: usize = 1;
@@ -2840,8 +2844,8 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         let mut any = false;
         'layer: loop {
             for (k, (_, syn, _)) in layer_props.iter().enumerate() {
-                // The size comes only after the position. The second box is the clip.
-                if k == SIZE || values[k].is_some() || (k == CLIP && values[ORIGIN].is_none()) {
+                // The size comes only after the position. The second box is the clip, and `text` is always the clip.
+                if k == SIZE || values[k].is_some() {
                     continue;
                 }
                 // `none` is an image, and a color name is not a position: the order of the tests has no effect.
@@ -2853,10 +2857,6 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
                     any = true;
                     continue 'layer;
                 }
-            }
-            // `text` is a clip that the engine does not implement. It is also an old name of a color.
-            if input.try_parse(|i| i.expect_ident_matching("text")).is_ok() {
-                return Err(());
             }
             if color.is_none() {
                 if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {

@@ -195,7 +195,7 @@ pub fn parse_path(d: &str, limit: usize) -> Vec<Seg> {
 }
 
 /// A quadratic curve as a cubic curve.
-fn quadratic(x0: f32, y0: f32, qx: f32, qy: f32, x: f32, y: f32) -> Seg {
+pub(crate) fn quadratic(x0: f32, y0: f32, qx: f32, qy: f32, x: f32, y: f32) -> Seg {
     Seg::Cubic(x0 + (qx - x0) * 2.0 / 3.0, y0 + (qy - y0) * 2.0 / 3.0, x + (qx - x) * 2.0 / 3.0, y + (qy - y) * 2.0 / 3.0, x, y)
 }
 

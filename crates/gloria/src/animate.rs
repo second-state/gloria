@@ -328,6 +328,7 @@ animatable! {
     OutlineOffset => outline_offset,
     TextDecorationColor => text_decoration_color,
     TextEmphasisColor => text_emphasis_color,
+    TextFillColor => text_fill_color,
     FlexGrow => flex_grow,
     FlexShrink => flex_shrink,
     FlexBasis => flex_basis,

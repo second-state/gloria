@@ -31,3 +31,13 @@
   <div class="bi t" style="border-image-repeat:round;border-image-slice:10 fill"></div>
   <div class="bi t" style="border-image-repeat:space;border-image-outset:4px;border-image-width:1.5"></div>
 </div>
+<h2>Text as a clip</h2>
+<style>.gt{font:bold 30px sans-serif;background:linear-gradient(90deg,#e91e63,#3f51b5 60%,#00bcd4);-webkit-background-clip:text;color:transparent}</style>
+<div class=row>
+  <span class=gt>Gradient <u>glyphs</u></span>
+  <span class=gt style="background-image:repeating-linear-gradient(45deg,#ffb300 0 4px,#212121 4px 8px)">8&amp;%@</span>
+  <span class=gt dir=rtl>שלום (abc)</span>
+  <span class=gt style="writing-mode:vertical-rl;font-size:16px">縦書き、ab</span>
+</div>
+<div class=row><span style="font-size:20px;color:#3f51b5;-webkit-text-fill-color:#e91e63;text-decoration:underline">Fill color</span>
+<bdo dir=rtl class=gt style="font-size:20px">abc (def</bdo></div>

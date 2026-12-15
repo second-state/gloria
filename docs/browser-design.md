@@ -650,7 +650,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -719,7 +719,7 @@ that the other declarations of a fallback stay: `css::properties::has_effect` ha
 a gradient in `list-style-image`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
-regions). `background-clip: text` does not parse.
+regions).
 `text-combine-upright: digits` does not parse.
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
@@ -2758,6 +2758,29 @@ part before the block and the part after it have a background each.
 Each tile is one `Image` or `Gradient` item. A `PushClip` with the clip box surrounds the tiles if a tile goes
 outside of the box or the box has round corners. One gradient tile that covers the clip box is one item with the
 shape of the box, and no clip. One layer makes 4096 tiles at most.
+
+### Text as a clip
+
+`background-clip: text` shows a background only in the glyphs of the box. It needs no display item of its own: the clip
+is a `PushClipPolygon` item with the outlines of the glyphs, which the host gives with `TextHost::outline`, as for a
+canvas. `paint/text_clip.rs` converts the outlines to lines and joins all contours to one polygon: a line goes from the
+first point to each contour and back, and the rule `nonzero` cancels the two ways. `Builder::text_shape` collects the
+text. The tests are `crates/gloria/tests/text_clip.rs`, and `a_text_clip_has_the_shape_of_the_text` in
+`crates/gloria-ref/tests/pages.rs`.
+
+- The clip has the text of the box, of its descendants in the flow, and of its floats, with their decoration lines. The
+  text of an absolute box and of a box with a transform is not in it, as in Chromium.
+- Each layer has its own clip. The color has the clip of the last layer. `text` is also a value in the shorthand.
+- A host without outlines (`None`) gets the text in one color: the background color, the middle between the ends of the
+  gradient, or for a picture the color of the text without its transparency. Thus the text can be read.
+- The work for one display list has a limit: 1048576 points and 1048576 visits of a fragment. Above the limit of the
+  points, the text has one color. The points count as bytes of the list (the layout limit).
+- A run from right to left goes to `outline` with U+202E before it.
+- Limits: a glyph without an outline (a color emoji) is not in the clip. `border-area` does not parse.
+
+`-webkit-text-fill-color` is the color of the glyphs, also in a text control. `currentcolor` is the initial value. The
+decoration lines, the shadows, the emphasis marks, and the caret use `color`. A `webkit`-cased name of a style object
+(`webkitTextFillColor`) is the name with `-webkit-`.
 
 ### Border images
 
@@ -4975,7 +4998,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
   They do not parse (section 5).
-- `background-clip: text`, `background-blend-mode`. They do not parse.
+- `background-blend-mode`. It does not parse.
 - A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.

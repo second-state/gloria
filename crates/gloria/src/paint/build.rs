@@ -21,6 +21,8 @@ pub struct PaintInput<'a> {
     pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> crate::svg::inline::Drawing,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
+    /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
+    pub outline: &'a dyn Fn(&DisplayItem, &mut usize) -> Option<Vec<Vec<Point>>>,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
@@ -95,6 +97,31 @@ struct Builder<'a> {
     /// The number of bytes of the first `seen` items, without the items of the child frames.
     bytes: usize,
     seen: usize,
+    text: TextShapes,
+}
+
+/// The text of the boxes with `background-clip: text`, and the work for it that is left for this list.
+struct TextShapes {
+    /// The contours of the text of a fragment. A fragment can be in more than one box with the clip. The builder
+    /// does not read through the pointer.
+    contours: HashMap<*const Fragment, Option<std::rc::Rc<Vec<Vec<Point>>>>>,
+    points: usize,
+    fragments: usize,
+    /// The text of the `fieldset` that paints now.
+    fieldset: Option<Option<TextShape>>,
+}
+
+impl TextShapes {
+    fn new() -> TextShapes {
+        TextShapes { contours: HashMap::new(), points: 1 << 20, fragments: 1 << 20, fieldset: None }
+    }
+}
+
+/// The text that clips the background of a box.
+enum TextShape {
+    Polygon(Vec<Point>),
+    /// There are no outlines: the items of the text, which get one color.
+    Items(Vec<DisplayItem>),
 }
 
 /// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
@@ -126,7 +153,7 @@ impl HitState {
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0 };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     if let Some(target) = b.hit.and_then(|h| h.found) {
@@ -302,7 +329,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0 };
+    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -1079,7 +1106,7 @@ impl<'a> Builder<'a> {
                 text: t.text.clone(),
                 font: t.font,
                 size: style.font_size,
-                color: shadow.unwrap_or(style.color),
+                color: shadow.unwrap_or_else(|| style.glyph_color()),
                 letter_spacing: style.letter_spacing,
                 word_spacing: style.word_spacing + t.justify,
                 width: if t.flow.is_vertical() { h } else { w },
@@ -1198,6 +1225,10 @@ impl<'a> Builder<'a> {
         }
         if let BoxContent::Fieldset(legend) = b.content {
             let (own, at) = fieldset_box(f, b, legend);
+            if style.background_clip.0.contains(&BgBox::Text) {
+                // The box for the paint has no children.
+                self.text.fieldset = Some(self.text_shape(f, pos));
+            }
             return self.box_decorations(&own, Point::new(pos.x + at.x, pos.y + at.y));
         }
         for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
@@ -1477,7 +1508,7 @@ impl<'a> Builder<'a> {
         let padding_box = rect.inset(&b.border);
         let padding_radii = radii.shrink(&b.border);
         let box_of = |kind: BgBox| match kind {
-            BgBox::BorderBox => (rect, radii),
+            BgBox::BorderBox | BgBox::Text => (rect, radii),
             BgBox::PaddingBox => (padding_box, padding_radii),
             BgBox::ContentBox => (padding_box.inset(&b.padding), padding_radii.shrink(&b.padding)),
         };
@@ -1513,7 +1544,15 @@ impl<'a> Builder<'a> {
             }
         }
         let (clip, clip_radii) = box_of(*style.background_clip.get(layers - 1));
-        if !color.is_transparent() && !clip.is_empty() {
+        let is_text = |i: usize| *style.background_clip.get(i) == BgBox::Text;
+        let text = match self.text.fieldset.take() {
+            Some(text) => text,
+            None if (0..layers).any(is_text) => self.text_shape(f, Point::new(rect.x, rect.y)),
+            None => None,
+        };
+        if !color.is_transparent() && is_text(layers - 1) {
+            self.text_layer(&text, Some(color), |b| b.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }));
+        } else if !color.is_transparent() && !clip.is_empty() {
             self.items.push(DisplayItem::Rect { rect: clip, color, radii: clip_radii });
         }
         // The first layer of the list is the top layer.
@@ -1546,8 +1585,114 @@ impl<'a> Builder<'a> {
             };
             if !area.is_empty() && !clip.is_empty() {
                 let layer = Layer { size: *style.background_size.get(i), repeat: *style.background_repeat.get(i), position: *style.background_position.get(i) };
-                self.background_layer(source, style, layer, area, clip, clip_radii);
+                if is_text(i) {
+                    // One color for a host without outlines: the middle between the ends of the gradient. A picture
+                    // gives the color of the text, if no color is below it.
+                    let one = match source {
+                        Tile::Gradient(g) => {
+                            let stops = resolve_gradient(g, style, area).stops;
+                            stops.first().zip(stops.last()).map(|(a, b)| mix(a.1, b.1, 0.5))
+                        }
+                        Tile::Image(_) if color.is_transparent() => Some(Color { a: 255, ..style.color }),
+                        Tile::Image(_) => None,
+                    };
+                    self.text_layer(&text, one, |b| b.background_layer(source, style, layer, area, rect, radii));
+                } else {
+                    self.background_layer(source, style, layer, area, clip, clip_radii);
+                }
             }
+        }
+    }
+
+    /// Paints a layer in the shape of the text. Without the shape, the text itself shows in the color `one`.
+    fn text_layer(&mut self, text: &Option<TextShape>, one: Option<Color>, paint: impl FnOnce(&mut Self)) {
+        if self.full() {
+            return;
+        }
+        match (text, one) {
+            (Some(TextShape::Polygon(points)), _) => {
+                self.items.push(DisplayItem::PushClipPolygon { points: points.clone(), even_odd: false });
+                paint(self);
+                self.pop_clip();
+            }
+            (Some(TextShape::Items(items)), Some(one)) => {
+                self.items.extend(items.iter().cloned().map(|mut item| {
+                    if let DisplayItem::Text { color, .. } | DisplayItem::Line { color, .. } = &mut item {
+                        *color = one;
+                    }
+                    item
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// The text of a box for `background-clip: text`: the text of its descendants in the flow and of its floats.
+    /// `None`: there is no text, or the list has no work left for it.
+    fn text_shape(&mut self, f: &Fragment, pos: Point) -> Option<TextShape> {
+        let painted = std::mem::take(&mut self.items);
+        let mut polygon = Vec::new();
+        let mut outlines = true;
+        // Each entry has the clip of the scroll containers around it.
+        let mut work: Vec<(&Fragment, Point, Option<Rect>)> = vec![(f, pos, None)];
+        while let Some((f, pos, clip)) = work.pop() {
+            if self.text.fragments == 0 {
+                break;
+            }
+            self.text.fragments -= 1;
+            let start = self.items.len();
+            let mut inner = clip;
+            match &f.kind {
+                FragKind::Text(t) => {
+                    let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+                    if t.style.visibility == Visibility::Visible && clip.is_none_or(|c| !c.intersect(&rect).is_empty()) {
+                        self.text_items(f, t, pos, Some(Color::BLACK));
+                    }
+                }
+                FragKind::Box(b) => {
+                    if let Some(items) = b.node.and_then(|n| self.input.controls.get(&n)).filter(|_| b.style.visibility == Visibility::Visible) {
+                        let content = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height).inset(&b.border).inset(&b.padding);
+                        let text = items.iter().filter(|i| matches!(i, DisplayItem::Text { .. }));
+                        self.items.extend(text.map(|i| crate::input::text::translate(i, content.x, content.y)));
+                    }
+                    if let Some((c, _)) = self.clip_of(f, pos) {
+                        inner = Some(clip.map_or(c, |o| o.intersect(&c)));
+                    }
+                }
+                FragKind::Line => {}
+            }
+            if outlines && self.items.len() > start {
+                let (items, outline, points) = (&self.items[start..], self.input.outline, &mut self.text.points);
+                let contours = self.text.contours.entry(f).or_insert_with(|| {
+                    let mut all = Vec::new();
+                    for item in items {
+                        all.extend(outline(item, points)?);
+                    }
+                    Some(std::rc::Rc::new(all))
+                });
+                // The copies of the points count too.
+                let count = contours.as_ref().map_or(0, |c| c.iter().map(|c| c.len() + 2).sum::<usize>());
+                outlines = contours.is_some() && self.text.points > count;
+                if let Some(contours) = contours.as_ref().filter(|_| outlines) {
+                    self.text.points -= count;
+                    super::text_clip::join(&mut polygon, contours);
+                }
+            }
+            let scroll = self.scroll_of(f);
+            for c in f.children.iter().rev() {
+                // A box with a transform, and a box out of the flow, paint their text apart from this box.
+                if c.as_box().is_some_and(|b| matches!(b.style.position, Position::Absolute | Position::Fixed) || (b.style.has_transform() && !b.inline)) {
+                    continue;
+                }
+                let o = c.origin();
+                work.push((c, Point::new(pos.x - scroll.x + o.x, pos.y - scroll.y + o.y), inner));
+            }
+        }
+        let items = std::mem::replace(&mut self.items, painted);
+        match () {
+            _ if items.is_empty() => None,
+            _ if outlines => Some(TextShape::Polygon(polygon)),
+            _ => Some(TextShape::Items(items)),
         }
     }
 

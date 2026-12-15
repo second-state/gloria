@@ -627,6 +627,10 @@ fn css_name(name: &str) -> Option<String> {
     if name == "cssFloat" {
         out.push_str("float");
     } else {
+        // `webkitTextFillColor` is `-webkit-text-fill-color` (CSSOM, "webkit-cased attribute").
+        if name.strip_prefix("webkit").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase())) {
+            out.push('-');
+        }
         for c in name.chars() {
             if c.is_ascii_uppercase() {
                 out.push('-');
@@ -1035,6 +1039,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "ruby-position" => return kw(&s.ruby_position).map(|v| v.replace("alternate-under", "alternate under")),
         "ruby-align" => return kw(&s.ruby_align),
         "text-emphasis-style" => emphasis_text(s),
+        "-webkit-text-fill-color" => color(&s.text_fill_color, s),
         "text-emphasis-color" => color(&s.text_emphasis_color, s),
         "accent-color" => s.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
         "text-emphasis" => format!("{} {}", emphasis_text(s), color(&s.text_emphasis_color, s)),

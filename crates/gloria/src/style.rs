@@ -258,7 +258,8 @@ keywords!(BreakBetween {
 keywords!(BreakInside { Auto = "auto", Avoid = "avoid" | "avoid-column", Other = "avoid-page" | "avoid-region" });
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
 keywords!(BorderRepeat { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" });
-keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
+// `Text` is only a value of `background-clip`.
+keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box", Text = "text" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
@@ -1468,6 +1469,8 @@ pub struct ComputedStyle {
     pub ruby_align: RubyAlign,
     pub text_emphasis_style: TextEmphasisStyle,
     pub text_emphasis_color: CssColor,
+    /// `-webkit-text-fill-color`: the color of the glyphs.
+    pub text_fill_color: CssColor,
     /// `accent-color`. `auto` is `None`.
     pub accent_color: Option<CssColor>,
     pub appearance: Appearance,
@@ -1838,6 +1841,7 @@ impl ComputedStyle {
             ruby_align: RubyAlign::SpaceAround,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: CssColor::Current,
+            text_fill_color: CssColor::Current,
             accent_color: None,
             appearance: Appearance::None,
             text_emphasis_position: TextEmphasisPosition::OverRight,
@@ -1908,6 +1912,7 @@ impl ComputedStyle {
             ruby_align: parent.ruby_align,
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color.clone(),
+            text_fill_color: parent.text_fill_color.clone(),
             accent_color: parent.accent_color.clone(),
             text_emphasis_position: parent.text_emphasis_position,
             text_underline_position: parent.text_underline_position,
@@ -1976,7 +1981,7 @@ impl ComputedStyle {
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
-            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color
+            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color text_fill_color
             accent_color appearance
             border_image_slice border_image_width border_image_outset border_image_repeat
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
@@ -2052,6 +2057,11 @@ impl ComputedStyle {
                 }
             }
         }
+    }
+
+    /// The color of the glyphs of the text.
+    pub fn glyph_color(&self) -> Color {
+        self.text_fill_color.resolve(self.color)
     }
 
     /// The used border widths. A border with style `none` or `hidden` has no width.

@@ -773,3 +773,26 @@ fn linebreak_page() {
     let strict = sizes("h2:nth-of-type(3) + .row > .narrow");
     assert!(strict[0].1 != strict[2].1, "{strict:?}");
 }
+
+/// `background-clip: text` with a black background gives the same picture as black text.
+#[test]
+fn a_text_clip_has_the_shape_of_the_text() {
+    let draw = |html: &str, style: &str| {
+        let text = SharedText::new(CosmicText::new());
+        let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
+        let mut page = Page::new(hosts, Viewport { width: 300.0, height: 120.0, device_pixel_ratio: 1.0 });
+        page.load_html(&format!("<!doctype html><meta charset=utf-8><body style='margin:10px;font:30px sans-serif'><div style='{style}'>{html}</div>"), "http://a.test/");
+        page.pump();
+        render_page(&page, &text)
+    };
+    for html in ["Glyphs &amp; 80%", "<b>letter</b> <i>a</i>", "<bdo dir=rtl>abc (de</bdo>", "\u{5E9}\u{5DC}\u{5D5}\u{5DD} x", "<u>pq gj</u>", "<span style='letter-spacing:4px;word-spacing:9px'>a b c</span>", "<p style='writing-mode:vertical-rl;margin:0;height:100px'>\u{7E26}\u{300C}a</p>"] {
+        let text = draw(html, "color:#000");
+        let clip = draw(html, "color:transparent;background:#000;-webkit-background-clip:text");
+        let dark = |p: &tiny_skia::Pixmap| -> Vec<u8> { p.pixels().iter().map(|c| 255 - c.red()).collect() };
+        let (a, b) = (dark(&text), dark(&clip));
+        let ink: u32 = a.iter().map(|v| u32::from(*v)).sum();
+        let differ: u32 = a.iter().zip(&b).map(|(a, b)| u32::from(a.abs_diff(*b))).sum();
+        // The two ways have different rasterizers, so the edges of the glyphs differ.
+        assert!(ink > 20_000 && differ < ink / 4, "{html}: {differ} of {ink}");
+    }
+}
