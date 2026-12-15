@@ -37,6 +37,15 @@ pub(crate) struct FetchLoad {
     /// The bytes of the body in `fetch` in the budget of the messages. They go back when the request ends or when
     /// the document goes away; then `KEPT_BYTES` limits the requests that go on (`Core::end_fetch`).
     _kept: Option<Charge>,
+    /// A script asked for the next part of the body (`$.netPull`), and the page had none: the next bytes of
+    /// the network go to the script at once.
+    want: bool,
+    /// A script reads the body in parts. `data` has only the bytes that the script did not take, and they are in
+    /// the budget of the messages (`held`): the script decides how long they wait.
+    parts: bool,
+    held: Option<Charge>,
+    /// The global scope of the request is foreign (`worker::foreign`), for the budget.
+    foreign: bool,
 }
 
 /// The largest sum of the bodies of the `keepalive` requests of one document that are not complete (Fetch Standard,
@@ -46,6 +55,8 @@ pub(crate) const KEEPALIVE_BYTES: usize = 64 * 1024;
 /// What a network event of a script request gives to the script.
 pub(crate) enum FetchOut {
     Response { status: u16, headers: Vec<(String, String)>, url: String },
+    /// A part of the body for a script that reads the body in parts.
+    Data(Vec<u8>),
     Done(Vec<u8>),
     Error(String),
 }
@@ -72,6 +83,22 @@ impl Core {
                 let load = self.fetches.get_mut(&id)?;
                 load.body = None;
                 load.data.extend_from_slice(&bytes);
+                if load.want {
+                    load.want = false;
+                    load.held = None;
+                    return Some(FetchOut::Data(std::mem::take(&mut load.data)));
+                }
+                if load.parts {
+                    // The bytes wait for the script. The host interface cannot stop the network, so a body
+                    // that the script does not read fails when the budget has no room.
+                    load.held = None;
+                    load.held = Charge::take(&self.workers.memory, load.data.len(), load.foreign);
+                    if load.held.is_none() {
+                        self.fetches.remove(&id);
+                        self.hosts.network.cancel(id);
+                        return Some(FetchOut::Error("The page has no memory for the body of the response that the script did not read".to_string()));
+                    }
+                }
                 None
             }
             NetworkEvent::Done => Some(FetchOut::Done(self.fetches.remove(&id)?.data)),
@@ -153,6 +180,7 @@ fn pair_values(vm: &mut Vm, items: &[(String, String)]) -> Value {
 pub(crate) fn out_values(vm: &mut Vm, out: FetchOut) -> JsResult<Vec<Value>> {
     Ok(match out {
         FetchOut::Response { status, headers, url } => vec![vm.str("response"), Value::num(status as f64), pair_values(vm, &headers), vm.str(&url)],
+        FetchOut::Data(bytes) => vec![vm.str("data"), new_buffer(vm, &bytes)?],
         FetchOut::Done(bytes) => vec![vm.str("done"), new_buffer(vm, &bytes)?],
         FetchOut::Error(message) => vec![vm.str("error"), vm.str(&message)],
     })
@@ -348,9 +376,26 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         add_fetch_metadata(&mut headers, &parsed, site, mode, dest, false);
     }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign });
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
     Ok(Value::num(id.0 as f64))
+}
+
+/// `$.netPull(id)`: the bytes of the body of a response that the network sent and that the script did not take,
+/// or `null` if there are none. After `null`, the next bytes come as the event `data`. After the first call, the
+/// event `done` has only the bytes that the script did not take. The requests are the requests of the global
+/// scope of the caller, so a script does not read the body of a request of another document.
+fn net_pull(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let id = RequestId(vm.to_number(arg(args, 0))? as u32);
+    let Some(load) = core(vm).and_then(|c| c.fetches.get_mut(&id)) else { return Ok(Value::NULL) };
+    load.parts = true;
+    if load.data.is_empty() {
+        load.want = true;
+        return Ok(Value::NULL);
+    }
+    load.held = None;
+    let bytes = std::mem::take(&mut load.data);
+    new_buffer(vm, &bytes)
 }
 
 fn net_cancel(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -1019,6 +1064,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("netStart", 8, net_start),
         ("netCancel", 1, net_cancel),
+        ("netPull", 1, net_pull),
         ("netWait", 2, net_wait),
         ("urlParse", 2, url_parse),
         ("urlSet", 3, url_set),

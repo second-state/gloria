@@ -384,6 +384,7 @@ try {
   say('headers ' + seen + ' ' + headers.get('x-a'));
   fetch('/data').then(P((r) => r.text())).then(P((t) => say('fetch ' + t)));
   fetch('/data', D({ referrerPolicy: 'origin', referrer: '/from' })).then(P((r) => r.text())).then(P((t) => say('policy ' + t)));
+  fetch('/data').then(P((r) => r.body.getReader().read())).then(P((x) => say('part ' + x.value.length)));
   fetch('/data', D({ integrity: 'sha256-6y6m3hp6rCaTxRIBlKAayi+jRitqJ7EVgvT9MUpYCsc=' })).then(P((r) => r.text())).then(P((t) => say('integrity ' + t)));
   fetch(new Request('/json', D({ headers: D({ accept: 'application/json' }) }))).then(P((r) => r.json())).then(P((j) => say('json ' + j.a.length)));
   fetch('/post', D({ method: 'POST', body: new Blob(L('a', new Uint8Array([98])), D({ type: 'text/plain' })) })).then(P((r) => r.arrayBuffer())).then(P((b) => say('post ' + b.byteLength)));
@@ -981,7 +982,7 @@ fn operations(sweep: bool) -> (String, String) {
 fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["fetch the data", "integrity the data", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
+    for line in ["fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
         "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed,6,9,0 IndexSizeError IndexSizeError",

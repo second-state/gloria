@@ -135,7 +135,7 @@ pub(crate) struct PendingNav {
     /// True if the document that asked has an opaque origin (a sandboxed frame).
     opaque: bool,
     /// The value of `Sec-Fetch-Site` of the requests of the navigation until now.
-    site: Site,
+    site: Relation,
     redirects: u32,
     status: u16,
     headers: Vec<(String, String)>,
@@ -371,7 +371,7 @@ pub fn referrer_for(from: &str, to: &Url) -> Option<String> {
 /// The relation of the origin of a request and its URL for the `Sec-Fetch-Site` header. A later value is
 /// "more distant": the value of a request after redirects is the largest value of the URLs on its way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Site {
+pub(crate) enum Relation {
     /// The user started the request (a navigation of the host).
     None,
     #[default]
@@ -380,24 +380,24 @@ pub(crate) enum Site {
     CrossSite,
 }
 
-impl Site {
+impl Relation {
     /// The relation of a document with the URL `from` and a URL. A document whose URL is not an HTTP URL has an
     /// opaque origin: each URL is of another site.
-    pub(crate) fn between(from: &str, to: &Url) -> Site {
+    pub(crate) fn between(from: &str, to: &Url) -> Relation {
         match Url::parse(from, None) {
-            Ok(from) if !matches!(from.scheme(), "http" | "https") => Site::CrossSite,
-            Ok(from) if from.origin().same_origin(&to.origin()) => Site::SameOrigin,
-            Ok(from) if same_site(&from, to) => Site::SameSite,
-            _ => Site::CrossSite,
+            Ok(from) if !matches!(from.scheme(), "http" | "https") => Relation::CrossSite,
+            Ok(from) if from.origin().same_origin(&to.origin()) => Relation::SameOrigin,
+            Ok(from) if same_site(&from, to) => Relation::SameSite,
+            _ => Relation::CrossSite,
         }
     }
 
     fn name(self) -> &'static str {
         match self {
-            Site::None => "none",
-            Site::SameOrigin => "same-origin",
-            Site::SameSite => "same-site",
-            Site::CrossSite => "cross-site",
+            Relation::None => "none",
+            Relation::SameOrigin => "same-origin",
+            Relation::SameSite => "same-site",
+            Relation::CrossSite => "cross-site",
         }
     }
 }
@@ -411,7 +411,7 @@ fn potentially_trustworthy(url: &Url) -> bool {
 /// Adds the Fetch Metadata request headers (<https://w3c.github.io/webappsec-fetch-metadata/>). A header with
 /// such a name that the list has already goes away: only the page writes them. Only a URL that is potentially
 /// trustworthy gets the headers.
-pub(crate) fn add_fetch_metadata(headers: &mut Vec<(String, String)>, target: &Url, site: Site, mode: &str, dest: &str, user: bool) {
+pub(crate) fn add_fetch_metadata(headers: &mut Vec<(String, String)>, target: &Url, site: Relation, mode: &str, dest: &str, user: bool) {
     headers.retain(|(name, _)| !name.get(..10).is_some_and(|start| start.eq_ignore_ascii_case("sec-fetch-")));
     if !potentially_trustworthy(target) {
         return;
@@ -471,7 +471,7 @@ impl ReferrerPolicy {
     /// The policy of the `Referrer-Policy` headers of a response: the last token that is a policy.
     pub fn from_headers(headers: &[(String, String)]) -> Option<ReferrerPolicy> {
         let values = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("referrer-policy"));
-        values.flat_map(|(_, value)| value.split(',')).filter_map(|token| ReferrerPolicy::from_token(crate::ascii::trim_http(token))).last()
+        values.flat_map(|(_, value)| value.split(',')).filter_map(|token| ReferrerPolicy::from_token(crate::ascii::trim_http(token))).next_back()
     }
 
     /// The policy of the `content` attribute of `<meta name=referrer>`: a token, or one of the legacy values
@@ -1085,7 +1085,7 @@ impl Page {
             let me = self.asker();
             (me.url, me.policy, matches!(me.origin, crate::page::DocOrigin::Opaque(_)))
         });
-        let mut pending = PendingNav { id: RequestId(0), kind, request, initiator, policy, opaque, site: Site::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
+        let mut pending = PendingNav { id: RequestId(0), kind, request, initiator, policy, opaque, site: Relation::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
         match scheme.as_deref() {
             Some("about") => {
                 pending.status = 200;
@@ -1148,9 +1148,9 @@ impl Page {
             // Without a document that asked, the user started the navigation.
             let by_user = pending.initiator.is_empty();
             let hop = match by_user {
-                true => Site::None,
-                false if pending.opaque => Site::CrossSite,
-                false => Site::between(&pending.initiator, &target),
+                true => Relation::None,
+                false if pending.opaque => Relation::CrossSite,
+                false => Relation::between(&pending.initiator, &target),
             };
             pending.site = pending.site.max(hop);
             let active = self.c.hosts.clock.now() - self.c.activated <= crate::page::ACTIVATION_MS;
@@ -1174,7 +1174,7 @@ impl Page {
         let body = if has_body { request.body.clone() } else { Vec::new() };
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Site::SameOrigin });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin });
         self.nav.pending = Some(pending);
         self.c.hosts.network.start(id, network_request);
     }
@@ -1182,7 +1182,7 @@ impl Page {
     /// The request for a style sheet or an image of the document, with `Referer` and cookies.
     /// `cors`: the CORS mode of the element (`Load.cors`). `module`: the file of a module, which has CORS mode
     /// too. `chain`: the value of `Sec-Fetch-Site` of the requests before a redirect.
-    pub(crate) fn subresource_request(&mut self, url: &str, kind: ResourceKind, cors: Option<bool>, policy: Option<ReferrerPolicy>, module: bool, chain: Site) -> Request {
+    pub(crate) fn subresource_request(&mut self, url: &str, kind: ResourceKind, cors: Option<bool>, policy: Option<ReferrerPolicy>, module: bool, chain: Relation) -> Request {
         let accept = match kind {
             ResourceKind::StyleSheet => "text/css,*/*;q=0.1",
             ResourceKind::Image => "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",

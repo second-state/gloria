@@ -377,7 +377,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`). Readable byte
   streams are not implemented: `type: 'bytes'` throws a `NotSupportedError`. `Blob.stream()` and the `body` of a
   response are streams of `Uint8Array` chunks, and `new Response(stream)` reads a stream; the body of a `fetch`
-  response gives its first chunk when the network sent all bytes. `S.streams` has the functions that `net.js` and
+  response gives the parts that the network sends, when a reader wants one (`$.netPull`, `fromParts`; tests:
+  `tests/net_body_parts.rs`), and an asynchronous `XMLHttpRequest` gives a `progress` event for each part. `S.streams` has the functions that `net.js` and
   `compression.js` use. `crates/gloria/src/deflate.rs` is DEFLATE with the containers of zlib and gzip (a
   compressor and a decompressor for data in parts; code of this repository); `CompressionStream`,
   `DecompressionStream` (`js/compression.js`, `js/compression.rs`), and the PNG writer of a canvas use it.

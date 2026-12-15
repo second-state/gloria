@@ -1177,6 +1177,16 @@
       }, () => { bytes = new U8(0); return resolved(undefined); }, 0);
       return s.pub;
     },
+    // A stream of the parts of a body that the network sends. `next` gives a promise of the next part (a
+    // Uint8Array), or of `null` at the end. The stream asks for a part only when a reader wants one.
+    // `cancel` stops the network.
+    fromParts: (next, cancel) => {
+      const s = rsCreate(() => undefined, () => resolved(next()).then((chunk) => {
+        if (chunk === null) rsCtlClose(s.ctl);
+        else rsCtlEnqueue(s.ctl, chunk);
+      }), () => { cancel(); return resolved(undefined); }, 0);
+      return s.pub;
+    },
     // The stream of a body that a body function read: it is closed, and a script cannot use it as a body.
     used: () => {
       const s = rsCreate((controller) => controller.close(), () => resolved(undefined), () => resolved(undefined), 0);

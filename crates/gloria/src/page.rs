@@ -440,8 +440,8 @@ pub(crate) struct Load {
     pub(crate) integrity: String,
     /// The referrer policy of the `referrerpolicy` attribute of the element, if it has one.
     pub(crate) policy: Option<crate::navigate::ReferrerPolicy>,
-    /// The value of `Sec-Fetch-Site` of the requests before a redirect (`crate::navigate::Site`).
-    pub(crate) site: crate::navigate::Site,
+    /// The value of `Sec-Fetch-Site` of the requests before a redirect (`crate::navigate::Relation`).
+    pub(crate) site: crate::navigate::Relation,
 }
 
 /// What `drawImage` and `createPattern` of a canvas get for an `img` element.
@@ -1188,14 +1188,14 @@ impl Core {
 
     /// The relation of the document and a URL for the `Sec-Fetch-Site` header. A document with an opaque
     /// origin is of no site.
-    pub(crate) fn site_of(&self, target: &Url) -> crate::navigate::Site {
-        use crate::navigate::Site;
+    pub(crate) fn site_of(&self, target: &Url) -> crate::navigate::Relation {
+        use crate::navigate::Relation;
         if !self.other_origin(&target.href()) {
-            return Site::SameOrigin;
+            return Relation::SameOrigin;
         }
         match self.origin {
-            DocOrigin::Tuple(_) => Site::between(self.origin_url(), target).max(Site::SameSite),
-            DocOrigin::Opaque(_) => Site::CrossSite,
+            DocOrigin::Tuple(_) => Relation::between(self.origin_url(), target).max(Relation::SameSite),
+            DocOrigin::Opaque(_) => Relation::CrossSite,
         }
     }
 
@@ -1266,11 +1266,13 @@ impl Core {
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32) {
-        self.load_sheet_with(slot, target, media, depth, None, String::new(), None);
+        self.load_sheet_with(slot, target, media, depth, (None, String::new(), None));
     }
 
     /// Loads the style sheet of a `link` element with its CORS mode and its integrity metadata (see `Load`).
-    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, cors: Option<bool>, integrity: String, policy: Option<crate::navigate::ReferrerPolicy>) {
+    /// `link`: the CORS mode, the integrity metadata, and the referrer policy of the element.
+    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, link: (Option<bool>, String, Option<crate::navigate::ReferrerPolicy>)) {
+        let (cors, integrity, policy) = link;
         if let Some(bytes) = data_url(target) {
             if !crate::net::integrity::matches(&integrity, &bytes) {
                 self.log(LogLevel::Error, format!("The bytes of a style sheet do not have a digest of the integrity metadata '{integrity}'."));
@@ -1567,7 +1569,7 @@ impl Core {
                         let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
                         let slot = self.new_slot(None);
                         match link {
-                            Some((target, cors, integrity, policy)) => self.load_sheet_with(slot, &target, media, 0, cors, integrity, policy),
+                            Some((target, cors, integrity, policy)) => self.load_sheet_with(slot, &target, media, 0, (cors, integrity, policy)),
                             None => {
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0);
