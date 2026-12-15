@@ -515,6 +515,8 @@ impl Renderer<'_, '_> {
         }
         let transform = self.transform();
         let (width, height) = self.size();
+        // The box goes to the pixels where its background is. If not, the shadow shows at an edge of the box.
+        let rect = self.snap(rect);
         let box_path = path_of(|p| push_rounded(p, &rect, radii));
         // The shape that makes the shadow: the box for an outer shadow, the hole for an inset shadow.
         let grow = if inset { -spread } else { spread };
