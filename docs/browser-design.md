@@ -716,7 +716,7 @@ declaration and layout or paint reads the value. The parser accepts some values 
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
 `hyphens: auto`, the values of `text-wrap-style` that are not `auto` (`balance`, `stable`, `pretty`),
-a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
+a gradient in `list-style-image`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
 regions). `background-clip: text` does not parse.
@@ -1620,9 +1620,23 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - On the block axis a keyword is the initial value of its property: `auto` for `height`, `min-height`, and
   `flex-basis` in a column, and `none` for `max-height`. The computed value stays the keyword, so a flex item or a
   grid item with `height: min-content` does not stretch.
-- Not done: the keywords for a replaced element (they are `auto`), for a table cell, and for a column of a table;
-  `stretch` and `-webkit-fill-available` (they are `fit-content`, and `CSS.supports` is false for them);
-  `flex-basis: content` (it is `auto`).
+- `stretch` (CSS Sizing 4, also for `height`, `min-height`, and `max-height`; `-webkit-fill-available` is an alias)
+  gives the margin box the size of the containing block. An `auto` margin is zero, and the collapse of margins has
+  no effect on the size. The size is definite when the containing block has a definite size on the axis, so a
+  percentage in the box has a base. If not, the value is the initial value of its property, as a percentage is.
+  `LayoutCx::width_of` and `height_of` give the content-box size of a length, a percentage, and `stretch`.
+  - The containing block of a flex item is the content box of the container, also in a container with more than one
+    line. If the container has no definite cross size, the cross size of the item is `auto`, and `align-self:
+    stretch` applies. The containing block of a grid item is its grid area.
+  - An absolutely positioned box has the space between its offsets. An offset that is `auto` is zero, as for the
+    width that shrinks to fit; the static position does not make the space smaller.
+  - A block that makes its own formatting context has the space between the floats, as with `width: auto`.
+  - A replaced element reads `stretch`, and its ratio gives the other size.
+  - For the min-content and the max-content contributions, `stretch` is `auto` (or no limit).
+  The tests are in `sizing_keywords.rs` and `tests/pages/size-stretch.html`.
+- Not done: the content keywords for a replaced element (they are `auto`); each keyword for a table cell and for a
+  column of a table; `flex-basis: content` (it is `auto`); `stretch` as the basis of `calc-size()` (it does not
+  parse); the function `stretch()`.
 
 ### Overflow and scrolling
 

@@ -436,7 +436,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
         None => cx.definite_height(style, cb.height, &dims).or(ratio_h).map(|h| cx.clamp_height(style, h, cb.height, &dims)),
     };
     // The largest height of a column: the height of the container, or its `max-height`.
-    let limit = inner_h.or_else(|| style.max_height.resolve(cb.height).map(|v| LayoutCx::content_size(style, v, dims.bp_v()).max(0.0)));
+    let limit = inner_h.or_else(|| LayoutCx::height_of(style, style.max_height, cb.height, &dims).map(|v| v.max(0.0)));
 
     // The strip. A box with `column-span: all` in it only records its place.
     let outer = cx.spanners.replace(Vec::new());

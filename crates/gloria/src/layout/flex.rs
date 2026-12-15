@@ -86,12 +86,14 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
         let cmin = if c.style.clips_overflow() && c.style.width.is_auto() { cmin - cx.intrinsic(c).0 } else { cmin };
         // A content keyword in `flex-basis` is the flex base size of an item in a row.
         let (cmin, cmax) = match c.style.flex_basis {
-            Size::Auto | Size::Lp(_) => (cmin, cmax),
+            Size::Auto | Size::Lp(_) | Size::Stretch => (cmin, cmax),
             _ if !row || matches!(c.kind, BoxKind::Replaced(_)) => (cmin, cmax),
             kw => {
                 let dims = cx.dims(&c.style, 0.0);
                 let base = cx.keyword_width(c, kw, f32::INFINITY, 0.0, &dims);
-                let outer = cx.clamp_width(c, base, 0.0, &dims) + dims.bp_h() + dims.margin.horizontal();
+                // `stretch` as a limit has no containing block here.
+                let limits = [c.style.min_width, c.style.max_width].contains(&Size::Stretch);
+                let outer = if limits { base } else { cx.clamp_width(c, base, 0.0, &dims) } + dims.bp_h() + dims.margin.horizontal();
                 (if c.style.flex_shrink == 0.0 { outer } else { cmin.min(outer) }, outer)
             }
         };
@@ -200,6 +202,13 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             BoxSizing::ContentBox => v,
             BoxSizing::BorderBox => (v - bp_main).max(0.0),
         };
+        // `stretch`: the margin box has the main size of the container. `None` without a definite main size.
+        let stretch = definite_main.map(|m| (m - bp_main - if row { idims.margin.horizontal() } else { idims.margin.vertical() }).max(0.0));
+        let definite = |size: Size| match size {
+            Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content),
+            Size::Stretch => stretch,
+            _ => None,
+        };
         let main_prop = if row { cs.width } else { cs.height };
         let basis = if cs.flex_basis.is_auto() { main_prop } else { cs.flex_basis };
         // A content keyword is a width on the inline axis (the main axis of a row). On the block axis it is the
@@ -211,7 +220,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             _ => None,
         };
         let definite_basis = match basis {
-            Size::Lp(lp) => lp.resolve_opt(definite_main).map(|v| to_content(v.max(0.0))),
+            Size::Lp(_) | Size::Stretch => definite(basis).map(|v| v.max(0.0)),
             Size::Auto => None,
             kw => keyword(cx, kw),
         };
@@ -251,12 +260,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         // The minimum and the maximum on the main axis. `min-width: auto` is the content size (section 4.5).
         let (min_prop, max_prop) = if row { (cs.min_width, cs.max_width) } else { (cs.min_height, cs.max_height) };
         item.max_main = match max_prop {
-            Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content).unwrap_or(f32::INFINITY),
+            Size::Lp(_) | Size::Stretch => definite(max_prop).unwrap_or(f32::INFINITY),
             kw => keyword(cx, kw).unwrap_or(f32::INFINITY),
         };
         let min_keyword = keyword(cx, min_prop);
         item.min_main = match min_prop {
-            Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content).unwrap_or(0.0),
+            Size::Lp(_) | Size::Stretch => definite(min_prop).unwrap_or(0.0),
             _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
             _ if cs.clips_overflow() => 0.0,
             _ => {
@@ -268,11 +277,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 } else {
                     content_size(cx, &mut item)
                 };
-                let specified = match main_prop {
-                    Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content),
-                    _ => None,
-                };
-                let suggestion = match specified {
+                let suggestion = match definite(main_prop) {
                     Some(s) => content.min(s),
                     None => content,
                 };
@@ -453,6 +458,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             } else {
                 (cs.width, cs.margin_left.is_auto() || cs.margin_right.is_auto())
             };
+            // `stretch` is `auto` if the container has no definite cross size.
+            let cross_prop = if cross_prop == Size::Stretch && definite_cross.is_none() { Size::Auto } else { cross_prop };
             let Some(calc) = cross_prop.of_auto() else { continue };
             if item.align(style) != AlignItems::Stretch || auto_margin {
                 continue;

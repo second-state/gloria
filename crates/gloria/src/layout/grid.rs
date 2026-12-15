@@ -1297,9 +1297,8 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
     };
     if let (Some(_), Some(frag)) = (area_h, &item.frag) {
         // The second layout is necessary only if the height of the area changes the result.
-        let percent = |v: Size| matches!(v, Size::Lp(lp) if lp.has_percent());
         let same = forced.is_none_or(|h| (frag.rect.height - dims.bp_v() - h).abs() < 0.01);
-        if same && !percent(s.height) && !percent(s.min_height) && !percent(s.max_height) {
+        if same && ![s.height, s.min_height, s.max_height].iter().any(Size::needs_base) {
             return;
         }
     }
@@ -1367,7 +1366,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         .or_else(|| cx.definite_height(style, cb.height, &dims).map(|h| cx.clamp_height(style, h, cb.height, &dims)));
     let limit = |v: Size| match forced_height {
         Some(_) => None,
-        None => v.resolve(cb.height).map(|v| LayoutCx::content_size(style, v, dims.bp_v())),
+        None => LayoutCx::height_of(style, v, cb.height, &dims),
     };
     let (min_h, max_h) = (limit(style.min_height), limit(style.max_height));
     let col_gap = style.column_gap.resolve(content_w);

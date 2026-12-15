@@ -2774,7 +2774,7 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
                 | (P::BreakInside, "avoid-page" | "avoid-region")
                 | (
                     P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
-                    "stretch" | "-webkit-fill-available" | "content"
+                    "content"
                 )
                 | (P::Width | P::Height | P::MinWidth | P::MinHeight | P::FlexBasis, "none")
                 | (P::MaxWidth | P::MaxHeight, "auto")

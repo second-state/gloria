@@ -478,11 +478,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
-  and `flex-basis`, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
+  and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:
   `crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`). `style::Size` has a variant for each form.
   New code that finds a width from `style.width` uses `LayoutCx::auto_or_specified_width` or
-  `LayoutCx::keyword_width`; it does not read only `Size::Lp` and take each other value as `auto`. New code that
+  `LayoutCx::keyword_width`; it does not read only `Size::Lp` and take each other value as `auto`. `Size::resolve`
+  gives `None` for `stretch`: new code that reads a size with a containing block uses `LayoutCx::width_of` or
+  `height_of`, and `Size::needs_base` says if a size reads the containing block. New code that
   gives a box the height of its content calls `LayoutCx::auto_height` one time: it applies `calc-size()` and the
   limits. `clamp_height` is for a height that is definite or that a container forced. New code that stretches a
   box with an `auto` size reads `Size::of_auto`. A calculation of `calc-size()` is `size * a + b`, so that two

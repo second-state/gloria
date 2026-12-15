@@ -391,6 +391,9 @@ pub enum Size {
     MinContent,
     MaxContent,
     FitContent,
+    /// `stretch`: the margin box has the size of the containing block (CSS Sizing 4). If that size is not
+    /// definite, it is the initial value of the property. `LayoutCx::stretch_width` and `stretch_height` give the size.
+    Stretch,
     /// `fit-content(L)`: the `fit-content` width with the limit `L` in the place of the available width.
     FitContentFn(LP),
     /// `calc-size()` with a basis that is not a length. Only `width` and `height` have this value.
@@ -462,6 +465,14 @@ impl Size {
             _ => None,
         }
     }
+    /// True for a size that needs the size of the containing block: a percentage, or `stretch`.
+    pub fn needs_base(&self) -> bool {
+        match self {
+            Size::Lp(lp) => lp.has_percent(),
+            Size::Stretch => true,
+            _ => false,
+        }
+    }
     /// The length in pixels, or `None` for `auto`, for a content keyword, and for a percentage of an unknown base.
     pub fn resolve(&self, base: Option<f32>) -> Option<f32> {
         match self {
@@ -484,9 +495,8 @@ impl FromSv for Size {
                 "max-content" | "-webkit-max-content" => Some(Size::MaxContent),
                 "fit-content"
                 | "-webkit-fit-content"
-                | "-moz-fit-content"
-                | "-webkit-fill-available"
-                | "stretch" => Some(Size::FitContent),
+                | "-moz-fit-content" => Some(Size::FitContent),
+                "stretch" | "-webkit-fill-available" => Some(Size::Stretch),
                 _ => None,
             },
             Sv::Len(l) => Some(Size::Lp(l.to_lp(ctx))),

@@ -68,14 +68,15 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
 }
 
 impl<'a> LayoutCx<'a> {
-    /// The content-box width of an in-flow block box whose `width` is `auto` or a length.
+    /// The content-box width of an in-flow block box. `available` is the width between the floats for a box with `width: auto` or
+    /// `stretch`.
     fn flow_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
         let w = match (&b.kind, style.width) {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
             (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
             (BoxKind::Orthogonal, _) if !super::parallel(b) => return self.auto_or_specified_width(b, cb, available, dims),
-            (_, Size::Auto) => available - dims.margin.horizontal() - dims.bp_h(),
+            (_, Size::Auto | Size::Stretch) => available - dims.margin.horizontal() - dims.bp_h(),
             // `calc-size(auto, ...)`: `size` is the width that `auto` gives.
             (_, Size::Calc(c)) if c.basis == SizeBasis::Auto && b.control.is_none() => {
                 let fill = (available - dims.margin.horizontal() - dims.bp_h()).max(0.0);
@@ -312,7 +313,8 @@ impl<'a> LayoutCx<'a> {
         let mut band = (0.0f32, cb.width);
         let mut content_w = self.flow_width(c, cb, cb.width, &dims);
         if independent && !floats.is_empty() {
-            let fills = style.width.is_auto() && matches!(c.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) && c.control.is_none();
+            let fills = matches!(c.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid)
+                && (style.width == Size::Stretch || (style.width.is_auto() && c.control.is_none()));
             let needed = if fills {
                 let (min, _) = self.intrinsic(c);
                 min.min(content_w) + dims.bp_h() + dims.margin.horizontal()

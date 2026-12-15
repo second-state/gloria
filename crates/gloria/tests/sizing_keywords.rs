@@ -268,3 +268,142 @@ fn calc_size_parses_only_the_forms_that_are_implemented() {
                     CSS.supports('interpolate-size', 'allow-keywords'), CSS.supports('interpolate-size', 'numeric-only')].join()";
     assert_eq!(p.eval(supports).unwrap(), "true,true,false,false,true,true");
 }
+
+// ---- `stretch` (CSS Sizing 4) ----
+
+/// The border box of the element with the id `m`: its width and its height.
+fn both(body: &str) -> (f32, f32) {
+    let mut p = page(body);
+    let mut side = |name: &str| number(&mut p, &format!("document.getElementById('m').getBoundingClientRect().{name}"));
+    (side("width"), side("height"))
+}
+
+#[test]
+fn stretch_fits_the_margin_box_of_a_block_into_its_containing_block() {
+    assert_eq!(item("", "width:stretch"), 400.0);
+    // The margin box has the size of the containing block for each value of `box-sizing`.
+    for sizing in ["content-box", "border-box"] {
+        let style = format!("box-sizing:{sizing};margin:10px 20px 30px 40px;padding:3px 5px;border:1px solid");
+        assert_eq!(item("", &format!("width:stretch;{style}")), 340.0);
+        assert_eq!(both(&format!("<div style='height:200px;overflow:hidden'><div id=m style='height:stretch;{style}'></div></div>")), (340.0, 160.0));
+    }
+    // An `auto` margin is zero.
+    assert_eq!(item("", "width:stretch;margin:0 auto"), 400.0);
+    // A size that is larger than the containing block without the margins is not negative.
+    assert_eq!(item("", "width:stretch;margin:0 300px"), 0.0);
+    // The old name is an alias.
+    assert_eq!(both("<div style='height:200px'><div id=m style='width:-webkit-fill-available;height:-webkit-fill-available;margin:5px'></div></div>"), (390.0, 190.0));
+    // The height of the viewport goes down through `html`.
+    assert_eq!(both("<style>html{height:-webkit-fill-available} body{height:stretch}</style><div id=m style='height:50%'></div>"), (400.0, 150.0));
+}
+
+#[test]
+fn stretch_without_a_definite_containing_block_is_the_initial_value() {
+    assert_eq!(both(&format!("<div id=m style='height:stretch'>{TEXT}</div>")), (400.0, 20.0));
+    assert_eq!(both(&format!("<div id=m style='min-height:stretch;max-height:stretch'>{TEXT}</div>")), (400.0, 20.0));
+    assert_eq!(both("<div id=m style='max-height:stretch;height:500px'></div>"), (400.0, 500.0));
+}
+
+#[test]
+fn the_minimum_and_the_maximum_read_stretch() {
+    assert_eq!(item("", "width:0;min-width:stretch;margin:0 10px"), 380.0);
+    assert_eq!(item("", "width:900px;max-width:stretch;margin:0 10px"), 380.0);
+    let tall = |style: &str| both(&format!("<div style='height:200px;overflow:hidden'><div id=m style='{style}'></div></div>")).1;
+    assert_eq!(tall("min-height:stretch;margin:10px"), 180.0);
+    assert_eq!(tall("height:500px;max-height:stretch;margin:10px;padding:5px;box-sizing:border-box"), 180.0);
+    assert_eq!(tall("height:500px;max-height:stretch;margin:10px;padding:5px"), 180.0);
+}
+
+#[test]
+fn boxes_that_shrink_to_fit_read_stretch() {
+    assert_eq!(item("", "float:left;width:stretch;margin:0 10px"), 380.0);
+    assert_eq!(item("", "display:inline-block;width:stretch;margin:0 10px"), 380.0);
+    assert_eq!(item("", "display:table;width:stretch;margin:0 10px"), 380.0);
+    // A block that does not share the floats goes next to a float, as with `auto`.
+    assert_eq!(width("<div style='float:left;width:100px;height:50px'></div><div id=m style='display:flow-root;width:stretch'>a</div>"), 300.0);
+    // A replaced element.
+    assert_eq!(both("<div style='height:100px'><canvas id=m width=40 height=20 style='display:block;width:stretch;margin:0 10px'></canvas></div>"), (380.0, 190.0));
+    assert_eq!(both("<div style='height:100px'><canvas id=m width=40 height=20 style='display:block;height:stretch;margin:10px'></canvas></div>"), (160.0, 80.0));
+    assert_eq!(both("<canvas id=m width=800 height=400 style='display:block;max-width:stretch;margin:0 10px'></canvas>"), (380.0, 190.0));
+    // For the width of a container that has the width of its content, `stretch` is `auto`.
+    assert_eq!(width(&format!("<div id=m style='float:left'><div style='width:stretch;margin:0 10px'>{TEXT}</div></div>")), 130.0);
+    assert_eq!(width(&format!("<div id=m style='float:left'><div style='width:stretch;max-width:stretch;min-width:stretch'>{TEXT}</div></div>")), 110.0);
+    assert_eq!(width(&format!("<div id=m style='float:left'><span style='display:inline-block;width:stretch;max-width:stretch;min-width:stretch'>{TEXT}</span></div>")), 110.0);
+    assert_eq!(width("<div id=m style='float:left'><canvas width=40 height=20 style='width:stretch'></canvas></div>"), 40.0);
+}
+
+#[test]
+fn a_flex_item_reads_stretch() {
+    // The main axis of a row: `stretch` is the flex base size, and the item can shrink.
+    assert_eq!(item("flex", "width:stretch;margin:0 10px"), 280.0);
+    assert_eq!(item("flex", "flex-basis:stretch;margin:0 10px;padding:5px"), 280.0);
+    assert_eq!(item("flex", "flex:0 0 -webkit-fill-available"), 300.0);
+    assert_eq!(item("flex", "width:0;min-width:stretch"), 300.0);
+    assert_eq!(item("flex", "flex:0 0 900px;max-width:stretch"), 300.0);
+    assert_eq!(width("<div class=flex><div id=m style='flex-basis:stretch;min-width:0'></div><div style='flex:0 0 100px'></div></div>"), 200.0);
+    // The cross axis of a row.
+    let cross = |container: &str, style: &str| both(&format!("<div class=flex style='align-items:center;{container}'><div id=m style='{style}'>a</div><div style='height:60px'></div></div>")).1;
+    assert_eq!(cross("height:100px", "height:stretch;margin:10px 0"), 80.0);
+    assert_eq!(cross("height:100px", "min-height:stretch"), 100.0);
+    assert_eq!(cross("height:100px", "height:200px;max-height:stretch"), 100.0);
+    // A container without a definite height: the size is `auto`, so `align-self` decides.
+    assert_eq!(cross("", "height:stretch"), 20.0);
+    assert_eq!(cross("", "height:stretch;align-self:stretch"), 60.0);
+    // The main axis of a column.
+    let column = |container: &str, style: &str| both(&format!("<div class=col style='{container}'><div id=m style='{style}'>a</div></div>"));
+    assert_eq!(column("height:200px", "height:stretch;margin:10px"), (280.0, 180.0));
+    assert_eq!(column("height:200px", "flex-basis:stretch"), (300.0, 200.0));
+    assert_eq!(column("height:200px", "min-height:stretch"), (300.0, 200.0));
+    assert_eq!(column("height:200px", "flex:0 0 900px;max-height:stretch"), (300.0, 200.0));
+    assert_eq!(column("", "height:stretch"), (300.0, 20.0));
+    assert_eq!(column("", "flex-basis:stretch;min-height:stretch;max-height:stretch"), (300.0, 20.0));
+    // The cross axis of a column.
+    assert_eq!(column("align-items:center", "width:stretch;margin:0 10px"), (280.0, 20.0));
+    // The width of a container that has the width of its content.
+    assert_eq!(width(&format!("<div id=m style='display:inline-flex'><div style='flex-basis:stretch;max-width:stretch'>{TEXT}</div></div>")), 110.0);
+}
+
+#[test]
+fn a_grid_item_reads_stretch() {
+    let grid = |style: &str| both(&format!("<div class=grid style='grid-template-rows:100px;justify-items:start;align-items:start'><div id=m style='{style}'>{TEXT}</div></div>"));
+    assert_eq!(grid("width:stretch;margin:10px"), (280.0, 20.0));
+    assert_eq!(grid("height:stretch;margin:10px"), (110.0, 80.0));
+    assert_eq!(grid("min-width:stretch;min-height:stretch"), (300.0, 100.0));
+    assert_eq!(grid("width:900px;height:900px;max-width:stretch;max-height:stretch"), (300.0, 100.0));
+    // A row that has the height of its content: the content gives the height of the row, then the item fills it.
+    assert_eq!(both("<div class=grid style='grid-template-columns:100px 100px;align-items:start'><div id=m style='height:stretch'>a</div><div style='height:60px'></div></div>"), (100.0, 60.0));
+}
+
+#[test]
+fn an_absolutely_positioned_box_reads_stretch() {
+    let abs = |style: &str| both(&format!("<div style='position:relative;width:300px;height:200px'><div id=m style='position:absolute;{style}'>{TEXT}</div></div>"));
+    assert_eq!(abs("width:stretch;height:stretch"), (300.0, 200.0));
+    // The offsets that are not `auto` make the space smaller.
+    assert_eq!(abs("width:stretch;height:stretch;left:10px;top:20px;margin:5px"), (280.0, 170.0));
+    assert_eq!(abs("width:stretch;height:stretch;inset:10px 20px 30px 40px;padding:1px"), (240.0, 160.0));
+    assert_eq!(abs("min-width:stretch;min-height:stretch;left:10px;top:20px"), (290.0, 180.0));
+    assert_eq!(abs("width:900px;height:900px;max-width:stretch;max-height:stretch;left:10px;top:20px"), (290.0, 180.0));
+    // Two offsets and an `auto` size: the minimum and the maximum read the same space.
+    assert_eq!(abs("inset:10px;max-width:stretch;max-height:stretch"), (280.0, 180.0));
+}
+
+#[test]
+fn stretch_reads_the_axes_of_the_writing_mode() {
+    // The width is the block axis of a vertical flow: the containing block has a definite width.
+    assert_eq!(both(&format!("<div style='writing-mode:vertical-rl;width:200px;height:100px'><div id=m style='width:stretch;margin:10px'>{TEXT}</div></div>")), (180.0, 80.0));
+    assert_eq!(both(&format!("<div style='writing-mode:vertical-rl;width:200px;height:100px'><div id=m style='height:stretch;margin:10px'>{TEXT}</div></div>")), (40.0, 80.0));
+    // A vertical flow in a horizontal one.
+    assert_eq!(both(&format!("<div style='height:100px'><div id=m style='writing-mode:vertical-rl;width:stretch;margin:0 10px'>{TEXT}</div></div>")).0, 380.0);
+    assert_eq!(both(&format!("<div style='height:100px'><div id=m style='writing-mode:vertical-rl;height:stretch;margin:10px 0'>{TEXT}</div></div>")).1, 80.0);
+}
+
+#[test]
+fn css_supports_stretch() {
+    let mut p = page("<div id=m style='min-width:-webkit-fill-available;max-height:stretch'></div>");
+    for property in ["width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis"] {
+        for value in ["stretch", "-webkit-fill-available"] {
+            assert_eq!(p.eval(&format!("CSS.supports('{property}', '{value}')")).unwrap(), "true", "{property}: {value}");
+        }
+    }
+    assert_eq!(p.eval("var s = getComputedStyle(document.getElementById('m')); s.minWidth + ' ' + s.maxHeight").unwrap(), "stretch stretch");
+}

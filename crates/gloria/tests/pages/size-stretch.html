@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The size `stretch` (CSS Sizing 4): the margin box has the size of the containing block. -->
+<style>
+  body { margin: 0; font-size: 20px; line-height: 20px; }
+  .m { margin: 5px 10px; padding: 2px; border: 1px solid; }
+</style>
+<!-- A block in a containing block with a definite height, and one without it. -->
+<div style="height: 60px; overflow: hidden"><div class="m" style="width: stretch; height: stretch"><div style="height: 50%">half</div></div></div>
+<div><div class="m" style="width: -webkit-fill-available; height: -webkit-fill-available">auto</div></div>
+<!-- The minimum and the maximum. -->
+<div style="height: 60px; overflow: hidden"><div class="m" style="width: 0; min-width: stretch; min-height: stretch">min</div></div>
+<!-- Flex items in a row and in a column. -->
+<div style="display: flex; height: 60px; align-items: center"><div class="m" style="flex-basis: stretch">row</div><div class="m" style="height: stretch; flex: none">cross</div></div>
+<div style="display: flex; flex-direction: column; height: 60px; align-items: center"><div class="m" style="height: stretch; width: stretch">column</div></div>
+<!-- Grid items in their areas. -->
+<div style="display: grid; grid-template: 60px / 100px 200px; place-items: start"><div class="m" style="width: stretch">a</div><div class="m" style="height: stretch">b</div></div>
+<!-- An absolutely positioned box has the space between its offsets. -->
+<div style="position: relative; height: 60px"><div class="m" style="position: absolute; left: 50px; bottom: 10px; width: stretch; height: stretch">abs</div></div>
+<!-- A block next to a float. -->
+<div style="float: left; width: 80px; height: 30px"></div>
+<div class="m" style="display: flow-root; width: stretch">next to a float</div>

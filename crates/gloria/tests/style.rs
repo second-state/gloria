@@ -427,7 +427,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("text-wrap", "balance"),
         ("hyphens", "auto"),
         ("line-break", "tight"),
-        ("width", "stretch"),
+        ("flex-basis", "content"),
         ("width", "none"),
         ("max-width", "auto"),
         ("text-decoration", "underline wavy"),
