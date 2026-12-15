@@ -153,6 +153,10 @@ pub struct ElementData {
     /// The state of an autonomous custom element that a script gave a form association or custom states
     /// (`ElementInternals`).
     custom: Option<Box<CustomData>>,
+    /// The "is value" of the element (DOM Standard): the name of the definition of a customized built-in element.
+    /// The parser reads it from the `is` attribute, and `createElement` from its options. It does not change
+    /// when the attribute changes.
+    is_value: Option<Box<str>>,
     /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
     /// that the rules started from, and the text of the rules now.
     sheet_rules: Option<(String, String)>,
@@ -270,6 +274,22 @@ pub(crate) fn custom_data(vm: &Vm, n: NodeId) -> Option<&CustomData> {
     match &node(vm, n).data {
         NodeData::Element(e) => e.custom.as_deref(),
         _ => None,
+    }
+}
+
+/// The "is value" of an element.
+pub(crate) fn is_value(vm: &Vm, n: NodeId) -> Option<&str> {
+    match &node(vm, n).data {
+        NodeData::Element(e) => e.is_value.as_deref(),
+        _ => None,
+    }
+}
+
+/// Sets the "is value" of an element that `createElement` made.
+pub(crate) fn set_is_value(vm: &mut Vm, n: NodeId, value: &str) {
+    if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+        e.is_value = Some(value.into());
+        vm.note_host_bytes(value.len());
     }
 }
 
@@ -659,6 +679,7 @@ impl Node {
                     + e.value.as_ref().map_or(0, text)
                     + text(&e.custom_validity)
                     + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
+                    + e.is_value.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.sheet_rules.as_ref().map_or(0, |(a, b)| text(a) + text(b))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
             }
@@ -2438,6 +2459,8 @@ pub trait DomTree {
 
     /// Makes an element whose owner document is `doc`.
     fn create_element_in(&mut self, doc: NodeId, name: QualName, attrs: Vec<Attr>) -> NodeId {
+        // An element of a parser gets its "is value" from the `is` attribute of its tag.
+        let is_value = attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == "is").map(|a| a.value.as_str().into());
         let mut e = ElementData {
             name,
             attrs,
@@ -2454,6 +2477,7 @@ pub trait DomTree {
             selection: (0, 0),
             custom_validity: String::new(),
             custom: None,
+            is_value,
             sheet_rules: None,
             scroll: Point::default(),
             source_line: 0,
@@ -2582,15 +2606,17 @@ pub trait DomTree {
         };
         match source {
             Source::Element => {
-                let (name, attrs, value, dirty, selected, state) = {
+                let (name, attrs, value, dirty, selected, state, is_value) = {
                     let e = self.element(n).expect("an element");
-                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state)
+                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone())
                 };
                 let copy = self.create_element_in(doc, name, attrs);
                 if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
                     c.value = value;
                     c.checked_dirty = dirty;
                     c.selected = selected;
+                    // The copy has the "is value" of the node, not the value of the `is` attribute now.
+                    c.is_value = is_value;
                     c.state.0 = (c.state.0 & !ElementState::CHECKED.0) | (state.0 & ElementState::CHECKED.0);
                 }
                 copy

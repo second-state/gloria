@@ -80,6 +80,15 @@ pub(crate) fn record(
     Ok(())
 }
 
+/// Tells the prelude that a node went from the document `old` to the document `new` (the "adopt" algorithm):
+/// each custom element below the node gets an `adoptedCallback` reaction. The node has its new document already.
+pub(crate) fn adopted(vm: &mut Vm, node: NodeId, old: NodeId, new: NodeId) -> JsResult<()> {
+    if old != new && js(vm).custom && hook(vm, "customAdopted", &[node.value(), old.value(), new.value()])? == Value::TRUE {
+        vm.request_boundary();
+    }
+    Ok(())
+}
+
 fn is_parent_kind(vm: &Vm, n: NodeId) -> bool {
     matches!(vm.kind(n), NodeKind::Document | NodeKind::Fragment | NodeKind::Element)
 }
@@ -199,8 +208,12 @@ pub(crate) fn insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<No
         Some(b) => vm.prev_sibling(b),
         None => vm.last_child(parent),
     };
+    let document = vm.document_of(parent);
     for n in &nodes {
+        let old = vm.document_of(*n);
         vm.insert_before(parent, *n, before);
+        // The reaction of the adoption is before the reaction of the insertion.
+        adopted(vm, *n, old, document)?;
     }
     record(vm, "childList", parent, &nodes, &[], prev, before, None, None)?;
     if vm.is_connected(parent) {

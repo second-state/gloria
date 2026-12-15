@@ -1,5 +1,5 @@
-// Custom elements: `customElements`, the reactions of autonomous custom elements, `ElementInternals`, and the
-// form-associated custom elements.
+// Custom elements: `customElements`, the reactions of autonomous custom elements and of customized built-in
+// elements, `ElementInternals`, and the form-associated custom elements.
 //
 // The value of the file is a function. `$` has the internal functions of Rust, `hooks` has the functions that
 // Rust calls, and `S` has the values that the prelude shares.
@@ -9,7 +9,7 @@
   const { secret, expose, mix, fail, isNode, dispatch, str, usv, member, seq } = S;
   const doc = win.document, Event = win.Event;
   const P = (name) => win[name].prototype;
-  const createElement = P('Document').createElement, importNode = P('Document').importNode, cloneNode = P('Node').cloneNode;
+  const createElement = P('Document').createElement, createElementNS = P('Document').createElementNS, importNode = P('Document').importNode, cloneNode = P('Node').cloneNode;
   const getAttributeNS = P('Element').getAttributeNS;
   const report = (e) => hooks.reportError(e);
   // The getters of the start. A script can give a node its own `localName`, `isConnected`, or `ownerDocument`, and
@@ -17,9 +17,25 @@
   const getter = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
   const localNameOf = getter(P('Element'), 'localName'), isConnectedOf = getter(P('Node'), 'isConnected'), ownerDocumentOf = getter(P('Node'), 'ownerDocument');
 
-  // The definitions, by name and by constructor.
+  // The definitions, by name and by constructor. `localName` of a definition is the local name of its elements:
+  // the name of the definition for an autonomous custom element, and the name of the extended element for a
+  // customized built-in element.
   const byName = new Map(), byConstructor = new Map();
-  S.shadowDisabled = (el) => byName.get(localNameOf.call(el))?.noShadow === true;
+  // The number of definitions of customized built-in elements. The lookup reads the "is value" of an element
+  // only if it is not 0.
+  let customized = 0;
+  // HTML Standard, "look up a custom element definition", for an HTML element with the local name `name`.
+  // The "is value" comes from Rust (`dom::is_value`): a script cannot change it after the element is made.
+  const lookup = (el, name) => {
+    let def = byName.get(name);
+    if (def !== undefined && def.localName === name) return def;
+    if (customized === 0) return undefined;
+    const is = $.isValue(el);
+    if (is === null) return undefined;
+    def = byName.get(is);
+    return def !== undefined && def.localName === name ? def : undefined;
+  };
+  S.shadowDisabled = (el) => lookup(el, localNameOf.call(el))?.noShadow === true;
   // The promises of `whenDefined` for the names that have no definition.
   const waiting = new Map();
   // The definition of each custom element. The value is `null` for an element whose constructor failed.
@@ -27,8 +43,6 @@
   // The elements that an upgrade constructs now, with their definitions. `super()` of the constructor takes the
   // element at the top; `el` is `null` after that. `target` stays: `attachInternals` in the constructor finds it.
   const construction = [];
-  // The "is value" of the elements that `createElement` made with an `is` member and without a definition.
-  const isValues = new WeakMap();
   // The number of definitions with `formAssociated`. The checks of the form owner run only if it is not 0.
   let formDefinitions = 0;
   let defining = false;
@@ -57,7 +71,7 @@
   function upgrade(el) {
     const name = localNameOf.call(el);
     if (state.has(el) || !$.isHtml(el, name)) return;
-    const def = byName.get(name);
+    const def = lookup(el, name);
     if (def === undefined) return;
     // An element whose constructor fails is not constructed again.
     state.set(el, null);
@@ -89,16 +103,23 @@
     }
   }
 
-  // `super()` in the constructor of a custom element.
-  hooks.constructElement = (newTarget) => {
+  // `super()` in the constructor of a custom element (HTML Standard, "HTML element constructors"). `face` is
+  // the name of the interface whose constructor the script called; it comes from Rust.
+  hooks.constructElement = (newTarget, face) => {
     const def = byConstructor.get(newTarget);
     if (def === undefined) throw new TypeError('Illegal constructor');
+    // An autonomous custom element extends `HTMLElement`. A customized built-in element extends the interface
+    // of the element that its definition names.
+    if (def.localName === def.name ? face !== 'HTMLElement' : $.htmlInterface(def.localName) !== face) {
+      throw new TypeError(`The definition '${def.name}' does not extend ${face}`);
+    }
     let proto = newTarget.prototype;
-    if (proto === null || (typeof proto !== 'object' && typeof proto !== 'function')) proto = P('HTMLElement');
+    if (proto === null || (typeof proto !== 'object' && typeof proto !== 'function')) proto = P(face);
     const top = construction[construction.length - 1];
     if (top === undefined || top.def !== def) {
       // `new C()` of a script.
-      const el = createElement.call(doc, def.name);
+      const el = createElement.call(doc, def.localName);
+      if (def.localName !== def.name) $.setIsValue(el, def.name);
       Object.setPrototypeOf(el, proto);
       state.set(el, def);
       $.customDefined(el);
@@ -238,6 +259,15 @@
     return reactions.length > 0;
   };
 
+  // A node went from one document to another (`node::adopted` of Rust). The result is true if a reaction waits.
+  hooks.customAdopted = (root, from, to) => {
+    for (const el of elements(root)) {
+      const def = state.get(el);
+      if (def && def.adopted !== undefined) reactions.push(() => react(el, def.adopted, [from, to]));
+    }
+    return reactions.length > 0;
+  };
+
   // The elements that the parser made (`Page::upgrade_custom_elements`).
   hooks.upgradeDocument = () => {
     for (const el of elements(doc)) upgrade(el);
@@ -250,7 +280,8 @@
     define(name, ctor, options) {
       name = str(name);
       if (typeof ctor !== 'function' || !Reflect.ownKeys(ctor).includes('prototype')) throw new TypeError('The second argument is not a constructor');
-      const extended = member(options, 'extends');
+      let extended = member(options, 'extends');
+      if (extended !== undefined) extended = str(extended);
       try {
         Reflect.construct(Object, [], ctor);
       } catch (e) {
@@ -259,7 +290,10 @@
       if (!valid(name)) fail('SyntaxError', `'${name}' is not a valid name of a custom element`);
       if (byName.has(name)) fail('NotSupportedError', `The name '${name}' has a definition already`);
       if (byConstructor.has(ctor)) fail('NotSupportedError', 'The constructor has a definition already');
-      if (extended !== undefined) fail('NotSupportedError', 'A customized built-in element is not implemented');
+      if (extended !== undefined) {
+        if (valid(extended)) fail('NotSupportedError', `'${extended}' is the name of a custom element`);
+        if ($.htmlInterface(extended) === 'HTMLUnknownElement') fail('NotSupportedError', `'${extended}' is not the name of an HTML element`);
+      }
       if (defining) fail('NotSupportedError', 'A definition is in progress');
       defining = true;
       let def;
@@ -272,7 +306,7 @@
           if (f !== undefined && typeof f !== 'function') throw new TypeError(`${key} is not a function`);
           return f;
         };
-        def = { name, ctor, connected: callback('connectedCallback'), disconnected: callback('disconnectedCallback'), adopted: callback('adoptedCallback'), attributeChanged: callback('attributeChangedCallback'), observed: new Set() };
+        def = { name, localName: extended ?? name, ctor, connected: callback('connectedCallback'), disconnected: callback('disconnectedCallback'), adopted: callback('adoptedCallback'), attributeChanged: callback('attributeChangedCallback'), observed: new Set() };
         if (def.attributeChanged !== undefined) {
           const list = member(ctor, 'observedAttributes');
           if (list !== undefined) def.observed = new Set(seq(list, 'string'));
@@ -282,18 +316,22 @@
         const features = disabled === undefined ? [] : seq(disabled, 'string');
         def.noShadow = features.includes('shadow');
         def.noInternals = features.includes('internals');
-        def.formAssociated = Boolean(member(ctor, 'formAssociated'));
+        const formAssociated = Boolean(member(ctor, 'formAssociated'));
         // `formStateRestoreCallback` is read and checked, but the page does not restore a state: it has no
         // history of the controls.
-        if (def.formAssociated) {
+        if (formAssociated) {
           for (const key of ['formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback']) def[key] = callback(key);
         }
+        // Only an autonomous custom element is a form-associated custom element. A customized built-in element
+        // has the form behavior of the element that it extends, and it gets no form reaction.
+        def.formAssociated = formAssociated && extended === undefined;
       } finally {
         defining = false;
       }
       byName.set(name, def);
       byConstructor.set(ctor, def);
       if (def.formAssociated) formDefinitions++;
+      if (extended !== undefined) customized++;
       $.setCustom();
       for (const el of elements(doc)) upgrade(el);
       const w = waiting.get(name);
@@ -338,19 +376,31 @@
   const registry = new CustomElementRegistry(secret);
   Object.defineProperty(win, 'customElements', { get: () => registry, enumerable: true, configurable: true });
 
+  // The `is` member of `(DOMString or ElementCreationOptions)`. The conversion runs for the getters of the script.
+  const isOption = (options) => {
+    let is;
+    if (options !== null && (typeof options === 'object' || typeof options === 'function')) { member(options, 'customElementRegistry'); is = member(options, 'is'); if (is !== undefined) is = str(is); }
+    else if (options !== undefined) str(options);
+    return is;
+  };
   // An element that a script makes is upgraded at once.
   mix(P('Document'), {
-    createElement(name, options) {
+    createElement(name) {
       name = str(name);
-      // `(DOMString or ElementCreationOptions)`: a customized built-in element (`is`) is not implemented, and the
-      // conversion runs for the getters of the script.
-      let is;
-      if (options !== null && (typeof options === 'object' || typeof options === 'function')) { member(options, 'customElementRegistry'); is = member(options, 'is'); if (is !== undefined) is = str(is); }
-      else if (options !== undefined) str(options);
+      const is = isOption(arguments[1]);
       const el = createElement.call(this, name);
+      // The element keeps its "is value", with a definition and without one (DOM Standard, "create an element").
+      if (is !== undefined) $.setIsValue(el, is);
       if (byName.size !== 0 && $.isShown(this)) upgrade(el);
-      // An element without a definition keeps its "is value" (HTML Standard, "create an element").
-      if (is !== undefined && !state.has(el)) isValues.set(el, is);
+      return el;
+    },
+    createElementNS(namespace, name) {
+      namespace = namespace === null || namespace === undefined ? null : str(namespace);
+      name = str(name);
+      const is = isOption(arguments[2]);
+      const el = createElementNS.call(this, namespace, name);
+      if (is !== undefined) $.setIsValue(el, is);
+      if (byName.size !== 0 && $.isShown(this)) upgrade(el);
       return el;
     },
     // The copy is in this document, so its elements are upgraded before the call returns. Thus each element of
@@ -541,7 +591,7 @@
   mix(P('HTMLElement'), {
     attachInternals() {
       if (!$.internals('isHtmlElement', this)) throw new TypeError('Illegal invocation');
-      if (isValues.has(this)) fail('NotSupportedError', 'A customized built-in element has no ElementInternals');
+      if ($.isValue(this) !== null) fail('NotSupportedError', 'A customized built-in element has no ElementInternals');
       const def = definitionOf(this);
       if (!def) fail('NotSupportedError', 'The element is not a custom element');
       if (def.noInternals) fail('NotSupportedError', 'The definition of the element disables ElementInternals');

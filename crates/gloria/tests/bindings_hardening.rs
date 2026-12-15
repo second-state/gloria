@@ -475,6 +475,36 @@ try {
   div.insertAdjacentHTML('beforeend', '<x-one a=2></x-one>');
   customElements.whenDefined('x-one').then(P(() => say('defined')));
   say('custom ' + reactions);
+  // A customized built-in element.
+  let built = '';
+  class XBuilt extends HTMLButtonElement {
+    static get observedAttributes() { return L('a'); }
+    static disabledFeatures = undefined;
+    static formAssociated = false;
+    constructor() { super(); built += 'new '; }
+    connectedCallback() { built += 'in '; }
+    disconnectedCallback() { built += 'out '; }
+    adoptedCallback() { built += 'adopted '; }
+    attributeChangedCallback(name, was, now) { built += name + now + ' '; }
+  }
+  customElements.define('x-built', XBuilt, D({ extends: 'button' }));
+  const built1 = own(document.createElement('button', D({ is: 'x-built' })));
+  built1.setAttribute('a', '1');
+  document.body.appendChild(built1);
+  const builtDoc = document.implementation.createHTMLDocument('');
+  builtDoc.body.appendChild(built1);
+  document.adoptNode(built1);
+  const built2 = own(new XBuilt());
+  const built3 = own(built1.cloneNode(true));
+  div.insertAdjacentHTML('beforeend', '<button is=x-built a=2></button>');
+  const built4 = own(document.createElementNS('http://www.w3.org/1999/xhtml', 'button', D({ is: 'x-built' })));
+  const built5 = own(document.createElement('div'));
+  built5.innerHTML = '<button is=x-built></button>';
+  customElements.upgrade(own(built5));
+  let builtError = '';
+  try { built2.attachInternals(); } catch (e) { builtError = e.name; }
+  say('built ' + built + built1.outerHTML + ' ' + built2.outerHTML + ' ' + built4.localName + ' ' + customElements.getName(XBuilt) + ' ' + (customElements.get('x-built') === XBuilt) + ' ' +
+    (built3.constructor === XBuilt) + ' ' + (built5.firstChild.constructor === XBuilt) + ' ' + builtError);
   // A form-associated custom element.
   class XFace extends HTMLElement {
     static formAssociated = true;
@@ -1224,7 +1254,7 @@ fn operations(sweep: bool) -> (String, String) {
 fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
+    for line in ["built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "numbers 7 2024-02-27 2024-W09 false true true datalist true true", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
         "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed,6,9,0 IndexSizeError IndexSizeError",

@@ -123,7 +123,7 @@ fn the_registry() {
          attempt(() => customElements.define('X-upper', class extends HTMLElement {}));
          attempt(() => customElements.define('font-face', class extends HTMLElement {}));
          attempt(() => customElements.define('x-fn', () => {}));
-         attempt(() => customElements.define('x-button', class extends HTMLElement {}, { extends: 'button' }));
+         attempt(() => customElements.define('x-button', class extends HTMLElement {}, { extends: 'x-other' }));
          attempt(() => new HTMLElement());
          attempt(() => HTMLElement());
          attempt(() => new (class extends HTMLElement {})());

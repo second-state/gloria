@@ -98,8 +98,10 @@ fn adopt_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if vm.kind(n) == NodeKind::Document {
         return dom_err(vm, "NotSupportedError", "A document cannot be adopted");
     }
+    let old = vm.document_of(n);
     remove_node(vm, n)?;
     vm.adopt(n, doc);
+    super::node::adopted(vm, n, old, doc)?;
     Ok(n.value())
 }
 
@@ -131,6 +133,27 @@ fn custom_defined(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let el = super::this_el(vm, arg(args, 0))?;
     vm.set_state(el, crate::dom::ElementState::CUSTOM_DEFINED, true);
     Ok(Value::UNDEFINED)
+}
+
+/// `$.isValue(element)`: the "is value" of the element, or null.
+fn is_value(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let el = super::this_el(vm, arg(args, 0))?;
+    let value = crate::dom::is_value(vm, el).map(str::to_string);
+    Ok(super::opt_str(vm, value.as_deref()))
+}
+
+/// `$.setIsValue(element, value)`: gives an element that `createElement` made its "is value".
+fn set_is_value(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let el = super::this_el(vm, arg(args, 0))?;
+    let value = string(vm, arg(args, 1))?;
+    crate::dom::set_is_value(vm, el, &value);
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.htmlInterface(localName)`: the name of the interface of the HTML element with the local name.
+fn html_interface(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let name = string(vm, arg(args, 0))?;
+    Ok(vm.str(super::interface_name(&name)))
 }
 
 /// `$.piTarget(node)`.
@@ -196,6 +219,9 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("doctypeIds", 1, doctype_ids),
         ("isShown", 1, is_shown),
         ("customDefined", 1, custom_defined),
+        ("isValue", 1, is_value),
+        ("setIsValue", 2, set_is_value),
+        ("htmlInterface", 1, html_interface),
         ("piTarget", 1, pi_target),
         ("textRect", 1, text_rect),
     ];

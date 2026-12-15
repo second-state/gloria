@@ -590,10 +590,11 @@ impl<'a> selectors::Element for El<'a> {
                 }
                 false
             }
-            // An element is not defined only while it has the name of a custom element and no definition.
+            // An element is not defined only while it has the name of a custom element or an "is value", and no
+            // definition.
             PseudoClass::Defined => {
                 state.contains(ElementState::CUSTOM_DEFINED)
-                    || !(self.is_html() && self.dom.local_name(self.id).is_some_and(|n| n.contains('-')))
+                    || !(self.is_html() && (self.dom.local_name(self.id).is_some_and(|n| n.contains('-')) || crate::dom::is_value(self.dom, self.id).is_some()))
             }
             PseudoClass::State(name) => self.has_custom_state(name),
             PseudoClass::Dir(dir) => dir.is_some_and(|d| crate::direction::directionality(self.dom, self.id) == d),

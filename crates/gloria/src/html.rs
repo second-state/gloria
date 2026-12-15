@@ -564,6 +564,12 @@ pub(crate) fn open_tag(dom: &Dom, n: NodeId, out: &mut String) {
     let name: &str = &e.name.local;
     out.push('<');
     out.push_str(name);
+    // An element that `createElement` made with an `is` member has no `is` attribute.
+    if let Some(is) = crate::dom::is_value(dom, n).filter(|_| !e.attrs.iter().any(|a| a.name.ns.is_empty() && &*a.name.local == "is")) {
+        out.push_str(" is=\"");
+        escape(is, true, out);
+        out.push('"');
+    }
     for a in &e.attrs {
         out.push(' ');
         // The serialized name of an attribute (HTML, section 13.3, "serializing HTML fragments").

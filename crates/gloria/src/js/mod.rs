@@ -451,15 +451,45 @@ fn illegal_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     vm.type_err("Illegal constructor")
 }
 
-/// `new HTMLElement()`. Only the constructor of a custom element can call it, with `super()`. The prelude finds
-/// the definition of `new.target` and gives the element (`custom.js`).
-fn html_element_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+/// True for the interface of an HTML element: `HTMLElement` and the interfaces below it.
+fn is_element_interface(name: &str) -> bool {
+    name.starts_with("HTML") && name.ends_with("Element")
+}
+
+/// The name of the interface of the HTML element with a local name (HTML, "element interface"). A valid name of
+/// a custom element is not an argument of this function.
+pub(crate) fn interface_name(local: &str) -> &'static str {
+    match ELEMENTS.iter().find(|(name, _)| *name == local) {
+        Some((_, interface)) => interface,
+        None if PLAIN.contains(&local) => "HTMLElement",
+        None => "HTMLUnknownElement",
+    }
+}
+
+/// `new HTMLElement()` and `new HTMLButtonElement()` (HTML, "HTML element constructors"). Only the constructor of
+/// a custom element can call it, with `super()`. `I` is the place of the interface in the element interfaces of
+/// `INTERFACES`: a native function does not know the function object that the script called, thus each
+/// interface has a function of its own. The prelude finds the definition of `new.target`, compares the
+/// interface with the definition, and gives the element (`custom.js`).
+fn element_constructor<const I: usize>(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     let nt = vm.new_target;
     if nt.is_undefined() || !js(vm).custom {
         return vm.type_err("Illegal constructor");
     }
-    hook(vm, "constructElement", &[nt])
+    let name = INTERFACES.iter().map(|(name, _)| *name).filter(|name| is_element_interface(name)).nth(I).expect("an element interface");
+    let name = vm.str(name);
+    hook(vm, "constructElement", &[nt, name])
 }
+
+macro_rules! element_constructors {
+    ($($i:literal)*) => { [$(element_constructor::<$i>),*] };
+}
+
+/// One constructor function for each element interface of `INTERFACES`. `interfaces` fails if the list is longer.
+const ELEMENT_CONSTRUCTORS: [NativeFn; 80] = element_constructors!(
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
+    40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79
+);
 
 /// `new EventTarget()`. A class of the prelude that extends `EventTarget` gets its host data here.
 fn event_target_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
@@ -477,12 +507,16 @@ fn interfaces(vm: &mut Vm, anchor: ObjId, list: &[(&'static str, &'static str)])
     let tag = PropKey::Symbol(vm.realm.sym_to_string_tag);
     let mut protos = HashMap::new();
     let mut ctors: HashMap<&'static str, ObjId> = HashMap::new();
+    let mut element_interfaces = 0;
     for (name, parent) in list {
         let proto = vm.new_object();
         let func: NativeFn = match *name {
+            name if is_element_interface(name) => {
+                element_interfaces += 1;
+                *ELEMENT_CONSTRUCTORS.get(element_interfaces - 1).expect("a constructor function for each element interface")
+            }
             "EventTarget" => event_target_constructor,
             "Event" => events::event_constructor,
-            "HTMLElement" => html_element_constructor,
             "Text" | "Comment" | "DocumentFragment" => node::node_constructor,
             "Path2D" => canvas::path_constructor,
             "OffscreenCanvas" => offscreen::constructor,
