@@ -50,7 +50,7 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[("EventTarget", ""), ("WorkerGlobal
 /// the page are not in the list.
 const WORKER_INTERNAL: &[&str] = &[
     "handler", "setHandler", "setTrusted", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netStart", "netCancel", "netWait",
-    "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "http", "mime",
+    "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
     "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",

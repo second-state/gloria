@@ -1913,6 +1913,20 @@ pub enum PageEvent {
   `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with the stream decoders of
   `encoding_rs` (`text_decoder_run` in `js/net.rs`; tests: `tests/net_text_decoder.rs`). The decoder is host data
   of the engine: it keeps at most the bytes of one character. The query of a link is always UTF-8.
+- Subresource Integrity (`net/integrity.rs`; tests: `tests/net_integrity.rs`). The `integrity` attribute of a
+  `script` element and of a `link` element with a style sheet, and the `integrity` option of `fetch`, give
+  integrity metadata: digests with SHA-256, SHA-384, or SHA-512. The digests of the strongest algorithm decide,
+  and metadata without a known algorithm asks for no check. The check is in Rust. The page reads the metadata of
+  an element when it starts the request (`Load.integrity`); a later change of the attribute changes nothing.
+  A resource that fails the check did not load: the element gets an `error` event, the console log gets an error,
+  and `fetch` rejects with a TypeError. With metadata, the promise of `fetch` waits for the body, so a script gets
+  no status and no header of a response that fails. An opaque response has no integrity: a resource of another
+  origin needs a CORS check, or a script could learn the bytes of a file that it must not read (it tries digests).
+  Thus the `crossorigin` attribute of `script` and of `link` with a style sheet asks for CORS mode
+  (`Load.cors`, `cors_mode` in `page.rs`): a request to another origin has the `Origin` header, `anonymous` sends
+  no cookie to another origin, `use-credentials` sends them, and the response needs `Access-Control-Allow-Origin`
+  (`Page::cors_ok`). The page makes the CORS check for the last response only, not for each redirect on the way.
+  The `crossorigin` attribute of an image changes nothing. Import maps have no `integrity`.
 
 ### Scripts
 
@@ -3426,7 +3440,7 @@ Not implemented:
 
 - In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
   stream that gives its first chunk when the body is complete); a stream as the body of a request; readable
-  byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; the cookies of the response of a `keepalive` request whose document went away;
+  byte streams; the HTTP cache (`cache` is stored and not used); `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
   the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
   policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte.

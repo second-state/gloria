@@ -437,6 +437,15 @@ fn data_url(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::obj(vm.new_array(vec![mime, bytes])))
 }
 
+/// `$.integrity(metadata, buffer)`: true if the bytes have a digest of the integrity metadata
+/// (`crate::net::integrity`).
+fn integrity(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let metadata = string(vm, arg(args, 0))?;
+    let bytes = buffer_bytes(vm, arg(args, 1));
+    vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
+    Ok(Value::bool(crate::net::integrity::matches(&metadata, &bytes)))
+}
+
 // ---- Text ----
 
 fn utf8_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -983,6 +992,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("textDecoder", 1, text_decoder),
         ("textDecoderRun", 5, text_decoder_run),
         ("textDecode", 4, text_decode),
+        ("integrity", 2, integrity),
         ("http", 3, http_rule),
         ("mime", 1, mime),
         ("multipartEncode", 1, multipart_encode),

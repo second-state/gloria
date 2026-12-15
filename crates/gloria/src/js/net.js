@@ -1086,13 +1086,29 @@
         list = list.filter((h) => (all ? !$.http('forbiddenResponse', h[0]) : $.http('exposed', h[0], exposed)));
       } else {
         // An opaque response and an opaque redirect response show nothing.
-        cb.response({ type, status: 0, headers: [], url: '', redirected: false }, { status, headers: responseHeaders, url: withoutFragment(url) });
+        give({ type, status: 0, headers: [], url: '', redirected: false }, { status, headers: responseHeaders, url: withoutFragment(url) });
         return;
       }
-      cb.response({ type, status, headers: list, url: withoutFragment(url), redirected }, { status, headers: responseHeaders, url: withoutFragment(url) });
+      give({ type, status, headers: list, url: withoutFragment(url), redirected }, { status, headers: responseHeaders, url: withoutFragment(url) });
+    };
+    // With integrity metadata, the response waits for the check of its body (Fetch Standard, "main fetch"):
+    // a script gets no status and no header of a body that fails the check.
+    const integrity = req.integrity === undefined ? '' : req.integrity;
+    let held = null;
+    const give = (info, raw) => {
+      if (integrity === '') cb.response(info, raw);
+      else held = [info, raw];
     };
     const finish = (buffer) => {
       if (finished) return;
+      if (integrity !== '') {
+        // An opaque response and a response without a body have no bytes for the check.
+        if (tainting === 'opaque' || buffer === null || held === null || !$.integrity(integrity, buffer)) {
+          $.log('error', `The response of '${req.url}' does not have a digest of the integrity metadata '${integrity}'`);
+          return failWith('The integrity check failed');
+        }
+        cb.response(held[0], held[1]);
+      }
       finished = true;
       cb.done((tainting === 'opaque' && req.script !== true) || buffer === null ? null : new U8(buffer));
     };
@@ -1248,7 +1264,7 @@
     let response = null;
     let body = null;
     let settle = null;
-    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: referrerOf(s), keepalive: s.keepalive }, null, {
+    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: referrerOf(s), keepalive: s.keepalive, integrity: s.integrity }, null, {
       response(info) {
         response = makeResponse(info);
         body = responseState(response).body;

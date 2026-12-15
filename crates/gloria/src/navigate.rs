@@ -1014,13 +1014,13 @@ impl Page {
         let body = if has_body { request.body.clone() } else { Vec::new() };
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new() });
         self.nav.pending = Some(pending);
         self.c.hosts.network.start(id, network_request);
     }
 
     /// The request for a style sheet or an image of the document, with `Referer` and cookies.
-    pub(crate) fn subresource_request(&mut self, url: &str, kind: ResourceKind) -> Request {
+    pub(crate) fn subresource_request(&mut self, url: &str, kind: ResourceKind, cors: Option<bool>) -> Request {
         let accept = match kind {
             ResourceKind::StyleSheet => "text/css,*/*;q=0.1",
             ResourceKind::Image => "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",
@@ -1034,12 +1034,15 @@ impl Page {
             let document = Url::parse(self.c.origin_url(), None).ok();
             // A font file is a request in CORS mode with the credentials mode `same-origin` (CSS Fonts Level 4,
             // section 4.8.2): a request to another origin has the `Origin` header and no cookies.
-            let cross_origin_font = kind == ResourceKind::Font && !document.as_ref().is_some_and(|d| d.origin().same_origin(&target.origin()));
-            if cross_origin_font {
+            // An element with the `crossorigin` attribute asks for CORS mode too: `anonymous` has the credentials
+            // mode `same-origin`, and `use-credentials` has `include`.
+            let cross_origin = !document.as_ref().is_some_and(|d| d.origin().same_origin(&target.origin()));
+            let no_credentials = cross_origin && (kind == ResourceKind::Font || cors == Some(false));
+            if cross_origin && (kind == ResourceKind::Font || cors.is_some()) {
                 let origin = document.as_ref().filter(|d| matches!(d.scheme(), "http" | "https")).map_or("null".to_string(), |d| d.origin().serialize());
                 headers.push(("Origin".to_string(), origin));
             }
-            if matches!(target.scheme(), "http" | "https") && !cross_origin_font {
+            if matches!(target.scheme(), "http" | "https") && !no_credentials {
                 let context = RequestContext {
                     same_site: self.c.same_site_context(&target),
                     top_level_navigation: false,
@@ -1109,7 +1112,7 @@ impl Page {
                     load.foreign |= self.c.other_origin(&to);
                     load.fetch_url = to.clone();
                     load.data.clear();
-                    let request = self.subresource_request(&to, kind);
+                    let request = self.subresource_request(&to, kind, load.cors);
                     let new_id = self.c.new_request_id();
                     self.c.loads.insert(new_id, load);
                     self.c.hosts.network.start(new_id, request);

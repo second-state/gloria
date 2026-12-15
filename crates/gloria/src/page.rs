@@ -433,6 +433,11 @@ pub(crate) struct Load {
     /// than the document. The page does no CORS check, so the document must not read such a resource
     /// (the origin-clean flag of a canvas, `crate::js::canvas`).
     pub(crate) foreign: bool,
+    /// The CORS mode of the `crossorigin` attribute of the element: `None` without the attribute, `Some(true)`
+    /// for `use-credentials`, and `Some(false)` for each other value.
+    pub(crate) cors: Option<bool>,
+    /// The integrity metadata of the element (the `integrity` attribute), or empty.
+    pub(crate) integrity: String,
 }
 
 /// What `drawImage` and `createPattern` of a canvas get for an `img` element.
@@ -1096,6 +1101,12 @@ impl Resources for PageResources<'_> {
 }
 
 /// The bytes of a `data:` URL.
+/// The CORS mode of the `crossorigin` attribute of an element: `None` without the attribute (the request is in
+/// the mode `no-cors`), `Some(true)` for `use-credentials`, and `Some(false)` for each other value (`anonymous`).
+fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
+    dom.attr(node, "crossorigin").map(|v| v.eq_ignore_ascii_case("use-credentials"))
+}
+
 fn data_url(url: &str) -> Option<Vec<u8>> {
     if !url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
         return None;
@@ -1150,10 +1161,38 @@ impl Core {
     }
 
     fn request(&mut self, url: &str, what: Pending) {
+        self.request_with(url, what, None, String::new());
+    }
+
+    /// A request for an element with the `crossorigin` attribute (`cors`, see `Load`) or with integrity metadata.
+    fn request_with(&mut self, url: &str, what: Pending, cors: Option<bool>, integrity: String) {
         let id = self.new_request_id();
         self.outbox.push((id, url.to_string(), what.kind()));
         let foreign = self.other_origin(url);
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign });
+        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity });
+    }
+
+    /// The check of Subresource Integrity for the bytes of a resource. A resource of another origin without a
+    /// CORS check is opaque: the document must learn nothing about its bytes, so it has no integrity.
+    fn integrity_ok(&mut self, load: &Load) -> bool {
+        if load.integrity.is_empty() {
+            return true;
+        }
+        // The file of a module always has a CORS check.
+        let module = match load.what {
+            Pending::Script(index) => self.scripts.get(index).is_some_and(|s| s.module),
+            _ => false,
+        };
+        let opaque = load.foreign && load.cors.is_none() && !module;
+        if opaque {
+            self.log(LogLevel::Error, format!("The integrity check of {} needs the `crossorigin` attribute: the resource is of another origin.", load.url));
+            return false;
+        }
+        if !crate::net::integrity::matches(&load.integrity, &load.data) {
+            self.log(LogLevel::Error, format!("The bytes of {} do not have a digest of the integrity metadata '{}'.", load.url, load.integrity));
+            return false;
+        }
+        true
     }
 
     fn cancel_loads(&mut self) {
@@ -1173,11 +1212,21 @@ impl Core {
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32) {
+        self.load_sheet_with(slot, target, media, depth, None, String::new());
+    }
+
+    /// Loads the style sheet of a `link` element with its CORS mode and its integrity metadata (see `Load`).
+    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, cors: Option<bool>, integrity: String) {
         if let Some(bytes) = data_url(target) {
+            if !crate::net::integrity::matches(&integrity, &bytes) {
+                self.log(LogLevel::Error, format!("The bytes of a style sheet do not have a digest of the integrity metadata '{integrity}'."));
+                self.sheet_done.push((slot, false));
+                return;
+            }
             let css = String::from_utf8_lossy(&bytes).into_owned();
             self.install_sheet(slot, &css, "", media, depth);
         } else {
-            self.request(target, Pending::Sheet { slot, media, depth });
+            self.request_with(target, Pending::Sheet { slot, media, depth }, cors, integrity);
         }
     }
 
@@ -1445,7 +1494,9 @@ impl Core {
                     let is_sheet = is_sheet && dom.attr(n, "disabled").is_none();
                     let Some(href) = dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty()) else { continue };
                     let target = resolve(&self.base_url, href);
-                    (format!("l{media}\0{target}"), Some(target))
+                    let cors = cors_mode(dom, n);
+                    let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
+                    (format!("l{media}\0{target}\0{cors:?}\0{integrity}"), Some((target, cors, integrity)))
                 };
                 // A `style` element in a shadow tree with the text of another one has the sheet of that one:
                 // each instance of a component has the same text.
@@ -1457,7 +1508,7 @@ impl Core {
                         let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
                         let slot = self.new_slot(None);
                         match link {
-                            Some(target) => self.load_sheet(slot, &target, media, 0),
+                            Some((target, cors, integrity)) => self.load_sheet_with(slot, &target, media, 0, cors, integrity),
                             None => {
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0);
@@ -2682,7 +2733,8 @@ impl Page {
         }
         for (id, url, kind) in std::mem::take(&mut self.c.outbox) {
             if self.c.loads.contains_key(&id) {
-                let request = self.subresource_request(&url, kind);
+                let cors = self.c.loads.get(&id).and_then(|load| load.cors);
+                let request = self.subresource_request(&url, kind, cors);
                 self.c.hosts.network.start(id, request);
             }
         }
@@ -2940,7 +2992,7 @@ impl Page {
     }
 
     /// Adds the `imports` and the `scopes` of a `<script type="importmap">` element to the import maps of the
-    /// document. `integrity` is not implemented: the console log gets a warning for it.
+    /// document. `integrity` of a map is not implemented: the console log gets a warning for it.
     fn add_import_map(&mut self, node: NodeId) {
         let is_map = self.dom.attr(node, "type").is_some_and(|t| t.trim_ascii().eq_ignore_ascii_case("importmap"));
         if !is_map || !self.dom.is_connected(node) || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
@@ -3024,11 +3076,17 @@ impl Page {
             Some(src) => {
                 self.c.refresh_base(&self.dom);
                 let url = resolve(&self.c.base_url, &src);
+                let cors = cors_mode(&self.dom, node);
+                let integrity = self.dom.attr(node, "integrity").unwrap_or("").to_string();
                 let state = match data_url(&url) {
+                    Some(bytes) if !crate::net::integrity::matches(&integrity, &bytes) => {
+                        self.c.log(LogLevel::Error, format!("The bytes of a script do not have a digest of the integrity metadata '{integrity}'."));
+                        ScriptState::Failed
+                    }
                     Some(bytes) => ScriptState::Ready(String::from_utf8_lossy(&bytes).into_owned()),
                     None if src.is_empty() => ScriptState::Failed,
                     None => {
-                        self.c.request(&url, Pending::Script(index));
+                        self.c.request_with(&url, Pending::Script(index), cors, integrity);
                         self.flush_requests();
                         ScriptState::Loading
                     }
@@ -3213,6 +3271,7 @@ impl Page {
     }
 
     fn finish(&mut self, load: Load, ok: bool) {
+        let ok = ok && self.c.integrity_ok(&load);
         match load.what {
             // `crate::navigate` handles the events of a document request.
             Pending::Document => {}
@@ -3244,12 +3303,22 @@ impl Page {
     /// The CORS check for the file of a module script (Fetch Standard, section 4.9, with the credentials mode
     /// `same-origin`). A classic script has no such check. A file that does not come from a server has no check.
     fn module_cors_ok(&self, url: &str, headers: &[(String, String)]) -> bool {
+        self.cors_ok(url, headers, false)
+    }
+
+    /// The CORS check of a response for a request in CORS mode. `credentials`: the request has the credentials
+    /// mode `include`, so `*` is not sufficient, and the response must permit credentials.
+    fn cors_ok(&self, url: &str, headers: &[(String, String)], credentials: bool) -> bool {
         // A URL that does not parse is a path of a file of the host: it has no check.
         let (Ok(document), Ok(file)) = (Url::parse(self.c.origin_url(), None), Url::parse(url, None)) else { return true };
         if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
             return true;
         }
         let allowed = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, value)| crate::ascii::trim_http(value));
+        if credentials {
+            let with = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-credentials")).map(|(_, value)| crate::ascii::trim_http(value));
+            return allowed == Some(document.origin().serialize().as_str()) && with == Some("true");
+        }
         allowed == Some("*") || allowed == Some(document.origin().serialize().as_str())
     }
 
@@ -3361,7 +3430,12 @@ impl Page {
                     };
                     // A font file is a request in CORS mode, as a module is.
                     let is_font = self.c.loads.get(&id).is_some_and(|load| matches!(load.what, Pending::Font(_)));
-                    let status = if is_module && !self.module_cors_ok(&from, &headers) {
+                    // An element with the `crossorigin` attribute asks for a request in CORS mode.
+                    let element_cors = self.c.loads.get(&id).and_then(|load| load.cors.filter(|_| load.foreign));
+                    let status = if element_cors.is_some_and(|credentials| !self.cors_ok(&from, &headers, credentials)) {
+                        self.c.log(LogLevel::Error, format!("The resource {from} is from another origin, and its response does not allow this origin."));
+                        403
+                    } else if is_module && !self.module_cors_ok(&from, &headers) {
                         self.c.log(LogLevel::Error, format!("The module {from} is from another origin, and its response does not allow this origin."));
                         403
                     } else if is_font && !self.module_cors_ok(&from, &headers) {

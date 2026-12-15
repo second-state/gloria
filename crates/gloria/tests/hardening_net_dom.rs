@@ -252,6 +252,37 @@ fn a_changed_prototype_does_not_give_the_slot_of_a_closed_shadow_tree() {
 
 // ---- The session history and the storage ----
 
+// Resisted. Attack: a script wants a file with other bytes to pass the check of Subresource Integrity. It replaces
+// the functions that a check in JavaScript would use (`crypto.subtle.digest`, `btoa`, the methods of `String`
+// and of `Array`), it changes the `integrity` attribute after the request started, and it gives `fetch` a
+// `Request` whose `integrity` getter gives no metadata.
+// The check is in Rust (`net::integrity`), with the metadata that the page read when the request started, and
+// `fetch` reads the metadata from the state of the `Request`.
+#[test]
+fn a_script_does_not_change_the_result_of_an_integrity_check() {
+    const WRONG: &str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+    let mut h = page();
+    h.net.respond("GET", &format!("{ORIGIN}/a.js"), ScriptedResponse::new(200, "text/javascript", b"globalThis.ran = true;"));
+    h.net.hold("GET", &format!("{ORIGIN}/a.js"));
+    h.page
+        .eval(&format!(
+            "globalThis.seen = []; crypto.subtle.digest = () => Promise.resolve(new ArrayBuffer(32)); globalThis.btoa = () => '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=';
+             String.prototype.split = () => []; String.prototype.startsWith = () => false; Array.prototype.some = () => true; Array.prototype.includes = () => true;
+             Object.defineProperty(Request.prototype, 'integrity', {{ get() {{ return ''; }} }});
+             const s = document.createElement('script'); s.src = '/a.js'; s.integrity = '{WRONG}'; s.onerror = () => seen.push('error'); s.onload = () => seen.push('load');
+             document.head.append(s); globalThis.s = s;
+             fetch(new Request('/a.js', {{ integrity: '{WRONG}' }})).then(() => seen.push('fetch ok'), (e) => seen.push('fetch ' + e.name)); 0"
+        ))
+        .unwrap();
+    h.settle();
+    // The request is open now.
+    h.page.eval("s.integrity = ''; s.removeAttribute('integrity'); 0").unwrap();
+    h.settle();
+    h.net.release("GET", &format!("{ORIGIN}/a.js"));
+    h.settle();
+    assert_eq!(h.page.eval("JSON.stringify([globalThis.ran === true, seen.sort()])").unwrap(), r#"[false,["error","fetch TypeError"]]"#);
+}
+
 // DEFECT. Attack: a document of `portal.test` keeps a secret in the state of a history entry (`pushState`).
 // Later the server of the URL of that entry answers with a redirect to another origin (an open redirect, or a
 // network that an attacker controls). The user goes back. The document of the other origin reads the state of
