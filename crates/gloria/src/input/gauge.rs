@@ -31,7 +31,7 @@ fn luminance(c: Color) -> f32 {
 
 /// The used value of `accent-color`.
 fn accent(style: &ComputedStyle) -> Color {
-    style.accent_color.as_ref().map_or(ACCENT, |c| c.resolve(style.color))
+    style.inherited.accent_color.as_ref().map_or(ACCENT, |c| c.resolve(style.color))
 }
 
 /// The style for the box of a checked checkbox or radio button, if it is not the style that the cascade gave.

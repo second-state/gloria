@@ -40,7 +40,7 @@ pub(super) fn cell_mark(cx: &mut LayoutCx, b: &LayoutBox) -> Option<Mark> {
 
 /// The mark that a style asks for.
 pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark> {
-    let text = match &style.text_emphasis_style {
+    let text = match &style.inherited.text_emphasis_style {
         TextEmphasisStyle::None => return None,
         TextEmphasisStyle::Shape { open, shape } => {
             let c = match (TextEmphasisStyle::used_shape(*shape, style.writing_mode), *open) {
@@ -69,15 +69,15 @@ pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark>
     let physical = style.physical.as_ref().unwrap_or(style);
     let mut s = ComputedStyle::anonymous(physical, Display::Inline);
     s.font_size = physical.font_size / 2.0;
-    s.color = physical.text_emphasis_color.resolve(physical.color);
-    s.color_wide = None;
-    s.text_fill_color = crate::css::values::CssColor::Current;
-    s.text_emphasis_style = TextEmphasisStyle::None;
+    s.color = physical.inherited.text_emphasis_color.resolve(physical.color);
+    s.inherited.color_wide = None;
+    s.inherited.text_fill_color = crate::css::values::CssColor::Current;
+    s.inherited.text_emphasis_style = TextEmphasisStyle::None;
     s.decor_lines = Default::default();
     s.letter_spacing = 0.0;
     s.word_spacing = 0.0;
     let s = crate::writing::logical_style(&Rc::new(s), style.space);
-    crate::layout::meter::add(2 * crate::layout::meter::STYLE);
+    crate::layout::meter::add(2 * crate::layout::meter::STYLE + s.group_bytes());
     // The marks of vertical text are upright. The text of the `sideways` modes is horizontal text that is rotated.
     let vertical = matches!(style.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr) && style.space.is_vertical();
     let flow = if vertical { TextFlow::Upright } else { crate::writing::text_flow(style, 'x') };

@@ -653,7 +653,7 @@ fn px(v: f32) -> String {
 /// The value of `color` and its serialization. A color that is not an sRGB color of the old forms keeps its
 /// color space (`ComputedStyle::color_wide`), if no animation changed the color after the cascade.
 fn own_color(s: &ComputedStyle) -> (crate::css::color::AbsColor, String) {
-    match s.color_wide {
+    match s.inherited.color_wide {
         Some(wide) if wide.to_color() == s.color => (wide, wide.text()),
         _ => (s.color.into(), crate::css::color::legacy_text(s.color)),
     }
@@ -800,7 +800,7 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
 /// The computed value of `text-emphasis-style` as text. `filled` is the default, so it is not in the text.
 fn emphasis_text(s: &ComputedStyle) -> String {
     use crate::style::TextEmphasisStyle as T;
-    match &s.text_emphasis_style {
+    match &s.inherited.text_emphasis_style {
         T::None => "none".to_string(),
         T::Shape { open, shape } => {
             let shape = kebab(&format!("{:?}", T::used_shape(*shape, s.writing_mode)));
@@ -985,9 +985,9 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "ruby-position" => return kw(&s.ruby_position).map(|v| v.replace("alternate-under", "alternate under")),
         "ruby-align" => return kw(&s.ruby_align),
         "text-emphasis-style" => emphasis_text(s),
-        "-webkit-text-fill-color" => color(&s.text_fill_color, s),
-        "text-emphasis-color" => color(&s.text_emphasis_color, s),
-        "accent-color" => s.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
+        "-webkit-text-fill-color" => color(&s.inherited.text_fill_color, s),
+        "text-emphasis-color" => color(&s.inherited.text_emphasis_color, s),
+        "accent-color" => s.inherited.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
         "text-emphasis-position" => {
             use crate::style::TextEmphasisPosition as T;
             match s.text_emphasis_position {

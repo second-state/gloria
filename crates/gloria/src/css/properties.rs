@@ -241,7 +241,7 @@ macro_rules! kw {
 }
 
 macro_rules! properties {
-    ($( $var:ident, $name:literal, $field:ident, $inh:literal, $syn:expr; )*) => {
+    ($( $var:ident, $name:literal, $($field:ident).+, $inh:literal, $syn:expr; )*) => {
         /// A longhand property.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Prop { $($var),* }
@@ -295,17 +295,20 @@ macro_rules! properties {
             }
             /// True if the two styles have the same value of this property.
             pub fn same(self, a: &ComputedStyle, b: &ComputedStyle) -> bool {
-                match self { $(Prop::$var => a.$field == b.$field,)* }
+                match self { $(Prop::$var => a.$($field).+ == b.$($field).+,)* }
             }
-            /// Copies the value of this property from one style to another.
+            /// Copies the value of this property from one style to another. A style keeps its shared groups
+            /// (`crate::style::Shared`) if it has the value.
             #[allow(clippy::clone_on_copy)]
             pub fn copy(self, to: &mut ComputedStyle, from: &ComputedStyle) {
-                match self { $(Prop::$var => to.$field = from.$field.clone(),)* }
+                match self { $(Prop::$var => if to.$($field).+ != from.$($field).+ { to.$($field).+ = from.$($field).+.clone(); },)* }
             }
             /// Computes the value and puts it into the style. A value of the wrong type changes nothing.
+            /// A shorthand sets most of its longhands to their initial values: the style keeps its shared groups
+            /// (`crate::style::Shared`) if it has the value.
             pub fn apply(self, style: &mut ComputedStyle, sv: &Sv, ctx: &Ctx) {
                 match self {
-                    $(Prop::$var => if let Some(v) = FromSv::from_sv(sv, ctx) { style.$field = v; },)*
+                    $(Prop::$var => if let Some(v) = FromSv::from_sv(sv, ctx) { if style.$($field).+ != v { style.$($field).+ = v; } },)*
                 }
             }
         }
@@ -466,9 +469,9 @@ properties! {
     TextCombineUpright, "text-combine-upright", text_combine_upright, true, kw!(TextCombine);
     RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
     RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
-    TextEmphasisStyle, "text-emphasis-style", text_emphasis_style, true, Syn::Emphasis;
-    TextFillColor, "-webkit-text-fill-color", text_fill_color, true, Syn::Color;
-    TextEmphasisColor, "text-emphasis-color", text_emphasis_color, true, Syn::Color;
+    TextEmphasisStyle, "text-emphasis-style", inherited.text_emphasis_style, true, Syn::Emphasis;
+    TextFillColor, "-webkit-text-fill-color", inherited.text_fill_color, true, Syn::Color;
+    TextEmphasisColor, "text-emphasis-color", inherited.text_emphasis_color, true, Syn::Color;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
     TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
@@ -492,21 +495,21 @@ properties! {
     LineBreak, "line-break", line_break, true, kw!(LineBreak);
     Hyphens, "hyphens", hyphens, true, kw!(Hyphens);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
-    AccentColor, "accent-color", accent_color, true, Syn::AutoColor;
+    AccentColor, "accent-color", inherited.accent_color, true, Syn::AutoColor;
     Appearance, "appearance", appearance, false, kw!(Appearance);
     UserSelect, "user-select", user_select, false, kw!(UserSelect);
-    Fill, "fill", fill, true, Syn::Svg("fill");
-    Stroke, "stroke", stroke, true, Syn::Svg("stroke");
-    FillOpacity, "fill-opacity", fill_opacity, true, Syn::Svg("fill-opacity");
-    StrokeOpacity, "stroke-opacity", stroke_opacity, true, Syn::Svg("stroke-opacity");
-    StrokeWidth, "stroke-width", stroke_width, true, Syn::Svg("stroke-width");
-    StrokeLinecap, "stroke-linecap", stroke_linecap, true, Syn::Svg("stroke-linecap");
-    StrokeLinejoin, "stroke-linejoin", stroke_linejoin, true, Syn::Svg("stroke-linejoin");
-    StrokeMiterlimit, "stroke-miterlimit", stroke_miterlimit, true, Syn::Svg("stroke-miterlimit");
-    StrokeDasharray, "stroke-dasharray", stroke_dasharray, true, Syn::Svg("stroke-dasharray");
-    StrokeDashoffset, "stroke-dashoffset", stroke_dashoffset, true, Syn::Svg("stroke-dashoffset");
-    FillRule, "fill-rule", fill_rule, true, Syn::Svg("fill-rule");
-    ClipRule, "clip-rule", clip_rule, true, Syn::Svg("clip-rule");
+    Fill, "fill", inherited.fill, true, Syn::Svg("fill");
+    Stroke, "stroke", inherited.stroke, true, Syn::Svg("stroke");
+    FillOpacity, "fill-opacity", inherited.fill_opacity, true, Syn::Svg("fill-opacity");
+    StrokeOpacity, "stroke-opacity", inherited.stroke_opacity, true, Syn::Svg("stroke-opacity");
+    StrokeWidth, "stroke-width", inherited.stroke_width, true, Syn::Svg("stroke-width");
+    StrokeLinecap, "stroke-linecap", inherited.stroke_linecap, true, Syn::Svg("stroke-linecap");
+    StrokeLinejoin, "stroke-linejoin", inherited.stroke_linejoin, true, Syn::Svg("stroke-linejoin");
+    StrokeMiterlimit, "stroke-miterlimit", inherited.stroke_miterlimit, true, Syn::Svg("stroke-miterlimit");
+    StrokeDasharray, "stroke-dasharray", inherited.stroke_dasharray, true, Syn::Svg("stroke-dasharray");
+    StrokeDashoffset, "stroke-dashoffset", inherited.stroke_dashoffset, true, Syn::Svg("stroke-dashoffset");
+    FillRule, "fill-rule", inherited.fill_rule, true, Syn::Svg("fill-rule");
+    ClipRule, "clip-rule", inherited.clip_rule, true, Syn::Svg("clip-rule");
     StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
     StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }

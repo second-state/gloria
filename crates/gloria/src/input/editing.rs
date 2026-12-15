@@ -643,7 +643,7 @@ impl Page {
                     let paint = TextPaint {
                         color: match &own {
                             Some(own) => own.glyph_color(),
-                            None if style.text_fill_color == crate::css::values::CssColor::Current => text::PLACEHOLDER,
+                            None if style.inherited.text_fill_color == crate::css::values::CssColor::Current => text::PLACEHOLDER,
                             None => style.glyph_color(),
                         },
                         selection: None,

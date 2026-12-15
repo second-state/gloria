@@ -2,8 +2,8 @@
 //! trusted cannot make the styles, the fragment trees, and the display lists of the documents larger than the
 //! limit of the host.
 //!
-//! One `p` element with text needs approximately 5 KiB: two computed styles and three fragments. The limit of
-//! the tests is 1 MiB, so a document with 400 such elements is too large, and a document with 20 is not.
+//! One `p` element with text needs approximately 2.6 KiB: two computed styles and three fragments. The limit
+//! of the tests is 512 KiB, so a document with 400 such elements is too large, and a document with 20 is not.
 
 mod common;
 
@@ -13,7 +13,7 @@ use gloria::host::ScriptedResponse;
 use gloria::navigate::PageEvent;
 use gloria::page::LogLevel;
 
-const LIMIT: usize = 1 << 20;
+const LIMIT: usize = 1 << 19;
 const A: &str = "http://a.test";
 const B: &str = "http://b.test";
 
@@ -74,7 +74,7 @@ fn the_default_is_a_limit_and_a_page_counts_its_layout() {
     // More content holds more bytes, and the bytes go back when the content goes away.
     eval(&mut h, &format!("{FILL} fill(50)"));
     let more = h.page.layout_memory().0;
-    assert!(more > held + 50 * 4096, "{held} {more}");
+    assert!(more > held + 50 * 2048, "{held} {more}");
     eval(&mut h, "document.body.innerHTML = '<p>one</p><p>two</p>'; 0");
     // A list that styles share counts as one part for each owner, and the nodes that the heap did not free
     // are owners too. Thus the number is not exactly the first number.
@@ -90,7 +90,7 @@ fn a_document_below_the_limit_shows() {
     assert_eq!(ends(&mut h), [""; 0]);
     assert_eq!(eval(&mut h, "document.querySelectorAll('p')[19].getBoundingClientRect().width > 0"), "true");
     let (held, _) = h.page.layout_memory();
-    assert!(held > 20 * 4096 && held < LIMIT, "{held}");
+    assert!(held > 20 * 2048 && held < LIMIT, "{held}");
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn a_new_document_starts_with_no_layout_memory() {
     assert_eq!(ends(&mut h), [""; 0]);
 }
 
-/// A page at `http://a.test/` with a frame of each origin. The limit is 1 MiB.
+/// A page at `http://a.test/` with a frame of each origin. The limit is 512 KiB.
 fn framed(src: &str) -> Harness {
     let mut h = empty();
     h.page.set_layout_limit(LIMIT);

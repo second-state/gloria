@@ -1264,18 +1264,24 @@ impl<'a> Cx<'a> {
         ctx: &Ctx,
     ) {
         if p == Prop::Color {
-            // `color` has two fields: the sRGB color, and the color with its color space.
+            // `color` has two fields: the sRGB color, and the color with its color space. Most colors have no
+            // color space: the style shares the group of its parent then.
+            let set_wide = |style: &mut ComputedStyle, wide| {
+                if style.inherited.color_wide != wide {
+                    style.inherited.color_wide = wide;
+                }
+            };
             let from = match v {
                 PValue::Value(Sv::Color(c)) => {
                     // `currentColor` in the value of `color` is the inherited color.
                     let wide = match c {
-                        CssColor::Current => parent.color_wide,
+                        CssColor::Current => parent.inherited.color_wide,
                         CssColor::Rgba(_) => None,
                         CssColor::Abs(c) => Some(*c),
-                        CssColor::Expr(node) => Some(node.eval(parent.color_wide.unwrap_or(parent.color.into()))),
+                        CssColor::Expr(node) => Some(node.eval(parent.inherited.color_wide.unwrap_or(parent.color.into()))),
                     };
                     style.color = c.resolve(parent.color);
-                    style.color_wide = wide;
+                    set_wide(style, wide);
                     return;
                 }
                 PValue::Value(_) => return,
@@ -1283,7 +1289,7 @@ impl<'a> Cx<'a> {
                 PValue::Inherit | PValue::Unset | PValue::Revert | PValue::RevertLayer => parent,
             };
             style.color = from.color;
-            style.color_wide = from.color_wide;
+            set_wide(style, from.inherited.color_wide);
             return;
         }
         match v {
