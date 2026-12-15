@@ -272,7 +272,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - A page has four budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
-  that the host did not send), the Blob objects with the `blob:` URLs (`Page::set_blob_limit`, default 256 MiB),
+  that the host did not send), the Blob objects with the `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`, default 256 MiB),
   and the states of the session history (`Page::set_history_limit`, default 32 MiB; `history_memory`). The foreign
   documents and their workers get one half of each.
   A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
@@ -350,9 +350,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A font belongs to one document: `PageText` puts its id only into the queries of that document. The reference
   backend reads TrueType, OpenType, and WOFF 1 (`crates/gloria-ref/src/woff.rs`). The page decodes WOFF 2 itself
   (`woff2.rs`, with the Brotli decompressor `brotli.rs`; both are code of this repository) and gives the host the
-  font file. `gloria::brotli::decompress` is public: a host can decode `Content-Encoding: br` with it. `local()`,
-  `document.fonts`, and `FontFace` are not implemented. `crates/gloria-ref/pages/blocks.ttf` is a font of this
-  repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file and `crates/gloria/tests/fonts.rs`.
+  font file. `gloria::brotli::decompress` is public: a host can decode `Content-Encoding: br` with it. `local()` is
+  not implemented. The CSS Font Loading API (`FontFace`, `document.fonts`, `FontFaceSetLoadEvent`) is in `js/fonts.js`
+  and `js/fonts.rs`: a face of a script is a face of `font::FontSet` with a number (`FaceId`), and a face that a
+  script adds to `document.fonts` takes part in the font matching as the face of a rule does. Rust calls
+  `hooks.fontsUpdate` at the next `pump` after a change of a face (`Core::fonts_changed`). The data of a face of a
+  script counts in the Blob budget. The API is not in workers. `crates/gloria-ref/pages/blocks.ttf` is a font of this
+  repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file, `crates/gloria/tests/fonts.rs`, and `crates/gloria/tests/font_loading.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
   the first frame of a GIF with its own decoder. AVIF and the ICO format are not decoded: no `zune-*` crate does it.
   WebP has a decoder of this repository (`webp.rs` and `webp/`: lossy, lossless, the alpha plane, and the first

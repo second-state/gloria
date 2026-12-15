@@ -67,7 +67,7 @@ const ABSENT: &str = "
     HTMLCanvasElement CanvasRenderingContext2D Path2D ImageData DOMMatrix DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
     StorageEvent PopStateEvent Navigator Location requestIdleCallback AbstractRange StaticRange
     MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
-    SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches
+    SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches fonts FontFace FontFaceSet FontFaceSetLoadEvent
     createImageBitmap navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
     performance.timing performance.navigation SharedWorkerGlobalScope ServiceWorkerGlobalScope FileReaderSync
     ononline_missing

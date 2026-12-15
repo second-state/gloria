@@ -900,6 +900,26 @@ try {
   cx.stroke(path);
   say('canvas ' + cx.getImageData(0, 0, 1, 1).data[0] + ' ' + canvas.toDataURL().length + ' ' + cx.getLineDash().length);
   canvas.toBlob(P((b) => say('canvas blob ' + b.type)));
+  // Fonts.
+  const ff = own(new FontFace('Ops', new Uint8Array(L(0, 1, 0, 0)), D({ weight: 'bold', unicodeRange: 'U+0-7F' })));
+  const ffu = own(new FontFace('OpsUrl', 'url(data:font/ttf;base64,AAEAAKq7)', D({ style: 'italic' })));
+  const fonts = own(document.fonts);
+  fonts.add(ff);
+  fonts.add(ffu);
+  ff.weight = '300';
+  ffu.family = 'OpsUrl2';
+  let fontEach = 0;
+  fonts.forEach(P(() => { fontEach++; }));
+  fonts.onloadingdone = P(() => {});
+  ffu.load().catch(P((e) => say('font load ' + e.name + ' ' + ffu.status)));
+  fonts.load('20px OpsUrl2', 'a').catch(P((e) => say('fonts load ' + e.name)));
+  say('fonts ' + ff.status + ' ' + ff.weight + ' ' + ffu.style + ' ' + fonts.size + ' ' + fonts.has(ff) + ' ' + fontEach + ' ' + [...fonts.values()].length + ' ' +
+    [...fonts.entries()].length + ' ' + [...fonts].length + ' ' + fonts.check('20px Ops', 'a') + ' ' + fonts.check('20px Nothing'));
+  fonts.ready.then(P((set) => say('fonts ready ' + set.size)));
+  fonts.delete(ffu);
+  fonts.clear();
+  const fev = own(new FontFaceSetLoadEvent('loadingdone', D({ fontfaces: L(ff) })));
+  say('font event ' + fev.fontfaces.length + ' ' + (fev.fontfaces[0] === ff));
   // The small globals.
   const bytes = crypto.getRandomValues(new Uint8Array(4));
   crypto.subtle.digest('SHA-256', new Uint8Array([1])).then(P((d) => say('digest ' + d.byteLength)));
@@ -1026,7 +1046,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
-        "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
+        "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
