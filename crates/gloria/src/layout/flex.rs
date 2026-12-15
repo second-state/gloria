@@ -155,8 +155,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // axis of a column starts at the right.
     let rtl = style.direction == Direction::Rtl;
     let reverse = matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) != (row && rtl);
-    // The main-start margin of an item in a row that starts at the right is its right margin.
-    let flipped_row = row && reverse;
+    // The start margins of an item are on the side where the axis starts: with `reverse`, the main-start margin is
+    // the right one in a row and the bottom one in a column. `cross_flipped` does the same for the cross axis.
     let cross_flipped = (style.flex_wrap == FlexWrap::WrapReverse) != (!row && rtl);
     let wrap = style.flex_wrap != FlexWrap::Nowrap;
     let definite_h = forced_height.or_else(|| {
@@ -402,9 +402,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let frag = item.frag.as_ref().expect("the item has a fragment");
         item.cross = if row { frag.rect.height } else { frag.rect.width };
     }
+    // The distance from the cross-start margin edge of an item in a row to its baseline.
     let baseline_of = |item: &Item| -> f32 {
         let frag = item.frag.as_ref().expect("the item has a fragment");
-        item.dims.margin.top + frag.as_box().and_then(|bf| bf.first_baseline).unwrap_or(frag.rect.height)
+        let above = item.dims.margin.top + frag.as_box().and_then(|bf| bf.first_baseline).unwrap_or(frag.rect.height);
+        if cross_flipped { item.cross + item.margin_cross(true) - above } else { above }
     };
     let mut line_cross: Vec<f32> = Vec::new();
     let mut line_baseline: Vec<f32> = Vec::new();
@@ -503,10 +505,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             .iter()
             .map(|i| {
                 let cs = &i.b.style;
-                let (a, z) = match (row, flipped_row) {
+                let (a, z) = match (row, reverse) {
                     (true, false) => (cs.margin_left, cs.margin_right),
                     (true, true) => (cs.margin_right, cs.margin_left),
-                    _ => (cs.margin_top, cs.margin_bottom),
+                    (false, false) => (cs.margin_top, cs.margin_bottom),
+                    (false, true) => (cs.margin_bottom, cs.margin_top),
                 };
                 a.is_auto() as usize + z.is_auto() as usize
             })
@@ -516,10 +519,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             let each = free / auto_count as f32;
             for item in line.iter_mut() {
                 let cs = &item.b.style;
-                let (a, z) = match (row, flipped_row) {
+                let (a, z) = match (row, reverse) {
                     (true, false) => (cs.margin_left, cs.margin_right),
                     (true, true) => (cs.margin_right, cs.margin_left),
-                    _ => (cs.margin_top, cs.margin_bottom),
+                    (false, false) => (cs.margin_top, cs.margin_bottom),
+                    (false, true) => (cs.margin_bottom, cs.margin_top),
                 };
                 if a.is_auto() {
                     item.auto_margins[0] = each;
@@ -557,10 +561,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             }
         }
         for item in line.iter_mut() {
-            let margin_start = match (row, flipped_row) {
+            let margin_start = match (row, reverse) {
                 (true, false) => item.dims.margin.left,
                 (true, true) => item.dims.margin.right,
-                _ => item.dims.margin.top,
+                (false, false) => item.dims.margin.top,
+                (false, true) => item.dims.margin.bottom,
             };
             pos += item.auto_margins[0];
             item.main_pos = pos + margin_start;
@@ -611,15 +616,14 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let lc = line_cross[li];
         for item in &mut items[s..e] {
             let cs = &item.b.style;
-            let (m_start, m_end, a_start, a_end) = if row {
-                (item.dims.margin.top, item.dims.margin.bottom, cs.margin_top.is_auto(), cs.margin_bottom.is_auto())
-            } else {
-                if rtl {
-                    (item.dims.margin.right, item.dims.margin.left, cs.margin_right.is_auto(), cs.margin_left.is_auto())
-                } else {
-                    (item.dims.margin.left, item.dims.margin.right, cs.margin_left.is_auto(), cs.margin_right.is_auto())
-                }
+            let m = &item.dims.margin;
+            let (m_start, m_end, start, end) = match (row, cross_flipped) {
+                (true, false) => (m.top, m.bottom, cs.margin_top, cs.margin_bottom),
+                (true, true) => (m.bottom, m.top, cs.margin_bottom, cs.margin_top),
+                (false, false) => (m.left, m.right, cs.margin_left, cs.margin_right),
+                (false, true) => (m.right, m.left, cs.margin_right, cs.margin_left),
             };
+            let (a_start, a_end) = (start.is_auto(), end.is_auto());
             let free = lc - item.cross - m_start - m_end;
             let offset = if a_start || a_end {
                 match (a_start, a_end) {
@@ -666,12 +670,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         if let Some(bf) = f.as_box_mut() {
             // The used values of the `auto` margins.
             let [a, z, c, d] = item.auto_margins;
-            let (m, across, down) = match (row, if row { flipped_row } else { rtl }) {
-                (true, false) => (&mut bf.margin, [a, z], [c, d]),
-                (true, true) => (&mut bf.margin, [z, a], [c, d]),
-                (false, false) => (&mut bf.margin, [c, d], [a, z]),
-                (false, true) => (&mut bf.margin, [d, c], [a, z]),
-            };
+            let main = if reverse { [z, a] } else { [a, z] };
+            let cross = if cross_flipped { [d, c] } else { [c, d] };
+            let (across, down) = if row { (main, cross) } else { (cross, main) };
+            let m = &mut bf.margin;
             m.left += across[0];
             m.right += across[1];
             m.top += down[0];
