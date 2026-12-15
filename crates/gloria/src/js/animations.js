@@ -502,6 +502,9 @@
   // object lives while the animation can change what the page shows or can fire an event.
   const byId = new Map();
   const held = new Map();
+  // The animations that left `held` after the last events: an event of the frame can wait for one of them, so
+  // the object stays until Rust gave the events.
+  const late = new Map();
   // The record of an animation of CSS that `wrapper` makes: the constructor takes it.
   let making = null;
   let isAnimation;
@@ -612,7 +615,7 @@
       else Promise.resolve().then(finish);
     }
     if (s[6] || s[1]) held.set(a.id, anim);
-    else held.delete(a.id);
+    else if (held.delete(a.id)) late.set(a.id, anim);
     return s;
   };
   // The steps of the promises of "cancel an animation".
@@ -756,8 +759,8 @@
 
   // Rust calls this function in a `pump` after a change of an animation that a script holds. `changed` has the
   // numbers of the animations whose state changed, `events` has the events, and `gone` has the numbers of the
-  // animations that Rust dropped.
-  hooks.animationsUpdate = (changed, events, gone) => {
+  // animations that Rust dropped. Rust calls it two times: the second call (`last`) has the events.
+  hooks.animationsUpdate = (changed, events, gone, last) => {
     const find = (id) => {
       const ref = byId.get(id);
       return ref === undefined ? undefined : ref.deref();
@@ -784,5 +787,6 @@
       byId.delete(id);
       held.delete(id);
     }
+    if (last) late.clear();
   };
 });

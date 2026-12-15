@@ -2059,7 +2059,7 @@ impl Page {
         // The promises settle in a first task, so their reactions run before the events of the same frame.
         let mut notes = self.c.animator.take_notes();
         let changed = Notes { changed: std::mem::take(&mut notes.changed), ..Notes::default() };
-        self.task(move |vm| crate::js::animations::deliver(vm, changed));
-        self.task(move |vm| crate::js::animations::deliver(vm, notes));
+        self.task(move |vm| crate::js::animations::deliver(vm, changed, false));
+        self.task(move |vm| crate::js::animations::deliver(vm, notes, true));
     }
 }

@@ -441,8 +441,8 @@ fn timeline_now(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// Gives the changes of the animations to the bindings (`hooks.animationsUpdate`): the numbers of the
 /// animations whose state changed, the events (`[number, type, currentTime, timelineTime, scripted]`), and the
-/// numbers of the animations that are gone.
-pub(crate) fn deliver(vm: &mut Vm, notes: Notes) -> JsResult<()> {
+/// numbers of the animations that are gone. `last`: no other call follows in this `pump`.
+pub(crate) fn deliver(vm: &mut Vm, notes: Notes, last: bool) -> JsResult<()> {
     let numbers = |vm: &mut Vm, list: &[AnimId]| {
         let list: Vec<Value> = list.iter().map(|id| Value::num(*id as f64)).collect();
         Value::obj(vm.new_array(list))
@@ -459,7 +459,7 @@ pub(crate) fn deliver(vm: &mut Vm, notes: Notes) -> JsResult<()> {
         events.push(Value::obj(vm.new_array(vec![Value::num(e.id as f64), kind, opt_num(e.current), opt_num(e.timeline), Value::bool(e.scripted)])));
     }
     let events = Value::obj(vm.new_array(events));
-    super::hook(vm, "animationsUpdate", &[changed, events, gone]).map(|_| ())
+    super::hook(vm, "animationsUpdate", &[changed, events, gone, Value::bool(last)]).map(|_| ())
 }
 
 use crate::dom;

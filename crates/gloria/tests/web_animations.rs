@@ -926,6 +926,16 @@ fn an_animation_that_no_script_holds_runs_to_its_end() {
 }
 
 #[test]
+fn an_animation_that_waits_for_its_cancel_event_stays() {
+    let mut h = page("<div id=a></div>");
+    eval(&mut h, &format!("{A} window.log = []; a.animate({{ width: ['100px', '300px'] }}, 1000).oncancel = (e) => log.push('cancel ' + e.target.playState); a.getAnimations()[0].cancel();"));
+    // No script holds the object, and the animation is idle. The event of the next frame needs the object.
+    h.page.gc();
+    h.page.pump();
+    assert_eq!(json(&mut h, "return log"), r#"["cancel idle"]"#);
+}
+
+#[test]
 fn a_navigation_drops_the_animations_of_the_old_document() {
     let mut h = empty();
     html(&h, &format!("{ORIGIN}/"), "<!doctype html><div id=a></div><script>document.getElementById('a').animate({ width: ['1px', '2px'] }, { duration: 1000, iterations: Infinity })</script>");

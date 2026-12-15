@@ -931,6 +931,48 @@ try {
   fonts.clear();
   const fev = own(new FontFaceSetLoadEvent('loadingdone', D({ fontfaces: L(ff) })));
   say('font event ' + fev.fontfaces.length + ' ' + (fev.fontfaces[0] === ff));
+  // Animations.
+  const animEl = own(document.createElement('div'));
+  document.body.append(animEl);
+  const anim = own(animEl.animate(L(D({ opacity: '0', easing: 'ease-in' }), D({ opacity: '1', offset: 1 })), D({ duration: 1000, fill: 'both', id: 'ops', composite: 'add' })));
+  const effect = own(anim.effect);
+  anim.onfinish = P((e) => say('animation finish ' + anim.playState + ' ' + e.currentTime));
+  anim.ready.then(P(() => say('animation ready ' + anim.pending)));
+  anim.finished.then(P(() => say('animation finished')));
+  effect.updateTiming(D({ duration: 500, easing: 'steps(2)' }));
+  effect.setKeyframes(D({ width: L('10px', '20px'), offset: L(0, 1) }));
+  effect.composite = 'replace';
+  const anim2 = own(new Animation(own(new KeyframeEffect(animEl, null, 100)), own(document.timeline)));
+  anim2.effect = own(new KeyframeEffect(effect));
+  anim2.play();
+  anim2.pause();
+  anim2.reverse();
+  anim2.updatePlaybackRate(2);
+  anim2.playbackRate = 1;
+  anim2.currentTime = 10;
+  anim2.startTime = 0;
+  anim2.persist();
+  anim2.id = 'two';
+  anim2.oncancel = P((e) => say('animation cancel ' + e.type));
+  const sheetEl = document.createElement('style');
+  sheetEl.textContent = '@keyframes opsk { to { opacity: 0 } } .opsk { animation: opsk 1s; transition: width 1s }';
+  document.head.append(sheetEl);
+  animEl.style.width = '10px';
+  animEl.className = 'opsk';
+  const cssAnim = own(animEl.getAnimations()[0]);
+  animEl.style.width = '50px';
+  const cssMove = own(animEl.getAnimations()[0]);
+  cssAnim.effect.updateTiming(D({ iterations: 2 }));
+  say('animations ' + anim.id + ' ' + anim.playState + ' ' + effect.getTiming().duration + ' ' + effect.getComputedTiming().progress + ' ' + effect.getKeyframes().length + ' ' + effect.target.localName + ' ' +
+    effect.pseudoElement + ' ' + animEl.getAnimations(D({ subtree: true })).length + ' ' + document.getAnimations().length + ' ' + (anim.timeline === document.timeline) + ' ' + typeof document.timeline.currentTime + ' ' +
+    anim2.replaceState + ' ' + anim2.id + ' ' + (new DocumentTimeline(D({ originTime: 5 })) instanceof AnimationTimeline) + ' ' + cssAnim.animationName + ' ' + cssAnim.effect.getKeyframes().length + ' ' +
+    cssAnim.effect.getTiming().iterations + ' ' + cssMove.transitionProperty + ' ' + cssMove.effect.getKeyframes()[1].width);
+  anim2.commitStyles();
+  anim2.cancel();
+  anim.finish();
+  cssMove.cancel();
+  const playback = own(new AnimationPlaybackEvent('finish', D({ currentTime: 1, timelineTime: 2 })));
+  say('animation event ' + playback.currentTime + ' ' + playback.timelineTime);
   // The small globals.
   const bytes = crypto.getRandomValues(new Uint8Array(4));
   crypto.subtle.digest('SHA-256', new Uint8Array([1])).then(P((d) => say('digest ' + d.byteLength)));
@@ -1070,7 +1112,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
-        "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
+        "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b", 
+        "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
