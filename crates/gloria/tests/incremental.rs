@@ -94,6 +94,33 @@ if (!window.__ready) {
         if (c % 3) e.setAttributeNS(pick(spaces, c), pick(['x:', 'xlink:'], c) + pick(attrs, c >> 2), pick(values, c >> 5));
         else e.removeAttributeNS(pick(spaces, c >> 1), pick(attrs, c >> 2));
         break;
+    case 13:
+        var frames = pick([{ opacity: [0.2, 1] }, { width: ['10px', '200px'] }, { color: ['red', 'blue'] }, { transform: ['none', 'rotate(40deg)'] },
+            [{ marginLeft: '5px', composite: 'add' }, { marginLeft: '40px' }], { fontSize: ['10px', '30px'], backgroundColor: 'green' },
+            { visibility: ['hidden', 'visible'] }, { display: ['none', 'block'], height: '30px' }], c);
+        e.animate(frames, { duration: pick([50, 300, 3000], c >> 3), fill: pick(['none', 'both', 'forwards'], c >> 5), delay: pick([0, 100], c >> 7),
+            iterations: pick([1, 2.5], c >> 8), direction: pick(['normal', 'alternate'], c >> 9), composite: pick(['replace', 'add', 'accumulate'], c >> 6) });
+        break;
+    case 14:
+        var list = document.getAnimations();
+        if (!list.length) break;
+        var m = pick(list, b);
+        try {
+            switch (c % 9) {
+            case 0: m.cancel(); break;
+            case 1: m.pause(); break;
+            case 2: m.play(); break;
+            case 3: m.reverse(); break;
+            case 4: m.currentTime = c % 400; break;
+            case 5: m.finish(); break;
+            case 6: m.effect.target = f; break;
+            case 7: m.effect.updateTiming({ duration: 200, fill: 'both' }); break;
+            case 8: m.commitStyles(); m.effect.setKeyframes({ paddingLeft: ['0px', '20px'], color: 'green' }); break;
+            }
+        } catch (error) {
+            if (error.name !== 'InvalidStateError') throw error;
+        }
+        break;
     }
 })"#;
 
@@ -506,6 +533,19 @@ fn shadow_trees() {
             let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
             h.mutate_with(name, (seed + round * 1000) as u64 + 300, 60, SHADOW_MUTATE, &OPS);
         }
+    }
+}
+
+/// The animations of scripts, with transitions and animations of CSS on the same elements.
+#[test]
+fn animations_of_scripts() {
+    const OPS: [u32; 22] = [0, 0, 0, 0, 1, 4, 4, 5, 6, 7, 8, 9, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14];
+    let html = "<!DOCTYPE html><style>@keyframes k { from { opacity: 0.3; margin-left: 30px } to { color: red } } @keyframes m { 50% { width: 80px } }
+        div { transition: width 1s, color 500ms } .a { width: 150px; color: blue } .b { animation: k 1s 2 alternate } .on { animation: m 400ms both, k 2s } .hl span { transition: font-size 300ms; font-size: 20px }
+        </style><div class=a>one <span>two</span></div><div class=b><p>three <b>four</b></p></div><div id=x class=on>five</div><ul><li>six</li><li class=hl><span>seven</span></li></ul>";
+    for round in 0..3 * rounds() {
+        let mut h = common::harness(html);
+        h.mutate_with("animations of scripts", round as u64 + 900, 60, MUTATE, &OPS);
     }
 }
 

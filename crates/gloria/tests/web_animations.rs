@@ -562,6 +562,37 @@ fn an_animation_of_css_is_a_css_animation_object() {
 }
 
 #[test]
+fn the_keyframes_of_a_script_do_not_use_the_timing_function_of_the_style() {
+    let mut h = page("<style>@keyframes grow { to { width: 300px } } #a{animation:grow 1s steps(2, end) both}</style><div id=a></div>");
+    eval(&mut h, &format!("{A} window.n = a.getAnimations()[0]; n.pause(); n.currentTime = 250"));
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 100.0);
+    eval(&mut h, "n.effect.setKeyframes({ width: ['100px', '300px'] })");
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 150.0);
+    // A new style of the element keeps the keyframes and their timing functions.
+    eval(&mut h, "a.style.color = 'red'");
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 150.0);
+    assert_eq!(eval(&mut h, "n.effect.getKeyframes()[0].easing"), "linear");
+}
+
+#[test]
+fn an_effect_of_css_on_another_element_follows_the_style_of_its_owner() {
+    let mut h = page("<style>@keyframes grow { from { width: 200px } to { width: 200px } } #a.on{animation:grow 1s linear both}</style><div id=a class=on></div><div id=b></div>");
+    eval(&mut h, &format!("{A} window.n = a.getAnimations()[0]; n.effect.target = document.getElementById('b')"));
+    h.page.pump();
+    assert_eq!((h.rect("a").width, h.rect("b").width), (100.0, 200.0));
+    assert_eq!(json(&mut h, "return [a.getAnimations().length, document.getElementById('b').getAnimations()[0] === n]"), "[0,true]");
+    // The style of the owner ends the animation: the other element loses the effect in the same update.
+    eval(&mut h, "a.className = ''");
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('b')).width"), "100px");
+    h.page.pump();
+    assert_eq!(h.rect("b").width, 100.0);
+    assert_eq!(eval(&mut h, "n.playState"), "idle");
+}
+
+#[test]
 fn a_canceled_animation_of_css_does_not_start_again() {
     let mut h = page("<style>@keyframes grow { to { width: 300px } } #a{animation:grow 1s linear}</style><div id=a></div>");
     step(&mut h, 500.0);

@@ -1041,6 +1041,9 @@ pub(crate) struct Animator {
     busy: bool,
     /// An animation changed after the last scan of `sync`.
     unscanned: bool,
+    /// The targets of the animations that a cascade pass changed for the element that names them, when the target
+    /// is another element: a script moved the effect. The page gives these elements new styles after the pass.
+    stale: Vec<NodeId>,
 }
 
 /// The duration, the delay, and the timing function of the transition of a property, if `transition-property`
@@ -1261,6 +1264,7 @@ impl Animator {
     /// The cascade stops an animation that it controls: the animation is canceled. With `silent`, no event of
     /// CSS tells it.
     fn release(&mut self, id: AnimId, t: f64, silent: bool) {
+        self.moved(id);
         self.cancel(id, t, false);
         if silent {
             if let Some(a) = self.anims.get_mut(&id) {
@@ -1288,6 +1292,21 @@ impl Animator {
             }
         }
         was
+    }
+
+    /// Records the target of an animation of CSS, if a script moved the effect to another element: the cascade
+    /// pass that changes the animation does not give that element a new style.
+    fn moved(&mut self, id: AnimId) {
+        let Some(a) = self.anims.get(&id) else { return };
+        let (Owner::Css { node, .. } | Owner::Transition { node, .. }) = &a.owner else { return };
+        if let Some(target) = a.effect.as_ref().and_then(|e| e.target).filter(|t| t != node) {
+            self.stale.push(target);
+        }
+    }
+
+    /// The elements that need a new style after a cascade pass (`stale`).
+    pub(crate) fn take_stale(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.stale)
     }
 
     /// Tells the bindings a change of the finished state of an animation.
@@ -1554,6 +1573,7 @@ impl Animator {
             };
             let Some(a) = self.anims.get_mut(&id) else { continue };
             let tl = a.tl(t);
+            let before = a.effect.as_ref().map(|e| (e.timing.clone(), e.default_easing.clone(), a.play.clone()));
             if let Owner::Css { index, paused, set, .. } = &mut a.owner {
                 *index = i;
                 if let Some(e) = &mut a.effect {
@@ -1577,7 +1597,10 @@ impl Animator {
                             AnimationFillMode::Both => Fill::Both,
                         };
                     }
-                    e.default_easing = base.animation_timing_function.get(i).clone();
+                    // The keyframes of a script have their own timing functions.
+                    if matches!(e.body, Body::Rule) {
+                        e.default_easing = base.animation_timing_function.get(i).clone();
+                    }
                 }
                 // A change of `animation-play-state` wins over a call of `play` or `pause` before it.
                 if *paused != paused_now {
@@ -1589,6 +1612,9 @@ impl Animator {
                         self.notes.changed.push(id);
                     }
                 }
+            }
+            if before != a.effect.as_ref().map(|e| (e.timing.clone(), e.default_easing.clone(), a.play.clone())) {
+                self.moved(id);
             }
             self.advance(id, t);
         }

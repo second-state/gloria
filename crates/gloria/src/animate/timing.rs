@@ -156,7 +156,7 @@ pub(crate) enum PlayState {
 
 /// The playback state of an animation. Each function gets the time of the timeline (`None`: the animation has no
 /// timeline) and the end time of the effect (0 without an effect).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Playback {
     pub start: Option<f64>,
     pub hold: Option<f64>,
