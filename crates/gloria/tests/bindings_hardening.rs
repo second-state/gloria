@@ -808,6 +808,14 @@ try {
   const xd = own(new DOMParser().parseFromString('<a/>', 'application/xml'));
   say('data ' + txLength + ' ' + txPart + ' ' + tx.data + ' ' + (md.documentURI === md.URL) + ' ' + md.defaultView + ' ' + md.doctype.name + ' ' +
     md.importNode(tx).data + ' ' + md.adoptNode(document.createElement('i')).nodeName + ' ' + xd.createCDATASection('c').data);
+  // The XML fragment parser: the setters of an element of an XML document.
+  const xr = own(xd.documentElement);
+  xr.innerHTML = '<b/>';
+  own(xr.firstChild).outerHTML = '<c/>';
+  xr.insertAdjacentHTML('beforeend', '<d/>');
+  const xg = own(xd.createRange());
+  xg.selectNodeContents(xr);
+  say('xml fragment ' + xr.innerHTML + ' ' + xg.createContextualFragment('<e/>').firstChild.nodeName);
   const mx = new XMLHttpRequest();
   mx.open('POST', '/post');
   mx.onload = P(() => say('xhr document ' + mx.responseText));
@@ -983,7 +991,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",
-        "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xhr document posted", "xhr xml document posted", "sheet title T",
+        "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
