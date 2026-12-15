@@ -211,11 +211,13 @@ impl Playback {
 
     /// "Update an animation's finished state" without the notification steps.
     pub fn update_finished(&mut self, tl: Option<f64>, end: f64, did_seek: bool) {
-        let unconstrained = match (tl, self.start) {
-            (Some(t), Some(s)) => Some((t - s) * self.rate),
+        // The current time without the hold time, but a seek keeps its time.
+        let unconstrained = match (did_seek, tl, self.start) {
+            (true, _, _) => self.current(tl),
+            (false, Some(t), Some(s)) => Some((t - s) * self.rate),
             _ => None,
         };
-        if let (Some(u), true) = (unconstrained, self.pending == Pending::None) {
+        if let (Some(u), true) = (unconstrained, self.start.is_some() && self.pending == Pending::None) {
             if self.rate > 0.0 && u >= end {
                 self.hold = Some(if did_seek { u } else { self.previous.map_or(end, |p| p.max(end)) });
             } else if self.rate < 0.0 && u <= 0.0 {

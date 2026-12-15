@@ -194,7 +194,9 @@ impl Easing {
         match self {
             Easing::Linear => "linear".to_string(),
             Easing::LinearStops(points) => {
-                let list: Vec<String> = points.iter().map(|(o, i)| format!("{} {}%", o, i * 100.0)).collect();
+                // An `f32` has about 7 digits: the text has 4 digits after the point of a percentage.
+                let percent = |i: f32| (f64::from(i) * 1_000_000.0).round() / 10_000.0;
+                let list: Vec<String> = points.iter().map(|(o, i)| format!("{} {}%", o, percent(*i))).collect();
                 format!("linear({})", list.join(", "))
             }
             Easing::CubicBezier(0.25, 0.1, 0.25, 1.0) => "ease".to_string(),

@@ -32,11 +32,16 @@ impl HostObject for AnimHandle {
 }
 
 /// The animator of the document of the caller, at the time of the Clock if no effect runs.
-fn animator(vm: &mut Vm) -> Option<&mut Animator> {
-    let c = core(vm)?;
-    let (now, zero) = (c.script_clock(), c.time_origin());
-    c.animator.sync(now, zero);
-    Some(&mut c.animator)
+fn animator(vm: &mut Vm) -> JsResult<Option<&mut Animator>> {
+    let read = match core(vm) {
+        Some(c) => {
+            let (now, zero) = (c.script_clock(), c.time_origin());
+            c.animator.sync(now, zero)
+        }
+        None => 0,
+    };
+    vm.tick(read as u64 / 16)?;
+    Ok(core(vm).map(|c| &mut c.animator))
 }
 
 /// The number of the animation of a handle of the document of the caller.
@@ -78,7 +83,7 @@ fn restyle(vm: &mut Vm, nodes: impl IntoIterator<Item = Option<NodeId>>) {
 fn anim_new(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let origin = num_arg(arg(args, 0));
     let token = Rc::new(());
-    let Some(id) = animator(vm).and_then(|a| a.create(origin, &token)) else {
+    let Some(id) = animator(vm)?.and_then(|a| a.create(origin, &token)) else {
         // The animations that the script dropped go away at the next collection.
         vm.request_gc();
         return vm.range_err("The document has too many Animation objects");
@@ -92,7 +97,7 @@ fn anim_new(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn anim_adopt(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let Some(id) = arg(args, 0).as_num() else { return Ok(Value::NULL) };
     let token = Rc::new(());
-    if !animator(vm).is_some_and(|a| a.adopt(id as AnimId, &token)) {
+    if !animator(vm)?.is_some_and(|a| a.adopt(id as AnimId, &token)) {
         return Ok(Value::NULL);
     }
     Ok(new_handle(vm, id as AnimId, token))
@@ -204,7 +209,7 @@ fn anim_set_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         }
     };
     let init = EffectInit { target, pseudo, timing, composite, frames, charge };
-    let nodes = animator(vm).map(|a| a.set_effect(id, Some(init)));
+    let nodes = animator(vm)?.map(|a| a.set_effect(id, Some(init)));
     restyle(vm, nodes.into_iter().flatten());
     Ok(Value::UNDEFINED)
 }
@@ -212,7 +217,7 @@ fn anim_set_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.animClearEffect(handle)`: the animation has no effect.
 fn anim_clear_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
-    let nodes = animator(vm).map(|a| a.set_effect(id, None));
+    let nodes = animator(vm)?.map(|a| a.set_effect(id, None));
     restyle(vm, nodes.into_iter().flatten());
     Ok(Value::UNDEFINED)
 }
@@ -221,7 +226,7 @@ fn anim_clear_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn anim_timing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
     current(vm);
-    match animator(vm).and_then(|a| a.timing(id)) {
+    match animator(vm)?.and_then(|a| a.timing(id)) {
         Some(t) => Ok(timing_value(vm, &t)),
         None => Ok(Value::NULL),
     }
@@ -230,7 +235,7 @@ fn anim_timing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.animTarget(handle)`: the target of the effect of an animation, or `null`.
 fn anim_target(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
-    Ok(super::nv(animator(vm).and_then(|a| a.target(id))))
+    Ok(super::nv(animator(vm)?.and_then(|a| a.target(id))))
 }
 
 /// `$.animSetTiming(handle, timing, set)`: sets the timing of the effect. `set` has a bit for each member that
@@ -239,7 +244,7 @@ fn anim_set_timing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
     let timing = timing_arg(vm, arg(args, 1))?;
     let set = arg(args, 2).as_num().unwrap_or(0.0) as u8;
-    let node = animator(vm).and_then(|a| {
+    let node = animator(vm)?.and_then(|a| {
         a.set_timing(id, timing, set);
         a.target(id)
     });
@@ -252,7 +257,7 @@ fn anim_set_timing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// 2 persisted. `kind`: 0 of a script, 1 of `animation-name`, 2 a transition. `null`: the animation is gone.
 fn anim_state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
-    let Some(i) = animator(vm).and_then(|a| a.info(id)) else { return Ok(Value::NULL) };
+    let Some(i) = animator(vm)?.and_then(|a| a.info(id)) else { return Ok(Value::NULL) };
     let name = vm.str(&i.name);
     let list = vec![
         Value::num(match i.state {
@@ -299,7 +304,7 @@ fn anim_op(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         "timeline" => Op::SetTimeline(num_arg(v)),
         _ => return vm.type_err("not an operation of an animation"),
     };
-    let Some(a) = animator(vm) else { return Ok(Value::FALSE) };
+    let Some(a) = animator(vm)? else { return Ok(Value::FALSE) };
     let done = a.op(id, op);
     let node = a.target(id);
     restyle(vm, [node]);
@@ -317,7 +322,7 @@ fn anim_computed(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         v if v.is_nullish() => (None, 1.0),
         v => {
             let id = handle(vm, v)?;
-            animator(vm).and_then(|a| a.local(id)).unwrap_or((None, 1.0))
+            animator(vm)?.and_then(|a| a.local(id)).unwrap_or((None, 1.0))
         }
     };
     let c = timing.compute(local, rate);
@@ -331,14 +336,14 @@ fn anim_computed(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn anim_keyframes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
     current(vm);
-    let Some(a) = animator(vm) else { return Ok(Value::NULL) };
-    let (Some(frames), Some(node)) = (a.css_frames(id), a.target(id)) else { return Ok(Value::NULL) };
+    let Some(a) = animator(vm)? else { return Ok(Value::NULL) };
+    let (Some(frames), Some(_)) = (a.css_frames(id), a.target(id)) else { return Ok(Value::NULL) };
     let mut out = Vec::with_capacity(frames.len());
     for (offset, easing, style, props) in frames {
         vm.tick(props.len() as u64 + 1)?;
         let mut values = Vec::with_capacity(props.len() * 2);
         for p in props {
-            let text = super::collections::computed_text(vm, node, &style, p.name()).unwrap_or_default();
+            let text = super::collections::computed_text(vm, None, &style, p.name()).unwrap_or_default();
             values.push(vm.str(p.name()));
             values.push(vm.str(&text));
         }
@@ -366,8 +371,9 @@ fn anim_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         nodes.into_iter().enumerate().map(|(i, n)| (n, i)).collect()
     };
     let dom: &Vm = vm;
+    let document = dom.document();
     let filter = |target: NodeId| match root {
-        None => dom.is_connected(target),
+        None => dom.in_document(target) && dom.owner_document(target) == Some(document),
         Some(r) if !subtree => target == r,
         Some(r) => {
             let mut cur = Some(target);
@@ -395,14 +401,14 @@ fn anim_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn anim_commit(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
     current(vm);
-    let Some(a) = animator(vm) else { return Ok(Value::NULL) };
+    let Some(a) = animator(vm)? else { return Ok(Value::NULL) };
     if a.target(id).is_none() {
         return Ok(Value::NULL);
     }
     let Some((node, style, props)) = a.committed(id) else { return Ok(vm.str("InvalidStateError")) };
     for p in props {
         vm.tick(4)?;
-        if let Some(text) = super::collections::computed_text(vm, node, &style, p.name()) {
+        if let Some(text) = super::collections::computed_text(vm, None, &style, p.name()) {
             super::collections::set_decl(vm, node, p.name(), &text, false)?;
         }
     }
@@ -430,7 +436,7 @@ fn anim_prop(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// last frame, which comes from `Core::now`.
 fn timeline_now(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let origin = arg(args, 0).as_num().filter(|n| n.is_finite()).unwrap_or(0.0);
-    Ok(animator(vm).map_or(Value::NULL, |a| Value::num(a.time() - origin)))
+    Ok(animator(vm)?.map_or(Value::NULL, |a| Value::num(a.time() - origin)))
 }
 
 /// Gives the changes of the animations to the bindings (`hooks.animationsUpdate`): the numbers of the

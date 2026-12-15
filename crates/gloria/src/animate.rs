@@ -513,7 +513,7 @@ fn transform_mix(a: &[Op], b: &[Op], t: f32) -> Option<Rc<[Op]>> {
 }
 
 /// The matrix of a list of functions, or `None` if a translation has a percentage: its length needs the box.
-fn list_matrix(ops: &[Op]) -> Option<[f32; 6]> {
+pub(crate) fn list_matrix(ops: &[Op]) -> Option<[f32; 6]> {
     let mul = |a: [f32; 6], b: [f32; 6]| {
         [
             a[0] * b[0] + a[2] * b[1],
@@ -707,7 +707,7 @@ pub(crate) struct EffectEvent {
 pub(crate) type AnimId = u64;
 
 /// The largest number of animations that the scripts of a document hold at one time.
-pub(crate) const MAX_SCRIPT_ANIMATIONS: usize = 4096;
+pub(crate) const MAX_SCRIPT_ANIMATIONS: usize = 65536;
 /// The largest number of keyframes of one effect of a script.
 pub(crate) const MAX_KEYFRAMES: usize = 4096;
 /// The bytes that one keyframe of a script holds for its element: its computed values.
@@ -1035,6 +1035,12 @@ pub(crate) struct Animator {
     next_id: AnimId,
     /// A change since the last `tick` that the next `tick` must see at the same time.
     dirty: bool,
+    /// The number of animations that have an `Animation` object.
+    scripted: usize,
+    /// The last scan of `sync` found an animation that runs. `tick` clears it.
+    busy: bool,
+    /// An animation changed after the last scan of `sync`.
+    unscanned: bool,
 }
 
 /// The duration, the delay, and the timing function of the transition of a property, if `transition-property`
@@ -1157,11 +1163,22 @@ impl Animator {
 
     /// Sets the time, if no effect runs. A page without effects does not call `pump` for each frame, so the time
     /// of the last `tick` can be old: a transition that starts now must start at the time of the Clock.
-    pub(crate) fn sync(&mut self, now: f64, zero: f64) {
+    ///
+    /// The result is the number of animations that the call read: the caller counts them as steps of its task.
+    pub(crate) fn sync(&mut self, now: f64, zero: f64) -> usize {
         self.zero = zero;
-        if self.next_wake().is_none() {
+        if self.busy {
+            return 0;
+        }
+        let mut read = 0;
+        if std::mem::take(&mut self.unscanned) {
+            read = self.anims.len();
+            self.busy = self.next_wake().is_some();
+        }
+        if !self.busy {
             self.now = now;
         }
+        read
     }
 
     pub(crate) fn begin_pass(&mut self) {
@@ -1234,7 +1251,9 @@ impl Animator {
     fn delete(&mut self, id: AnimId) {
         self.disown(id);
         self.detach(id);
+        self.unscanned = true;
         if self.anims.remove(&id).is_some_and(|a| a.token.is_some()) {
+            self.scripted -= 1;
             self.notes.gone.push(id);
         }
     }
@@ -1477,6 +1496,7 @@ impl Animator {
         source: &dyn KeyframeSource,
     ) -> ComputedStyle {
         self.dirty = true;
+        self.unscanned = true;
         let t = self.time();
         let base = Rc::new(style);
         // The style before the change: the base style of the last pass. An element without effects has it in its slot.
@@ -1637,6 +1657,7 @@ impl Animator {
         let nodes: Vec<NodeId> = self.targets.keys().copied().collect();
         for node in nodes {
             let mut covered: Vec<Prop> = Vec::new();
+            let mut removed = Vec::new();
             for id in self.stack(node).into_iter().rev() {
                 let Some(a) = self.anims.get_mut(&id) else { continue };
                 let Some(e) = &a.effect else { continue };
@@ -1649,7 +1670,7 @@ impl Animator {
                     a.replace = Replace::Removed;
                     if a.watched() {
                         let tl = a.tl(t);
-                        self.notes.events.push(PlaybackEvent { id, kind: PlaybackKind::Remove, current: a.play.current(tl), timeline: tl, scripted: false });
+                        removed.push(PlaybackEvent { id, kind: PlaybackKind::Remove, current: a.play.current(tl), timeline: tl, scripted: false });
                         self.notes.changed.push(id);
                     }
                     continue;
@@ -1660,6 +1681,8 @@ impl Animator {
                     }
                 }
             }
+            // The walk went from the top of the stack: the events go out in the composite order.
+            self.notes.events.extend(removed.into_iter().rev());
         }
     }
 
@@ -1698,6 +1721,8 @@ impl Animator {
         }
         self.now = now;
         self.dirty = false;
+        self.busy = false;
+        self.unscanned = true;
         let t = self.time();
         let ids: Vec<AnimId> = self.anims.keys().copied().collect();
         for &id in &ids {
@@ -1787,15 +1812,12 @@ impl Animator {
     }
 
     /// The number of animations that scripts hold or made.
-    fn script_count(&self) -> usize {
-        self.anims.values().filter(|a| a.token.is_some()).count()
-    }
 
     /// Makes an idle animation of a script without an effect. `None`: the document has too many animations.
     pub(crate) fn create(&mut self, origin: Option<f64>, token: &Rc<()>) -> Option<AnimId> {
-        if self.script_count() >= MAX_SCRIPT_ANIMATIONS {
+        if self.scripted >= MAX_SCRIPT_ANIMATIONS {
             self.sweep(self.time());
-            if self.script_count() >= MAX_SCRIPT_ANIMATIONS {
+            if self.scripted >= MAX_SCRIPT_ANIMATIONS {
                 return None;
             }
         }
@@ -1804,17 +1826,21 @@ impl Animator {
         let mut a = Anim::new(Owner::Script, origin);
         a.token = Some(Rc::downgrade(token));
         self.anims.insert(id, a);
+        self.scripted += 1;
         Some(id)
     }
 
     /// Gives an animation of CSS to a new `Animation` object. False: the animator has no such animation.
     pub(crate) fn adopt(&mut self, id: AnimId, token: &Rc<()>) -> bool {
-        if self.script_count() >= MAX_SCRIPT_ANIMATIONS {
+        if self.scripted >= MAX_SCRIPT_ANIMATIONS {
             return false;
         }
         let t = self.time();
         match self.anims.get_mut(&id) {
             Some(a) => {
+                if a.token.is_none() {
+                    self.scripted += 1;
+                }
                 a.token = Some(Rc::downgrade(token));
                 a.was_relevant = a.relevant(t);
                 true
@@ -1832,6 +1858,7 @@ impl Animator {
     pub(crate) fn set_effect(&mut self, id: AnimId, init: Option<EffectInit>) -> [Option<NodeId>; 2] {
         let t = self.time();
         self.dirty = true;
+        self.unscanned = true;
         let old_target = self.target(id);
         self.detach(id);
         let Some(a) = self.anims.get_mut(&id) else { return [None, None] };
@@ -1864,6 +1891,7 @@ impl Animator {
     pub(crate) fn set_timing(&mut self, id: AnimId, timing: Timing, set: u8) {
         let t = self.time();
         self.dirty = true;
+        self.unscanned = true;
         let Some(a) = self.anims.get_mut(&id) else { return };
         let Some(e) = &mut a.effect else { return };
         e.timing = timing;
@@ -1880,6 +1908,7 @@ impl Animator {
     pub(crate) fn op(&mut self, id: AnimId, op: AnimOp) -> Result<bool, Refused> {
         let t = self.time();
         self.dirty = true;
+        self.unscanned = true;
         let Some(a) = self.anims.get_mut(&id) else { return Ok(false) };
         let (tl, end) = (a.tl(t), a.end());
         let mut was = false;
@@ -2027,7 +2056,10 @@ impl Page {
         if !self.c.animator.has_notes() {
             return;
         }
-        let notes = self.c.animator.take_notes();
+        // The promises settle in a first task, so their reactions run before the events of the same frame.
+        let mut notes = self.c.animator.take_notes();
+        let changed = Notes { changed: std::mem::take(&mut notes.changed), ..Notes::default() };
+        self.task(move |vm| crate::js::animations::deliver(vm, changed));
         self.task(move |vm| crate::js::animations::deliver(vm, notes));
     }
 }
