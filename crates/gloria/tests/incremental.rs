@@ -238,6 +238,13 @@ const CASES: &[(&str, &str)] = &[
          <input placeholder=p><span>s</span><fieldset><legend><input><b>b</b></legend><input><b>b</b></fieldset><select><option>1<option selected>2</select><textarea placeholder=t></textarea>",
     ),
     (
+        "validity",
+        "<style>:invalid { color: red } :valid + b { margin: 3px } form:invalid b { font-size: 20px } :in-range { padding: 2px } :out-of-range + i { width: 9px }
+         fieldset:valid { border: 2px solid } input:invalid ~ span { color: green }</style>
+         <form id=f><fieldset><input required><b>b</b><input type=number min=1 max=3 value=5><i>i</i></fieldset><input type=radio name=r required><input type=radio name=r>
+         <select required><option value=''>none<option>one</select><textarea required></textarea><input pattern='a+' value=b><span>s</span></form><input form=f required><b>b</b>",
+    ),
+    (
         "has",
         "<style>div:has(.a) { color: red } p:has(+ p) { background: yellow } li:has(input:checked) { font-weight: bold }</style>
          <div><p>one</p><p class=a>two</p></div><div><p>three</p></div><ul><li><input type=checkbox>x</li><li class=b>y</li></ul>",

@@ -494,11 +494,14 @@ roots of the new pass:
 | The `style` attribute | The element; then its descendants while a style is different |
 | A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children, if a selector has a structural pseudo-class (`:nth-child()`, `:first-child`, and the others); all of them with their descendants, if a selector has `+` or `~` |
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
+| The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
 | An effect changes an inherited property | The descendants of the element |
 
 The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
 `:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
-or the tree changed; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
+or the tree changed; a selector has a validity pseudo-class, and an attribute that selects the candidates for
+constraint validation or the groups changed (`type`, `name`, `form`, `disabled`, `readonly`), or a child came or went
+in a document that has an element with a `form` attribute, or in a `select`; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
 changed. A change of the font size of the root element computes the styles of all its descendants.
 
 A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
@@ -1887,7 +1890,7 @@ pub enum PageEvent {
     ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
     OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
     TextInputChanged,                                            // read `text_input_state` again
-    ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
+    ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },   // the first problem of the control
 }
 ```
 
@@ -3521,8 +3524,6 @@ Not implemented:
   - The validation anchor of `setValidity` counts only while it is a shadow-including descendant of the element
     (`forms::validation_anchor`). A script can move the anchor after the call, also into another document: then the
     element gets the focus and the message, as an element without an anchor does.
-  - A `stepMismatch` flag gives `ValidationProblem::CustomError` in `PageEvent::ValidationFailed`: the enumeration has
-    no `StepMismatch`. The message is the message of `setValidity`.
   - The "is value" exists only for `document.createElement(name, { is })` of an element without a definition.
   - The `ARIAMixin` members of `ElementInternals` that are strings keep their values; the page has no accessibility
     tree. The members that refer to elements (`ariaLabelledByElements` and the others) are not implemented.
@@ -3625,8 +3626,24 @@ Implemented:
   - The `name` attribute: when an element opens, the other open elements of its tree with the same name close.
     An open element that gets a name, or that comes into a tree, closes if its group has an open element.
     Limit: the engine examines only the node that came, not its descendants.
-- Validation: `required`, `minlength`, `maxlength`, `min`, `max`, and the types `email`, `url`, and `number`; a message at
-  the first control that is not valid; `novalidate` and `formnovalidate`.
+- Validation: `required`, `minlength`, `maxlength`, `pattern`, `min`, `max`, `step`, and the types `email` and `url`; a
+  message at the first control that is not valid; `novalidate` and `formnovalidate`. `forms::problems` gives each
+  constraint that a control does not satisfy, and `ValidityState` has one flag for each.
+  - `pattern` (`forms::pattern_mismatch`): the page compiles `^(?:pattern)$` with the flag `v` and runs the regular
+    expression engine directly (`gloria_js::regexp::Regex`). No object of a script takes part, so a script that
+    changes `RegExp.prototype` does not change the result. A pattern that does not compile is ignored. Limits: a
+    pattern of more than 16 KiB is ignored, and a match that needs more than 1,000,000 steps of the engine counts
+    as a match. The thread keeps the 8 patterns that it compiled last.
+  - The numbers (`forms/number.rs`): the types `date`, `month`, `week`, `time`, `datetime-local`, `number`, and
+    `range` convert their value to a number and back. `min`, `max`, and `step` use the numbers: the step base is
+    the `min` attribute, then the `value` attribute, then the default of the type. A time control whose maximum is
+    less than its minimum has a range through midnight. A number is on a step if it is on it to 9 decimal digits,
+    so `0.3` with the step `0.1` is valid. `stepUp()`, `stepDown()`, `valueAsNumber`, and `valueAsDate` use the same
+    functions. A year after 275760 has no number.
+  - `:valid`, `:invalid`, `:in-range`, and `:out-of-range` read the same functions (`forms::is_valid`,
+    `forms::in_range`). A `form` is not valid if one of its controls is not valid, and a `fieldset` if one of its
+    descendants is not valid. The cascade runs the pattern of a control when it matches such a selector.
+  - `input.list` gives the `datalist` element. The page shows no suggestions.
 - Values: the value of an `input` gets the value sanitization algorithm of its type (`forms::sanitize`) when a script
   sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). A change of the
   state of the `type` attribute runs the steps of section 4.10.5 (`forms::type_changed`): the value modes `value`,
@@ -3659,7 +3676,7 @@ Implemented:
 
 Not implemented:
 
-- `pattern` and `step`. Undo. `text-align` in a text control. Labels of `optgroup` in the drop-down list.
+- Undo. `text-align` in a text control. Labels of `optgroup` in the drop-down list. The suggestions of a `datalist`.
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
 - Editors for the types `range`, `color`, `date`, `time`, and `file`: `range`, `color`, and `file` are boxes without input, and the
   date and time types are text fields. `contenteditable`.

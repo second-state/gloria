@@ -442,14 +442,58 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let action = match what.as_str() {
         "validate" => {
             let el = super::this_el(vm, arg(args, 1))?;
-            return Ok(match crate::forms::validate(vm, el) {
-                Some((problem, message)) => {
-                    let name = vm.str(&format!("{problem:?}"));
-                    let message = vm.str(&message);
-                    Value::obj(vm.new_array(vec![name, message]))
-                }
-                None => Value::NULL,
-            });
+            let found = crate::forms::problems(vm, el);
+            let Some((_, message)) = found.first() else { return Ok(Value::NULL) };
+            let mut list = vec![vm.str(message)];
+            for (problem, _) in &found {
+                list.push(vm.str(&format!("{problem:?}")));
+            }
+            return Ok(Value::obj(vm.new_array(list)));
+        }
+        "willValidate" => {
+            let el = super::this_el(vm, arg(args, 1))?;
+            return Ok(Value::bool(crate::forms::will_validate(vm, el)));
+        }
+        // The number of the value of an `input` element, or `null`. With a true argument: the time value of a
+        // Date for `valueAsDate`.
+        "inputNumber" => {
+            use crate::forms::number;
+            let el = super::this_el(vm, arg(args, 1))?;
+            let as_date = vm.to_boolean(arg(args, 2));
+            let ty = crate::forms::input_type(vm, el);
+            if !vm.is_html(el, "input") || !number::has_number(&ty) || (as_date && !number::has_date(&ty)) {
+                return Ok(Value::NULL);
+            }
+            let v = number::to_number(&ty, &crate::forms::value(vm, el));
+            return Ok(v.map(|v| if as_date { number::to_time_value(&ty, v) } else { v }).map_or(Value::NULL, Value::num));
+        }
+        // The value of an `input` element for a number (`valueAsNumber`) or for a time value (`valueAsDate`).
+        "numberText" => {
+            use crate::forms::number;
+            let el = super::this_el(vm, arg(args, 1))?;
+            let v = vm.to_number(arg(args, 2))?;
+            let as_date = vm.to_boolean(arg(args, 3));
+            let ty = crate::forms::input_type(vm, el);
+            if !vm.is_html(el, "input") || !number::has_number(&ty) || (as_date && !number::has_date(&ty)) {
+                return super::dom_err(vm, "InvalidStateError", "The type of the input element has no number");
+            }
+            let v = if as_date { number::from_time_value(&ty, v) } else { v };
+            let text = number::to_text(&ty, v).unwrap_or_default();
+            return Ok(vm.str(&text));
+        }
+        // `stepUp()` and `stepDown()`: the new value, or `null` if the value stays.
+        "step" => {
+            let el = super::this_el(vm, arg(args, 1))?;
+            let count = vm.to_number(arg(args, 2))?;
+            let up = vm.to_boolean(arg(args, 3));
+            if !vm.is_html(el, "input") {
+                return super::dom_err(vm, "InvalidStateError", "The element has no step");
+            }
+            return match crate::forms::number::step_by(vm, el, count, up) {
+                Ok(Some(text)) => Ok(vm.str(&text)),
+                Ok(None) => Ok(Value::NULL),
+                Err(crate::forms::number::NoStep) => super::dom_err(vm, "InvalidStateError", "The input element has no step"),
+            };
         }
         "resetForm" => {
             let form = super::this_el(vm, arg(args, 1))?;

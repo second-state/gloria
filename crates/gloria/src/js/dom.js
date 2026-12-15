@@ -868,7 +868,6 @@
   handlerAccessor(P('HTMLDialogElement'), 'cancel');
 
   // Form controls.
-  hooks.patternMismatch = (form) => listArray($.collection(form, 'formElements')).find((el) => $.isHtml(el, 'input') && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
   // The document or the shadow root that has the node. The labels of a control are in the tree of the control.
   // The functions of the start read the tree: a script can give a node its own `getRootNode` or `control`.
@@ -894,7 +893,7 @@
   const labels = (el) => listArray(querySelectorAll.call(scope(el), 'label')).filter((l) => labelControl(l) === el);
   // `ElementInternals.labels` (`custom.js`).
   S.labels = labels;
-  // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
+  // The page checks the constraints (`forms::problems`).
   // The type and the value of an `input` element. A script can give an element its own `type` or `value`.
   const inputTypeOf = Object.getOwnPropertyDescriptor(P('HTMLInputElement'), 'type').get;
   const inputType = (el) => inputTypeOf.call(el);
@@ -916,29 +915,25 @@
     }
   };
   const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',
-    RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError' };
+    RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError', PatternMismatch: 'patternMismatch',
+    StepMismatch: 'stepMismatch' };
   const noFlags = () => ({ valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
     rangeOverflow: false, stepMismatch: false, badInput: false, customError: false });
   const check = (el) => {
     const v = noFlags();
     let message = '';
-    const found = $.isHtml(el, 'button') ? null : $.page('validate', el);
+    // The message of the first problem, and the name of each problem.
+    const found = $.page('validate', el);
     if (found) {
-      v[problems[found[0]]] = true;
-      message = found[1];
-    } else if ($.isHtml(el, 'input') && $.attr(el, 'disabled') === null && $.attr(el, 'readonly') === null) {
-      const pattern = $.attr(el, 'pattern'), value = inputValue(el);
-      if (pattern !== null && value !== '' && ['text', 'search', 'url', 'tel', 'email', 'password'].includes(inputType(el))) {
-        try { v.patternMismatch = !new RegExp(`^(?:${pattern})$`, 'v').test(value); } catch { /* A pattern that does not compile matches. */ }
-        if (v.patternMismatch) message = 'Match the requested format.';
-      }
+      message = found[0];
+      for (let i = 1; i < found.length; i++) v[problems[found[i]]] = true;
     }
     v.valid = !Object.keys(v).some((k) => v[k]);
     return [Object.freeze(v), message];
   };
   const validity = (el) => check(el)[0];
   const validation = {
-    get willValidate() { return $.attr(this, 'disabled') === null && $.attr(this, 'readonly') === null; },
+    get willValidate() { return $.page('willValidate', this); },
     get validity() { return validity(this); },
     get validationMessage() { return check(this)[1]; },
     setCustomValidity(message) { $.setControl(this, 'customValidity', str(message)); },
@@ -1111,6 +1106,7 @@
   mix(P('HTMLTrackElement'), { get readyState() { html(this, 'track'); return 0; } });
   for (const kind of windowHandlers) handlerAccessor(P('HTMLFrameSetElement'), kind, win);
 
+  const dateTime = Date.prototype.getTime;
   const selection = {
     select() { $.page('setSelection', this, 0, $.control(this, 'value').length); },
     // The engine has no direction of a selection; `direction` is converted only.
@@ -1127,8 +1123,31 @@
     set value(v) { v = v === null ? '' : str(v); setInputValue(this, v); },
     get checked() { return $.control(this, 'checked'); },
     set checked(v) { $.setControl(this, 'checked', Boolean(v)); },
-    get valueAsNumber() { const t = inputType(this), value = inputValue(this); return t === 'number' || t === 'range' ? (value === '' ? NaN : Number(value)) : NaN; },
-    set valueAsNumber(v) { node(this); v = num(v); setInputValue(this, Number.isNaN(v) ? '' : String(v)); },
+    // The page converts between a value and its number (`forms::number`).
+    get valueAsNumber() { return $.page('inputNumber', this, false) ?? NaN; },
+    set valueAsNumber(v) {
+      node(this);
+      v = num(v);
+      if (v === Infinity || v === -Infinity) throw new TypeError('The value is not a finite number');
+      setInputValue(this, $.page('numberText', this, v, false));
+    },
+    get valueAsDate() { const t = $.page('inputNumber', this, true); return t === null ? null : new Date(t); },
+    set valueAsDate(v) {
+      node(this);
+      if (v !== null && typeof v !== 'object') throw new TypeError('The value is not a Date');
+      // `getTime` throws a TypeError for an object that is not a Date. The page throws for a type without a date.
+      const text = $.page('numberText', this, NaN, true);
+      setInputValue(this, v === null ? text : $.page('numberText', this, dateTime.call(v), true));
+    },
+    stepUp(n = 1) { const text = $.page('step', this, num(n) | 0, true); if (text !== null) setInputValue(this, text); },
+    stepDown(n = 1) { const text = $.page('step', this, num(n) | 0, false); if (text !== null) setInputValue(this, text); },
+    // The suggestions source element: the first element of the tree with the id, if it is a `datalist`.
+    get list() {
+      const id = $.attr(this, 'list');
+      if (id === null || ['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(inputType(this))) return null;
+      const el = getElementById.call(scope(this), id);
+      return el !== null && $.isHtml(el, 'datalist') ? el : null;
+    },
     get indeterminate() { return $.slot(this, 9) === true; },
     set indeterminate(v) { $.attr(this, 'id'); $.setSlot(this, 9, Boolean(v)); },
     get files() { $.attr(this, 'id'); return null; },

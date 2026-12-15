@@ -108,6 +108,13 @@ pub enum PseudoClass {
     Indeterminate,
     Default,
     Defined,
+    /// `:valid` and `:invalid`: a candidate for constraint validation that satisfies its constraints or not, and
+    /// a `form` or a `fieldset` with such controls.
+    Valid,
+    Invalid,
+    /// `:in-range` and `:out-of-range`: a candidate for constraint validation with a minimum or a maximum.
+    InRange,
+    OutOfRange,
     /// `:state(name)`: the element has the custom state `name` (`ElementInternals.states`).
     State(Ident),
     /// `:host-context(S)`: the element or an ancestor of it matches `S`. The ancestors include the hosts of the
@@ -235,6 +242,10 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "indeterminate" => PseudoClass::Indeterminate,
             "default" => PseudoClass::Default,
             "defined" => PseudoClass::Defined,
+            "valid" => PseudoClass::Valid,
+            "invalid" => PseudoClass::Invalid,
+            "in-range" => PseudoClass::InRange,
+            "out-of-range" => PseudoClass::OutOfRange,
             _ => {
                 return Err(location.new_custom_error(
                     SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
@@ -537,6 +548,17 @@ impl<'a> selectors::Element for El<'a> {
                     && attr("placeholder")
                     && self.dom.control_value(self.id).is_empty()
             }
+            PseudoClass::Valid | PseudoClass::Invalid => {
+                let valid = if self.name_is(&["form"]) {
+                    Some(crate::forms::form_controls(self.dom, self.id).into_iter().all(|n| crate::forms::is_valid(self.dom, n) != Some(false)))
+                } else if self.name_is(&["fieldset"]) {
+                    Some(self.dom.descendants(self.id).into_iter().all(|n| crate::forms::is_valid(self.dom, n) != Some(false)))
+                } else {
+                    crate::forms::is_valid(self.dom, self.id)
+                };
+                valid == Some(*pc == PseudoClass::Valid)
+            }
+            PseudoClass::InRange | PseudoClass::OutOfRange => crate::forms::in_range(self.dom, self.id) == Some(*pc == PseudoClass::InRange),
             PseudoClass::Default => {
                 (self.name_is(&["input"]) && attr("checked"))
                     || (self.name_is(&["option"]) && attr("selected"))

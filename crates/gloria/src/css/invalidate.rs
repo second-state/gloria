@@ -46,6 +46,9 @@ pub(crate) struct Features {
     /// The pseudo-classes that read the custom states or the form association of an element (`:state()`,
     /// `:disabled`).
     custom: Reach,
+    /// The pseudo-classes that read the validity of a form control (`:valid`, `:invalid`, `:in-range`,
+    /// `:out-of-range`).
+    validity: Reach,
 }
 
 fn key(name: &str) -> String {
@@ -79,6 +82,7 @@ impl Features {
         raise(&mut self.empty, other.empty);
         raise(&mut self.value, other.value);
         raise(&mut self.custom, other.custom);
+        raise(&mut self.validity, other.validity);
     }
 
     /// `reach` is the reach of the rightmost compound selector: `Element` if it matches the subject of the rule.
@@ -199,6 +203,8 @@ impl Features {
                 self.attr("value", reach);
                 raise(&mut self.value, reach);
             }
+            // `Invalidation::validity` finds the elements for a change of a control.
+            P::Valid | P::Invalid | P::InRange | P::OutOfRange => raise(&mut self.validity, reach),
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
             P::Visited | P::Indeterminate | P::HostContext(_) => {}
         }
@@ -257,6 +263,47 @@ impl Invalidation {
         }
     }
 
+    /// Adds the roots for a change of the validity of a control: the control, the buttons of its radio button
+    /// group, the `fieldset` elements around it, and its form.
+    fn validity(&mut self, dom: &Dom, features: &Features, node: NodeId) {
+        let reach = features.validity;
+        if reach == Reach::None {
+            return;
+        }
+        // The selectedness of an option is a part of the value of its `select`.
+        let mut node = node;
+        if dom.is_html(node, "option") {
+            let mut cur = dom.parent_element(node);
+            while let Some(p) = cur.filter(|p| !dom.is_html(*p, "select")) {
+                cur = dom.parent_element(p);
+            }
+            let Some(select) = cur else { return };
+            node = select;
+        }
+        if crate::forms::is_radio(dom, node) {
+            for r in crate::forms::radio_group(dom, node) {
+                self.element(dom, features, r, reach);
+            }
+        }
+        self.element(dom, features, node, reach);
+        if let Some(form) = crate::forms::form_owner(dom, node) {
+            self.element(dom, features, form, reach);
+        }
+        self.groups(dom, features, dom.parent_element(node));
+    }
+
+    /// Adds the roots for the `fieldset` and `form` elements from `from` up: a control below them came, went,
+    /// or changed its validity.
+    fn groups(&mut self, dom: &Dom, features: &Features, from: Option<NodeId>) {
+        let mut cur = from;
+        while let Some(p) = cur {
+            if dom.is_html(p, "fieldset") || dom.is_html(p, "form") {
+                self.element(dom, features, p, features.validity);
+            }
+            cur = dom.parent_element(p);
+        }
+    }
+
     /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
     /// is an element.
     fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool) {
@@ -274,7 +321,24 @@ impl Invalidation {
         // The parent: `:empty`, and the value of a `textarea` is its text.
         self.element(dom, features, parent, features.empty.max(features.value));
         if !element {
+            // The text of an `option` is its value, and the text of a `textarea` is its default value.
+            if dom.is_html(parent, "option") || dom.is_html(parent, "textarea") {
+                self.validity(dom, features, parent);
+            }
             return;
+        }
+        if features.validity != Reach::None {
+            // A control that came or went changes the validity of the groups around it. A control with a `form`
+            // attribute can have a form at another place of the document.
+            if crate::dom::has_form_refs(dom, dom.document_of(parent)) {
+                self.full = true;
+                return;
+            }
+            if dom.is_html(parent, "select") || dom.is_html(parent, "optgroup") || dom.is_html(parent, "datalist") {
+                self.full = true;
+                return;
+            }
+            self.groups(dom, features, Some(parent));
         }
         if features.focus_within {
             // An element with the focus can have new ancestors.
@@ -343,11 +407,28 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                             reach = reach.max(Features::of(&features.classes, class));
                         }
                     }
-                    "id" => reach = reach.max(Features::of(&features.ids, old)).max(Features::of(&features.ids, new)),
+                    "id" => {
+                        reach = reach.max(Features::of(&features.ids, old)).max(Features::of(&features.ids, new));
+                        // The id of a form: a control can name it with its `form` attribute.
+                        if features.validity != Reach::None && crate::dom::has_form_refs(dom, dom.document_of(*node)) {
+                            out.full = true;
+                        }
+                    }
                     // The declarations of the element changed.
                     "style" => reach = reach.max(Reach::Element),
                     // Layout and paint read other attributes from the tree (`value`, `src`, `rows`, `colspan`).
                     other => {
+                        match other {
+                            _ if features.validity == Reach::None => {}
+                            // The constraints of one control.
+                            "required" | "pattern" | "min" | "max" | "step" | "minlength" | "maxlength" | "multiple" | "value" | "checked" | "selected" => {
+                                out.validity(dom, features, *node)
+                            }
+                            // These attributes change which elements are candidates for constraint validation,
+                            // or which elements are in a group.
+                            "type" | "name" | "form" | "disabled" | "readonly" | "novalidate" | "size" => out.full = true,
+                            _ => {}
+                        }
                         out.layout = true;
                         reach = reach.max(hint_reach(other));
                         // A `source` element can give the size of the `img` of its `picture`.
@@ -379,6 +460,9 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                 }
                 let reach = (0..8).filter(|i| bits & (1 << i) != 0).map(|i| features.states[i]).max().unwrap_or_default();
                 out.element(dom, features, *node, reach);
+                if bits & ElementState::CHECKED.0 != 0 {
+                    out.validity(dom, features, *node);
+                }
             }
             Change::Insert { parent, child } => {
                 if !dom.is_connected(*parent) {
@@ -405,6 +489,7 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                 if dom.is_connected(*node) {
                     out.layout = true;
                     out.element(dom, features, *node, features.value);
+                    out.validity(dom, features, *node);
                 }
             }
             Change::Restyle(node) => {
@@ -415,6 +500,7 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
             Change::Custom(node) => {
                 if dom.is_connected(*node) {
                     out.element(dom, features, *node, features.custom);
+                    out.validity(dom, features, *node);
                 }
             }
             Change::Flat(host) => {

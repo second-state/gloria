@@ -290,6 +290,12 @@ pub(crate) fn id_count(vm: &Vm, doc: NodeId, id: &str) -> usize {
     }
 }
 
+/// True if an element of the tree of a document has a `form` attribute: its form owner can be a form that is not
+/// its ancestor.
+pub(crate) fn has_form_refs(vm: &Vm, doc: NodeId) -> bool {
+    matches!(&node(vm, doc).data, NodeData::Document(d) if !d.form_refs.is_empty())
+}
+
 /// Records a change of the custom states or of the form association of an element: the styles of the element
 /// and of the elements after it can change.
 pub(crate) fn note_custom(vm: &mut Vm, n: NodeId) {
@@ -2226,7 +2232,11 @@ pub trait DomTree {
 
     fn set_custom_validity(&mut self, n: NodeId, message: &str) {
         if let Some(e) = self.element_mut(n) {
-            e.custom_validity = message.to_string();
+            if e.custom_validity != message {
+                e.custom_validity = message.to_string();
+                // `:valid` and `:invalid` read the message.
+                note(self.vm_mut(), Change::Value(n));
+            }
         }
     }
 
