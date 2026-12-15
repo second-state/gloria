@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, parentOf, connected, firstOf, lastOf, nextOf, previousOf, textOf, tree, transferOf, messageEvent, str, usv, num, member, seq, callOperation, trimAscii } = S;
+  const { secret, expose, fail, report, setTimer, clearScriptTimer, dispatch, isNode, parentOf, connected, firstOf, lastOf, nextOf, previousOf, textOf, tree, transferOf, messageEvent, str, usv, num, member, seq, callOperation, trimAscii } = S;
   const Event = win.Event, doc = win.document;
   // The function of the start: a script can put its own function in the place of the global.
   const getComputedStyle = win.getComputedStyle;
@@ -481,9 +481,9 @@
     if (timeout !== undefined) num(timeout);
     const start = win.performance.now();
     const timeRemaining = () => Math.max(0, Math.round((50 - (win.performance.now() - start)) * 10) / 10);
-    return setTimer(false, () => Reflect.apply(callback, win, [{ didTimeout: false, timeRemaining }]), 0, []);
+    return setTimer(false, () => Reflect.apply(callback, win, [{ didTimeout: false, timeRemaining }]), 0, [], true);
   });
-  expose('cancelIdleCallback', (id) => clearTimer(id));
+  expose('cancelIdleCallback', clearScriptTimer);
 
   // A script of another frame with the origin of this document can call this function: the message goes to this
   // window, and its source is the window of the script. A script of another origin does not have this function:

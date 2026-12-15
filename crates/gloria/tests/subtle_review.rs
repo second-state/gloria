@@ -76,6 +76,27 @@ fn a_number_of_a_json_web_key_has_no_leading_zero() {
     assert_eq!(got, r#"["no error","DataError","DataError"]"#);
 }
 
+/// this to stop the timers of other scripts.
+#[test]
+fn a_script_that_clears_each_timer_does_not_stop_a_derivation() {
+    let mut h = page();
+    for clear in ["clearTimeout", "clearInterval", "cancelIdleCallback"] {
+        let got = run(
+            &mut h,
+            &format!(
+                "const key = await s.importKey('raw', text('Password'), 'PBKDF2', false, ['deriveBits']);
+                 const bits = s.deriveBits({{ name: 'PBKDF2', hash: 'SHA-256', salt: text('NaCl'), iterations: 80000 }}, key, 64);
+                 let own = 0;
+                 const last = setTimeout(() => {{ own++; }}, 0); setInterval(() => {{ own++; }}, 0); requestIdleCallback(() => {{ own++; }});
+                 for (let id = 0; id < last + 10; id++) {clear}(id);
+                 return [hex(await bits), own];"
+            ),
+        );
+        // RFC 7914, section 11. The functions stop the timers of the script.
+        assert_eq!(got, r#"["4ddcd8f60b98be21",0]"#, "{clear}");
+    }
+}
+
 /// page for minutes with one task.
 #[test]
 fn each_call_with_a_large_input_counts_its_work() {

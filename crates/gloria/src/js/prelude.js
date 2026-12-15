@@ -347,19 +347,25 @@
   // ---- Timers and animation frames ----
 
   const timers = new Map();
-  function setTimer(repeat, handler, delay, args) {
+  // `script`: a script made the timer, so a script can clear it. A script can guess each id, and the bindings have
+  // timers too: a part of PBKDF2, a message of a port, the time limit of a request.
+  function setTimer(repeat, handler, delay, args, script = false) {
     if (typeof handler !== 'function') {
       const source = str(handler);
       handler = () => (0, eval)(source);
     }
     // The delay is a `long` (HTML Standard): ToInt32. A fraction of a millisecond goes away.
     const id = $.setTimer(num(delay) | 0, repeat);
-    timers.set(id, { handler, args, repeat });
+    timers.set(id, { handler, args, repeat, script });
     return id;
   }
   const clearTimer = (id) => {
     id = num(id);
     if (timers.delete(id)) $.clearTimer(id);
+  };
+  const clearScriptTimer = (id) => {
+    id = num(id);
+    if (timers.get(id)?.script) clearTimer(id);
   };
   hooks.runTimer = (id) => {
     const t = timers.get(id);
@@ -379,10 +385,10 @@
     if (!t.repeat) timers.delete(id);
     return [t.handler, ...t.args];
   };
-  expose('setTimeout', (handler, delay, ...args) => setTimer(false, handler, delay, args));
-  expose('setInterval', (handler, delay, ...args) => setTimer(true, handler, delay, args));
-  expose('clearTimeout', clearTimer);
-  expose('clearInterval', clearTimer);
+  expose('setTimeout', (handler, delay, ...args) => setTimer(false, handler, delay, args, true));
+  expose('setInterval', (handler, delay, ...args) => setTimer(true, handler, delay, args, true));
+  expose('clearTimeout', clearScriptTimer);
+  expose('clearInterval', clearScriptTimer);
   expose('queueMicrotask', (callback) => {
     if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
     Promise.resolve().then(() => {
@@ -744,7 +750,7 @@
   expose('navigator', navigator);
 
   // The values that the other parts of the bindings use.
-  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
+  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
     handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem, trimAscii, trimHttp };
   return hooks;

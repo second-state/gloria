@@ -5560,7 +5560,9 @@ An AES-CBC encryption has 150 steps for each block, so the default budget is suf
 The conversion of a JSON Web Key has one step for each byte of its texts, and each use of a key counts the copy of its
 bytes. All operations except PBKDF2 run in the call. PBKDF2 runs in parts of 4 000 000 steps (about 25 000 iterations, 20 ms),
 or of half the step budget if that is less. The first part runs in the call, and each other part is a new task of a timer. The
-page can paint and handle events between them, and a new document stops the work. A salt counts one time, not for each block of the
+page can paint and handle events between them, and a new document stops the work. `clearTimeout` and
+`cancelIdleCallback` stop only the timers of scripts (`clearScriptTimer` in `prelude.js`): a script that clears each id
+does not stop a derivation, the message of a port, or the time limit of a request. A salt counts one time, not for each block of the
 result. `cargo test --release -p gloria --lib -- --ignored --nocapture crypto::tests::times` prints the times.
 
 **The limits.** A modulus of RSA has 512 to 16384 bits, and an exponent has at most 33 bits and is odd and more than 1: each other key is a
