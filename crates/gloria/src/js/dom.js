@@ -87,16 +87,23 @@
   class InputEvent extends UIEvent {
     #d;
     #ranges;
+    // The content of a paste or of a replacement in an editing host, or null.
+    #transfer;
     constructor(type, init) {
       super(eventType(arguments.length, type), init);
       this.#d = fill(init, inputF);
+      const transfer = member(init, 'dataTransfer');
+      if (transfer !== undefined && transfer !== null && !S.isTransfer(transfer)) throw new TypeError('The member dataTransfer is not a DataTransfer');
+      this.#transfer = transfer === undefined ? null : transfer;
       const ranges = member(init, 'targetRanges');
       this.#ranges = ranges === undefined ? [] : seq(ranges, S.staticRangeItem);
     }
     static {
       props(this, inputF, (o) => o.#d);
       S.setTargetRanges = (event, ranges) => { event.#ranges = ranges; };
+      S.setDataTransfer = (event, transfer) => { event.#transfer = transfer; };
     }
+    get dataTransfer() { return this.#transfer; }
     getTargetRanges() { return [...this.#ranges]; }
   }
   // The events of a composition of the input method (UI Events, section 3.8).

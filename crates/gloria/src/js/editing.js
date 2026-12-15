@@ -67,6 +67,7 @@
   }
   Object.defineProperty(DataTransfer.prototype, Symbol.toStringTag, { value: 'DataTransfer', configurable: true });
   expose('DataTransfer', DataTransfer);
+  S.isTransfer = isTransfer;
 
   // ---- ClipboardEvent ----
 
@@ -99,8 +100,16 @@
 
   // The `beforeinput` or `input` event of an edit. `range` has the two boundary points of the range that the
   // edit changes, or it is null.
-  hooks.makeInputEvent = (type, inputType, data, cancelable, isComposing, range) => {
+  // `text` and `html` are the content of a paste or of a replacement for `dataTransfer`, or they are null.
+  hooks.makeInputEvent = (type, inputType, data, cancelable, isComposing, range, text, html) => {
     const event = new win.InputEvent(type, { __proto__: null, bubbles: true, cancelable, composed: true, view: win, inputType, data, isComposing });
+    if (text !== null) {
+      // The object is in the read-only mode (Input Events, section 5.1.3).
+      const transfer = new DataTransfer();
+      fillTransfer(transfer, 'text/plain', text, 'read-only');
+      fillTransfer(transfer, 'text/html', html, 'read-only');
+      S.setDataTransfer(event, transfer);
+    }
     if (range !== null) S.setTargetRanges(event, [S.newStaticRange(range[0], range[1], range[2], range[3])]);
     return event;
   };

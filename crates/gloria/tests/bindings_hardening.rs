@@ -835,6 +835,9 @@ try {
   rgs.modify('move', 'right', 'lineboundary');
   const srs = own(new StaticRange(D({ startContainer: rg.firstChild, startOffset: 1, endContainer: rg.lastChild, endOffset: 0 })));
   const sre = own(new InputEvent('beforeinput', D({ targetRanges: L(srs) })));
+  const idt = own(new DataTransfer());
+  idt.setData('text/plain', 'q');
+  say('input transfer ' + own(new InputEvent('input', D({ dataTransfer: idt }))).dataTransfer.getData('text/plain'));
   const cme = own(new CompositionEvent('compositionupdate', D({ data: 'ni', bubbles: true })));
   say('composition ' + cme.data + ' ' + cme.bubbles + ' ' + cme.detail);
   say('static range ' + srs.startContainer.nodeName + ' ' + srs.startOffset + ' ' + srs.endOffset + ' ' + srs.collapsed + ' ' + sre.getTargetRanges().length + ' ' + rgr.collapsed);

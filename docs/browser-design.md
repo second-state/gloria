@@ -2201,8 +2201,12 @@ An edit is one task with three steps (`js::editing::edit`):
 
 The events are `InputEvent` objects. `getTargetRanges()` of a `beforeinput` event has one `StaticRange`: the range
 that the edit changes (for a deletion at a collapsed selection: the content that goes away). The `input` event
-and the history events have no ranges. `dataTransfer` is not implemented: the event of a paste has `data` null
-for HTML and the text for plain text.
+and the history events have no ranges. The events of a paste (`insertFromPaste`) and of a replacement
+(`insertReplacementText`) have `data` null and a `dataTransfer` object with the plain text (`text/plain`) and the
+HTML (`text/html`) of the content (Input Events, section 5.1.3). The object is in the read-only mode. The HTML
+is the HTML of the clipboard before the page removes the elements that run code: it is data for the listener.
+The other events have `dataTransfer` null. The events of a text control have the text in `data`, and
+`dataTransfer` is null.
 
 The input of the user and its `inputType`:
 
@@ -2221,6 +2225,7 @@ The input of the user and its `inputType`:
 | Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, `Page::undo`, `Page::redo` | `historyUndo`, `historyRedo` | See "The history" below. |
 | `Page::cut`, Ctrl+X | `deleteByCut` | The selection goes to the clipboard and away. |
 | `Page::paste`, Ctrl+V | `insertFromPaste` | See "The paste" below. |
+| `Page::replace_text` | `insertReplacementText` | The text replaces the selection: the word of a spelling correction or of a suggestion of the keyboard of the host. |
 
 The arrow keys, Home, and End move the caret through the elements of the host, by the same
 functions as the selection of a document. The caret does not leave the host.
@@ -2316,7 +2321,7 @@ host have the same events in the same order (UI Events, section 3.8.5). The targ
 The tests are `crates/gloria/tests/composition_events.rs`.
 
 Not implemented: the other commands (lists, links, colors, alignment, `formatBlock`, `indent`, `styleWithCSS`),
-`InputEvent.dataTransfer`, the drop of dragged content, and spelling. A text control in an editing host edits as a text control.
+the drop of dragged content (and `dataTransfer` of `insertFromDrop`), and spelling. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
 

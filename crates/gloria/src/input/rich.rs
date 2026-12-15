@@ -25,7 +25,7 @@ impl Page {
     }
 
     /// Does one edit of the user in the editing host with the focus. Returns false if no editing host has it.
-    fn rich_edit(&mut self, edit: Edit, input_type: &'static str) -> bool {
+    pub(crate) fn rich_edit(&mut self, edit: Edit, input_type: &'static str) -> bool {
         if self.editing_focus().is_none() {
             return false;
         }
@@ -192,7 +192,7 @@ impl Page {
     pub(crate) fn paste_into_host(&mut self, text: Option<String>, html: Option<String>) -> bool {
         let Some(host) = self.editing_focus() else { return false };
         match (html.filter(|h| !h.is_empty() && !editing::plaintext_only(&self.dom, host)), text) {
-            (Some(html), _) => self.rich_edit(Edit::Html { html, clean: true }, "insertFromPaste"),
+            (Some(html), text) => self.rich_edit(Edit::Html { html, text: text.unwrap_or_default(), clean: true }, "insertFromPaste"),
             (None, Some(text)) => self.rich_edit(Edit::Text(text), "insertFromPaste"),
             (None, None) => false,
         }

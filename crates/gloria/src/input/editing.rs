@@ -394,6 +394,27 @@ impl Page {
         }
     }
 
+    /// Replaces the selection of the text control or of the editing host with the focus with text that is not
+    /// typed text: the word of a spelling correction or of a suggestion of the keyboard. The input events have
+    /// the type `insertReplacementText`. Returns false if no element takes the text.
+    pub fn replace_text(&mut self, text: &str) -> bool {
+        self.in_key_frame(|page| {
+            if page.composing() {
+                page.finish_composition(None);
+            }
+            if let Some(n) = page.editable_focus() {
+                let event = crate::page::DomEvent::input("beforeinput", Some(text), "insertReplacementText", true);
+                if !page.dispatch_event(n, event) || page.editable_focus() != Some(n) {
+                    return false;
+                }
+                page.input.input_type = Some("insertReplacementText");
+                page.insert_text(text);
+                return true;
+            }
+            page.editing_focus().is_some() && page.rich_edit(crate::js::editing::Edit::Text(text.to_string()), "insertReplacementText")
+        })
+    }
+
     /// Selects all the text of the text control with the focus.
     pub(crate) fn select_all_control(&mut self) -> bool {
         let Some(n) = self.dom.document_data().focus.filter(|n| text_control_kind(&self.dom, *n).is_some()) else { return false };

@@ -741,6 +741,10 @@ Other functions for a host that has its own editing UI: `Page::focused`, `focus_
 events work in a text control and in an editing host. `set_text_selection` is for a text control; the selection
 in an editing host is the selection of the document (`Page::set_document_selection`).
 
+`Page::replace_text(text)` replaces the selection with a word that the user did not type: a spelling correction
+or a suggestion of the keyboard. Select the word first. The scripts get input events with the type
+`insertReplacementText`. The function returns false if no element took the text.
+
 ### 4.5 The pickers for dates and colors
 
 ```rust

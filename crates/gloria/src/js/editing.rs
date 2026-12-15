@@ -183,7 +183,8 @@ pub(crate) enum Edit {
     /// Text replaces the selection. A line feed starts a new line.
     Text(String),
     /// The nodes of the HTML replace the selection. `clean` is true for the data of a paste (`commands::sanitize`).
-    Html { html: String, clean: bool },
+    /// `text` is the plain text of the same data, for the `dataTransfer` of the input events.
+    Html { html: String, text: String, clean: bool },
     /// The selected content goes away. A collapsed selection removes one unit before or after it.
     Delete { forward: bool, unit: Unit },
     /// The block of the selection splits (the Enter key).
@@ -274,7 +275,8 @@ fn target(vm: &mut Vm, doc: NodeId, edit: &Edit) -> Option<Target> {
 }
 
 /// Dispatches a `beforeinput` or an `input` event of an edit at the editing host.
-fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, data: Option<&str>, cancelable: bool, user: bool) -> JsResult<bool> {
+/// `transfer` has the plain text and the HTML of the `dataTransfer` of the event.
+fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, data: Option<&str>, transfer: Option<(&str, &str)>, cancelable: bool, user: bool) -> JsResult<bool> {
     let (k, i) = (vm.str(kind), vm.str(input_type));
     let d = match data {
         Some(d) => vm.str(d),
@@ -288,7 +290,11 @@ fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, data: Optio
         Value::obj(vm.new_array(values))
     };
     let composing = Value::bool(input_type.ends_with("CompositionText"));
-    let event = hook(vm, "makeInputEvent", &[k, i, d, Value::bool(cancelable), composing, range])?;
+    let (text, html) = match transfer {
+        Some((text, html)) => (vm.str(text), vm.str(html)),
+        None => (Value::NULL, Value::NULL),
+    };
+    let event = hook(vm, "makeInputEvent", &[k, i, d, Value::bool(cancelable), composing, range, text, html])?;
     super::events::fire_made(vm, t.host.value(), event, user)
 }
 
@@ -406,7 +412,7 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
             let pos = commands::delete_range(vm, host, t.start, t.end)?;
             caret(commands::insert_text(vm, pos, text)?)
         }
-        Edit::Html { html, clean } => {
+        Edit::Html { html, clean, .. } => {
             let pos = commands::delete_range(vm, host, t.start, t.end)?;
             let fragment = super::node::parse_fragment_for(vm, host, html)?;
             if *clean {
@@ -479,12 +485,22 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
         Edit::Text(text) | Edit::Replace { text, .. } | Edit::Composition { text, .. } | Edit::Commit { text, .. } => Some(text.clone()),
         _ => None,
     };
+    // The events of a paste and of a replacement have the content in `dataTransfer`, and `data` is null
+    // (Input Events, section 5.1.3).
+    let transfer = match &edit {
+        _ if !matches!(input_type, "insertFromPaste" | "insertReplacementText") => None,
+        Edit::Text(text) => Some((text.clone(), String::new())),
+        Edit::Html { html, text, .. } => Some((text.clone(), html.clone())),
+        _ => None,
+    };
+    let data = if transfer.is_some() { None } else { data };
+    let parts = transfer.as_ref().map(|(text, html)| (text.as_str(), html.as_str()));
     // The `compositionupdate` event is between the `beforeinput` event and the change (UI Events, section 3.8.5).
     let update = matches!(edit, Edit::Composition { .. } | Edit::Commit { update: true, .. });
     if before {
         // A listener cannot cancel the text of a composition (Input Events, section 5.1.1).
         let cancelable = input_type != "insertCompositionText" && input_type != "deleteCompositionText";
-        if !fire_input(vm, &t, "beforeinput", input_type, data.as_deref(), cancelable, user)? {
+        if !fire_input(vm, &t, "beforeinput", input_type, data.as_deref(), parts, cancelable, user)? {
             return Ok(true);
         }
         // The listeners can change the tree and the selection.
@@ -514,7 +530,7 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
         vm.doc_data_mut(doc).edits = edits;
     }
     if vm.is_connected(t.host) {
-        fire_input(vm, &t, "input", input_type, data.as_deref(), false, user)?;
+        fire_input(vm, &t, "input", input_type, data.as_deref(), parts, false, user)?;
     }
     Ok(true)
 }
@@ -541,7 +557,7 @@ fn exec_command(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let value = string(vm, arg(args, 2))?;
     let done = match name {
         "inserttext" => edit(vm, doc, Edit::Text(value), "insertText", false, false)?,
-        "inserthtml" => edit(vm, doc, Edit::Html { html: value, clean: false }, "insertHTML", false, false)?,
+        "inserthtml" => edit(vm, doc, Edit::Html { html: value, text: String::new(), clean: false }, "insertHTML", false, false)?,
         "delete" => edit(vm, doc, Edit::Delete { forward: false, unit: Unit::Char }, "deleteContentBackward", false, false)?,
         "forwarddelete" => edit(vm, doc, Edit::Delete { forward: true, unit: Unit::Char }, "deleteContentForward", false, false)?,
         "insertparagraph" => edit(vm, doc, Edit::Paragraph, "insertParagraph", false, false)?,

@@ -478,6 +478,31 @@ fn cut_and_paste_in_an_editing_host() {
     *board.0.borrow_mut() = ("1\n2".to_string(), String::new());
     h.key("Ctrl+v");
     assert_eq!(eval(&mut h, "e.innerHTML"), "Hello <b>big</b> wo1<br>2rld");
+    // The input events of a paste have the data in `dataTransfer`, and `data` is null. The object is read-only.
+    eval(&mut h, "var seen = []; var keep = null; const note = (ev) => { const t = ev.dataTransfer; keep = t; t.setData('text/plain', 'no'); t.clearData();
+        seen.push([ev.type, ev.data, t.types.join('+'), t.getData('text/plain'), t.getData('text/html')].join(' ')); };
+        e.addEventListener('beforeinput', note); e.addEventListener('input', note); 0");
+    h.key("Ctrl+v");
+    assert_eq!(eval(&mut h, "seen.splice(0).join(';')"), "beforeinput  text/plain 1\n2 ;input  text/plain 1\n2 ");
+    *board.0.borrow_mut() = ("bold".to_string(), "<b>bold</b>".to_string());
+    assert!(h.page.paste());
+    assert_eq!(eval(&mut h, "seen.splice(0).join(';')"), "beforeinput  text/plain+text/html bold <b>bold</b>;input  text/plain+text/html bold <b>bold</b>");
+    // A replacement of the host has the text in `dataTransfer` too.
+    assert!(h.page.replace_text("fix"));
+    assert_eq!(eval(&mut h, "seen.splice(0).join(';') + ' ' + log.slice(-1)[0].split(' ').slice(0, 3).join(' ')"), "beforeinput  text/plain fix ;input  text/plain fix  input insertReplacementText null");
+    // The other input events have no `dataTransfer`.
+    h.text("x");
+    assert_eq!(eval(&mut h, "e.removeEventListener('beforeinput', note); e.removeEventListener('input', note); log.length = 0; 0"), "0");
+    assert_eq!(eval(&mut h, "var none = 'unset'; e.addEventListener('input', (ev) => { none = ev.dataTransfer; }, { once: true }); 0"), "0");
+    h.text("y");
+    assert_eq!(eval(&mut h, "String(none)"), "null");
+    // A script makes an event with the object, and another value is an error.
+    assert_eq!(
+        eval(&mut h, "const dt = new DataTransfer(); dt.setData('text/plain', 'q'); const made = new InputEvent('input', { dataTransfer: dt });
+            let error = ''; try { new InputEvent('input', { dataTransfer: {} }); } catch (x) { error = x.name; }
+            [made.dataTransfer === dt, new InputEvent('input').dataTransfer, error].join()"),
+        "true,,TypeError"
+    );
     // A paste does not run a script: the page removes the elements and the attributes that run code.
     eval(&mut h, "e.innerHTML = 'ab'; getSelection().collapse(e.firstChild, 1); 0");
     *board.0.borrow_mut() = (

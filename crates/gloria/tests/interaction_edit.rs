@@ -104,6 +104,25 @@ fn keys_and_text_edit_a_text_area() {
 }
 
 #[test]
+fn a_replacement_of_the_host_replaces_the_selection() {
+    let mut h = harness(&format!("{PLAIN}<input id=t value='teh cat'><script>var log = []; var t = document.getElementById('t');
+        for (const type of ['beforeinput', 'input']) t.addEventListener(type, (e) => log.push(`${{e.type}} ${{e.inputType}} ${{e.data}} ${{e.dataTransfer}}`));</script>"));
+    h.set_marked("t", "[teh] cat");
+    h.page.eval("log.length = 0").unwrap();
+    assert!(h.page.replace_text("the"));
+    assert_eq!(h.marked("t"), "the| cat");
+    // A text control has the text in `data`, and `dataTransfer` is null (Input Events, section 5.1.3).
+    assert_eq!(h.page.eval("log.splice(0).join(';')").unwrap(), "beforeinput insertReplacementText the null;input insertReplacementText null null");
+    // A listener can cancel the replacement.
+    h.page.eval("t.addEventListener('beforeinput', (e) => e.preventDefault()); 0").unwrap();
+    assert!(!h.page.replace_text("x"));
+    assert_eq!(h.marked("t"), "the| cat");
+    // Without a text control and without an editing host, nothing takes the text.
+    h.page.eval("t.blur(); 0").unwrap();
+    assert!(!h.page.replace_text("x"));
+}
+
+#[test]
 fn a_composition_shows_and_is_not_in_the_value() {
     let mut h = harness(&format!("{PLAIN}<input id=t value=abc>"));
     h.set_marked("t", "ab|c");
