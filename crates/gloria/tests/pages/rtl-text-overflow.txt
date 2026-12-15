@@ -1,0 +1,31 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x200
+    block <body> 0,0 400x200
+      block <div#a> 0,0 100x20
+        line 0,0 100x20
+          text "…" 0,0 10x20
+          text "אבגדהוזחט" 10,0 90x20
+      block <div#b> 0,30 100x20
+        line 0,30 100x20
+          text "…" 0,30 10x20
+          text "ghijklmno" 10,30 90x20
+      block <div#c> 0,60 100x20
+        line 0,60 100x20
+          text "…" 0,60 10x20
+          inline <span#s> 10,60 50x20
+            text "הוזחט" 10,60 50x20
+          text "אבגד" 60,60 40x20
+      block <div#d> 0,90 100x20
+        line 0,90 100x20
+          text "…" 30,90 10x20
+          text "אבגדהו" 40,90 60x20
+      block <div#f> 0,120 100x20
+        line 0,120 100x20
+          text "אבגדהוזחטיךכלםמ" -50,120 150x20
+      block <div#g> 0,150 100x20
+        line 0,150 100x20
+          text "אבג" 70,150 30x20
+      block <div#h> 0,180 100x20
+        line 0,180 100x20
+          text "זחטיךכלםמ" 0,180 90x20
+          text "…" 90,180 10x20

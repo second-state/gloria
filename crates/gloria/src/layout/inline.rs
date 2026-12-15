@@ -1299,19 +1299,22 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     drop(leaves);
     super::meter::sub(leaf_bytes);
 
+    let overflows = if rtl { left + offset < left - 0.01 } else { x > right + 0.01 };
     if style.text_overflow == TextOverflow::Ellipsis
         && style.overflow_x != Overflow::Visible
         && container_width.is_finite()
         && !cx.is_measuring()
-        && x > right + 0.01
+        && overflows
     {
-        // The content of the line is wider than the line: an ellipsis replaces the end of the content.
+        // The content of the line is wider than the line: an ellipsis replaces the end of the content. The end
+        // is at the left in a paragraph from right to left.
         const ELLIPSIS: &str = "\u{2026}";
         let width = cx.measure(style, ELLIPSIS);
         let mut first = true;
-        if let Some(end) = cut_line(cx, &mut line_children, right - width, &mut first) {
-            line_children.push(Fragment::new(
-                Rect::new(end, baseline - strut.ascent, width, strut.ascent + strut.descent),
+        let limit = if rtl { left + width } else { right - width };
+        if let Some(end) = cut_line(cx, &mut line_children, limit, rtl, &mut first) {
+            let dots = Fragment::new(
+                Rect::new(if rtl { end - width } else { end }, baseline - strut.ascent, width, strut.ascent + strut.descent),
                 FragKind::Text(Box::new(TextFrag {
                     text: ELLIPSIS.to_string(),
                     style: b.style.clone(),
@@ -1323,7 +1326,13 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     src: (0, 0),
                 })),
                 Vec::new(),
-            ));
+            );
+            // The children of a line are in visual order.
+            if rtl {
+                line_children.insert(0, dots);
+            } else {
+                line_children.push(dots);
+            }
         }
     }
 
@@ -1333,53 +1342,86 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     Some(Line { fragment, baseline, content_width })
 }
 
-/// Removes the content of a line after `limit` (`text-overflow: ellipsis`). The fragment that crosses the limit
-/// becomes shorter: a text fragment keeps the characters that fit, and an atomic inline goes away.
-/// The first character or atomic inline of the line always stays. `first` is true until one stays.
+/// Removes the content of a line beyond `limit` (`text-overflow: ellipsis`): the content at the right of the
+/// limit, or the content at the left of it if `left` is true. The children are in visual order.
+/// The fragment that crosses the limit becomes shorter: a text fragment keeps the characters that fit, and an
+/// atomic inline goes away. The first character or atomic inline of the line always stays (in a line that
+/// loses its left part, that is the one at the right). `first` is true until one stays.
 /// Returns the place where the content ends now, or `None` if all the content is before the limit.
-fn cut_line(cx: &mut LayoutCx, children: &mut Vec<Fragment>, limit: f32, first: &mut bool) -> Option<f32> {
+fn cut_line(cx: &mut LayoutCx, children: &mut Vec<Fragment>, limit: f32, left: bool, first: &mut bool) -> Option<f32> {
     if crate::guard::stack_low() {
         return None;
     }
-    for i in 0..children.len() {
+    let count = children.len();
+    for step in 0..count {
+        let i = if left { count - 1 - step } else { step };
         let c = &mut children[i];
-        if c.rect.right() <= limit + 0.01 {
+        let inside = if left { c.rect.x >= limit - 0.01 } else { c.rect.right() <= limit + 0.01 };
+        if inside {
             *first = false;
             continue;
         }
-        let x = c.rect.x;
+        let (x, far) = (c.rect.x, c.rect.right());
+        // The width that the part that stays can have.
+        let room = if left { far - limit } else { limit - x };
         let (keep, end) = match &mut c.kind {
             FragKind::Text(t) => {
                 let st = t.style.clone();
-                let mut cut = 0;
-                let mut width = 0.0;
-                for (idx, ch) in t.text.char_indices() {
-                    let e = idx + ch.len_utf8();
-                    let w = cx.measure(&st, &t.text[..e]);
-                    if w <= limit - x + 0.01 || (*first && idx == 0) {
-                        cut = e;
-                        width = w;
+                // The part that stays is at the visual start of the line. A fragment from right to left has
+                // its logical start at the right.
+                let prefix = left == t.rtl;
+                let (mut from, mut to, mut width) = if prefix { (0, 0, 0.0) } else { (t.text.len(), t.text.len(), 0.0) };
+                let mut chars: Vec<(usize, char)> = t.text.char_indices().collect();
+                if !prefix {
+                    chars.reverse();
+                }
+                for (n, (idx, ch)) in chars.into_iter().enumerate() {
+                    let (s, e) = if prefix { (0, idx + ch.len_utf8()) } else { (idx, t.text.len()) };
+                    let w = cx.measure(&st, &t.text[s..e]);
+                    if w <= room + 0.01 || (*first && n == 0) {
+                        (from, to, width) = (s, e, w);
                     } else {
                         break;
                     }
                 }
-                t.text.truncate(cut);
+                // The range of the text node follows the text if one byte of the node is one byte of the text.
+                if (t.src.1 - t.src.0) as usize == t.text.len() {
+                    t.src = (t.src.0 + from as u32, t.src.0 + to as u32);
+                }
+                t.text = t.text[from..to].to_string();
                 c.rect.width = width;
-                (cut > 0, x + width)
+                if left {
+                    c.rect.x = far - width;
+                }
+                (to > from, if left { far - width } else { x + width })
             }
             FragKind::Box(bf) if bf.inline => {
-                let end = cut_line(cx, &mut c.children, limit - x, first).unwrap_or((limit - x).max(0.0));
-                c.rect.width = end;
-                (true, x + end)
+                if left {
+                    let start = cut_line(cx, &mut c.children, limit - x, true, first).unwrap_or((limit - x).min(far - x));
+                    for inner in &mut c.children {
+                        inner.rect.x -= start;
+                    }
+                    c.rect.x = x + start;
+                    c.rect.width = far - x - start;
+                    (true, x + start)
+                } else {
+                    let end = cut_line(cx, &mut c.children, limit - x, false, first).unwrap_or((limit - x).max(0.0));
+                    c.rect.width = end;
+                    (true, x + end)
+                }
             }
             // An atomic inline, or a line.
             _ if *first => {
                 *first = false;
                 continue;
             }
-            _ => (false, x),
+            _ => (false, if left { far } else { x }),
         };
-        children.truncate(if keep { i + 1 } else { i });
+        if left {
+            children.drain(..if keep { i } else { i + 1 });
+        } else {
+            children.truncate(if keep { i + 1 } else { i });
+        }
         return Some(end);
     }
     None

@@ -957,6 +957,10 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
   characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
   stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
+  The content of a paragraph from right to left overflows at the left: there the left part of the content goes
+  away, and the ellipsis is at the left end of the line. The cut is visual: a text fragment loses the characters
+  on the side of the cut, which are its last characters if the fragment and the cut have the same direction, and
+  its first characters if not (Latin text in a paragraph from right to left loses its start).
 - Bidirectional text: `crate::bidi` is the Unicode Bidirectional Algorithm (UAX 9, Unicode 17.0.0) with all rules
   (P2 and P3, X1 to X10, W1 to W7, N0 to N2, I1 and I2, L1 and L2). `scripts/gen-bidi-tables.py` writes its tables from
   the files of `scripts/get-ucd.sh`. `tests/bidi_conformance.rs` runs `BidiTest.txt` and `BidiCharacterTest.txt`
@@ -992,7 +996,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - The initial containing block has the principal direction of the document ("Overflow and scrolling"): a root
   element that is narrower than the viewport is at the right, and the rules above apply to the boxes whose
   containing block is the viewport.
-- These are not done for `rtl`: the ellipsis of `text-overflow` and the visual order of the text of a list marker.
+- This is not done for `rtl`: the visual order of the text of a list marker.
   The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
   `crates/gloria-ref/pages/bidi.html`.
 
