@@ -270,6 +270,114 @@ fn text_from_right_to_left_and_a_replaced_box() {
     assert_eq!(selection(&mut h), r#"b | "ab" 1 | "cd" 0"#);
 }
 
+/// Calls `Selection.modify` and gives the focus of the selection: the node and the offset.
+fn modify(h: &mut Harness, alter: &str, direction: &str, granularity: &str) -> String {
+    eval(
+        h,
+        &format!(
+            "(() => {{ const s = getSelection(); s.modify('{alter}', '{direction}', '{granularity}');
+                const n = s.focusNode; return (n.nodeType === 3 ? n.parentNode.id + ':' : n.nodeName.toLowerCase() + '#') + s.focusOffset + (s.isCollapsed ? '' : ' [' + s.toString() + ']'); }})()"
+        ),
+    )
+}
+
+#[test]
+fn modify_moves_the_focus_of_the_selection() {
+    // Each line has 10 characters: "one two" and "three four" are the lines of the first paragraph.
+    let mut h = page("<div style='width:100px'><p id=p>one two three four</p><p id=q>five six</p><p id=r>seven</p></div>");
+    eval(&mut h, "getSelection().collapse(p.firstChild, 1); 0");
+    assert_eq!(modify(&mut h, "move", "forward", "character"), "p:2");
+    assert_eq!(modify(&mut h, "move", "backward", "character"), "p:1");
+    assert_eq!(modify(&mut h, "move", "right", "character"), "p:2");
+    assert_eq!(modify(&mut h, "move", "left", "character"), "p:1");
+    assert_eq!(modify(&mut h, "move", "forward", "word"), "p:3");
+    assert_eq!(modify(&mut h, "move", "forward", "word"), "p:7");
+    assert_eq!(modify(&mut h, "move", "backward", "word"), "p:4");
+    assert_eq!(modify(&mut h, "move", "forward", "lineboundary"), "p:7");
+    assert_eq!(modify(&mut h, "move", "backward", "lineboundary"), "p:0");
+    assert_eq!(modify(&mut h, "move", "right", "lineboundary"), "p:7");
+    assert_eq!(modify(&mut h, "move", "left", "lineboundary"), "p:0");
+    // A line down keeps the horizontal place.
+    eval(&mut h, "getSelection().collapse(p.firstChild, 2); 0");
+    assert_eq!(modify(&mut h, "move", "forward", "line"), "p:10");
+    assert_eq!(modify(&mut h, "move", "backward", "line"), "p:2");
+    assert_eq!(modify(&mut h, "move", "forward", "paragraphboundary"), "p:18");
+    assert_eq!(modify(&mut h, "move", "backward", "paragraphboundary"), "p:0");
+    eval(&mut h, "getSelection().collapse(p.firstChild, 2); 0");
+    assert_eq!(modify(&mut h, "move", "forward", "paragraph"), "q:2");
+    assert_eq!(modify(&mut h, "move", "forward", "paragraph"), "r:2");
+    // The last paragraph: the move goes to its end.
+    assert_eq!(modify(&mut h, "move", "forward", "paragraph"), "r:5");
+    assert_eq!(modify(&mut h, "move", "backward", "paragraph"), "q:5");
+    assert_eq!(modify(&mut h, "move", "backward", "documentboundary"), "p:0");
+    assert_eq!(modify(&mut h, "move", "forward", "documentboundary"), "r:5");
+    // The end of the document: no place to go to.
+    assert_eq!(modify(&mut h, "move", "forward", "character"), "r:5");
+
+    // `extend` keeps the anchor. The keywords are not case-sensitive.
+    eval(&mut h, "getSelection().collapse(p.firstChild, 4); 0");
+    assert_eq!(modify(&mut h, "Extend", "FORWARD", "Word"), "p:7 [two]");
+    assert_eq!(modify(&mut h, "extend", "backward", "character"), "p:6 [tw]");
+    assert_eq!(eval(&mut h, "getSelection().anchorOffset"), "4");
+    assert_eq!(modify(&mut h, "extend", "backward", "lineboundary"), "p:0 [one ]");
+    assert_eq!(eval(&mut h, "getSelection().direction"), "backward");
+    // A move by a character from a range goes to the end of the range on that side.
+    eval(&mut h, "getSelection().setBaseAndExtent(p.firstChild, 1, p.firstChild, 5); 0");
+    assert_eq!(modify(&mut h, "move", "forward", "character"), "p:5");
+    eval(&mut h, "getSelection().setBaseAndExtent(p.firstChild, 1, p.firstChild, 5); 0");
+    assert_eq!(modify(&mut h, "move", "left", "character"), "p:1");
+
+    // A word that is not a keyword changes nothing, and a selection without a range stays empty.
+    assert_eq!(modify(&mut h, "move", "up", "character"), "p:1");
+    assert_eq!(modify(&mut h, "move", "forward", "sentence"), "p:1");
+    assert_eq!(modify(&mut h, "select", "forward", "character"), "p:1");
+    assert_eq!(eval(&mut h, "getSelection().removeAllRanges(); getSelection().modify('move', 'forward', 'character'); getSelection().rangeCount"), "0");
+    // The Range object of the selection follows, and the event comes.
+    assert_eq!(
+        eval(&mut h, "var changes = 0; document.addEventListener('selectionchange', () => changes++); getSelection().collapse(p.firstChild, 0); const g = getSelection().getRangeAt(0); getSelection().modify('move', 'forward', 'word'); g.startOffset"),
+        "3"
+    );
+    h.settle();
+    assert_eq!(eval(&mut h, "changes > 0"), "true");
+}
+
+#[test]
+fn modify_moves_on_the_screen_in_bidirectional_text() {
+    // "ab" then three Hebrew letters then "cd". On the screen: a b ג ב א c d. A letter has two bytes; the
+    // offsets of a script are UTF-16 code units.
+    let mut h = page("<p id=p>ab\u{5d0}\u{5d1}\u{5d2}cd</p><p id=q dir=rtl style='width:100px'>\u{5d0}\u{5d1} xy</p>");
+    eval(&mut h, "getSelection().collapse(p.firstChild, 1); 0");
+    // To the right: the places at 10, 20, 30, 40, 50, 60, 70. In the Hebrew run the offsets go down.
+    let mut seen = Vec::new();
+    for _ in 0..7 {
+        seen.push(modify(&mut h, "move", "right", "character"));
+    }
+    // After the end of the line, the move goes to the start of the next line.
+    assert_eq!(seen, ["p:2", "p:4", "p:3", "p:5", "p:6", "p:7", "q:0"]);
+    eval(&mut h, "getSelection().collapse(p.firstChild, 7); 0");
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        seen.push(modify(&mut h, "move", "left", "character"));
+    }
+    assert_eq!(seen, ["p:6", "p:5", "p:3", "p:4", "p:2", "p:1"]);
+    // `forward` and `backward` follow the order of the text.
+    eval(&mut h, "getSelection().collapse(p.firstChild, 2); 0");
+    assert_eq!(modify(&mut h, "move", "forward", "character"), "p:3");
+    assert_eq!(modify(&mut h, "move", "forward", "character"), "p:4");
+    // A block from right to left: `left` is forward in its Hebrew text, and the edges of the line change sides.
+    eval(&mut h, "getSelection().collapse(q.firstChild, 0); 0");
+    assert_eq!(modify(&mut h, "move", "left", "character"), "q:1");
+    assert_eq!(modify(&mut h, "move", "right", "character"), "q:0");
+    assert_eq!(modify(&mut h, "move", "left", "lineboundary"), "q:5");
+    assert_eq!(modify(&mut h, "move", "right", "lineboundary"), "q:0");
+    assert_eq!(modify(&mut h, "move", "left", "word"), "q:2");
+    // The arrow keys of the user move in the same way.
+    eval(&mut h, "getSelection().collapse(p.firstChild, 2); 0");
+    h.key("Shift+Right");
+    // The place at the right of the letter "b" is the place after the second Hebrew letter.
+    assert_eq!(h.page.selected_text(), "\u{5d0}\u{5d1}");
+}
+
 #[test]
 fn the_columns_of_a_multi_column_container() {
     // Two columns of 50px. The block has four lines: two in each column. It has one fragment for each column.

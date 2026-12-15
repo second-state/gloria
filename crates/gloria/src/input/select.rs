@@ -211,7 +211,8 @@ impl Page {
                 } else if word {
                     map.word(dom, text, focus, forward, root)
                 } else {
-                    map.step(dom, text, focus, forward, root)
+                    // One place on the screen: the key says the side, also in text of the other direction.
+                    map.visual_step(dom, text, focus, *key == Key::ArrowRight, root)
                 }
             }
             Key::ArrowUp | Key::ArrowDown => {

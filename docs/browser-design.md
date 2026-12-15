@@ -1001,9 +1001,9 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   marker `1.` of a list from right to left shows as `.1`. A marker in the line is text of the line.
 - A box with `position: relative` and with `left` and `right`: `right` wins if the containing block is from
   right to left (CSS 2.2, section 9.4.3). A float and a spanner of a multi-column container use `left`.
-- Not done for `rtl`: the caret of a text control and of the selection moves in logical order, not in visual
-  order (`Selection.modify` with `left` and `right` is visual, section 7); a float has no logical values
-  (`inline-start`, `inline-end`).
+- Not done for `rtl`: the caret of a text control moves in logical order, not in visual order (the caret of the
+  selection of a document and `Selection.modify` with `left` and `right` are visual, section 7); a float has
+  no logical values (`inline-start`, `inline-end`).
   The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
   `crates/gloria-ref/pages/bidi.html`.
 
@@ -2112,9 +2112,28 @@ a forced line break makes an empty text fragment that marks the end of its line.
   columns has one fragment for each column, and the map reads each of them.
 - A range gives rectangles (`Map::range_parts`): one part for each text fragment that the range touches, and one
   part for each replaced box in the range. The parts of a line that wraps are in each of its lines.
-- The keys move the focus of the selection in logical order: by a character, by a word, to the edge of the line,
+- The keys move the focus of the selection: by a character, by a word, to the edge of the line,
   and to the line above or below at the same horizontal place. The line below the last line of a column is the
   first line of the next column.
+- The left and the right arrow key move by one place on the screen (`Map::visual_step`): the next place of the
+  line on that side, also in text of the other direction. At the end of a line the move goes to the start of
+  the next line in the order of the text, or to the end of the line before; the direction of the block says
+  which. The moves by a word and to the edge of a line use the direction of the element: `right` is forward in
+  an element from left to right.
+- A boundary point at a change of the direction of the text has two places on the line. Its place is in the
+  fragment that has the direction of the block (`Map::text_place`). Thus each place of a line between two
+  characters has a boundary point. Not done: the end of a line whose last fragment has the other direction
+  has its place at the end of that fragment, not at the edge of the line.
+- `Selection.modify(alter, direction, granularity)` moves the focus with the same functions (`Map::moved`;
+  `$.selModify` in `js/editing.rs`). `alter` is `move` or `extend`. `direction` is `forward`, `backward`
+  (the order of the text), `left`, or `right` (the screen). `granularity` is `character`, `word`, `line`,
+  `lineboundary`, `paragraph`, `paragraphboundary`, or `documentboundary`. The keywords are not
+  case-sensitive, and another word changes nothing (`sentence` and `sentenceboundary` are not implemented).
+  A paragraph is the lines of one block. `paragraph` goes to the next paragraph at the same horizontal place;
+  without a next paragraph it goes to the edge of the paragraph. A move by a character from a range goes to
+  the end of the range on that side. In an editing host the focus stays in the host. A document of another
+  frame has no layout in the call, so the call changes nothing there. The call counts as steps of the task
+  for each line of the document.
 
 The input of the user:
 
@@ -2203,7 +2222,7 @@ The input of the user and its `inputType`:
 | `Page::cut`, Ctrl+X | `deleteByCut` | The selection goes to the clipboard and away. |
 | `Page::paste`, Ctrl+V | `insertFromPaste` | See "The paste" below. |
 
-The arrow keys, Home, and End move the caret in logical order through the elements of the host, by the same
+The arrow keys, Home, and End move the caret through the elements of the host, by the same
 functions as the selection of a document. The caret does not leave the host.
 
 Rules of the changes:
@@ -2297,8 +2316,7 @@ host have the same events in the same order (UI Events, section 3.8.5). The targ
 The tests are `crates/gloria/tests/composition_events.rs`.
 
 Not implemented: the other commands (lists, links, colors, alignment, `formatBlock`, `indent`, `styleWithCSS`),
-`InputEvent.dataTransfer`, the drop of dragged content, spelling, and
-`Selection.modify`. A text control in an editing host edits as a text control.
+`InputEvent.dataTransfer`, the drop of dragged content, and spelling. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
 
@@ -4355,7 +4373,7 @@ Not implemented:
   the changes that the range makes. The box of a range has the full box of each text node that the range
   touches: the offsets in a text node do not make it smaller.
 - `Selection`: the selection has at most one range. The selection of a text control stays separate
-  (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is not implemented.
+  (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is in section 7.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
 - `structuredClone`, the state of `history.pushState`, and each `postMessage` use one implementation of the
   structured clone algorithm (`serialize` and `deserialize` in `js/prelude.js`). It copies primitive values, plain

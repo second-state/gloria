@@ -4,7 +4,7 @@
 use super::{arg, hook, string, with_core, R};
 use crate::dom::{DomTree, NodeId, NodeKind, Pos};
 use crate::editing::commands::{self, Format, Snapshot};
-use crate::editing::geom::Map;
+use crate::editing::geom::{Grain, Map, Way};
 use crate::editing;
 use crate::style::WhiteSpace;
 use gloria_js::heap::WEC;
@@ -77,6 +77,64 @@ fn sel_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let to = ok.then(|| (from_units(vm, a, ao.max(0.0) as usize), from_units(vm, f, fo.max(0.0) as usize)));
     vm.set_selection_of(doc, to);
     Ok(Value::bool(ok))
+}
+
+/// The steps of the task for one `Selection.modify`, and for each line of the document: the call makes the
+/// places of the boundary points from the fragment tree.
+const MODIFY_STEPS: u64 = 200;
+const MODIFY_LINE_STEPS: u64 = 20;
+
+/// `$.selModify(document, alter, direction, granularity)`: moves the focus of the selection of the document
+/// that the page shows. An argument that is not a keyword changes nothing.
+fn sel_modify(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    let (alter, direction, granularity) = (string(vm, arg(args, 1))?, string(vm, arg(args, 2))?, string(vm, arg(args, 3))?);
+    let word = |text: &str, names: &[&str]| names.iter().position(|n| text.eq_ignore_ascii_case(n));
+    let (Some(alter), Some(way), Some(grain)) = (
+        word(&alter, &["move", "extend"]),
+        word(&direction, &["forward", "backward", "left", "right"]),
+        word(&granularity, &["character", "word", "line", "lineboundary", "paragraph", "paragraphboundary", "documentboundary"]),
+    ) else {
+        return Ok(Value::UNDEFINED);
+    };
+    let extend = alter == 1;
+    let way = [Way::Forward, Way::Backward, Way::Left, Way::Right][way];
+    let grain = [Grain::Character, Grain::Word, Grain::Line, Grain::LineBoundary, Grain::Paragraph, Grain::ParagraphBoundary, Grain::DocumentBoundary][grain];
+    // A document of another frame has no layout here.
+    if doc != vm.document() || !vm.doc_data(doc).shown {
+        return Ok(Value::UNDEFINED);
+    }
+    let Some((anchor, focus)) = vm.selection_of(doc) else { return Ok(Value::UNDEFINED) };
+    let Some(root) = editing::editing_host(vm, focus.node).or_else(|| vm.root_element()) else { return Ok(Value::UNDEFINED) };
+    vm.tick(MODIFY_STEPS)?;
+    if !extend && anchor != focus && grain == Grain::Character {
+        // The caret goes to the end of the selection on the side of the move.
+        let rtl = editing::element_of(vm, focus.node).and_then(|e| vm.style(e)).is_some_and(|s| s.direction == crate::style::Direction::Rtl);
+        let forward = match way {
+            Way::Forward => true,
+            Way::Backward => false,
+            Way::Left | Way::Right => (way == Way::Right) != rtl,
+        };
+        let anchor_first = editing::compare(vm, anchor, focus) == Ordering::Less;
+        let to = if forward == anchor_first { focus } else { anchor };
+        vm.set_selection_of(doc, Some((to, to)));
+        return Ok(Value::UNDEFINED);
+    }
+    let found = with_core(vm, |vm, core| {
+        core.update_layout(vm);
+        core.update_sticky(vm);
+        let fragment = core.current_fragment(vm)?;
+        let map = Map::build(vm, fragment, core.scroll);
+        let to = map.moved(vm, core.hosts.text.as_mut(), focus, way, grain, root);
+        Some((to, map.lines.len() as u64))
+    })
+    .flatten();
+    let Some((to, lines)) = found else { return Ok(Value::UNDEFINED) };
+    vm.tick(lines * MODIFY_LINE_STEPS)?;
+    if let Some(to) = to {
+        vm.set_selection_of(doc, Some(if extend { (anchor, to) } else { (to, to) }));
+    }
+    Ok(Value::UNDEFINED)
 }
 
 /// `$.selWatch(document)`: a script has the Range object of the selection. The page asks the bindings for the
@@ -566,6 +624,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("selGet", 1, sel_get),
         ("selSet", 5, sel_set),
         ("selWatch", 1, sel_watch),
+        ("selModify", 4, sel_modify),
         ("execCommand", 3, exec_command),
         ("commandSupported", 1, command_supported),
         ("commandEnabled", 2, command_enabled),

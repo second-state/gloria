@@ -73,6 +73,27 @@ pub(crate) struct Place {
     pub boxed: Option<NodeId>,
 }
 
+/// The direction of a move of the focus of the selection (`Selection.modify`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    Forward,
+    Backward,
+    Left,
+    Right,
+}
+
+/// The size of a move of the focus of the selection (`Selection.modify`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Grain {
+    Character,
+    Word,
+    Line,
+    LineBoundary,
+    Paragraph,
+    ParagraphBoundary,
+    DocumentBoundary,
+}
+
 pub(crate) struct Map {
     pub lines: Vec<Line>,
     /// The leaves of each text node and of each `br` element.
@@ -317,6 +338,11 @@ impl Map {
             .or_else(|| leaves.iter().rev().find(|at| self.text_leaf(**at).is_some_and(|t| t.src.1 < pos.offset)))
             .or(leaves.first())
             .copied()?;
+        // Two fragments of the line can have the offset, at a change of the direction of the text. The place
+        // is in the fragment that has the direction of the block (the same rule as other browsers).
+        let base = Self::is_rtl(dom, self.lines[at.0].block);
+        let has = |o: &(usize, usize)| o.0 == at.0 && self.text_leaf(*o).is_some_and(|t| t.src.0 <= pos.offset && pos.offset <= t.src.1 && t.rtl == base);
+        let at = if self.text_leaf(at).is_some_and(|t| t.rtl != base) { leaves.iter().rev().find(|o| has(o)).copied().unwrap_or(at) } else { at };
         let leaf = self.leaf(at);
         let t = self.text_leaf(at)?;
         let offset = pos.offset.clamp(t.src.0, t.src.1);
@@ -562,6 +588,120 @@ impl Map {
             }
         }
         None
+    }
+
+    /// The boundary points of a line with their horizontal places, in the subtree of `root`.
+    fn line_stops(&self, dom: &Dom, host: &mut dyn TextHost, line: usize, root: NodeId) -> Vec<(f32, Pos)> {
+        let mut out = Vec::new();
+        for leaf in &self.lines[line].leaves {
+            let mut points = Vec::new();
+            match &leaf.kind {
+                LeafKind::Text(t) if dom.text(t.node).is_some() && !t.text.is_empty() => {
+                    points.extend(t.pairs(dom).into_iter().map(|p| Pos::new(t.node, p.0)));
+                }
+                _ => {
+                    if let Some((a, b)) = self.leaf_ends(dom, leaf) {
+                        points.extend([a, b]);
+                    }
+                }
+            }
+            for p in points {
+                if !dom.composed_contains(root, p.node) {
+                    continue;
+                }
+                // The place at a soft line break is on the later line: it is not a stop of this line.
+                if let Some(place) = self.place(dom, host, p).filter(|place| place.leaf.is_none_or(|at| at.0 == line)) {
+                    out.push((place.rect.x, p));
+                }
+            }
+        }
+        out
+    }
+
+    fn is_rtl(dom: &Dom, n: Option<NodeId>) -> bool {
+        n.and_then(|n| super::element_of(dom, n)).and_then(|e| dom.style(e)).is_some_and(|s| s.direction == Direction::Rtl)
+    }
+
+    /// The boundary point one place at the right of `pos` on the screen (`right`), or at the left. In a line
+    /// with text of the two directions, the move follows the screen, not the order of the text. At the end
+    /// of a line the move goes to the next line or to the line before, as the direction of the block says.
+    pub(crate) fn visual_step(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, right: bool, root: NodeId) -> Option<Pos> {
+        let place = self.place(dom, host, pos)?;
+        let Some(line) = self.line_of(dom, &place, root) else {
+            return self.step(dom, host, pos, right != Self::is_rtl(dom, Some(pos.node)), root);
+        };
+        let here = place.rect;
+        let gap = |x: f32| if right { x - here.x } else { here.x - x };
+        let stops = self.line_stops(dom, host, line, root);
+        if let Some(s) = stops.iter().filter(|s| gap(s.0) > 0.5).min_by(|a, b| gap(a.0).total_cmp(&gap(b.0))) {
+            return Some(self.canon(dom, host, s.1));
+        }
+        let forward = right != Self::is_rtl(dom, self.lines[line].block);
+        let lines = self.lines_in(dom, Some(root), true);
+        let at = lines.iter().position(|i| *i == line)?;
+        let next = if forward { lines.get(at + 1).copied() } else { at.checked_sub(1).map(|i| lines[i]) }?;
+        // The move comes into the other line at its start in the order of the text, or at its end.
+        let stops = self.line_stops(dom, host, next, root).into_iter().map(|s| s.1);
+        let to = if forward { stops.min_by(|a, b| compare(dom, *a, *b)) } else { stops.max_by(|a, b| compare(dom, *a, *b)) }?;
+        Some(self.canon(dom, host, to))
+    }
+
+    /// The first boundary point of the paragraph of `pos`, or the last one (`end`). A paragraph is the lines of
+    /// one block.
+    fn paragraph_edge(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, end: bool, root: NodeId) -> Option<Pos> {
+        let place = self.place(dom, host, pos)?;
+        let block = self.lines[self.line_of(dom, &place, root)?].block;
+        let ends = self.lines_in(dom, Some(root), true).into_iter().filter(|i| self.lines[*i].block == block).flat_map(|i| self.lines[i].leaves.iter()).filter_map(|l| self.leaf_ends(dom, l));
+        let found = if end { ends.map(|e| e.1).max_by(|a, b| compare(dom, *a, *b)) } else { ends.map(|e| e.0).min_by(|a, b| compare(dom, *a, *b)) }?;
+        Some(self.canon(dom, host, found))
+    }
+
+    /// The boundary point in the next paragraph (`down`) or in the paragraph before, at the horizontal place of
+    /// `pos`. Without such a paragraph: the edge of the paragraph of `pos`.
+    fn paragraph_step(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, down: bool, root: NodeId) -> Option<Pos> {
+        let place = self.place(dom, host, pos)?;
+        let block = self.lines[self.line_of(dom, &place, root)?].block;
+        let mut cur = pos;
+        for _ in 0..self.lines.len() {
+            let Some(next) = self.vertical(dom, host, cur, down, place.rect.x, root) else { break };
+            if next == cur {
+                break;
+            }
+            cur = next;
+            let line = self.place(dom, host, cur).and_then(|p| self.line_of(dom, &p, root));
+            if line.is_some_and(|i| self.lines[i].block != block) {
+                return Some(cur);
+            }
+        }
+        self.paragraph_edge(dom, host, pos, down, root)
+    }
+
+    /// The boundary point that a move of the focus of the selection gives (`Selection.modify`). `Left` and
+    /// `Right` are directions on the screen. `None` if the move has no place to go to.
+    pub(crate) fn moved(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, way: Way, grain: Grain, root: NodeId) -> Option<Pos> {
+        // The direction in the order of the text, for the moves that have no visual form.
+        let forward = match way {
+            Way::Forward => true,
+            Way::Backward => false,
+            Way::Left | Way::Right => (way == Way::Right) != Self::is_rtl(dom, Some(pos.node)),
+        };
+        // A move by lines goes down for `forward` and for `right`.
+        let down = matches!(way, Way::Forward | Way::Right);
+        match grain {
+            Grain::Character => match way {
+                Way::Left | Way::Right => self.visual_step(dom, host, pos, way == Way::Right, root),
+                _ => self.step(dom, host, pos, forward, root),
+            },
+            Grain::Word => self.word(dom, host, pos, forward, root),
+            Grain::Line => {
+                let x = self.place(dom, host, pos)?.rect.x;
+                Some(self.vertical(dom, host, pos, down, x, root).unwrap_or_else(|| self.edge(dom, host, root, down)))
+            }
+            Grain::LineBoundary => self.line_edge(dom, host, pos, forward, root),
+            Grain::Paragraph => self.paragraph_step(dom, host, pos, down, root),
+            Grain::ParagraphBoundary => self.paragraph_edge(dom, host, pos, forward, root),
+            Grain::DocumentBoundary => Some(self.edge(dom, host, root, forward)),
+        }
     }
 
     /// The boundary point one word after `pos`, or one word before it.

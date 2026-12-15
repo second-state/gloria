@@ -831,6 +831,8 @@ try {
   rgs.extend(rg.lastChild, 0);
   rgs.setPosition(rg.lastChild, 0);
   say('selection4 ' + rgs.anchorNode.nodeName + ' ' + rgs.type);
+  rgs.modify('extend', 'backward', 'character');
+  rgs.modify('move', 'right', 'lineboundary');
   const srs = own(new StaticRange(D({ startContainer: rg.firstChild, startOffset: 1, endContainer: rg.lastChild, endOffset: 0 })));
   const sre = own(new InputEvent('beforeinput', D({ targetRanges: L(srs) })));
   const cme = own(new CompositionEvent('compositionupdate', D({ data: 'ni', bubbles: true })));
