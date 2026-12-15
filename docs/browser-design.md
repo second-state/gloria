@@ -3849,9 +3849,9 @@ Implemented:
   the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
   copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
   one-line field, vertical scroll in a text area, a caret that blinks, and Enter as implicit submission.
-  - `text-align` moves each line that is narrower than the content box to the center or to the right edge
-    (`input::text::Line::x`). One pixel at the right edge stays free for the caret. A line that is wider than the
-    box starts at the left edge, so the control scrolls. `justify` is `start`. The placeholder has the same place.
+  - `text-align` moves each line that is narrower than the content box. `start` and `end` follow the `direction`
+    of the control. A line that is wider than the box starts at the left edge, so the control scrolls. The
+    placeholder has the same place.
   - Undo and redo (`input/history.rs`; tests: `crates/gloria/tests/interaction_undo.rs`). Each text control has a
     history of its states: the value and the selection before each edit. Ctrl+Z or Meta+Z takes back an edit, and
     Ctrl+Y, Ctrl+Shift+Z, or Meta+Shift+Z does it again. A host with its own menu calls `Page::undo` and
@@ -3872,7 +3872,9 @@ Implemented:
     `step=any` moves by one hundredth of its range.
   - The value sanitization algorithm puts each new value into the range and on a step. The default actions run
     after the listeners of `mousedown` and `keydown`, and a listener can cancel them.
-  - Not implemented: a vertical slider, a slider from right to left, and the ticks of a `datalist`.
+  - A slider with `direction: rtl` goes from right to left: the smallest value is at the right end, and the left
+    arrow makes the value larger.
+  - Not implemented: a vertical slider and the ticks of a `datalist`.
 - Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
   `details` and `summary` (see below), `disabled` on a control and on a `fieldset`.
   The drop-down list has a row with the `label` of each `optgroup` before the first option of the group, in a bold

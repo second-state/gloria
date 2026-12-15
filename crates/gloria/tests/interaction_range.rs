@@ -168,3 +168,25 @@ fn a_slider_that_a_listener_removes_ends_the_drag() {
     h.up(x + 50.0, y);
     assert_eq!(log(&mut h), "input 30, input 70");
 }
+
+#[test]
+fn a_slider_goes_from_right_to_left_in_a_box_with_that_direction() {
+    let mut h = harness(&format!("{PLAIN}<div dir=rtl style='width:300px'>{SLIDER}</div>"));
+    // The value 50 is in the middle. The smallest value is at the right end.
+    let r = h.rect("r");
+    assert_eq!(thumb(&h).x, r.x + 50.0);
+    h.page.eval("r.value = 10").unwrap();
+    h.settle();
+    assert_eq!(thumb(&h).x, r.x + 90.0);
+    // A press 20 pixels from the right end of the travel gives the value 20.
+    let y = r.y + r.height / 2.0;
+    h.click(r.x + 8.0 + 80.0, y);
+    assert_eq!(h.value("r"), "20");
+    assert_eq!(log(&mut h), "input 20, change 20");
+    // The left arrow goes to the larger values. The up arrow does too, as in each direction.
+    h.steps("Left Left Right Up");
+    assert_eq!(h.value("r"), "22");
+    h.key("Home");
+    assert_eq!(h.value("r"), "0");
+    assert_eq!(thumb(&h).x, r.x + 100.0);
+}

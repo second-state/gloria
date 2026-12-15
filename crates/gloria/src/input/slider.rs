@@ -10,6 +10,7 @@ use crate::forms::{self, number};
 use crate::geom::{Color, Edges, Radii, Rect};
 use crate::page::{DomEvent, Key, Page};
 use crate::paint::{BorderStyle, DisplayItem};
+use crate::style::Direction;
 
 /// The slider that the pointer drags.
 pub(crate) struct SliderDrag {
@@ -44,19 +45,31 @@ impl Page {
         if max > min { ((v - min) / (max - min)).clamp(0.0, 1.0) as f32 } else { 0.0 }
     }
 
+    /// True if the slider goes from right to left: its `direction` is `rtl`.
+    fn slider_rtl(&self, n: NodeId) -> bool {
+        self.dom.style(n).is_some_and(|s| s.direction == Direction::Rtl)
+    }
+
     /// The display items of a slider, relative to its content box: the track, its part below the value, and
     /// the thumb.
     fn paint_slider(&self, n: NodeId, geom: &BoxGeom) -> Vec<DisplayItem> {
         let content = geom.content();
         let d = THUMB.min(content.height).min(content.width);
-        let x = self.slider_part(n) * (content.width - d);
+        // In a box from right to left, the smallest value is at the right end.
+        let rtl = self.slider_rtl(n);
+        let part = self.slider_part(n);
+        let x = if rtl { 1.0 - part } else { part } * (content.width - d);
         let top = (content.height - TRACK.min(content.height)) / 2.0;
         let track = Rect::new(0.0, top, content.width, TRACK.min(content.height));
         let round = |r: f32| Radii([(r, r); 4]);
         let color = if forms::is_disabled(&self.dom, n) { OFF } else { ACCENT };
         vec![
             DisplayItem::Rect { rect: track, color: TRACK_COLOR, radii: round(TRACK / 2.0) },
-            DisplayItem::Rect { rect: Rect::new(0.0, top, x + d / 2.0, track.height), color, radii: round(TRACK / 2.0) },
+            if rtl {
+                DisplayItem::Rect { rect: Rect::new(x + d / 2.0, top, content.width - x - d / 2.0, track.height), color, radii: round(TRACK / 2.0) }
+            } else {
+                DisplayItem::Rect { rect: Rect::new(0.0, top, x + d / 2.0, track.height), color, radii: round(TRACK / 2.0) }
+            },
             DisplayItem::Rect { rect: Rect::new(x, (content.height - d) / 2.0, d, d), color, radii: round(d / 2.0) },
         ]
     }
@@ -108,6 +121,7 @@ impl Page {
         let d = THUMB.min(content.height).min(content.width);
         let travel = content.width - d;
         let part = if travel > 0.0 { ((x - content.x - d / 2.0) / travel).clamp(0.0, 1.0) } else { 0.0 };
+        let part = if self.slider_rtl(n) { 1.0 - part } else { part };
         let (min, max) = span(&number::limits(&self.dom, n, "range"));
         if self.set_slider(n, min + f64::from(part) * (max - min)) {
             self.dispatch_event(n, DomEvent::new("input", true, false));
@@ -154,9 +168,12 @@ impl Page {
         let step = limits.step.unwrap_or((max - min) / 100.0);
         let page = step.max((max - min) / 10.0);
         let v = number::to_number("range", &forms::value(&self.dom, n)).unwrap_or(min);
+        // The arrow that points to the end of the track with the largest value makes the value larger.
+        let rtl = self.slider_rtl(n);
         let to = match key {
-            Key::ArrowRight | Key::ArrowUp => v + step,
-            Key::ArrowLeft | Key::ArrowDown => v - step,
+            Key::ArrowUp => v + step,
+            Key::ArrowDown => v - step,
+            Key::ArrowRight | Key::ArrowLeft => v + if (*key == Key::ArrowRight) != rtl { step } else { -step },
             Key::PageUp => v + page,
             Key::PageDown => v - page,
             Key::Home => min,
