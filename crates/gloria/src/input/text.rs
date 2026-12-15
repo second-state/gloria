@@ -192,11 +192,12 @@ impl TextLayout {
         if source.multiline {
             let how = Wrap {
                 tailor: Tailor::new(style, false),
+                width,
                 anywhere: style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord,
             };
             let mut start = 0;
             for part in display.split('\n') {
-                wrap(host, font, size, part, start, width, &how, &mut lines);
+                wrap(host, font, size, part, start, &how, &mut lines);
                 start += part.len() + 1;
             }
             for (i, line) in lines.iter_mut().enumerate() {
@@ -368,6 +369,8 @@ impl TextLayout {
 /// How the lines of a text control break: the properties of CSS Text of its style.
 struct Wrap {
     tailor: Tailor,
+    /// The width of the box.
+    width: f32,
     /// A word that is wider than the box breaks between two clusters (`overflow-wrap`).
     anywhere: bool,
 }
@@ -380,7 +383,8 @@ fn hangs(c: char) -> bool {
 /// Breaks one paragraph into lines. A line breaks at a break opportunity of the Unicode Line Breaking Algorithm
 /// (`crate::linebreak`), as a line of the inline layout does. The white space is preserved, and the spaces at the
 /// end of a line stay on that line. A word that is wider than the box breaks between two clusters.
-fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usize, width: f32, how: &Wrap, lines: &mut Vec<Line>) {
+fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usize, how: &Wrap, lines: &mut Vec<Line>) {
+    let width = how.width;
     let breaks = plain_breaks(text, &how.tailor);
     // The byte offset of each place where a line can end, with true for a place where it must end.
     let mut stops: Vec<(usize, bool)> = text
