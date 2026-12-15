@@ -857,7 +857,11 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "align-items" => return kw(&s.align_items),
         "border-collapse" => return kw(&s.border_collapse),
         "table-layout" => return kw(&s.table_layout),
-        "list-style-type" => return kw(&s.list_style_type),
+        "list-style-type" => match &s.list_style_type {
+            crate::style::ListStyleType::None => "none".to_string(),
+            crate::style::ListStyleType::Style(style) => crate::css::counter::style_text(style),
+            crate::style::ListStyleType::Str(text) => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
+        },
         "column-span" => return kw(&s.column_span),
         "column-fill" => return kw(&s.column_fill),
         "column-rule-style" => return kw(&s.column_rule_style),

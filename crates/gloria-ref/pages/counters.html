@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Counter styles</title>
+<style>
+  body { margin: 20px; font: 15px/1.5 sans-serif; background: #f4f1ea; color: #1f2933; }
+  h2 { font-size: 16px; margin: 18px 0 6px; }
+  ol, ul { margin: 0 0 4px; padding-left: 90px; background: white; }
+  li::marker { color: #2463eb; }
+  .row { display: flex; gap: 16px; }
+  .row > * { flex: 1; }
+
+  /* One rule for each system. */
+  @counter-style thumbs { system: cyclic; symbols: "+" "-" "="; suffix: " " }
+  @counter-style corner { system: fixed; symbols: A B C; suffix: ": " }
+  @counter-style footnote { system: symbolic; symbols: "*" "+" "#"; suffix: " " }
+  @counter-style go { system: alphabetic; symbols: o x; prefix: "("; suffix: ") " }
+  @counter-style trinary { system: numeric; symbols: "0" "1" "2"; pad: 4 "0" }
+  @counter-style dice { system: additive; additive-symbols: 6 "VI", 5 "V", 1 "I"; suffix: " | " }
+  @counter-style chapter { system: extends upper-roman; prefix: "Ch. "; suffix: " - " }
+  @counter-style account { system: extends decimal; negative: "(" ")" }
+
+  /* A range with a fallback: the values 3 and 4 use the other style. */
+  @counter-style few { system: cyclic; symbols: "few"; range: 1 2, 5 infinite; fallback: lower-greek }
+
+  /* A cycle of `extends` is `decimal`. */
+  @counter-style loop-a { system: extends loop-b }
+  @counter-style loop-b { system: extends loop-a }
+
+  #outline { counter-reset: part; list-style: none; padding-left: 12px; }
+  #outline > li { counter-increment: part; }
+  #outline > li::before { content: counter(part, chapter) " (" counter(part, trinary) ") "; color: #e4572e; }
+  #outline ol { counter-reset: step; list-style: none; padding-left: 24px; }
+  #outline ol li { counter-increment: step; }
+  #outline ol li::before { content: counters(part, ".", go) "/" counter(step, symbols(cyclic "a" "b")) " "; color: #0a7f3f; }
+</style>
+</head>
+<body>
+<h2>The systems of @counter-style</h2>
+<div class="row">
+  <ol style="list-style-type: thumbs"><li>cyclic</li><li>cyclic</li><li>cyclic</li><li>cyclic</li></ol>
+  <ol style="list-style-type: corner"><li>fixed</li><li>fixed</li><li>fixed</li><li>fixed</li></ol>
+  <ol style="list-style-type: footnote"><li>symbolic</li><li>symbolic</li><li>symbolic</li><li>symbolic</li></ol>
+</div>
+<div class="row">
+  <ol style="list-style-type: go"><li>alphabetic</li><li>alphabetic</li><li>alphabetic</li><li>alphabetic</li></ol>
+  <ol style="list-style-type: trinary"><li>numeric</li><li>numeric</li><li>numeric</li><li>numeric</li></ol>
+  <ol style="list-style-type: dice" start="5"><li>additive</li><li>additive</li><li>additive</li><li>additive</li></ol>
+</div>
+<div class="row">
+  <ol style="list-style-type: chapter"><li>extends</li><li>extends</li><li>extends</li><li>extends</li></ol>
+  <ol style="list-style-type: account" start="-2"><li>negative</li><li>negative</li><li>negative</li><li>negative</li></ol>
+  <ol style="list-style-type: few"><li>range</li><li>range</li><li>fallback</li><li>fallback</li></ol>
+</div>
+
+<h2>symbols(), a cycle, and a name without a rule</h2>
+<div class="row">
+  <ol style="list-style-type: symbols(cyclic '>' '>>')"><li>symbols</li><li>symbols</li><li>symbols</li></ol>
+  <ol style="list-style-type: loop-a"><li>cycle</li><li>cycle</li><li>cycle</li></ol>
+  <ol style="list-style: inside no-such-style"><li>no rule</li><li>no rule</li><li>no rule</li></ol>
+</div>
+
+<h2>Predefined styles</h2>
+<div class="row">
+  <ol style="list-style-type: decimal-leading-zero" start="9"><li>leading zero</li><li>leading zero</li></ol>
+  <ol style="list-style-type: lower-roman" start="9"><li>roman</li><li>roman</li></ol>
+  <ol style="list-style-type: upper-alpha" start="26"><li>alpha</li><li>alpha</li></ol>
+</div>
+<div class="row">
+  <ol style="list-style-type: lower-greek"><li>greek</li><li>greek</li></ol>
+  <ol style="list-style-type: georgian" start="11"><li>georgian</li><li>georgian</li></ol>
+  <ol style="list-style-type: armenian" start="11"><li>armenian</li><li>armenian</li></ol>
+</div>
+<div class="row">
+  <ol style="list-style-type: hebrew" start="15"><li>hebrew</li><li>hebrew</li></ol>
+  <ol style="list-style-type: arabic-indic" start="9"><li>arabic-indic</li><li>arabic-indic</li></ol>
+  <ol style="list-style-type: devanagari" start="9"><li>devanagari</li><li>devanagari</li></ol>
+</div>
+<div class="row">
+  <ol style="list-style-type: simp-chinese-informal" start="19"><li>chinese</li><li>chinese</li></ol>
+  <ol style="list-style-type: trad-chinese-formal" start="101"><li>chinese</li><li>chinese</li></ol>
+  <ol style="list-style-type: japanese-informal" start="110"><li>japanese</li><li>japanese</li></ol>
+</div>
+<div class="row">
+  <ol style="list-style-type: korean-hangul-formal" start="21"><li>korean</li><li>korean</li></ol>
+  <ol style="list-style-type: katakana" start="5"><li>katakana</li><li>katakana</li></ol>
+  <ol style="list-style-type: ethiopic-numeric" start="99"><li>ethiopic</li><li>ethiopic</li></ol>
+</div>
+<div class="row">
+  <ul style="list-style-type: disc"><li>disc</li></ul>
+  <ul style="list-style-type: circle"><li>circle</li></ul>
+  <ul style="list-style-type: square"><li>square</li></ul>
+</div>
+
+<h2>counter() and counters()</h2>
+<ol id="outline">
+  <li>Part<ol><li>step</li><li>step</li></ol></li>
+  <li>Part<ol><li>step</li></ol></li>
+</ol>
+</body>
+</html>

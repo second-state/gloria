@@ -23,6 +23,8 @@ pub enum Sv {
     /// A list of filter functions. An empty list is `none`.
     Filters(Vec<FilterFn<Len>>),
     Str(String),
+    /// A counter style: the value of `list-style-type`.
+    CounterStyle(CounterStyle),
     DecorLines(u8),
     Tracks(Rc<TrackList<Len>>),
     AutoTracks(Vec<TrackSize<Len>>),
@@ -887,9 +889,12 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Pair(Len::Px(x), Len::Px(y)))
         }
         Syn::Content => kw(input, &["normal", "none"]).or_else(|_| parse_content(input).map(Sv::Content)),
-        Syn::ListType => ident_in(input, |s| ListStyleType::from_kw(s).is_some())
+        // `none`, a string, the name of a counter style, or `symbols()`. Each name is valid: a name without an
+        // `@counter-style` rule is `decimal` (CSS Counter Styles 3, section 2).
+        Syn::ListType => ident_in(input, |s| s == "none")
             .map(Sv::Kw)
-            .or_else(|_| input.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())),
+            .or_else(|_| input.try_parse(|i| i.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())))
+            .or_else(|_| super::counter::parse_counter_style(input).map(Sv::CounterStyle)),
         Syn::Counters(default) => {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::Counters(Vec::new()));
@@ -1006,10 +1011,9 @@ fn parse_content(input: &mut Parser) -> PR<Vec<ContentItem>> {
             .parse_nested_block(|i| {
                 let style = |i: &mut Parser| -> PR<CounterStyle> {
                     if i.try_parse(|i| i.expect_comma()).is_err() {
-                        return Ok(CounterStyle::Decimal);
+                        return Ok(CounterStyle::named("decimal"));
                     }
-                    let s = parse_ident(i)?;
-                    CounterStyle::from_kw(&s).ok_or(())
+                    super::counter::parse_counter_style(i)
                 };
                 let r: PR<ContentItem> = (|| match name.as_str() {
                     "attr" => {

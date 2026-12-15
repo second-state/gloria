@@ -1,0 +1,30 @@
+<!doctype html>
+<style>
+body { margin: 0; }
+ol, ul { margin: 0; padding-left: 120px; }
+@counter-style thumbs { system: cyclic; symbols: "+" "-"; suffix: " " }
+@counter-style box { system: fixed; symbols: A B; suffix: ": " }
+@counter-style foot { system: symbolic; symbols: "*" "!"; suffix: ") " }
+@counter-style ab { system: alphabetic; symbols: a b; prefix: "(" ; suffix: ")" }
+@counter-style tri { system: numeric; symbols: "0" "1" "2"; pad: 3 "0"; negative: "(" ")" }
+@counter-style dice { system: additive; additive-symbols: 6 six, 5 five, 1 one; suffix: "> " }
+@counter-style section { system: extends decimal; prefix: "S "; suffix: " - " }
+#n { counter-reset: n; list-style: none; }
+#n li { counter-increment: n 4; }
+#n li::before { content: counter(n, dice) "/" counters(n, ".", tri) "/" counter(n, symbols(cyclic "x" "y" "z")) " "; }
+</style>
+<ol id=a style="list-style-type: thumbs"><li>one</li><li>two</li><li>three</li></ol>
+<ol id=b style="list-style-type: box"><li>one</li><li>two</li><li>three</li></ol>
+<ol id=c style="list-style-type: foot" start=2><li>two</li><li>three</li></ol>
+<ol id=d style="list-style-type: ab" start=3><li>three</li></ol>
+<ol id=e style="list-style-type: tri" start=-4><li>minus four</li><li>minus three</li></ol>
+<ol id=f style="list-style-type: dice" start=7><li>seven</li><li>eight</li></ol>
+<ol id=g style="list-style-type: section"><li>one</li></ol>
+<ol id=h style="list-style: inside section"><li>in</li></ol>
+<ol id=i style="list-style: inside ab"><li>in</li></ol>
+<ol id=j style="list-style-type: symbols('*' '!')" start=3><li>three</li></ol>
+<ol id=k style="list-style-type: japanese-formal" start=21><li>w</li></ol>
+<ol id=l style="list-style-type: ethiopic-numeric" start=100><li>w</li></ol>
+<ol id=m style="list-style-type: hebrew; direction: rtl" start=15><li>w</li></ol>
+<ol id=n><li>a<ol id=n2><li>b</li></ol></li></ol>
+<ol id=o style="list-style-type: not-defined"><li>w</li></ol>

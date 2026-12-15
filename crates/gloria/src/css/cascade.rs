@@ -221,6 +221,23 @@ pub(crate) struct Scopes {
     pub(crate) features: Option<Rc<Features>>,
 }
 
+impl Scopes {
+    /// The `@counter-style` rule for a name in a style of an element. The name is in the scope of a tree
+    /// (CSS Scoping, section 3.5), with the order of the `@keyframes` rules: the rules of the tree of the element
+    /// come first, then the rules of its shadow tree (for a name in a rule with `:host`), then the rules of the
+    /// document (`doc`).
+    pub(crate) fn counter_style(&self, doc: &RuleSet, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<super::counter::CounterStyleRule>> {
+        if !self.sets.is_empty() {
+            for root in [dom.containing_shadow_root(node), dom.shadow_root(node)].into_iter().flatten() {
+                if let Some(rule) = self.sets.get(&root).and_then(|set| set.counter_style(name)) {
+                    return Some(rule);
+                }
+            }
+        }
+        doc.counter_style(name)
+    }
+}
+
 /// How the cascade matches the selectors of a rule set against an element.
 #[derive(Clone, Copy)]
 enum How {
@@ -322,6 +339,9 @@ pub(crate) struct RuleSet {
     /// The `@keyframes` rules whose media queries match, with the place of their layer. The rule of the last
     /// layer wins, and in one layer the last rule wins.
     keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
+    /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
+    /// The rule of the last layer wins, and in one layer the last rule wins.
+    counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
     pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
     sheets: Vec<(Origin, Rc<Stylesheet>)>,
@@ -363,6 +383,7 @@ impl RuleSet {
             has_pseudo: [false; Pseudo::COUNT],
             has_starting: false,
             keyframes: HashMap::new(),
+            counter_styles: HashMap::new(),
             font_faces: Vec::new(),
             sheets: sheets.to_vec(),
             device,
@@ -459,9 +480,22 @@ impl RuleSet {
                     }
                 }
             }
+            for c in &sheet.counter_styles {
+                if c.media.iter().all(|m| m.matches(&device)) {
+                    let layer = layer_of(c.layer);
+                    if set.counter_styles.get(&c.name).is_none_or(|(l, _)| *l <= layer) {
+                        set.counter_styles.insert(c.name.clone(), (layer, c.clone()));
+                    }
+                }
+            }
             set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
         }
         set
+    }
+
+    /// The `@counter-style` rule of the set for a name.
+    pub(crate) fn counter_style(&self, name: &str) -> Option<Rc<super::counter::CounterStyleRule>> {
+        self.counter_styles.get(name).map(|(_, rule)| rule.clone())
     }
 
     /// The list of the index for a selector.

@@ -58,20 +58,40 @@ keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "l
 keywords!(WhiteSpace {
     Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
 });
-keywords!(CounterStyle {
-    Disc = "disc", Circle = "circle", Square = "square", Decimal = "decimal",
-    DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha" | "lower-latin",
-    UpperAlpha = "upper-alpha" | "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
-    LowerGreek = "lower-greek", ArabicIndic = "arabic-indic", Persian = "persian", Devanagari = "devanagari",
-    Bengali = "bengali", Thai = "thai", CjkDecimal = "cjk-decimal",
-    SimpChineseInformal = "simp-chinese-informal", SimpChineseFormal = "simp-chinese-formal",
-    TradChineseInformal = "trad-chinese-informal" | "cjk-ideographic", TradChineseFormal = "trad-chinese-formal",
-    Hiragana = "hiragana", Katakana = "katakana", HiraganaIroha = "hiragana-iroha", KatakanaIroha = "katakana-iroha",
-    DisclosureOpen = "disclosure-open", DisclosureClosed = "disclosure-closed",
-});
+// The marker of a list item that the paint draws as a shape. An `@counter-style` rule cannot define these names.
+keywords!(Bullet { Disc = "disc", Circle = "circle", Square = "square" });
+
+/// A counter style in a value: the name of a style (a predefined one, or one of an `@counter-style` rule), or
+/// the style of `symbols()`. `crate::css::counter` makes the text of a counter value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CounterStyle {
+    Name(Rc<str>),
+    Symbols(Rc<crate::css::counter::Descriptors>),
+}
+
+impl CounterStyle {
+    /// The style with a name. The names of the initial values are made one time for each thread.
+    pub fn named(name: &'static str) -> CounterStyle {
+        thread_local! {
+            static NAMES: [Rc<str>; 2] = [Rc::from("disc"), Rc::from("decimal")];
+        }
+        NAMES.with(|names| match names.iter().find(|n| &***n == name) {
+            Some(n) => CounterStyle::Name(n.clone()),
+            None => CounterStyle::Name(Rc::from(name)),
+        })
+    }
+
+    /// The bytes that the value holds.
+    fn bytes(&self) -> usize {
+        match self {
+            CounterStyle::Name(name) => part(name, name.len()),
+            CounterStyle::Symbols(d) => part(d, d.bytes()),
+        }
+    }
+}
 
 /// The value of `list-style-type`: a counter style, a string, or `none`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ListStyleType {
     None,
     Style(CounterStyle),
@@ -79,19 +99,11 @@ pub enum ListStyleType {
     Str(Rc<str>),
 }
 
-impl ListStyleType {
-    pub fn from_kw(s: &str) -> Option<ListStyleType> {
-        if s == "none" {
-            return Some(ListStyleType::None);
-        }
-        CounterStyle::from_kw(s).map(ListStyleType::Style)
-    }
-}
-
 impl FromSv for ListStyleType {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<ListStyleType> {
         match sv {
-            Sv::Kw(s) => ListStyleType::from_kw(s),
+            Sv::Kw(s) if s == "none" => Some(ListStyleType::None),
+            Sv::CounterStyle(style) => Some(ListStyleType::Style(style.clone())),
             Sv::Str(s) => Some(ListStyleType::Str(Rc::from(s.as_str()))),
             _ => None,
         }
@@ -1293,8 +1305,10 @@ impl ComputedStyle {
                 let text: usize = items
                     .iter()
                     .map(|i| match i {
-                        ContentItem::Text(a) | ContentItem::Image(a) | ContentItem::Counter(a, _) => a.capacity(),
-                        ContentItem::Attr(a, b) | ContentItem::Counters(a, b, _) => a.capacity() + b.capacity(),
+                        ContentItem::Text(a) | ContentItem::Image(a) => a.capacity(),
+                        ContentItem::Counter(a, style) => a.capacity() + style.bytes(),
+                        ContentItem::Attr(a, b) => a.capacity() + b.capacity(),
+                        ContentItem::Counters(a, b, style) => a.capacity() + b.capacity() + style.bytes(),
                         _ => 0,
                     })
                     .sum();
@@ -1311,7 +1325,13 @@ impl ComputedStyle {
             _ => 0,
         };
         let areas = &self.grid_template_areas;
-        images_bytes(&self.background_image)
+        let list_type = match &self.list_style_type {
+            ListStyleType::None => 0,
+            ListStyleType::Style(style) => style.bytes(),
+            ListStyleType::Str(s) => part(s, s.len()),
+        };
+        list_type
+            + images_bytes(&self.background_image)
             + layers_bytes(&self.background_position)
             + layers_bytes(&self.background_size)
             + layers_bytes(&self.background_repeat)
@@ -1522,7 +1542,7 @@ impl ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_indent: LP::ZERO,
-            list_style_type: ListStyleType::Style(CounterStyle::Disc),
+            list_style_type: ListStyleType::Style(CounterStyle::named("disc")),
             list_style_position: ListStylePosition::Outside,
             list_style_image: BgImage::None,
             quotes: Quotes::Auto,

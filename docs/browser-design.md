@@ -656,12 +656,8 @@ Round 1 (this round):
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
 
 `content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
-`no-open-quote`, `no-close-quote`, and `url()` images. `list-style-type` is `none`, a string, or one of the counter styles
-in `css/counter.rs`: `disc`, `circle`, `square`, `decimal`, `decimal-leading-zero`, `lower-alpha`, `upper-alpha`,
-`lower-roman`, `upper-roman`, `lower-greek`, `arabic-indic`, `persian`, `devanagari`, `bengali`, `thai`, `cjk-decimal`,
-the four Chinese styles (`simp-chinese-informal`, `simp-chinese-formal`, `trad-chinese-informal`, `trad-chinese-formal`),
-`hiragana`, `katakana`, `hiragana-iroha`, `katakana-iroha`, `disclosure-open`, and `disclosure-closed`.
-`@counter-style` is not implemented.
+`no-open-quote`, `no-close-quote`, and `url()` images. `list-style-type` is `none`, a string, the name of a counter
+style, or `symbols()` ("Counter styles" below).
 
 A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage, the computed value keeps the other
 arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
@@ -725,7 +721,87 @@ A property that the engine does not know does not parse, so the answer is false 
 When you map a new value to another value in the parser, add it to the list.
 
 Later rounds: 3D transforms,
-writing modes, `@container`, `::first-line`, `@counter-style`.
+writing modes, `@container`, `::first-line`.
+
+### Counter styles
+
+`css/counter.rs` has CSS Counter Styles Level 3: the `@counter-style` rule, `symbols()`, the predefined styles, and
+the text of a counter value. The tests are `tests/counter_style.rs`, `tests/pages/counter-styles.html`, and
+`crates/gloria-ref/pages/counters.html`.
+
+**The rule.** `@counter-style name { ... }` has the descriptors `system` (`cyclic`, `numeric`, `alphabetic`,
+`symbolic`, `additive`, `fixed` with a first value, `extends` with a name), `symbols`, `additive-symbols`, `negative`,
+`prefix`, `suffix`, `range`, `pad`, `fallback`, and `speak-as`. A descriptor that is not valid is dropped, and the
+last valid declaration of a descriptor wins. A rule defines no counter style if its system does not have its
+symbols: one symbol or more for `cyclic`, `symbolic`, and `fixed`, two or more for `numeric` and `alphabetic`, one
+additive symbol or more for `additive`, and no symbol for `extends`. The weights of `additive-symbols` must go
+down. A page cannot define `decimal`, `disc`, `square`, `circle`, `disclosure-open`, `disclosure-closed`, `none`,
+or a CSS-wide keyword. The rule set keeps the rules by name (`RuleSet::counter_style`): the rule of the last layer
+wins, and in one layer the last rule wins, as for `@keyframes`. A rule in an `@media` rule that does not match is
+not there. `speak-as` is parsed and kept; the engine has no speech.
+
+**The values.** `list-style-type`, `counter()`, and `counters()` take a name or `symbols()`
+(`style::CounterStyle`). Each identifier is a valid name: a name without a rule is `decimal`. The name of a
+predefined style has no case, and the computed value has it in lower case; the name of a rule of a page has case.
+`symbols()` has a system (`cyclic`, `numeric`, `alphabetic`, `symbolic`, `fixed`; the default is `symbolic`) and
+strings; its suffix is a space. `counter()` and `counters()` give the representation without the prefix and the
+suffix. A marker has the prefix, the representation, and the suffix of the style of the list item, also when a
+fallback style gives the representation. A marker outside of the line does not have the space at the end of its
+suffix: the gap between the marker and the content is in its place.
+
+**The algorithm.** `counter::resolve` follows `extends` to the style with the algorithm; a descriptor that a style
+does not have comes from the style that it extends. `Resolved::represent` is "generate a counter representation"
+of the standard: a value outside of the range, a value without a representation in the system, and a
+representation above the length limit use the fallback style. The systems with a sign (`symbolic`, `alphabetic`,
+`numeric`, `additive`, and the Chinese styles) get the absolute value. The length of `pad` counts characters, not
+grapheme clusters.
+
+**The predefined styles.** They are rules too: the module parses a text of `@counter-style` rules one time for
+each thread (`counter::predefined`). The styles are `decimal`, `decimal-leading-zero`, `arabic-indic`, `armenian`,
+`upper-armenian`, `lower-armenian`, `bengali`, `cambodian`, `khmer`, `cjk-decimal`, `devanagari`, `georgian`,
+`gujarati`, `gurmukhi`, `hebrew`, `kannada`, `lao`, `malayalam`, `mongolian`, `myanmar`, `oriya`, `persian`,
+`lower-roman`, `upper-roman`, `tamil`, `telugu`, `thai`, `tibetan`, `lower-alpha`, `lower-latin`, `upper-alpha`,
+`upper-latin`, `lower-greek`, `hiragana`, `hiragana-iroha`, `katakana`, `katakana-iroha`, `disc`, `circle`,
+`square`, `disclosure-open`, `disclosure-closed`, `cjk-earthly-branch`, `cjk-heavenly-stem`, `japanese-informal`,
+`japanese-formal`, `korean-hangul-formal`, `korean-hanja-informal`, `korean-hanja-formal`, `simp-chinese-informal`,
+`simp-chinese-formal`, `trad-chinese-informal`, `trad-chinese-formal`, `cjk-ideographic`, and `ethiopic-numeric`.
+The Japanese and Korean styles are additive styles, as in the standard. The Chinese styles and `ethiopic-numeric`
+have an algorithm of the standard (sections 7.2 and 7.3): only the text of the predefined styles can name their
+systems. The Chinese styles have the range -9999 to 9999; a value outside of it uses `cjk-decimal`.
+The paint draws `disc`, `circle`, and `square` as shapes for a marker outside of the line.
+
+**The scope of a name.** A name is in the scope of a tree, with the same order as the name of an `@keyframes`
+rule (`Scopes::counter_style`): for a style of an element, the rules of the tree of the element come first, then
+the rules of its own shadow tree (for a host with a `:host` rule), then the rules of the document. The engine
+does not record which tree a declaration came from, so this differs from the standard in two cases: a name in a
+style of the document for a host finds a rule of the shadow tree of that host first, and a style of a shadow tree
+finds a rule of the document when the trees between them have no rule with the name.
+
+**The CSSOM.** `CSSCounterStyleRule` has `name` and one attribute for each descriptor. The rule object keeps the
+text of the rule with its valid descriptors; Rust reads a descriptor from the text and makes the text with a new
+value (`$.counterRule`, `$.counterRuleGet`, `$.counterRuleSet`). A setter changes nothing if the value is not
+valid, if `system` gets another algorithm, or if the rule defines no counter style with the value. A rule that
+defines no counter style is a `CSSCounterStyleRule` too.
+
+**Changes.** A change of a rule makes a new rule set: all styles and the layout run again.
+
+**Limits for input that is not trusted.**
+
+| Limit | Value | Behaviour above the limit |
+|---|---|---|
+| The representation of one value (`MAX_REPRESENTATION`) | 120 characters, without the prefix and the suffix | the fallback style gives the value |
+| One symbol, a prefix, a suffix (`MAX_SYMBOL_CHARS`) | 120 characters | the descriptor is not valid |
+| The symbols of one descriptor, the ranges, the strings of `symbols()` (`MAX_SYMBOLS`) | 4096 | the descriptor or the function is not valid |
+| The `@counter-style` rules of one sheet (`MAX_COUNTER_STYLE_RULES`) | 1024 | the sheet keeps the first rules |
+| The steps of `extends`, and the fallback steps for one value (`MAX_CHAIN`) | 32 | the style is `decimal` |
+
+A style in a cycle of `extends` extends `decimal`. A fallback that names a style that had no representation for
+the value ends at `decimal`. The functions that follow `extends` and the fallback are loops, not recursion. A
+repetition is counted before the text is made, so a large value makes no large string.
+
+**Not implemented.** An image as a symbol (the descriptor is not valid). `speak-as` has no effect. `local()` and
+other forms of level 4 of the standard. `CSS.supports('at-rule(@counter-style)')` is false: `at-rule()` is not
+implemented.
 
 ### Transitions and animations
 
@@ -4111,7 +4187,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
 - `::first-line`. `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
-- `@counter-style` and the counter styles that are not in the list of section 5. `content` on an element (not a pseudo-element).
+- `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
@@ -4420,7 +4496,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |

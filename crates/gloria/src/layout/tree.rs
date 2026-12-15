@@ -3,7 +3,7 @@
 use super::fragment::{FragKind, Fragment};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::paint::ImageId;
-use crate::css::counter::{counter_text, is_bullet, suffix};
+use crate::css::counter::{counter_text, marker_text, CounterStyleRule};
 use crate::style::*;
 use gloria_js::unicode;
 use std::cell::RefCell;
@@ -82,7 +82,7 @@ pub enum Control {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Marker {
     /// A drawn shape: `disc`, `circle`, or `square`.
-    Bullet(CounterStyle),
+    Bullet(Bullet),
     Text(String),
     /// The image of `list-style-image`.
     Image(ImageInfo),
@@ -205,7 +205,16 @@ pub trait Resources {
             None => ElementImage::None,
         }
     }
+
+    /// The `@counter-style` rule of the style sheets for a name in a style of the element `node`. `None`: the
+    /// name is the name of a predefined style, or it has no rule.
+    fn counter_style(&self, _dom: &Dom, _node: NodeId, _name: &str) -> Option<Rc<CounterStyleRule>> {
+        None
+    }
 }
+
+/// The text of `disclosure-open` and of `disclosure-closed`.
+const DISCLOSURE: [&str; 2] = ["\u{25BE}", "\u{25B8}"];
 
 pub struct NoResources;
 
@@ -452,7 +461,7 @@ enum Start {
 /// A box that waits for the boxes of its children.
 struct Open {
     b: LayoutBox,
-    marker: Option<(Marker, Rc<ComputedStyle>)>,
+    marker: Option<(Marker, Rc<ComputedStyle>, bool)>,
 }
 
 impl Builder<'_> {
@@ -492,14 +501,15 @@ impl Builder<'_> {
     fn content_parts(&self, items: &[ContentItem], style: &ComputedStyle, node: NodeId) -> Vec<Part> {
         let mut parts: Vec<Part> = Vec::new();
         let mut counters = self.counters.borrow_mut();
+        let find = |name: &str| self.resources.counter_style(self.dom, node, name);
         for item in items {
             let text = match item {
                 ContentItem::Text(t) => t.clone(),
                 ContentItem::Attr(name, fallback) => self.dom.attr(node, name).unwrap_or(fallback).to_string(),
-                ContentItem::Counter(name, ty) => counter_text(*ty, counters.value(name)),
+                ContentItem::Counter(name, ty) => counter_text(&find, ty, counters.value(name)),
                 ContentItem::Counters(name, separator, ty) => match counters.map.get(name).filter(|s| !s.is_empty()) {
-                    Some(stack) => stack.iter().map(|c| counter_text(*ty, c.0)).collect::<Vec<_>>().join(separator),
-                    None => counter_text(*ty, 0),
+                    Some(stack) => stack.iter().map(|c| counter_text(&find, ty, c.0)).collect::<Vec<_>>().join(separator),
+                    None => counter_text(&find, ty, 0),
                 },
                 ContentItem::OpenQuote | ContentItem::NoOpenQuote => {
                     counters.quotes += 1;
@@ -535,7 +545,10 @@ impl Builder<'_> {
     }
 
     /// The marker of a list item and the style of its box. `node` is the list item.
-    fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>)> {
+    /// The third value is true if a marker in the line has a space after its text: the text of the marker of a
+    /// counter style ended with a space, which is not in the text (a marker outside of the line has a gap).
+    fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>, bool)> {
+        let mut spaced = false;
         let own = self.dom.pseudo_style(node, Pseudo::Marker);
         let marker_style = self.derive(style, Display::Block, Some(own.cloned()));
         let marker = match own.map(|ms| &ms.content) {
@@ -557,12 +570,29 @@ impl Builder<'_> {
                     (_, Some(info)) => Marker::Image(info),
                     (ListStyleType::None, None) => return None,
                     (ListStyleType::Str(s), None) => Marker::Text(s.to_string()),
-                    (ListStyleType::Style(ty), None) if is_bullet(*ty) => Marker::Bullet(*ty),
-                    (ListStyleType::Style(ty), None) => Marker::Text(format!("{}{}", counter_text(*ty, n), suffix(*ty))),
+                    (ListStyleType::Style(ty), None) => {
+                        // An `@counter-style` rule cannot define the names of the bullets.
+                        let bullet = match ty {
+                            CounterStyle::Name(name) => Bullet::from_kw(name),
+                            CounterStyle::Symbols(_) => None,
+                        };
+                        match bullet {
+                            Some(b) => Marker::Bullet(b),
+                            None => {
+                                let find = |name: &str| self.resources.counter_style(self.dom, node, name);
+                                let mut text = marker_text(&find, ty, n);
+                                spaced = text.ends_with(' ');
+                                if spaced {
+                                    text.pop();
+                                }
+                                Marker::Text(text)
+                            }
+                        }
+                    }
                 }
             }
         };
-        Some((marker, marker_style))
+        Some((marker, marker_style, spaced))
     }
 
     /// Puts the first letter of the content of a block container into a box with the style of `::first-letter`.
@@ -734,7 +764,7 @@ impl Builder<'_> {
                 self.first_letter(&mut children, letter);
             }
         }
-        if let Some((marker, marker_style)) = marker {
+        if let Some((marker, marker_style, spaced)) = marker {
             match style.list_style_position {
                 ListStylePosition::Outside => {
                     children.insert(0, LayoutBox::new(marker_style, None, BoxKind::Marker(marker)));
@@ -742,11 +772,18 @@ impl Builder<'_> {
                 ListStylePosition::Inside => {
                     let inline = self.anonymous(&marker_style, Display::Inline);
                     let text = |t: String| LayoutBox::new(inline.clone(), None, BoxKind::Text(t));
-                    // A marker in the line has a space after it. A string marker has only its own text.
-                    let string = matches!(style.list_style_type, ListStyleType::Str(_));
+                    // A marker in the line has the space of its suffix after it. A string marker, and a counter
+                    // style whose suffix has no space at its end, have only their own text.
                     match marker {
-                        Marker::Bullet(ty) => children.insert(0, text(format!("{} ", counter_text(ty, 0)))),
-                        Marker::Text(t) if string => children.insert(0, text(t)),
+                        Marker::Bullet(b) => {
+                            let symbol = match b {
+                                Bullet::Disc => '\u{2022}',
+                                Bullet::Circle => '\u{25E6}',
+                                Bullet::Square => '\u{25AA}',
+                            };
+                            children.insert(0, text(format!("{symbol} ")))
+                        }
+                        Marker::Text(t) if !spaced => children.insert(0, text(t)),
                         Marker::Text(t) => children.insert(0, text(format!("{t} "))),
                         Marker::Image(info) => {
                             let image = self.anonymous(&marker_style, Display::InlineBlock);
@@ -828,8 +865,7 @@ impl Builder<'_> {
         let summary = dom.children(node).find(|c| dom.is_html(*c, "summary"));
         if summary.is_none() {
             let mut b = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
-            let marker = if open { CounterStyle::DisclosureOpen } else { CounterStyle::DisclosureClosed };
-            b.children.push(self.text_box(style, None, &format!("{} Details", counter_text(marker, 0))));
+            b.children.push(self.text_box(style, None, &format!("{} Details", DISCLOSURE[if open { 0 } else { 1 }])));
             out.push(b);
         }
         let rest = dom.children(node).filter(|c| open && Some(*c) != summary);

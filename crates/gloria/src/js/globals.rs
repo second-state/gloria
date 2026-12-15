@@ -78,6 +78,45 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(ok))
 }
 
+/// `$.counterRule(text)`: the text of an `@counter-style` rule with its valid descriptors, or `null` if the text
+/// is not such a rule.
+fn counter_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    match crate::css::sheet::parse_counter_style_rule(&text) {
+        Some(rule) => Ok(vm.str(&rule.css_text())),
+        None => Ok(Value::NULL),
+    }
+}
+
+/// `$.counterRuleGet(text, key)`: the name of an `@counter-style` rule (the key `name`), or the text of one of
+/// its descriptors. The text is empty if the rule does not have the descriptor.
+fn counter_rule_get(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let key = string(vm, arg(args, 1))?;
+    let out = match crate::css::sheet::parse_counter_style_rule(&text) {
+        Some(rule) if key == "name" => rule.name.to_string(),
+        Some(rule) => rule.descriptor_text(&key).to_string(),
+        None => String::new(),
+    };
+    Ok(vm.str(&out))
+}
+
+/// `$.counterRuleSet(text, key, value)`: the text of an `@counter-style` rule with a new name or a new value of
+/// a descriptor, or `null` if the value is not valid for the rule.
+fn counter_rule_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let key = string(vm, arg(args, 1))?;
+    let value = string(vm, arg(args, 2))?;
+    let next = crate::css::sheet::parse_counter_style_rule(&text).and_then(|rule| match key.as_str() {
+        "name" => rule.with_name(&value),
+        _ => rule.with_descriptor(&key, &value),
+    });
+    match next {
+        Some(rule) => Ok(vm.str(&rule.css_text())),
+        None => Ok(Value::NULL),
+    }
+}
+
 /// `$.randomBytes(count)`: an ArrayBuffer with bytes from the entropy of the host (`host::Entropy`).
 fn random_bytes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let count = (vm.to_number(arg(args, 0))? as usize).min(65536);
@@ -171,7 +210,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }
