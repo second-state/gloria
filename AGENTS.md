@@ -249,7 +249,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   - A native function does not trust an argument from the bindings for a decision of security: it reads the
     identity of the caller from `page::Core`, and it checks a method, a header, a URL, and a size itself.
   - The bindings dispatch an event with `S.dispatch`: the event is trusted. `dispatchEvent` is for scripts
-    (tests: `crates/gloria/tests/event_trusted.rs`).
+    (tests: `crates/gloria/tests/event_trusted.rs`). A method that dispatches a trusted event must check the
+    interface of `this` first, or a script selects the target (tests: `crates/gloria/tests/input_review.rs`).
   - A callback of a script must not run in an algorithm of the tree. A custom element reaction goes into the
     queue (`hooks.customReaction`, `Vm::request_boundary`); the engine calls `js::boundary` when control goes
     back to a script. A native function that called a script checks its nodes again.

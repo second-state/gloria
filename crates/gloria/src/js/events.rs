@@ -340,6 +340,8 @@ fn ev_init(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         e.stop = false;
         e.stop_now = false;
         e.canceled = false;
+        // The event is an event of the script now (DOM Standard, "initialize").
+        e.trusted = false;
         e.target = Value::NULL;
     }
     Ok(Value::UNDEFINED)

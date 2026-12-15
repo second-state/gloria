@@ -2945,7 +2945,8 @@ scroll containers that are ancestors of the result in the fragment tree. A box w
 
 `InputEvent::Touch` is one finger that changed. `crates/gloria/src/input/touch.rs` has the fingers and the gesture,
 `input/pointer.rs` has the capture and the events of the borders, and `js/touch.js` has `Touch`, `TouchList`, and
-`TouchEvent`. The tests are `crates/gloria/tests/touch.rs`.
+`TouchEvent`. The tests are `crates/gloria/tests/touch.rs` and `crates/gloria/tests/input_review.rs` (the attack
+tests of an independent review).
 
 A finger belongs to the document that it touched, also when it moves out of the frame. `touches` has only the
 fingers of that document: a document of another origin does not see that the user touches the page at another place.
@@ -2963,7 +2964,9 @@ a navigation cannot leave a handle of an old heap.
 - **The tap.** One finger that moves 10 px or less. The page does not give moves below this distance to the
   document, as Chrome does. The page gives the tap to itself as the events of a pointer, so the focus, the caret, a
   control, and the list of a `select` do what they do for a click. It looks for the element again, because a listener
-  can have changed the tree. A canceled `touchstart` or `touchend` stops the tap. A canceled `pointerdown` stops
+  can have changed the tree. The events go only to the document that the finger touched: if a listener moved a frame
+  below the finger, the tap ends without a click. Thus a page cannot make a click of the user in a frame of another
+  origin. A canceled `touchstart` or `touchend` stops the tap. A canceled `pointerdown` stops
   only the mouse events. There is no time limit, no long press, and no double tap. The hover state stays at the
   element until the next tap or the next scroll, as on a phone.
 - **The scroll.** After the first `touchmove` that no listener canceled, the page decides. It scrolls if there is
@@ -5626,7 +5629,9 @@ Implemented:
 - `isTrusted` is true for each event that the page makes, also when a function of the bindings dispatches it: such a
   function uses `S.dispatch`, never `dispatchEvent`. The event of `element.click()` is not trusted. A navigation to a
   fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
-  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`).
+  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A method that dispatches a
+  trusted event checks the interface of `this`, and `initEvent` makes an event not trusted (tests:
+  `crates/gloria/tests/input_review.rs`).
 
 Not implemented:
 

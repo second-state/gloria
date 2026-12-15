@@ -895,6 +895,8 @@
       $.setAttr(this, 'open', '');
     },
     close(value) {
+      // The event is trusted: only a dialog gets it.
+      if (!$.isHtml(this, 'dialog')) throw new TypeError('Illegal invocation');
       if (value !== undefined) value = str(value);
       if ($.attr(this, 'open') === null) return;
       $.setAttr(this, 'open', null);
@@ -1290,6 +1292,8 @@
       $.page('submit', this, submitter, true);
     },
     reset() {
+      // The event is trusted: only a form gets it.
+      formThis(this);
       if (!dispatch.call(this, new Event('reset', { bubbles: true, cancelable: true }))) return;
       $.page('resetForm', this);
     },

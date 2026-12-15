@@ -459,7 +459,9 @@ impl Page {
     }
 
     /// The default action of a tap: the mouse events and the `click` at the place of the tap. A touch listener
-    /// can change the tree, so the page looks for the element again.
+    /// can change the tree, so the page looks for the element again. The events go only to the document that the
+    /// finger touched: a page that moves a frame of another origin below the finger gives that frame no click, and
+    /// no action of the user.
     fn tap(&mut self, f: &Finger) {
         // Two fast taps are not a double click: the second one does not select a word.
         self.in_frame(f.frame, |page| page.input.last_down = None);
@@ -467,6 +469,13 @@ impl Page {
         let Point { x, y } = f.start;
         let button = PointerButton::Primary;
         for event in [InputEvent::PointerMove { x, y }, InputEvent::PointerDown { x, y, button }, InputEvent::PointerUp { x, y, button }] {
+            // A listener of the event before this one can change the tree too.
+            let frame = self.touch_hit(f.start).0;
+            if frame != f.frame || self.shown_document(frame).map(|d| d.0) != Some(f.doc) {
+                // The press of the tap ends without a click.
+                self.in_document(f.frame, f.doc, |page| page.pointer_cancel_default());
+                break;
+            }
             self.route_event(event);
         }
         self.touch.tap = None;
