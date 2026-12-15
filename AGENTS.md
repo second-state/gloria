@@ -329,6 +329,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`CssColor::Expr`) and each use calculates it, so `CssColor` is not `Copy`. The display list has sRGB colors with
   8 bits: `CssColor::resolve` maps a color into the gamut (CSS Color 4, section 13.2). The tests are the unit tests
   of the module and `crates/gloria/tests/css_color.rs`.
+- Bidirectional text is done (`crates/gloria/src/bidi/`, `direction.rs`, `layout/inline.rs`; `docs/browser-design.md`,
+  section 6, "Inline layout", has the rules and what is not done for `direction: rtl`). `bidi` is UAX 9 of Unicode
+  17.0.0; `scripts/gen-bidi-tables.py` writes `bidi/tables.rs`, and `tests/bidi_conformance.rs` runs the two test files
+  of the UCD (it skips them when `scripts/get-ucd.sh` did not run). Inline layout runs the algorithm only when the
+  text has a character from right to left or a box has `direction: rtl`. A text item with `rtl: true` is in logical
+  order; the host draws it from right to left (`docs/embedding.md`). A new per-run structure of the inline layout adds
+  its bytes to the meter (`BIDI_BYTES_PER_CHAR`). The caret of a text control moves in logical order. The tests are
+  `tests/bidi_style.rs`, `tests/bidi_layout.rs`, and `crates/gloria-ref/pages/bidi.html`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout

@@ -96,6 +96,42 @@ pub enum Decl {
 pub struct Declaration {
     pub decl: Decl,
     pub important: bool,
+    /// The name is a name of the inline axis (`margin-inline-start`, `padding-inline`). The parser gives the
+    /// longhands for `direction: ltr`; the cascade puts the right longhand in the place of the left one for
+    /// `direction: rtl` (`Prop::mirrored`).
+    pub logical: bool,
+}
+
+/// True for the names of properties of the inline axis whose longhands depend on `direction`.
+pub fn is_inline_logical(name: &str) -> bool {
+    matches!(
+        name,
+        "margin-inline-start"
+            | "margin-inline-end"
+            | "-webkit-margin-start"
+            | "-webkit-margin-end"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "-webkit-padding-start"
+            | "-webkit-padding-end"
+            | "inset-inline-start"
+            | "inset-inline-end"
+            | "margin-inline"
+            | "padding-inline"
+            | "inset-inline"
+            | "border-inline"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-inline-width"
+            | "border-inline-style"
+            | "border-inline-color"
+            | "border-inline-start-width"
+            | "border-inline-start-style"
+            | "border-inline-start-color"
+            | "border-inline-end-width"
+            | "border-inline-end-style"
+            | "border-inline-end-color"
+    )
 }
 
 /// The syntax of the value of a longhand.
@@ -171,6 +207,25 @@ macro_rules! properties {
 
         impl Prop {
             pub const ALL: &'static [Prop] = &[$(Prop::$var),*];
+
+            /// The longhand on the other side of the inline axis: `margin-right` for `margin-left`.
+            pub fn mirrored(self) -> Prop {
+                match self {
+                    Prop::MarginLeft => Prop::MarginRight,
+                    Prop::MarginRight => Prop::MarginLeft,
+                    Prop::PaddingLeft => Prop::PaddingRight,
+                    Prop::PaddingRight => Prop::PaddingLeft,
+                    Prop::Left => Prop::Right,
+                    Prop::Right => Prop::Left,
+                    Prop::BorderLeftWidth => Prop::BorderRightWidth,
+                    Prop::BorderRightWidth => Prop::BorderLeftWidth,
+                    Prop::BorderLeftStyle => Prop::BorderRightStyle,
+                    Prop::BorderRightStyle => Prop::BorderLeftStyle,
+                    Prop::BorderLeftColor => Prop::BorderRightColor,
+                    Prop::BorderRightColor => Prop::BorderLeftColor,
+                    other => other,
+                }
+            }
 
             pub fn from_name(name: &str) -> Option<Prop> {
                 match name { $($name => Some(Prop::$var),)* _ => None }
@@ -321,6 +376,7 @@ properties! {
     AnimationDirection, "animation-direction", animation_direction, false, Syn::Items(ItemSyn::Kw(|s| AnimationDirection::from_kw(s).is_some()));
     AnimationFillMode, "animation-fill-mode", animation_fill_mode, false, Syn::Items(ItemSyn::Kw(|s| AnimationFillMode::from_kw(s).is_some()));
     AnimationPlayState, "animation-play-state", animation_play_state, false, Syn::Items(ItemSyn::Kw(|s| AnimationPlayState::from_kw(s).is_some()));
+    UnicodeBidi, "unicode-bidi", unicode_bidi, false, kw!(UnicodeBidi);
     Color, "color", color, true, Syn::Color;
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
@@ -328,6 +384,7 @@ properties! {
     FontStyle, "font-style", font_style, true, kw!(FontStyle);
     LineHeight, "line-height", line_height, true, Syn::LineHeight;
     TextAlign, "text-align", text_align, true, kw!(TextAlign);
+    Direction, "direction", direction, true, kw!(Direction);
     TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
     WhiteSpace, "white-space", white_space, true, kw!(WhiteSpace);
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;

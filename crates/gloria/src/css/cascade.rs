@@ -1059,8 +1059,11 @@ impl<'a> Cx<'a> {
     /// properties. Returns the longhands that the declarations set.
     fn apply_declarations<D: Cascaded>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
         // Step 2: the declarations with `var()` become longhands. Each longhand has the index of its declaration.
+        // A longhand of a name of the inline axis (`margin-inline-start`) is the longhand for `direction: ltr`:
+        // step 4 mirrors it for `rtl`.
         let mut longhands: Vec<(Prop, Cow<PValue>)> = Vec::new();
         let mut from: Vec<u32> = Vec::new();
+        let mut logical: Vec<bool> = Vec::new();
         for (i, d) in decls.iter().enumerate() {
             match &d.declaration().decl {
                 Decl::Longhand(p, v) => longhands.push((*p, Cow::Borrowed(v))),
@@ -1080,12 +1083,16 @@ impl<'a> Cx<'a> {
                 Decl::Custom(..) => {}
             }
             from.resize(longhands.len(), i as u32);
+            logical.resize(longhands.len(), d.declaration().logical);
         }
+        // The rollback compares the longhands before step 4 mirrors them: a `revert` of a name of the inline
+        // axis in `direction: rtl` finds the declarations of the `ltr` longhand.
         if longhands.iter().any(|(_, v)| matches!(**v, PValue::Revert | PValue::RevertLayer)) {
             roll_back_longhands(&mut longhands, |i| decls[from[i] as usize].key().copied());
         }
 
-        // Step 3: the font size and the font weight first. Other lengths in `em` need the font size.
+        // Step 3: the font size, the font weight, and the direction first. Other lengths in `em` need the font
+        // size, and the longhands of the inline axis need the direction.
         let mut ctx = self.ctx;
         ctx.em = parent.font_size;
         if is_root {
@@ -1102,10 +1109,18 @@ impl<'a> Cx<'a> {
                 (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "lighter" => {
                     style.font_weight = lighter(parent.font_weight)
                 }
-                (Prop::FontSize | Prop::FontWeight, v) => {
+                (Prop::FontSize | Prop::FontWeight | Prop::Direction, v) => {
                     self.apply(style, *p, v, parent, &ctx)
                 }
                 _ => {}
+            }
+        }
+        // The longhands of the names of the inline axis, for the direction of the element.
+        if style.direction == crate::style::Direction::Rtl {
+            for ((p, _), logical) in longhands.iter_mut().zip(&logical) {
+                if *logical {
+                    *p = p.mirrored();
+                }
             }
         }
 

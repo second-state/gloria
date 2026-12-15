@@ -662,10 +662,19 @@ A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage
 arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
 have a percentage, the function compares only their pixel parts.
 
-The logical properties map to the physical properties of a horizontal writing mode from left to right:
+The logical properties map to the physical properties of a horizontal writing mode:
 `margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
 `block-end` (for the border also with `-width`, `-style`, and `-color`), `inline-size`, `block-size` and their `min-`
 and `max-` forms, `overflow-inline`, `overflow-block`, and the four `border-start-start-radius` forms.
+The parser gives the longhands for `direction: ltr`, and the declaration records that its name is of the inline axis
+(`Declaration::logical`). The cascade computes `direction` first; for `rtl` it puts the right longhand in the place of
+the left one (`Prop::mirrored`). The four `border-start-start-radius` forms stay those of `ltr`.
+
+`direction` and `unicode-bidi` (with all six values) are properties. The `dir` attribute, `bdi`, `bdo`, and the
+elements that isolate their content get the rules of the user agent of the HTML Standard, section 15.3.5.
+`:dir()` uses the directionality of the HTML Standard (`crate::direction`): `dir=auto` takes the direction of the
+first strong character of the text, and `bdi` without `dir` is `auto`. A change of text or of a value below an element
+with `dir=auto` restyles that element (`Invalidation::auto_dir`). The tests are `crates/gloria/tests/bidi_style.rs`.
 
 `transform` has the functions of two dimensions: `translate()`, `translateX()`, `translateY()`, `scale()`, `scaleX()`,
 `scaleY()`, `rotate()`, `skew()`, `skewX()`, `skewY()`, and `matrix()`. A function of three dimensions parses only if
@@ -863,7 +872,35 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
   characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
   stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
-- Bidirectional text is not implemented. All text goes from left to right.
+- Bidirectional text: `crate::bidi` is the Unicode Bidirectional Algorithm (UAX 9, Unicode 17.0.0) with all rules
+  (P2 and P3, X1 to X10, W1 to W7, N0 to N2, I1 and I2, L1 and L2). `scripts/gen-bidi-tables.py` writes its tables from
+  the files of `scripts/get-ucd.sh`. `tests/bidi_conformance.rs` runs `BidiTest.txt` and `BidiCharacterTest.txt`
+  of the UCD; all cases pass. The algorithm uses loops and stacks of fixed depth, not recursion.
+- Inline layout runs the algorithm on each paragraph of an inline formatting context. A forced break ends a
+  paragraph. The base level comes from `direction` of the block container, or from the first strong character for
+  `unicode-bidi: plaintext`. An inline box adds the controls of CSS Writing Modes 3, section 2.4.2 (`embed`,
+  `isolate`, `bidi-override`, `isolate-override`, `plaintext`). An atomic inline is U+FFFC.
+  The layout does not run the algorithm if no character of the context is from right to left and no box has
+  `direction: rtl` with a `unicode-bidi` other than `normal`: such a layout is the same as before.
+- A word with two levels becomes two units, and each part is measured. The line breaker works in logical order.
+  For each line, rule L1 sets the level of the trailing white space, and rule L2 puts the leaves of the line in visual
+  order. An inline box gets one fragment for each sequence of its leaves that are next to each other in visual order.
+  The start edge (margin, border, padding) of a box is on the fragment with its first content in logical order, and
+  the end edge on the fragment with its last. The start edge of a box with `direction: rtl` is its right edge.
+- `text-align: start` and `end`, the last line of `justify`, and `text-indent` follow the direction of the paragraph.
+- A text fragment and a text item have one level. `rtl` is true for an odd level: the text is in logical order, and the
+  host draws it from right to left (section 7, "The display list").
+- A text control lays out its value with the same algorithm (`input::text::visual_runs`), and its alignment
+  follows `direction`. The caret moves in logical order: the arrow keys move to the next or the previous character in
+  the string, not to the left or to the right on the screen.
+- A box with `direction: rtl`: the flex row starts at the right; the cross axis of a flex column starts at the right;
+  the first column of a grid and of a table is at the right; `justify-self: start` is the right side of a grid area;
+  a block box whose margins are over-constrained gives the free space to its left margin; the list marker is at the right
+  of the list item. These are not done for `rtl`: the static position of an absolutely positioned box, the
+  over-constrained offsets of an absolutely positioned box, the absolutely positioned children of a grid, the
+  ellipsis of `text-overflow`, the visual order of the text of a list marker, the scroll origin of a scroll
+  container, and the initial containing block (a root with `dir=rtl` makes its content go from right to left, but the
+  page scrolls from the left). The tests are `crates/gloria/tests/bidi_layout.rs` and `crates/gloria-ref/pages/bidi.html`.
 
 ### Flex layout
 
@@ -1726,7 +1763,7 @@ pub enum DisplayItem {
     Border { rect: Rect, widths: Edges, colors: [Color; 4], styles: [BorderStyle; 4], radii: Radii },
     Gradient { rect: Rect, radii: Radii, gradient: Gradient },
     Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
-    Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32 },
+    Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32, rtl: bool },
     Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
     Image { rect: Rect, image: ImageId, source: Rect, radii: Radii, sampling: Sampling },   // one tile; repeat makes more items
     PushClip { rect: Rect, radii: Radii },
@@ -1744,6 +1781,9 @@ pub enum DisplayItem {
 ```
 
 - `origin` of a text item is the left end of the baseline. The text is one run with one font selection and one direction.
+  If `rtl` is true, the text is in logical order, and the host draws each character from right to left, also a Latin
+  letter (`bdo dir=rtl`), and with the mirrored glyph of a bracket (UAX 9, rule L4). The first character is at the
+  right end. The `TextHost` interface has no direction: the width of a run does not depend on its direction.
   The item carries the string, not glyphs: the host shapes the string at paint time with the same font selection that measured it.
   The item also carries the width that layout used.
 - An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
@@ -3390,7 +3430,8 @@ Implemented:
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
   (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
-  `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
+  `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`;
+  bidirectional text with `direction`, `unicode-bidi`, `dir`, `bdi`, `bdo`, and `:dir()` (section 6, "Inline layout").
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
   borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms,
   `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` (section 6, "Filters and blend modes").
@@ -3402,7 +3443,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 
 - The selection of text outside of a text control.
 - `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
-- Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
+- Vertical writing modes. For bidirectional text, the parts of `direction: rtl` that are not done are in section 6,
+  "Inline layout". The line breaker does not have all classes of UAX 14, and it has no hyphenation.
 - For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
   "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.

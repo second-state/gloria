@@ -110,6 +110,9 @@ pub enum PseudoClass {
     Defined,
     /// `:state(name)`: the element has the custom state `name` (`ElementInternals.states`).
     State(Ident),
+    /// `:dir(ltr)` and `:dir(rtl)`: the directionality of the element (`crate::direction`). Another name is valid
+    /// and matches no element (`None`).
+    Dir(Option<crate::style::Direction>),
     /// `:host-context(S)`: the element or an ancestor of it matches `S`. The ancestors include the hosts of the
     /// shadow trees around the element. The parser has this pseudo-class only in `:host()` (`parse_selectors`).
     HostContext(HostContext),
@@ -123,6 +126,11 @@ impl ToCss for PseudoClass {
                 name.to_css(dest)?;
                 dest.write_str(")")
             }
+            PseudoClass::Dir(dir) => dest.write_str(match dir {
+                Some(crate::style::Direction::Ltr) => ":dir(ltr)",
+                Some(crate::style::Direction::Rtl) => ":dir(rtl)",
+                None => ":dir()",
+            }),
             _ => write!(dest, ":{self:?}"),
         }
     }
@@ -253,6 +261,10 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             // The name of a custom state is a `<custom-ident>`: the case of its letters counts.
             let ident = parser.expect_ident()?;
             return Ok(PseudoClass::State(Ident::from(&**ident)));
+        }
+        if name.eq_ignore_ascii_case("dir") {
+            let ident = parser.expect_ident()?;
+            return Ok(PseudoClass::Dir(crate::style::Direction::from_kw(&ident.to_ascii_lowercase())));
         }
         if !name.eq_ignore_ascii_case("host-context") {
             return Err(parser.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)));
@@ -562,6 +574,7 @@ impl<'a> selectors::Element for El<'a> {
                     || !(self.is_html() && self.dom.local_name(self.id).is_some_and(|n| n.contains('-')))
             }
             PseudoClass::State(name) => self.has_custom_state(name),
+            PseudoClass::Dir(dir) => dir.is_some_and(|d| crate::direction::directionality(self.dom, self.id) == d),
         }
     }
     fn match_pseudo_element(

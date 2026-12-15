@@ -817,6 +817,7 @@ impl<'a> Builder<'a> {
                 letter_spacing: style.letter_spacing,
                 word_spacing: style.word_spacing + t.justify,
                 width: f.rect.width,
+                rtl: t.rtl,
             });
         }
         let lines = style.decor_lines.0;

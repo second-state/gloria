@@ -8,8 +8,10 @@ use super::tree::{BoxKind, LayoutBox};
 use super::{Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
 use crate::geom::{Point, Rect};
+use crate::bidi::{self, Bracket, Class};
 use crate::host::{FontId, FontMetrics};
 use crate::style::*;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The text of one text box, with the data that all its words share.
@@ -30,15 +32,39 @@ struct IBox<'a> {
     line_height: f32,
 }
 
+impl IBox<'_> {
+    /// The margin, the border, and the padding at the start of the box: at the right in a box from right to left.
+    fn start_edge(&self) -> f32 {
+        let d = &self.dims;
+        if self.b.style.direction == Direction::Rtl {
+            d.margin.right + d.border.right + d.padding.right
+        } else {
+            d.margin.left + d.border.left + d.padding.left
+        }
+    }
+
+    /// The margin, the border, and the padding at the end of the box.
+    fn end_edge(&self) -> f32 {
+        let d = &self.dims;
+        if self.b.style.direction == Direction::Rtl {
+            d.margin.left + d.border.left + d.padding.left
+        } else {
+            d.margin.right + d.border.right + d.padding.right
+        }
+    }
+}
+
+/// A part of the inline content. `level` is the embedding level of the Unicode Bidirectional Algorithm
+/// (`resolve_bidi`): a word or a space has one level.
 enum Unit<'a> {
-    Word { text: String, width: f32, run: usize, break_before: bool },
+    Word { text: String, width: f32, run: usize, break_before: bool, level: u8 },
     /// White space. `collapsible` space goes away at the two ends of a line.
-    Space { text: String, width: f32, run: usize, collapsible: bool },
+    Space { text: String, width: f32, run: usize, collapsible: bool, level: u8 },
     /// A forced line break. A `br` element with `clear` moves the next line below the floats.
     Newline(Clear),
     Open(usize),
     Close(usize),
-    Atomic { b: &'a LayoutBox, frag: Option<Fragment>, dims: Dims, break_before: bool, abs: (usize, usize) },
+    Atomic { b: &'a LayoutBox, frag: Option<Fragment>, dims: Dims, break_before: bool, abs: (usize, usize), level: u8 },
     Float(&'a LayoutBox),
     Abs(&'a LayoutBox),
     /// A float that a line placed already.
@@ -126,7 +152,7 @@ impl<'a> Collector<'a, '_> {
                     let frag = self.cx.layout_shrink(c, self.cb, self.available);
                     let end = self.cx.abs.len();
                     let wrap = space_mode(c.style.white_space).wrap || self.parent_wraps;
-                    self.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end) });
+                    self.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end), level: 0 });
                     self.state = SegState { after_space: false, last_char: None, space_wraps: None };
                 }
             }
@@ -170,17 +196,208 @@ impl<'a> Collector<'a, '_> {
                 match seg.kind {
                     SegKind::Word => {
                         let width = self.cx.measure(style, &seg.text);
-                        self.push(Unit::Word { text: seg.text, width, run, break_before: seg.break_before });
+                        self.push(Unit::Word { text: seg.text, width, run, break_before: seg.break_before, level: 0 });
                     }
                     SegKind::Space => {
                         let width = self.cx.measure(style, &seg.text);
-                        self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse });
+                        self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, level: 0 });
                     }
                     SegKind::Newline => self.push(Unit::Newline(Clear::None)),
                 }
             }
         }
     }
+}
+
+/// The bidi classes of the formatting characters at the start and at the end of an inline box (CSS Writing
+/// Modes 3, section 2.4.2).
+fn box_controls(style: &ComputedStyle) -> (&'static [Class], &'static [Class]) {
+    use Class::*;
+    match (style.unicode_bidi, style.direction == Direction::Rtl) {
+        (UnicodeBidi::Normal, _) => (&[], &[]),
+        (UnicodeBidi::Embed, false) => (&[LRE], &[PDF]),
+        (UnicodeBidi::Embed, true) => (&[RLE], &[PDF]),
+        (UnicodeBidi::Isolate, false) => (&[LRI], &[PDI]),
+        (UnicodeBidi::Isolate, true) => (&[RLI], &[PDI]),
+        (UnicodeBidi::BidiOverride, false) => (&[LRO], &[PDF]),
+        (UnicodeBidi::BidiOverride, true) => (&[RLO], &[PDF]),
+        (UnicodeBidi::IsolateOverride, false) => (&[LRI, LRO], &[PDF, PDI]),
+        (UnicodeBidi::IsolateOverride, true) => (&[RLI, RLO], &[PDF, PDI]),
+        (UnicodeBidi::Plaintext, _) => (&[FSI], &[PDI]),
+    }
+}
+
+/// True if the content can have a level with the direction right to left. Else each level is 0, and the
+/// algorithm does not run: most text has no character of a script from right to left.
+fn needs_bidi(units: &[Unit], boxes: &[IBox], style: &ComputedStyle) -> bool {
+    use Class::*;
+    if style.direction == Direction::Rtl {
+        return true;
+    }
+    if boxes.iter().any(|ib| ib.b.style.direction == Direction::Rtl && ib.b.style.unicode_bidi != UnicodeBidi::Normal) {
+        return true;
+    }
+    // The characters below U+0590 are not of these classes.
+    units.iter().any(|u| match u {
+        Unit::Word { text, .. } | Unit::Space { text, .. } => {
+            text.chars().any(|c| c as u32 >= 0x0590 && matches!(bidi::class(c), R | AL | RLE | RLO | RLI))
+        }
+        _ => false,
+    })
+}
+
+/// The bytes that the algorithm uses for each character: the classes, the brackets, the levels, and the lists
+/// of `bidi::resolve`.
+const BIDI_BYTES_PER_CHAR: usize = 48;
+
+/// Runs the Unicode Bidirectional Algorithm on each paragraph of the inline content (CSS Writing Modes 3,
+/// section 2.4). A forced line break ends a paragraph; the inline boxes that are open there start again in the
+/// next paragraph. Each unit gets its level, and a word with more than one level becomes one unit for each
+/// level. Returns the level of each paragraph, and the bytes of the new units (`super::meter`).
+fn resolve_bidi<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, runs: &[Run], boxes: &[IBox<'a>], style: &ComputedStyle) -> (Vec<u8>, usize) {
+    let base = match style.unicode_bidi {
+        UnicodeBidi::Plaintext => None,
+        _ => Some(u8::from(style.direction == Direction::Rtl)),
+    };
+    if !needs_bidi(units, boxes, style) {
+        let paragraphs = 1 + units.iter().filter(|u| matches!(u, Unit::Newline(_))).count();
+        return (vec![0; paragraphs], 0);
+    }
+    // An override on the block container applies to all its inline content.
+    let prefix: &[Class] = match (style.unicode_bidi, style.direction == Direction::Rtl) {
+        (UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride, false) => &[Class::LRO],
+        (UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride, true) => &[Class::RLO],
+        _ => &[],
+    };
+    let mut levels = Vec::new();
+    let mut bytes = 0;
+    let mut out: Vec<Unit<'a>> = Vec::with_capacity(units.len());
+    let mut open: Vec<usize> = Vec::new();
+    let mut paragraph: Vec<Unit<'a>> = Vec::new();
+    let mut rest = std::mem::take(units).into_iter();
+    loop {
+        let next = rest.next();
+        match next {
+            Some(Unit::Newline(_)) | None => {}
+            Some(u) => {
+                paragraph.push(u);
+                continue;
+            }
+        }
+        let level = resolve_paragraph(cx, &mut paragraph, &mut open, runs, boxes, base, prefix, &mut out, &mut bytes);
+        levels.push(level);
+        match next {
+            Some(newline) => out.push(newline),
+            None => break,
+        }
+    }
+    *units = out;
+    (levels, bytes)
+}
+
+/// `resolve_bidi` for one paragraph. Moves the units of the paragraph to `out`.
+#[allow(clippy::too_many_arguments)]
+fn resolve_paragraph<'a>(
+    cx: &mut LayoutCx<'a>,
+    paragraph: &mut Vec<Unit<'a>>,
+    open: &mut Vec<usize>,
+    runs: &[Run],
+    boxes: &[IBox<'a>],
+    base: Option<u8>,
+    prefix: &[Class],
+    out: &mut Vec<Unit<'a>>,
+    bytes: &mut usize,
+) -> u8 {
+    let mut classes: Vec<Class> = prefix.to_vec();
+    let mut brackets: Vec<Bracket> = Vec::new();
+    let mut has_brackets = false;
+    for k in open.iter() {
+        classes.extend_from_slice(box_controls(&boxes[*k].b.style).0);
+    }
+    // The position of the first character of each unit.
+    let mut starts: Vec<usize> = Vec::with_capacity(paragraph.len());
+    for u in paragraph.iter() {
+        starts.push(classes.len());
+        match u {
+            Unit::Word { text, .. } | Unit::Space { text, .. } => {
+                for c in text.chars() {
+                    classes.push(bidi::class(c));
+                    let b = bidi::bracket(c);
+                    if b != Bracket::None && !has_brackets {
+                        has_brackets = true;
+                        brackets.resize(classes.len() - 1, Bracket::None);
+                    }
+                    if has_brackets {
+                        brackets.push(b);
+                    }
+                }
+            }
+            // An atomic inline is U+FFFC.
+            Unit::Atomic { .. } => classes.push(Class::ON),
+            Unit::Open(k) => {
+                classes.extend_from_slice(box_controls(&boxes[*k].b.style).0);
+                open.push(*k);
+            }
+            Unit::Close(k) => {
+                classes.extend_from_slice(box_controls(&boxes[*k].b.style).1);
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    if has_brackets {
+        brackets.resize(classes.len(), Bracket::None);
+    }
+    let work = classes.len() * BIDI_BYTES_PER_CHAR;
+    super::meter::add(work);
+    if super::meter::over() {
+        // The pass is above its limit: the page does not use the result.
+        super::meter::sub(work);
+        out.append(paragraph);
+        return base.unwrap_or(0);
+    }
+    let resolved = bidi::resolve(&classes, &brackets, base);
+    drop(classes);
+    drop(brackets);
+    let levels = resolved.levels;
+    for (u, start) in paragraph.drain(..).zip(starts) {
+        match u {
+            Unit::Word { text, width, run, break_before, .. } => {
+                // The parts of the word with one level.
+                let mut parts: Vec<(usize, u8)> = Vec::new();
+                for (i, (at, _)) in text.char_indices().enumerate() {
+                    let level = levels[start + i];
+                    if parts.last().is_none_or(|p| p.1 != level) {
+                        parts.push((at, level));
+                    }
+                }
+                if parts.len() <= 1 {
+                    let level = parts.first().map_or(resolved.level, |p| p.1);
+                    out.push(Unit::Word { text, width, run, break_before, level });
+                    continue;
+                }
+                for (n, &(at, level)) in parts.iter().enumerate() {
+                    let end = parts.get(n + 1).map_or(text.len(), |p| p.0);
+                    let part = text[at..end].to_string();
+                    let width = cx.measure(&runs[run].style, &part);
+                    let size = 2 * std::mem::size_of::<Unit>() + part.capacity().max(super::meter::BLOCK);
+                    super::meter::add(size);
+                    *bytes += size;
+                    out.push(Unit::Word { text: part, width, run, break_before: break_before && n == 0, level });
+                }
+            }
+            Unit::Space { text, width, run, collapsible, .. } => {
+                let level = levels.get(start).copied().unwrap_or(resolved.level);
+                out.push(Unit::Space { text, width, run, collapsible, level });
+            }
+            Unit::Atomic { b, frag, dims, break_before, abs, .. } => {
+                out.push(Unit::Atomic { b, frag, dims, break_before, abs, level: levels[start] });
+            }
+            other => out.push(other),
+        }
+    }
+    super::meter::sub(work);
+    resolved.level
 }
 
 /// The ascent and the descent of an inline box with the half-leading (CSS 2.2 section 10.8.1).
@@ -202,14 +419,51 @@ fn baseline_shift(style: &ComputedStyle, own: &FontMetrics, own_lh: f32, parent:
     }
 }
 
-/// The inline box that is open during the build of a line.
+/// The fragment of an inline box that is open during the build of a line, in visual order.
 struct OpenFrag {
     k: usize,
     /// The left border edge, in line coordinates.
     x: f32,
     shift: f32,
     left_edge: bool,
+    right_edge: bool,
     children: Vec<Fragment>,
+}
+
+/// An inline box on one line.
+#[derive(Clone, Copy)]
+struct BoxLine {
+    /// The box around it on the line.
+    parent: Option<usize>,
+    /// The box starts on this line, and it ends on this line.
+    starts: bool,
+    ends: bool,
+    /// The first and the last leaf in the box, in logical order.
+    first: usize,
+    last: usize,
+    /// The shift of its baseline.
+    shift: f32,
+    /// The box has an open fragment.
+    in_frame: bool,
+}
+
+/// One part of a line that reordering moves as one piece.
+struct Leaf<'a> {
+    kind: LeafKind<'a>,
+    width: f32,
+    level: u8,
+    /// The innermost inline box around the leaf.
+    node: Option<usize>,
+}
+
+enum LeafKind<'a> {
+    /// A word or a space: the unit has the text.
+    Text { unit: usize, run: usize, space: bool },
+    Atom { b: &'a LayoutBox, frag: Fragment, dims: Dims, abs: (usize, usize), v: AtomV },
+    /// The place of an absolutely positioned box.
+    Abs { b: &'a LayoutBox, block_level: bool, sy: f32 },
+    /// An inline box without content on the line.
+    Empty,
 }
 
 /// Lays out the inline-level children of a block container in lines.
@@ -238,6 +492,10 @@ pub fn layout_inline<'a>(
         col.collect(&b.children);
         (col.units, col.runs, col.boxes, col.bytes)
     };
+    let (para_levels, bidi_bytes) = resolve_bidi(cx, &mut units, &runs, &boxes, &b.style);
+    let unit_bytes = unit_bytes + bidi_bytes;
+    // The paragraph of the line in work: a forced line break ends a paragraph.
+    let mut para = 0usize;
 
     let style = &b.style;
     let strut = cx.metrics(style);
@@ -306,14 +564,8 @@ pub fn layout_inline<'a>(
                 }
                 Unit::Done => {}
                 Unit::Abs(_) => {}
-                Unit::Open(k) => {
-                    let d = &boxes[*k].dims;
-                    w += d.margin.left + d.border.left + d.padding.left;
-                }
-                Unit::Close(k) => {
-                    let d = &boxes[*k].dims;
-                    w += d.margin.right + d.border.right + d.padding.right;
-                }
+                Unit::Open(k) => w += boxes[*k].start_edge(),
+                Unit::Close(k) => w += boxes[*k].end_edge(),
                 Unit::Space { width: sw, collapsible, .. } => {
                     if has_content || !*collapsible {
                         w += *sw;
@@ -321,7 +573,7 @@ pub fn layout_inline<'a>(
                 }
                 Unit::Word { .. } | Unit::Atomic { .. } => {
                     let (uw, break_before, splittable) = match &units[j] {
-                        Unit::Word { width, break_before, run, text } => {
+                        Unit::Word { width, break_before, run, text, .. } => {
                             (*width, *break_before, runs[*run].break_anywhere && text.chars().count() > 1)
                         }
                         Unit::Atomic { frag, dims, break_before, .. } => (
@@ -355,8 +607,8 @@ pub fn layout_inline<'a>(
                         }
                         if splittable && (!has_content || last_break.is_none()) {
                             // A long word breaks between two characters.
-                            let Unit::Word { text, run, break_before, .. } = &units[j] else { unreachable!() };
-                            let (run, break_before) = (*run, *break_before);
+                            let Unit::Word { text, run, break_before, level, .. } = &units[j] else { unreachable!() };
+                            let (run, break_before, level) = (*run, *break_before, *level);
                             let text = text.clone();
                             let st = runs[run].style.clone();
                             let room = avail - w;
@@ -382,8 +634,8 @@ pub fn layout_inline<'a>(
                                 let tail = text[cut..].to_string();
                                 let hw = cx.measure(&st, &head);
                                 let tw = cx.measure(&st, &tail);
-                                units[j] = Unit::Word { text: head, width: hw, run, break_before };
-                                units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true });
+                                units[j] = Unit::Word { text: head, width: hw, run, break_before, level };
+                                units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true, level });
                                 end = j + 1;
                                 break;
                             }
@@ -403,6 +655,9 @@ pub fn layout_inline<'a>(
             end = i + 1;
         }
         let is_last = end >= units.len();
+        let para_level = para_levels.get(para).copied().unwrap_or(0);
+        // `text-indent` is at the start of the line: at the right in a paragraph from right to left.
+        let (line_left, line_right) = if para_level % 2 == 1 { (left, right - indent) } else { (left + indent, right) };
         let line = build_line(
             cx,
             LineInput {
@@ -414,16 +669,20 @@ pub fn layout_inline<'a>(
                 open: &mut open,
                 strut: &strut,
                 strut_lh,
-                left: left + indent,
-                right,
+                left: line_left,
+                right: line_right,
                 y,
                 forced,
+                para_level,
                 is_last,
                 container_width: width,
                 cb,
             },
         );
         i = end;
+        if forced {
+            para += 1;
+        }
         if let Some(line) = line {
             flow.max_line_width = flow.max_line_width.max(line.content_width + indent);
             if flow.first_baseline.is_none() {
@@ -462,6 +721,8 @@ struct LineInput<'a, 'u> {
     right: f32,
     y: f32,
     forced: bool,
+    /// The level of the paragraph of the line: even from left to right, odd from right to left.
+    para_level: u8,
     is_last: bool,
     container_width: f32,
     cb: Cb,
@@ -483,7 +744,7 @@ struct AtomV {
 }
 
 fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Line> {
-    let LineInput { b, units, runs, boxes, range, open, strut, strut_lh, left, right, y, forced, is_last, container_width, cb } =
+    let LineInput { b, units, runs, boxes, range, open, strut, strut_lh, left, right, y, forced, para_level, is_last, container_width, cb } =
         input;
     let style = &b.style;
     let (start, end) = range;
@@ -503,12 +764,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 first_content.get_or_insert(start + idx);
             }
             Unit::Open(k) | Unit::Close(k) => {
-                let d = &boxes[*k].dims;
-                let (l, r) = match u {
-                    Unit::Open(_) => (d.margin.left, d.border.left + d.padding.left),
-                    _ => (d.margin.right, d.border.right + d.padding.right),
-                };
-                if l != 0.0 || r != 0.0 {
+                let edge = if matches!(u, Unit::Open(_)) { boxes[*k].start_edge() } else { boxes[*k].end_edge() };
+                if edge != 0.0 {
                     has_edges = true;
                 }
             }
@@ -630,14 +887,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         }
                     }
                 }
-                Unit::Open(k) => {
-                    let d = &boxes[*k].dims;
-                    content_width += d.margin.left + d.border.left + d.padding.left;
-                }
-                Unit::Close(k) => {
-                    let d = &boxes[*k].dims;
-                    content_width += d.margin.right + d.border.right + d.padding.right;
-                }
+                Unit::Open(k) => content_width += boxes[*k].start_edge(),
+                Unit::Close(k) => content_width += boxes[*k].end_edge(),
                 _ => {}
             }
         }
@@ -645,53 +896,166 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let avail = right - left;
     let free = if container_width.is_finite() { (avail - content_width).max(0.0) } else { 0.0 };
     let mut justify = 0.0;
+    // `start` and `end` follow the direction of the paragraph.
+    let rtl = para_level % 2 == 1;
+    let start_offset = if rtl { free } else { 0.0 };
     let offset = match style.text_align {
-        TextAlign::Right | TextAlign::End => free,
+        TextAlign::Right => free,
+        TextAlign::Left => 0.0,
+        TextAlign::Start => start_offset,
+        TextAlign::End => free - start_offset,
         TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
         TextAlign::Justify => {
             if !is_last && !forced && spaces > 0 {
                 justify = free / spaces as f32;
+                0.0
+            } else {
+                start_offset
             }
-            0.0
         }
-        TextAlign::Left | TextAlign::Start => 0.0,
     };
 
-    // Pass 3: the fragments. Coordinates are relative to the line box.
-    let mut x = left + offset;
-    let mut line_children: Vec<Fragment> = Vec::new();
-    let mut frames: Vec<OpenFrag> = Vec::new();
-    let mut shifts: Vec<(usize, f32)> = Vec::new();
-    let open_frame = |k: usize, x: &mut f32, left_edge: bool, frames: &mut Vec<OpenFrag>, shifts: &mut Vec<(usize, f32)>| {
-        let (pm, psize, pshift) = match shifts.last() {
-            Some((pk, shift)) => (boxes[*pk].metrics, boxes[*pk].b.style.font_size, *shift),
+    // Pass 3: the leaves of the line in logical order: text, atomic inlines, the places of positioned boxes, and
+    // the inline boxes without content on the line. The line breaks on the logical order; then rule L2 of the
+    // Unicode Bidirectional Algorithm gives the visual order (CSS Writing Modes 3, section 2.4).
+    let mut leaves: Vec<Leaf<'a>> = Vec::new();
+    let mut lines: HashMap<usize, BoxLine> = HashMap::new();
+    let mut stack: Vec<usize> = Vec::new();
+    // The boxes in `stack[pending..]` have no leaf yet.
+    let mut pending_first = 0usize;
+    let enter = |k: usize, starts: bool, stack: &mut Vec<usize>, lines: &mut HashMap<usize, BoxLine>| {
+        let parent = stack.last().copied();
+        let (pm, psize, pshift) = match parent {
+            Some(pk) => (boxes[pk].metrics, boxes[pk].b.style.font_size, lines[&pk].shift),
             None => (*strut, style.font_size, 0.0),
         };
         let ib = &boxes[k];
         let shift = pshift + baseline_shift(&ib.b.style, &ib.metrics, ib.line_height, &pm, psize);
-        if left_edge {
-            *x += ib.dims.margin.left;
+        lines.insert(k, BoxLine { parent, starts, ends: false, first: usize::MAX, last: 0, shift, in_frame: false });
+        stack.push(k);
+    };
+    let add = |leaf: Leaf<'a>, leaves: &mut Vec<Leaf<'a>>, stack: &[usize], lines: &mut HashMap<usize, BoxLine>, pending: &mut usize| {
+        for k in &stack[*pending..] {
+            if let Some(l) = lines.get_mut(k) {
+                l.first = leaves.len();
+            }
         }
-        frames.push(OpenFrag { k, x: *x, shift, left_edge, children: Vec::new() });
-        shifts.push((k, shift));
-        if left_edge {
-            *x += ib.dims.border.left + ib.dims.padding.left;
-        }
+        *pending = stack.len();
+        leaves.push(leaf);
     };
     for k in open.iter() {
-        open_frame(*k, &mut x, false, &mut frames, &mut shifts);
+        enter(*k, false, &mut stack, &mut lines);
     }
-    // The text that is in work: consecutive words and spaces of one run make one text fragment.
+    let mut seen = false;
+    let mut atom_index = 0;
+    let mut prev_level = para_level;
+    #[allow(clippy::needless_range_loop)] // The body reads and replaces units by index.
+    for idx in start..end {
+        let node = stack.last().copied();
+        match &mut units[idx] {
+            Unit::Word { width, run, level, .. } => {
+                seen = true;
+                prev_level = *level;
+                let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: false }, width: *width, level: *level, node };
+                add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+            }
+            Unit::Space { text, width, run, collapsible, level } => {
+                let inside = seen && last_content.is_some_and(|l| idx < l);
+                if !*collapsible || inside {
+                    let w = *width + if inside { justify * text.len() as f32 } else { 0.0 };
+                    prev_level = *level;
+                    let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: true }, width: w, level: *level, node };
+                    add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+                    if !*collapsible {
+                        seen = true;
+                    }
+                }
+            }
+            Unit::Open(k) => {
+                let k = *k;
+                enter(k, true, &mut stack, &mut lines);
+                open.push(k);
+            }
+            Unit::Close(k) => {
+                let k = *k;
+                if lines.get(&k).is_some_and(|l| l.first == usize::MAX) {
+                    // An inline box without content on the line still has a fragment.
+                    let leaf = Leaf { kind: LeafKind::Empty, width: 0.0, level: prev_level, node: Some(k) };
+                    add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+                }
+                if let Some(l) = lines.get_mut(&k) {
+                    l.ends = true;
+                    l.last = leaves.len() - 1;
+                }
+                stack.pop();
+                pending_first = pending_first.min(stack.len());
+                open.pop();
+            }
+            Unit::Atomic { b: ab, frag, dims, abs, level, .. } => {
+                seen = true;
+                let Some(frag) = frag.take() else { continue };
+                let v = atoms[atom_index];
+                atom_index += 1;
+                prev_level = *level;
+                let width = frag.rect.width + dims.margin.horizontal();
+                let leaf = Leaf { kind: LeafKind::Atom { b: ab, frag, dims: *dims, abs: *abs, v }, width, level: *level, node };
+                add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+            }
+            Unit::Abs(ab) => {
+                let ab: &'a LayoutBox = ab;
+                // A box that was block-level has its static position at the start of the line. If the line has
+                // content before the box, the position is below the line: the box would start a new line there
+                // (CSS 2.2, section 10.6.4: the position that the box has with `position: static`).
+                let block_level = !ab.style.was_inline;
+                let sy = if block_level && seen { y + line_height } else { y };
+                let leaf = Leaf { kind: LeafKind::Abs { b: ab, block_level, sy }, width: 0.0, level: prev_level, node };
+                add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+            }
+            Unit::Newline(_) | Unit::Float(_) | Unit::Done => {}
+        }
+    }
+    // The inline boxes that are still open continue on the next line. One without content has an empty leaf.
+    if let Some(&k) = stack.last() {
+        if lines.get(&k).is_some_and(|l| l.first == usize::MAX) {
+            let leaf = Leaf { kind: LeafKind::Empty, width: 0.0, level: prev_level, node: Some(k) };
+            add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+        }
+    }
+    for k in &stack {
+        if let Some(l) = lines.get_mut(k) {
+            l.last = leaves.len() - 1;
+        }
+    }
+    // Rule L1: the white space at the end of the line has the level of the paragraph.
+    for leaf in leaves.iter_mut().rev() {
+        match leaf.kind {
+            LeafKind::Text { space: true, .. } | LeafKind::Empty | LeafKind::Abs { .. } => leaf.level = para_level,
+            _ => break,
+        }
+    }
+    let leaf_bytes = leaves.capacity() * std::mem::size_of::<Leaf>() + lines.capacity() * std::mem::size_of::<(usize, BoxLine)>();
+    super::meter::add(leaf_bytes);
+    // Rule L2: the visual order.
+    let mut order: Vec<usize> = (0..leaves.len()).collect();
+    bidi::reorder(&mut order, |i| leaves[i].level);
+
+    // Pass 4: the fragments in visual order. Coordinates are relative to the line box.
+    let mut x = left + offset;
+    let mut line_children: Vec<Fragment> = Vec::new();
+    let mut frames: Vec<OpenFrag> = Vec::new();
+    // The text that is in work: consecutive leaves of one run with one level make one text fragment.
     struct Pending {
         run: usize,
+        level: u8,
         x: f32,
         text: String,
         width: f32,
     }
     let mut pending: Option<Pending> = None;
-    let flush = |pending: &mut Option<Pending>, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, shift: f32| {
+    let flush = |pending: &mut Option<Pending>, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>| {
         if let Some(p) = pending.take() {
             let run = &runs[p.run];
+            let shift = frames.last().map_or(0.0, |f| f.shift);
             let frag = Fragment::new(
                 Rect::new(p.x, baseline - shift - run.metrics.ascent, p.width, run.metrics.ascent + run.metrics.descent),
                 FragKind::Text(Box::new(TextFrag {
@@ -701,6 +1065,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     font: run.font,
                     ascent: run.metrics.ascent,
                     justify,
+                    rtl: p.level % 2 == 1,
                 })),
                 Vec::new(),
             );
@@ -710,11 +1075,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
         }
     };
-    let close_frame = |x: &mut f32, right_edge: bool, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, cx: &LayoutCx| {
+    let close_frame = |x: &mut f32, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, cx: &LayoutCx| {
         let Some(frame) = frames.pop() else { return };
         let ib = &boxes[frame.k];
         let d = &ib.dims;
-        if right_edge {
+        if frame.right_edge {
             *x += d.padding.right + d.border.right;
         }
         let top = baseline - frame.shift - ib.metrics.ascent - d.padding.top - d.border.top;
@@ -727,7 +1092,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             border.left = 0.0;
             padding.left = 0.0;
         }
-        if !right_edge {
+        if !frame.right_edge {
             border.right = 0.0;
             padding.right = 0.0;
         }
@@ -752,7 +1117,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             c.rect.y -= rect.y;
             frag.children.push(c);
         }
-        if right_edge {
+        if frame.right_edge {
             *x += d.margin.right;
         }
         match frames.last_mut() {
@@ -761,64 +1126,82 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         }
     };
 
-    let mut seen = false;
-    let mut atom_index = 0;
-    #[allow(clippy::needless_range_loop)] // The body reads and replaces units by index.
-    for idx in start..end {
-        let cur_shift = shifts.last().map(|s| s.1).unwrap_or(0.0);
-        match &mut units[idx] {
-            Unit::Word { text, width, run, .. } => {
-                seen = true;
+    // The boxes of a leaf that have no frame yet, from the innermost box.
+    let mut path: Vec<usize> = Vec::new();
+    for vi in 0..order.len() {
+        let li = order[vi];
+        path.clear();
+        let mut common = leaves[li].node;
+        while let Some(k) = common {
+            let Some(l) = lines.get(&k) else { break };
+            if l.in_frame {
+                break;
+            }
+            path.push(k);
+            common = l.parent;
+        }
+        // The frames of the boxes that do not contain the leaf end here.
+        while frames.last().is_some_and(|f| Some(f.k) != common) {
+            flush(&mut pending, &mut frames, &mut line_children);
+            if let Some(f) = frames.last() {
+                if let Some(l) = lines.get_mut(&f.k) {
+                    l.in_frame = false;
+                }
+            }
+            close_frame(&mut x, &mut frames, &mut line_children, cx);
+        }
+        for &k in path.iter().rev() {
+            flush(&mut pending, &mut frames, &mut line_children);
+            let Some(l) = lines.get_mut(&k) else { continue };
+            l.in_frame = true;
+            // The frame has the leaves that follow in visual order and that are in the box. Its leaves on this
+            // line are consecutive in logical order. The start edge goes on the fragment with the first leaf in
+            // logical order, and the end edge on the fragment with the last (CSS Writing Modes 3, section 2.4.2).
+            let (first, last) = (l.first, l.last);
+            let (mut has_first, mut has_last) = (false, false);
+            let mut w = vi;
+            while w < order.len() && (first..=last).contains(&order[w]) {
+                has_first |= order[w] == first;
+                has_last |= order[w] == last;
+                w += 1;
+            }
+            let start_edge = l.starts && has_first;
+            let end_edge = l.ends && has_last;
+            let ib = &boxes[k];
+            let (left_edge, right_edge) =
+                if ib.b.style.direction == Direction::Rtl { (end_edge, start_edge) } else { (start_edge, end_edge) };
+            if left_edge {
+                x += ib.dims.margin.left;
+            }
+            frames.push(OpenFrag { k, x, shift: l.shift, left_edge, right_edge, children: Vec::new() });
+            if left_edge {
+                x += ib.dims.border.left + ib.dims.padding.left;
+            }
+        }
+        let leaf = &mut leaves[li];
+        match &mut leaf.kind {
+            LeafKind::Text { unit, run, .. } => {
+                let (Unit::Word { text, .. } | Unit::Space { text, .. }) = &units[*unit] else { unreachable!() };
                 match &mut pending {
-                    Some(p) if p.run == *run => {
-                        p.text.push_str(text);
-                        p.width += *width;
+                    Some(p) if p.run == *run && p.level == leaf.level => {
+                        // In a run from right to left, the visual order is the reverse of the logical order.
+                        if leaf.level % 2 == 1 {
+                            p.text.insert_str(0, text);
+                        } else {
+                            p.text.push_str(text);
+                        }
+                        p.width += leaf.width;
                     }
                     _ => {
-                        flush(&mut pending, &mut frames, &mut line_children, cur_shift);
-                        pending = Some(Pending { run: *run, x, text: text.clone(), width: *width });
+                        flush(&mut pending, &mut frames, &mut line_children);
+                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width });
                     }
                 }
-                x += *width;
+                x += leaf.width;
             }
-            Unit::Space { text, width, run, collapsible } => {
-                let inside = seen && last_content.is_some_and(|l| idx < l);
-                if !*collapsible || inside {
-                    let w = *width + if inside { justify * text.len() as f32 } else { 0.0 };
-                    match &mut pending {
-                        Some(p) if p.run == *run => {
-                            p.text.push_str(text);
-                            p.width += w;
-                        }
-                        _ => {
-                            flush(&mut pending, &mut frames, &mut line_children, cur_shift);
-                            pending = Some(Pending { run: *run, x, text: text.clone(), width: w });
-                        }
-                    }
-                    x += w;
-                    if !*collapsible {
-                        seen = true;
-                    }
-                }
-            }
-            Unit::Open(k) => {
-                flush(&mut pending, &mut frames, &mut line_children, cur_shift);
-                let k = *k;
-                open_frame(k, &mut x, true, &mut frames, &mut shifts);
-                open.push(k);
-            }
-            Unit::Close(_) => {
-                flush(&mut pending, &mut frames, &mut line_children, cur_shift);
-                close_frame(&mut x, true, &mut frames, &mut line_children, cx);
-                shifts.pop();
-                open.pop();
-            }
-            Unit::Atomic { b: ab, frag, dims, abs, .. } => {
-                flush(&mut pending, &mut frames, &mut line_children, cur_shift);
-                seen = true;
-                let Some(mut frag) = frag.take() else { continue };
-                let v = atoms[atom_index];
-                atom_index += 1;
+            LeafKind::Atom { b: ab, frag, dims, abs, v } => {
+                flush(&mut pending, &mut frames, &mut line_children);
+                let mut frag = std::mem::replace(frag, Fragment::new(Rect::default(), FragKind::Line, Vec::new()));
                 let top = match v.above {
                     Some(a) => baseline - a,
                     None if v.align == VerticalAlign::Bottom => line_height - v.height,
@@ -840,25 +1223,19 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     None => line_children.push(frag),
                 }
             }
-            Unit::Abs(ab) => {
-                let ab: &'a LayoutBox = ab;
-                // A box that was block-level has its static position at the start of the line. If the line has
-                // content before the box, the position is below the line: the box would start a new line there
-                // (CSS 2.2, section 10.6.4: the position that the box has with `position: static`).
-                let block_level = !ab.style.was_inline;
-                let sx = if block_level { left } else { x };
-                let sy = if block_level && seen { y + line_height } else { y };
-                cx.push_abs(ab, Point::new(sx, sy));
+            LeafKind::Abs { b: ab, block_level, sy } => {
+                let sx = if *block_level { left } else { x };
+                cx.push_abs(ab, Point::new(sx, *sy));
             }
-            Unit::Newline(_) | Unit::Float(_) | Unit::Done => {}
+            LeafKind::Empty => {}
         }
     }
-    let cur_shift = shifts.last().map(|s| s.1).unwrap_or(0.0);
-    flush(&mut pending, &mut frames, &mut line_children, cur_shift);
-    // The inline boxes that are still open continue on the next line: their fragments have no right edge.
+    flush(&mut pending, &mut frames, &mut line_children);
     while !frames.is_empty() {
-        close_frame(&mut x, false, &mut frames, &mut line_children, cx);
+        close_frame(&mut x, &mut frames, &mut line_children, cx);
     }
+    drop(leaves);
+    super::meter::sub(leaf_bytes);
 
     if style.text_overflow == TextOverflow::Ellipsis
         && style.overflow_x != Overflow::Visible
@@ -880,6 +1257,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     font: cx.font(style),
                     ascent: strut.ascent,
                     justify: 0.0,
+                    rtl: false,
                 })),
                 Vec::new(),
             ));

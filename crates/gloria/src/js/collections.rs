@@ -775,6 +775,8 @@ fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<S
         "overflow-x" => return kw(&s.overflow_x),
         "overflow-y" | "overflow" => return kw(&s.overflow_y),
         "text-align" => return kw(&s.text_align),
+        "direction" => return kw(&s.direction),
+        "unicode-bidi" => return kw(&s.unicode_bidi),
         "text-transform" => return kw(&s.text_transform),
         "white-space" => return kw(&s.white_space),
         "cursor" => return kw(&s.cursor),
