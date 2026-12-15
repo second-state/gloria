@@ -788,6 +788,7 @@
         if (m === null || m === false) throw new TypeError(`'${init.method}' is not a method that a request can have`);
         s.method = m;
       }
+      if (s.cache === 'only-if-cached' && s.mode !== 'same-origin') throw new TypeError('The cache mode only-if-cached needs the mode same-origin');
       if (s.mode === 'no-cors' && !$.http('safelistedMethod', s.method)) throw new TypeError(`The method ${s.method} needs the mode cors`);
       let signal = inherited ? inherited.signal : null;
       if (init.signal !== undefined) {
@@ -1002,7 +1003,7 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  // `more`: `[policy, mode, destination, chain]` for `$.netStart`.
+  // `more`: `[policy, mode, destination, chain, cache]` for `$.netStart`.
   const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, more = null) => {
     const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept, more);
     if (id === -1) {
@@ -1189,7 +1190,7 @@
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           if (kind === 'data') return cb.data === undefined ? undefined : cb.data(new U8(a));
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain]);
+        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache]);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1298,7 +1299,7 @@
       if (waiting) { const w = waiting; waiting = null; w.no(error); }
       if (settle) settle.no(error); else reject(error);
     };
-    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity }, null, {
+    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity, cache: s.cache }, null, {
       response(info, raw, pull) {
         response = makeResponse(info);
         body = responseState(response).body;

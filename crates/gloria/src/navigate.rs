@@ -12,10 +12,11 @@ use crate::geom::Point;
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
 use crate::net::cookie::{CookieJar, RequestContext};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
+use crate::net::cache::{CacheMode, CacheUse};
 use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
 use crate::frames::HandOff;
-use crate::page::{Core, Load, LogLevel, Page, Pending};
+use crate::page::{Core, DocOrigin, Load, LogLevel, Page, Pending};
 use std::cell::{Ref, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -25,6 +26,9 @@ use std::rc::{Rc, Weak};
 pub enum PageEvent {
     /// The page sent the request for a document.
     NavigationStarted { url: String },
+    /// A response came from the HTTP cache of the page (`Page::set_http_cache`), and not from the Network
+    /// interface. `validated`: the cache asked the server with a conditional request, and the answer was 304.
+    FromCache { url: String, validated: bool },
     /// A response sent the navigation to another URL.
     Redirected { from: String, to: String },
     /// The page shows a new document. `status` is the status of the response, or 0 without a response.
@@ -238,6 +242,8 @@ impl HistoryEntry {
 pub(crate) struct NavState {
     /// `document.referrer` of the document that the page commits next.
     next_referrer: String,
+    /// True if the document that the page commits next comes from a reload (`Core::revalidate`).
+    pub(crate) reload_commit: bool,
     /// True while the page dispatches `beforeunload`, `pagehide`, or `unload`: a script cannot start a navigation
     /// then, and the session history does not change (`Page::frame_work`).
     pub(crate) unloading: bool,
@@ -260,6 +266,7 @@ impl NavState {
     pub fn new() -> NavState {
         NavState {
             next_referrer: String::new(),
+            reload_commit: false,
             unloading: false,
             entries: Vec::new(),
             index: 0,
@@ -1179,8 +1186,18 @@ impl Page {
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
         self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin });
+        // The partition of the document of the top frame is its own origin. A reload validates the stored
+        // response, and a step in the session history takes a stored response also if it is stale.
+        let mode = match pending.kind {
+            NavKind::Reload => CacheMode::NoCache,
+            NavKind::Traverse(_) => CacheMode::ForceCache,
+            _ => CacheMode::Default,
+        };
+        let top = if self.frame == 0 { network_request.url.clone() } else { self.c.top_url.clone() };
+        let partition = crate::net::cache::partition_of(&top);
+        let foreign = self.frame != 0 && !DocOrigin::of_url(&network_request.url, 0).same(&DocOrigin::of_url(&top, 0));
         self.nav.pending = Some(pending);
-        self.c.hosts.network.start(id, network_request);
+        self.c.hosts.network.start(id, network_request, CacheUse { partition, mode, foreign });
     }
 
     /// The request for a style sheet or an image of the document, with `Referer` and cookies.
@@ -1292,7 +1309,8 @@ impl Page {
                     let request = self.subresource_request(&to, kind, load.cors, load.policy, module, load.site);
                     let new_id = self.c.new_request_id();
                     self.c.loads.insert(new_id, load);
-                    self.c.hosts.network.start(new_id, request);
+                    let how = self.resource_cache_use();
+                    self.c.hosts.network.start(new_id, request, how);
                     return None;
                 }
             }
@@ -1546,7 +1564,9 @@ impl Page {
             _ => self.add_entry(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None }),
         }
         self.limit_history_text();
+        self.nav.reload_commit = matches!(kind, NavKind::Reload);
         self.install_document(html, url);
+        self.nav.reload_commit = false;
         self.about_asker = None;
         if self.frame != 0 && url.starts_with("about:") {
             let origin = (self.c.origin.clone(), self.c.origin_url().to_string());

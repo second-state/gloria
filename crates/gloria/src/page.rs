@@ -18,6 +18,7 @@ use crate::js;
 use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
+use crate::net::cache::{CacheMode, CacheUse, HttpCache, Start};
 use crate::net::url::{Url, MAX_URL_LEN};
 use crate::paint::build::{build_within, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
@@ -712,6 +713,7 @@ frame_core! {
     origin: DocOrigin = DocOrigin::Opaque(0),
     origin_source: Option<String> = None,
     third_party: bool = false,
+    revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
@@ -821,39 +823,80 @@ pub struct HeapMemory {
 
 type Task = Box<dyn FnOnce(&mut Vm) -> JsResult<Value>>;
 
-/// The network of the host. The module loader of the engine has a second handle to it.
+/// The network of the host, behind the HTTP cache of the page (`crate::net::cache`). All clones are one network.
 #[derive(Clone)]
 pub(crate) struct SharedNetwork {
     network: Rc<RefCell<Box<dyn Network>>>,
-    /// The events that a synchronous load of a module read for other requests.
+    /// The events that a synchronous wait for one request read for other requests.
     backlog: Rc<RefCell<VecDeque<(RequestId, NetworkEvent)>>>,
+    /// The events that the page made itself: the events of a response of the cache, and a request that failed
+    /// before the network got it.
+    ready: Rc<RefCell<VecDeque<(RequestId, NetworkEvent)>>>,
+    layer: Rc<RefCell<crate::net::cache::Layer>>,
+    /// The time of the cache is the time of day of the Clock, not the time of the scripts.
+    clock: Rc<dyn Clock>,
+    next_request: Rc<Cell<u32>>,
 }
 
 impl SharedNetwork {
-    /// Gives a request to the host. A URL that is longer than `MAX_URL_LEN` fails as a network error: the URL
-    /// parser refuses such a URL, but a text that is not a URL (the path of a local file) does not go through it.
-    pub(crate) fn start(&mut self, id: RequestId, request: Request) {
+    /// Gives a request to the cache and then to the host. A URL that is longer than `MAX_URL_LEN` fails as a
+    /// network error: the URL parser refuses such a URL, but a text that is not a URL (the path of a local file)
+    /// does not go through it.
+    pub(crate) fn start(&mut self, id: RequestId, mut request: Request, how: CacheUse) {
         if request.url.len() > MAX_URL_LEN {
-            self.backlog.borrow_mut().push_back((id, NetworkEvent::Error("the URL is longer than 2 MiB".to_string())));
+            self.ready.borrow_mut().push_back((id, NetworkEvent::Error("the URL is longer than 2 MiB".to_string())));
             return;
         }
-        self.network.borrow_mut().start(id, request);
+        let now = self.clock.unix_time();
+        let started = self.layer.borrow_mut().start(id, &mut request, how, now, &mut self.ready.borrow_mut());
+        match started {
+            Start::Send => self.network.borrow_mut().start(id, request),
+            Start::Served => {}
+            Start::ServedStale(again) => {
+                let id = RequestId(self.next_request.get());
+                self.next_request.set(id.0 + 1);
+                self.layer.borrow_mut().refresh(id);
+                self.network.borrow_mut().start(id, *again);
+            }
+        }
     }
     pub(crate) fn cancel(&mut self, id: RequestId) {
         self.backlog.borrow_mut().retain(|(i, _)| *i != id);
-        self.network.borrow_mut().cancel(id);
+        let before = self.ready.borrow().len();
+        self.ready.borrow_mut().retain(|(i, _)| *i != id);
+        let local = self.ready.borrow().len() != before;
+        // The host did not get a request that the cache answered.
+        if self.layer.borrow_mut().cancel(id) || !local {
+            self.network.borrow_mut().cancel(id);
+        }
     }
     pub(crate) fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
         let next = self.backlog.borrow_mut().pop_front();
-        next.or_else(|| self.network.borrow_mut().poll())
+        next.or_else(|| self.poll_fresh())
     }
-    /// The next event of the host. The events that `keep` got stay where they are.
+    /// The next event of the cache or of the host. The events that `keep` got stay where they are.
     pub(crate) fn poll_fresh(&mut self) -> Option<(RequestId, NetworkEvent)> {
-        self.network.borrow_mut().poll()
+        loop {
+            if let Some(next) = self.ready.borrow_mut().pop_front() {
+                return Some(next);
+            }
+            let (id, event) = self.network.borrow_mut().poll()?;
+            let now = self.clock.unix_time();
+            if let Some(event) = self.layer.borrow_mut().event(id, event, now, &mut self.ready.borrow_mut()) {
+                return Some((id, event));
+            }
+        }
     }
     /// Keeps an event for the next `poll`. A synchronous wait for one request reads the events of the others.
     pub(crate) fn keep(&mut self, id: RequestId, event: NetworkEvent) {
         self.backlog.borrow_mut().push_back((id, event));
+    }
+    pub(crate) fn set_cache(&mut self, cache: Option<HttpCache>) {
+        self.layer.borrow_mut().cache = cache;
+    }
+    /// The URLs of the responses that came from the cache since the last call.
+    pub(crate) fn take_cache_hits(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.layer.borrow_mut().hits)
     }
 }
 
@@ -910,6 +953,8 @@ pub(crate) struct Core {
     /// True if a document around this document has another site. Then the requests of the document are
     /// cross-site requests for the `SameSite` attribute of cookies.
     pub(crate) third_party: bool,
+    /// True if a reload shows the document: the requests for its resources validate the stored responses.
+    pub(crate) revalidate: bool,
     /// The time of the Clock of the last input event of the user in this document or in a frame in it.
     pub(crate) activated: f64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
@@ -1190,6 +1235,12 @@ impl Core {
         let id = RequestId(self.next_request.get());
         self.next_request.set(id.0 + 1);
         id
+    }
+
+    /// How a request of a script of this global scope uses the HTTP cache. The partition is the origin of the
+    /// document of the top frame, so a document of another page does not get a response that this page stored.
+    pub(crate) fn cache_use(&self, mode: CacheMode, foreign: bool) -> CacheUse {
+        CacheUse { partition: crate::net::cache::partition_of(&self.top_url), mode, foreign }
     }
 
     /// True if a URL has another origin than the document.
@@ -2288,7 +2339,8 @@ impl Page {
         let clock: Rc<dyn Clock> = Rc::from(hosts.clock);
         let time = ScriptTime::new(clock.clone(), key);
         let time_origin = time.now_ms();
-        let network = SharedNetwork { network: Rc::new(RefCell::new(hosts.network)), backlog: Rc::new(RefCell::new(VecDeque::new())) };
+        let next_request = Rc::new(Cell::new(1));
+        let network = SharedNetwork { network: Rc::new(RefCell::new(hosts.network)), backlog: Default::default(), ready: Default::default(), layer: Default::default(), clock: clock.clone(), next_request: next_request.clone() };
         let mut core = Core {
             hosts: CoreHosts { text: crate::font::PageText::new(hosts.text), network, clock, entropy },
             time,
@@ -2312,6 +2364,7 @@ impl Page {
             origin: DocOrigin::Opaque(1),
             origin_source: None,
             third_party: false,
+            revalidate: false,
             activated: f64::NEG_INFINITY,
             fallback_base: None,
             sandbox: Sandbox::default(),
@@ -2335,7 +2388,7 @@ impl Page {
             doc_sheets: Vec::new(),
             loads: HashMap::new(),
             outbox: Vec::new(),
-            next_request: Rc::new(Cell::new(1)),
+            next_request,
             images: Vec::new(),
             svgs: RefCell::default(),
             image_urls: HashMap::new(),
@@ -2825,6 +2878,18 @@ impl Page {
         }
     }
 
+    /// How the request for a resource of the document uses the HTTP cache.
+    pub(crate) fn resource_cache_use(&self) -> CacheUse {
+        let mode = if self.c.revalidate { CacheMode::Revalidate } else { CacheMode::Default };
+        self.c.cache_use(mode, crate::frames::foreign_core(&self.dom, &self.c))
+    }
+
+    /// Gives the page an HTTP cache, or takes it away (`None`). A page without a cache sends each request to
+    /// the Network interface. The host can give one cache to more than one page.
+    pub fn set_http_cache(&mut self, cache: Option<HttpCache>) {
+        self.c.hosts.network.set_cache(cache);
+    }
+
     /// Gives the network the requests that the document asked for.
     pub(crate) fn flush_requests(&mut self) {
         // The files of modules that the engine asked for in the last task.
@@ -2837,7 +2902,8 @@ impl Page {
             if self.c.loads.contains_key(&id) {
                 let (cors, policy, module) = self.c.loads.get(&id).map_or((None, None, false), |load| (load.cors, load.policy, self.c.is_module(load)));
                 let request = self.subresource_request(&url, kind, cors, policy, module, Default::default());
-                self.c.hosts.network.start(id, request);
+                let how = self.resource_cache_use();
+                self.c.hosts.network.start(id, request, how);
             }
         }
     }
@@ -3024,6 +3090,7 @@ impl Page {
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
         core.origin_source = None;
         core.third_party = false;
+        core.revalidate = std::mem::take(&mut self.nav.reload_commit);
         core.activated = f64::NEG_INFINITY;
         core.realm = 0;
         core.free_images.clear();
@@ -3457,6 +3524,9 @@ impl Page {
             } else if self.c.kept.contains_key(&id) {
                 self.c.kept_event(id, event);
             }
+        }
+        for (url, validated) in self.c.hosts.network.take_cache_hits() {
+            self.events.push(PageEvent::FromCache { url, validated });
         }
         if std::mem::take(&mut self.modules_came) {
             self.each_frame(false, |page| {

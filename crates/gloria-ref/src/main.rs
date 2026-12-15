@@ -12,6 +12,7 @@
 //! load for `scripts/acceptance.py`: one line for each fact, with a tab between the fields.
 //! `--heap-limit MIB` sets the heap limit of the page and of each worker, in MiB (`Page::set_heap_limit`).
 //! `--layout-limit MIB` sets the layout limit of the page, in MiB (`Page::set_layout_limit`).
+//! `--cache` gives the page an HTTP cache in memory (`Page::set_http_cache`). Without it, each load is a request.
 //!
 //! `cargo run -p gloria-ref -- --replay acceptance-pages/NAME --settle 3000 --events --out page.png`
 
@@ -23,7 +24,7 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--cache] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
     let (mut dump, mut full, mut log) = (false, false, false);
     let mut fonts: Vec<String> = Vec::new();
     let mut replay = None;
+    let mut cache = false;
     let (mut settle_ms, mut time_limit, mut events) = (0.0f32, 0.0f32, false);
     let mut heap_limit = None;
     let mut layout_limit = None;
@@ -78,6 +80,7 @@ fn main() -> ExitCode {
             },
             "--replay" => replay = args.next(),
             "--events" => events = true,
+            "--cache" => cache = true,
             "--out" => out = args.next(),
             "--do" => steps = args.next(),
             "--log" => log = true,
@@ -138,6 +141,9 @@ fn main() -> ExitCode {
     }
     if let Some(bytes) = layout_limit {
         page.set_layout_limit(bytes);
+    }
+    if cache {
+        page.set_http_cache(Some(gloria::net::cache::HttpCache::new()));
     }
     let mut setup = gloria_ref::engine_setup();
     let engine_clock = clock.clone();
@@ -271,6 +277,7 @@ impl Record {
                 PageEvent::OpenUrlRequest { url } => self.line(&["open-url", &url]),
                 PageEvent::FrameBlocked { url, reason } => self.line(&["frame-blocked", &url, &reason]),
                 PageEvent::OutOfMemory { url } => self.line(&["out-of-memory", &url]),
+                PageEvent::FromCache { url, validated } => self.line(&["from-cache", &url, if validated { "validated" } else { "stored" }]),
                 _ => {}
             }
         }

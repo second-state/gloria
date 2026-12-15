@@ -395,7 +395,8 @@ impl Core {
             }
         }
         let id = self.new_request_id();
-        self.hosts.network.start(id, Request { url, method, headers, body, kind: ResourceKind::Other });
+        // The document went away: the request does not use the HTTP cache.
+        self.hosts.network.start(id, Request { url, method, headers, body, kind: ResourceKind::Other }, crate::net::cache::CacheUse::bypass());
         self.kept.insert(id, kept);
     }
 }
