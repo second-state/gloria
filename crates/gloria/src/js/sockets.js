@@ -141,8 +141,8 @@
 
   // ---- EventSource ----
 
-  // The reconnection time in milliseconds before the stream gives another one, and the limits of the longer times
-  // after connections that failed one after the other.
+  // The reconnection time in milliseconds before the stream gives another one, the shortest time (a stream can ask
+  // for 0), and the limit of the longer times after connections that failed one after the other.
   const RETRY = 3000, RETRY_LEAST = 100, RETRY_MOST = 60000;
   // The state of an EventSource is in an object (`s`): `target` is the EventSource, `state` is the ready state, and
   // `over` is true when the source gets no more bytes. Each event is a task of its own. The map of the timers or
@@ -163,8 +163,8 @@
       s.state = 0;
       dispatch.call(s.target, new Event('error'));
       if (s.state === 2) return;
-      let delay = s.retry;
-      if (s.failures > 1) delay = Math.max(delay, Math.min(Math.max(delay, RETRY_LEAST) * 2 ** Math.min(s.failures - 1, 16), RETRY_MOST));
+      let delay = Math.max(s.retry, RETRY_LEAST);
+      if (s.failures > 1) delay = Math.max(delay, Math.min(delay * 2 ** Math.min(s.failures - 1, 16), RETRY_MOST));
       s.timer = setTimer(false, () => { s.timer = 0; if (s.state === 0) connect(s); }, delay, []);
     });
   };
@@ -187,7 +187,9 @@
     const pump = () => {
       for (let chunk = s.over ? null : pull(); chunk !== null; chunk = s.over ? null : pull()) read(chunk);
     };
-    s.stop = () => {};
+    // The bytes of an event that is not complete go back to the page now, not at the next collection.
+    const end = () => { if (parser !== null) $.eventStreamPush(parser, null); parser = null; };
+    s.stop = end;
     const stop = fetching(req, null, {
       response: (info, raw, pullPart) => {
         const type = $.mime(findHeader(info.headers, 'content-type') || '');
@@ -202,11 +204,12 @@
         pump();
       },
       data: (chunk) => { read(chunk); pump(); },
-      done: (bytes) => { if (bytes !== null) read(bytes); again(s); },
+      done: (bytes) => { if (bytes !== null) read(bytes); end(); again(s); },
       // A server that does not answer can answer later. A response that the rules of CORS refuse stays refused.
-      fail: (kind, message) => (kind === 'connection' ? again(s) : failed(s, message)),
+      fail: (kind, message) => { end(); if (kind === 'connection') again(s); else failed(s, message); },
     });
-    if (s.over) stop(); else s.stop = stop;
+    s.stop = () => { stop(); end(); };
+    if (s.over) s.stop();
   };
   class EventSource extends EventTarget {
     #s;

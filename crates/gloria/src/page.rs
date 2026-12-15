@@ -873,7 +873,7 @@ impl SharedNetwork {
             self.network.borrow_mut().cancel(id);
         }
     }
-    /// Opens a byte stream. It does not go through the HTTP cache.
+    /// Opens a network stream. It does not go through the HTTP cache.
     pub(crate) fn open_stream(&mut self, id: RequestId, target: &crate::host::StreamTarget) -> bool {
         self.network.borrow_mut().open_stream(id, target)
     }

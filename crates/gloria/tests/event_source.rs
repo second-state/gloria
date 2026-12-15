@@ -95,11 +95,13 @@ fn the_source_connects_again() {
     assert_eq!(h.requests(), 2);
     assert_eq!(request_header(&h, "Last-Event-ID").as_deref(), Some("a\u{e9}"));
     h.response(200, &STREAM);
-    // The stream gives the time. A connection that breaks has the same steps as a stream that ends.
+    // The stream gives the time; the shortest one is 100 ms. A connection that breaks has the same steps as a stream that ends.
     data(&mut h, "retry: 50\n\ndata: 2\n\nid\n\n");
     h.push(NetworkEvent::Error("reset".to_string()));
     assert_eq!(h.log(), "open 1 | message 2 | error 0");
-    h.wait(60.0);
+    h.wait(90.0);
+    assert_eq!(h.requests(), 2);
+    h.wait(20.0);
     assert_eq!(h.requests(), 3);
     assert_eq!(request_header(&h, "Last-Event-ID"), None, "an empty ID");
     // The time gets longer while the server does not answer.

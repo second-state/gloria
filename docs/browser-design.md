@@ -3264,6 +3264,9 @@ pub trait Network {
     fn cancel(&mut self, id: RequestId);
     /// Returns the next event that is ready, or `None`. The function does not block.
     fn poll(&mut self) -> Option<(RequestId, NetworkEvent)>;
+    /// A network stream for a `WebSocket` (section 9, "WebSocket and EventSource"). The default refuses it.
+    fn open_stream(&mut self, id: RequestId, target: &StreamTarget) -> bool;
+    fn write_stream(&mut self, id: RequestId, bytes: &[u8]) -> usize;
 }
 ```
 
@@ -4133,6 +4136,7 @@ Each path between two documents uses them:
 | Module files, import maps | each document has its own table (`AllModuleFiles`) |
 | `blob:` URLs | only a document of the origin that made the URL reads it |
 | `BroadcastChannel` | nothing: a message goes only to the channels of the origin of the sender (section 9, "BroadcastChannel") |
+| `WebSocket`, `EventSource` | the `Origin` header and the cookies of the document of the frame; the connection closes with the document (section 9, "WebSocket and EventSource") |
 | `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save. This is also true for the document of the page (a `data:` URL, for example): its store goes away at the next navigation. The documents of local files share one store |
 | Cookies | the URL of the document; a frame of another site is a cross-site context for `SameSite` |
 | `fetch`, `XMLHttpRequest`, the `Referer` and `Origin` headers | the origin and the URL of the document of the frame |
@@ -4412,7 +4416,7 @@ part that a worker loads must not use `document`.
 attributes (`onmessage`, `onmessageerror`, `onerror`, `onunhandledrejection`, `onrejectionhandled`, `ononline`,
 `onoffline`, `onlanguagechange`), the timers, `queueMicrotask`, `structuredClone`, `reportError`, `fetch`,
 `XMLHttpRequest`, `URL`, `Blob`, `FormData`, `TextEncoder`, `crypto`, `performance`, `console`, `atob`, `btoa`,
-`MessageChannel`, `BroadcastChannel`, `AbortController`, `EventTarget`, `Event`, and `Worker`.
+`MessageChannel`, `BroadcastChannel`, `WebSocket`, `EventSource`, `AbortController`, `EventTarget`, `Event`, and `Worker`.
 `tests/worker_scope.rs` has the lists of the names that are implemented and of the names that are absent on
 purpose. A worker has no document, no node, no storage, and no `document.cookie`. `console` writes to the console
 log of the page.
@@ -4500,8 +4504,8 @@ two engines of the measurement).
   removed, or the outer worker ends. The page cancels its requests.
 - The GC (HTML Standard, "protected worker" and "permissible worker", as far as a script can see it): the
   owner holds the `Worker` object while the worker can send a message. That is: the script loads, a message
-  waits, the worker has a timer or a request, a port of a pipe, an open `BroadcastChannel`, or a worker of its
-  own. When the worker has no work, the owner holds the object with a weak reference. If no script has the
+  waits, the worker has a timer or a request, a port of a pipe, an open `BroadcastChannel`, a `WebSocket` that
+  is not closed, or a worker of its own. When the worker has no work, the owner holds the object with a weak reference. If no script has the
   object, the GC frees it; then no message can go to the worker, and the page ends the worker in the next `pump`
   after the collection.
 
@@ -4550,7 +4554,7 @@ another origin cannot take the memory that the page needs.
 | The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
 | The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
 | The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
-| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`); the copy of the body of a `keepalive` exchange for the fetch after the document went away, until the request ends (`KeptFetch`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type; the data of each `FontFace` whose source is binary data, while the host has its font (section 6, "Web fonts") |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the messages of a `WebSocket` that wait for the script, the message of the server that is not complete, and the frames that the host did not take; the line and the event of an `EventSource` that are not complete; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`); the copy of the body of a `keepalive` exchange for the fetch after the document went away, until the request ends (`KeptFetch`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type; the data of each `FontFace` whose source is binary data, while the host has its font (section 6, "Web fonts") |
 | When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates. A body: the host gives the first event of the request, or the request ends or is canceled | The collector frees the Blob object or the `FontFace` object; `revokeObjectURL`; the global scope that made the URL goes away |
 | Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning. A request does not go to the host: `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob`, `File`, and `FontFace` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
 | The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
@@ -4760,6 +4764,77 @@ by the GC ("The end of a worker" above).
 
 **Not implemented.** A partition of the channels by the site of the top document (a storage key with the top
 site): a frame of the origin A in a frame of the origin B shares the channels of A with a document of A.
+
+### WebSocket and EventSource
+
+`WebSocket` (WebSockets Standard, RFC 6455) and `EventSource` (HTML Standard, "Server-sent events") are done for
+documents and for dedicated workers. The pure code is in `net/websocket.rs` and `net/event_stream.rs`. The
+records and the delivery of the sockets are in `crates/gloria/src/sockets.rs`, the native functions in `js/sockets.rs`,
+and the interfaces in `js/sockets.js`. The tests are `tests/websocket.rs`, `tests/event_source.rs`, and
+`tests/sockets_security.rs` (the attack tests).
+
+**The layer that does the WebSocket protocol.** The page does the handshake, the frames, and the limits over a network
+stream of the host (`Network::open_stream`, `write_stream`). The host does TCP and TLS. The reasons:
+
+- The limits and the checks of the protocol are security code. In the page there is one implementation with tests.
+- The first host has little code. It needs a connection for HTTP anyway, and two small functions more.
+- The page must make the `Origin` header and the cookies. A host that gets only a URL and a list of headers can
+  change them.
+
+The disadvantage: a host cannot use the WebSocket of a platform library. `docs/embedding.md`, section 3.3, has the contract.
+
+**The sockets.** Each `WebSocket` is a record of Rust (`sockets::Sockets`, in `page::Core::sockets`): the global scope
+(`worker::Home`), the state of the protocol, and the bytes that wait. The object knows only the number of its record. The native functions
+take the origin, the cookies, and the global scope from `page::Core` of the caller, and a number of a socket of
+another global scope has no effect.
+
+- The request has the `Origin` header (`null` for an opaque origin), the cookies of the `http` or `https` form of the
+  URL with the rules of `SameSite`, and the Fetch Metadata headers with the mode `websocket` and the destination `empty`.
+  It has no `Referer` and no extension. `Set-Cookie` of the response goes into the jar.
+- `send` puts a frame into the queue, and `pump` gives the queue to the host after the tasks. Thus `bufferedAmount`
+  does not go down in a task. Each frame has a new mask from the `Entropy` interface.
+- The socket answers only the last ping that waits.
+- Each event is a task of its own. The events wait in one queue of the page in their order, and at most 1024 tasks run
+  in one `pump` (`Page::give_socket_events`). A worker in a task that runs in slices gets its events after the task.
+- A connection that fails gives `error` and then `close` with the code 1006. The console log has the reason, and the
+  script does not get it: a script must not learn what is in a network.
+- The time limits: 120 s for the handshake, 10 s for the Close frame of the server after the host took the one of the page, and 2 s for the end of the
+  stream after it.
+
+**EventSource.** The connection is a request of `fetching` in `net.js` with the mode `cors`: the cookies, the CORS
+checks, the redirects, the referrer policy, and the Fetch Metadata headers are the ones of each request. Its cache mode is
+`no-store`, and Rust gives it no partition of the HTTP cache. The differences:
+
+- `$.netStart` gets the flag `stream`. Rust then checks mixed content for each URL of a redirect, and takes a place of the
+  connections of the page.
+- The header `Last-Event-ID` starts no CORS preflight, as in Chromium. A script cannot set it: it comes from the stream.
+- The request does not make `Page::is_loading` true. A host that waits for the end of the load would wait for all time.
+- An end of the stream and an error of the network start the reconnection after the reconnection time (3 s, or the
+  value of `retry`, and at least 100 ms). After more than one failure the time doubles, up to 60 s. A status that is not 200, another MIME type, a
+  CORS error, and mixed content end the source (`readyState` 2).
+- The last event ID stays when a new connection starts, also for an event without a field `id`.
+
+**The limits.**
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| The open connections of a page (both interfaces) | 64 (`sockets::MAX_CONNECTIONS`). The foreign documents and their workers together get 32 | The connection fails |
+| The bytes of the messages that wait for the script, of the message that is not complete, and of the frames that the host did not take | The budget of the messages. Each message has 64 bytes more, so an empty message counts too | The connection fails; the server gets the code 1009 or 1001 |
+| One message, and the messages that wait for one socket in each direction | 64 MiB (`worker::MAX_QUEUE_BYTES`) | The same |
+| The response of the handshake | 64 KiB | The same |
+| The line and the event of an `EventSource` that are not complete | The budget of the messages | The source ends |
+
+**The rules of security.**
+
+- A document that came with HTTPS opens no connection without TLS, except to the device itself (`localhost`,
+  `127.0.0.1`, `[::1]`). The rule reads also the documents around a frame and the owner of a worker
+  (`Core::is_mixed_content`).
+- The connections close when their global scope goes away (`Core::release`), when a worker calls `close()`, and when
+  the page navigates. The server of a `WebSocket` gets a Close frame with the code 1001. No later event reaches a script.
+
+**Not implemented.** The check of mixed content for `fetch`, images, and the other requests; the list of blocked ports of
+the Fetch Standard (no request of the page has it); `Content-Security-Policy`; the extension `permessage-deflate`; `WebSocketStream`; the delay
+between two handshakes with one server (RFC 6455, section 4.1).
 
 ### The HTTP cache
 
@@ -4986,7 +5061,8 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 
 - `gloria_ref::CosmicText` implements `TextHost` with a cosmic-text `FontSystem` and the fonts of the system.
 - `gloria_ref::render` draws a display list into a tiny-skia `Pixmap` at a device pixel ratio.
-- `gloria_ref::FileNetwork` implements `Network` for local files and answers in the first `poll`.
+- `gloria_ref::FileNetwork` implements `Network` for local files and answers in the first `poll`. A `WebSocket` with the scheme
+  `ws` gets a TCP connection of the standard library (`tests/websocket.rs`); there is no TLS, so `wss` fails.
 - `gloria_ref::SharedText` is a `CosmicText` that the page and the rasterizer share. The font ids in the display list come from the
   instance that measured the text, so the two must be the same instance.
 - `gloria_ref::load_page` loads a document and pumps the page until no request is open. `gloria_ref::render_page` draws the viewport.
@@ -5456,7 +5532,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
-| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
+| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |

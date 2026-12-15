@@ -197,8 +197,20 @@ fn the_messages_of_a_server_are_in_the_budget_of_the_messages() {
     h.push(NetworkEvent::Data(vec![b'x'; 900_000]));
     assert_eq!(h.log(), "open 1 | error 2");
     assert_eq!(h.canceled(), 1);
-    h.page.gc();
     assert_eq!(h.page.message_memory(), 0);
+    // Each other end of a stream also gives the bytes back without a collection.
+    for (close, event) in [("s.close()", None), ("0", Some(NetworkEvent::Done)), ("0", Some(NetworkEvent::Error("reset".to_string())))] {
+        h.eval("s = source('/stream')");
+        h.response(200, &STREAM);
+        h.push(NetworkEvent::Data(vec![b'x'; 900_000]));
+        assert!(h.page.message_memory() >= 900_000);
+        h.eval(close);
+        if let Some(event) = event {
+            h.push(event);
+        }
+        assert_eq!(h.page.message_memory(), 0);
+        h.eval("s.close()");
+    }
 }
 
 #[test]

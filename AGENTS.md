@@ -301,6 +301,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `BroadcastChannel` is done for the documents of a page, of its frames, and of its workers (`crates/gloria/src/broadcast.rs`,
   `js/broadcast.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "BroadcastChannel"; tests: `tests/broadcast_channel.rs`).
   Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
+- `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
+  `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
+  EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`). The host gives a network
+  stream (`Network::open_stream`, `write_stream`; the default refuses it), and the page does the WebSocket protocol. An
+  `EventSource` is a request of `fetching` in `net.js` with `stream: true`: it does not count for `Page::is_loading`
+  (`js::net::fetching`). The two share the limit of 64 connections (`Sockets::connect`), and only they have the check of mixed content
+  (`Core::is_mixed_content`). A new path that ends a global scope must call `Core::close_sockets`.
 - A page has four budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies

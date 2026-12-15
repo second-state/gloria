@@ -29,11 +29,11 @@ pub struct State {
     pub events: VecDeque<(RequestId, NetworkEvent)>,
     /// The number of bytes that the host takes from now. `None`: all bytes.
     pub room: Option<usize>,
-    /// True: the host has no byte streams.
+    /// True: the host has no network streams.
     pub refuse: bool,
 }
 
-/// The requests for a URL with `/stream` and the byte streams wait for the test. The other requests go to a
+/// The requests for a URL with `/stream` and the network streams wait for the test. The other requests go to a
 /// `ScriptedNetwork`.
 #[derive(Clone, Default)]
 pub struct TestNetwork {
@@ -290,7 +290,7 @@ pub fn close(code: u16, reason: &str) -> Sent {
     (8, data)
 }
 
-/// A network whose servers accept each byte stream with its first subprotocol, and send each message and each
+/// A network whose servers accept each network stream with its first subprotocol, and send each message and each
 /// Close frame back. The host `refused.test` takes no stream. The requests go to the table.
 struct EchoNetwork {
     table: ScriptedNetwork,

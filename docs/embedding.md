@@ -111,7 +111,8 @@ Between two calls the host sleeps. The time to sleep is `next_timer - clock.now(
 - While a transition or an animation of CSS runs, `next_timer` is 16 ms after the time of the `pump`. Each such `pump`
   gives a new display list (`needs_paint` is true). When the last one ends, the page asks for no more frames. A host
   with a display that has its own frame signal can call `pump` at that signal while `next_timer` is that near.
-- `loading` says only that a request is open. It does not say that `poll` has an event now.
+- `loading` says only that a request is open. It does not say that `poll` has an event now. The open connections of
+  `EventSource` and `WebSocket` objects do not count.
 - `pump` with nothing to do is cheap, but it is not free: do not call it in a busy loop.
 
 The loop of a real host (`wait` is a function of the host that sleeps until an input event, a network event, or a
@@ -387,7 +388,12 @@ pub trait Network {
     fn start(&mut self, id: RequestId, request: Request);
     fn cancel(&mut self, id: RequestId);
     fn poll(&mut self) -> Option<(RequestId, NetworkEvent)>;
+    // For `WebSocket`. The default refuses each stream.
+    fn open_stream(&mut self, id: RequestId, target: &StreamTarget) -> bool { false }
+    fn write_stream(&mut self, id: RequestId, bytes: &[u8]) -> usize { 0 }
 }
+
+pub struct StreamTarget { pub host: String, pub port: u16, pub tls: bool }
 ```
 
 The contract of the host:
@@ -454,6 +460,9 @@ request has `ResourceKind::Other`, and its method can be each HTTP method. **The
 sends the `Origin` header and the preflight, it reads the `Access-Control-*` headers of the response, and it hides
 a response that the other origin did not permit. The host does none of this: it gives each response as it is.
 The page follows the redirects of these requests also. `Page::is_loading` is true while such a request is open.
+An `EventSource` is a request of this kind whose response does not end: the host gives each part as a `Data` event when it
+arrives, and it has no time limit for the body. Such a request does not make `Page::is_loading` true. If the connection
+breaks, the host gives `Error`, and the page connects again at a time that `Pump::next_timer` gives.
 A beacon and a `fetch` with `keepalive` go on when their document goes away: the page does not cancel them, and
 it drops their events (at most 32 such requests for a page).
 `data:` and `blob:` URLs do not go to the host.
@@ -499,6 +508,38 @@ page.set_http_cache(Some(cache.clone()));                // give a clone to each
   is the first one.
 
 The design has the rules and the limits (`docs/browser-design.md`, section 9, "The HTTP cache").
+
+**WebSocket.** The page does the WebSocket protocol (RFC 6455): the handshake, the frames, the masks, the limits, and
+the closing handshake. The host gives only a *network stream*: a TCP connection, with TLS if `target.tls` is true. A host
+that does not implement the two functions needs no change: each `WebSocket` then fails with the events `error` and
+`close` (code 1006), as for a server that does not answer.
+
+| | Who does it |
+|---|---|
+| The TCP connection, the DNS lookup, the proxy, and the time limit of the connection | The host. The page also ends a connection whose handshake is not complete after 120 seconds |
+| TLS for `wss:`, with the check of the certificate for `target.host` | **The host.** A certificate that is not valid is an `Error`. The page trusts the host: it does not learn the certificate. Offer no ALPN protocol, or only `http/1.1` |
+| The request of the handshake: `Host`, `Connection`, `Upgrade`, `Origin`, `Cookie`, `User-Agent`, `Accept-Language`, `Cache-Control`, `Pragma`, `Sec-WebSocket-Key`, `Sec-WebSocket-Version`, `Sec-WebSocket-Protocol`, `Sec-Fetch-*` | The page. The bytes are complete: the host adds nothing and changes nothing |
+| The check of the response: the status 101, `Upgrade`, `Connection`, `Sec-WebSocket-Accept`, `Sec-WebSocket-Protocol`, no extension; the `Set-Cookie` headers | The page |
+| Frames, masks, pings, UTF-8, the limits for messages | The page. The host must not read the bytes |
+
+The contract of a network stream:
+
+1. `open_stream` starts the connection and returns immediately. `target.host` is a name in ASCII, an IPv4 address, or an
+   IPv6 address without brackets. Return `false` if the host does not support the stream (`tls` without a TLS
+   library, for example) or refuses the server. The host then gives no event for the id.
+2. The page calls `write_stream` in `pump`. The function does not block. Take the bytes that fit, and return their number.
+   Return 0 while the connection is not open. The page keeps the other bytes and gives them again: while bytes wait,
+   `Pump::next_timer` is at most 10 ms after the time of the `pump`. A host can call `pump` earlier, when the stream can take bytes.
+3. The bytes of the server come from `poll` as `NetworkEvent::Data`, in parts of each size. `Done` says that the
+   server closed the stream. `Error(text)` says that the connection failed or broke: the log gets the text, and the
+   script does not. Each of the two is the last event of the stream. A stream has no `Response`.
+4. `cancel(id)` closes the stream. Send the bytes that `write_stream` took (the last ones are a Close frame), then
+   close the connection. The page also calls `cancel` after `Done` and after `Error`.
+
+The page does the checks of security: a document that came with HTTPS opens no `ws:` connection, except to the
+device itself. A page has at most 64 connections of `WebSocket` and `EventSource` objects. The host adds its own limit if
+the device needs a smaller one: return `false`. An open connection without bytes that wait needs no `pump`.
+`gloria_ref::FileNetwork` (`crates/gloria-ref/src/net.rs`) has an implementation for `ws:` with `std::net::TcpStream`.
 
 `gloria::host::ScriptedNetwork` is a network in memory for tests and for the example. `gloria::host::NoNetwork`
 fails each request. `gloria_ref::FileNetwork` reads local files.
@@ -1028,7 +1069,7 @@ limit for each of them, as it has for the canvases:
 
 | | The default | The host sets | The host reads | Above the limit |
 |---|---|---|---|---|
-| The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin; the bodies of the requests that the host did not send | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line; a request fails as a network error |
+| The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin; the bodies of the requests that the host did not send; the messages of a `WebSocket` that wait for its script or for the host, and the event of an `EventSource` that is not complete | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line; a request fails as a network error; the connection of a `WebSocket` or an `EventSource` fails |
 | The states of the session history (`history.pushState`, `history.replaceState`) of the page and of its frames. The history stays when the page navigates, so this budget is apart from the messages: the states of an earlier site do not take the memory of the next site | 32 MiB | `Page::set_history_limit(bytes)` | `Page::history_memory()` | The page removes the oldest entries of other documents of the frame that have a state; if the states of the current document do not fit, `pushState` throws `DataCloneError` |
 | The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
 | The styles, the fragment trees, and the display lists of the documents | 256 MiB | `Page::set_layout_limit(bytes)` | `Page::layout_memory()` | The document shows nothing, and the host gets `PageEvent::OutOfMemory` ("The layout limit", below) |
@@ -1214,6 +1255,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `TextHost::font_formats`, `add_font`, `remove_font`, `FontQuery::web_fonts` | New. `WebFontFace` can get fields when `@font-face` gets descriptors. |
 | `TextHost::outline`, `OutlineCommand` | New. It can get the web fonts of the page. |
 | `Network`, `Request`, `NetworkEvent` | Expected to stay. `ResourceKind` can get variants. A body that streams can come. |
+| `Network::open_stream`, `write_stream`, `StreamTarget` | New. An event that says that a stream can take bytes can come. |
 | `HttpCache`, `CacheRecord`, `Page::set_http_cache` | New. `CacheRecord` can get fields when the cache learns more rules. |
 | Redirects and cookies in the page | Expected to stay. |
 | `Clock` | Expected to stay. |

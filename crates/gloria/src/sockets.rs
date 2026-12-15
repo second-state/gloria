@@ -1,7 +1,7 @@
 //! `WebSocket` (WebSockets Standard, <https://websockets.spec.whatwg.org/>), and the limit for the connections that
 //! stay open (`WebSocket` and `EventSource`).
 //!
-//! The host gives a byte stream (`Network::open_stream`), and the page does the protocol (`crate::net::websocket`).
+//! The host gives a network stream (`Network::open_stream`), and the page does the protocol (`crate::net::websocket`).
 //! A socket is a record of Rust (`Sockets`, in `page::Core::sockets`). The object of a script knows only the number
 //! of its record. The origin, the cookies, and the global scope of a socket come from the state of the caller
 //! (`page::Core`), never from the bindings.
@@ -37,7 +37,7 @@ const ITEM_BYTES: usize = 64;
 
 /// The time in milliseconds for the opening handshake, with the connection.
 const OPEN_MS: f64 = 120_000.0;
-/// The time in milliseconds for the Close frame of the server after the Close frame of the page.
+/// The time in milliseconds for the Close frame of the server after the host took the Close frame of the page.
 const CLOSE_MS: f64 = 10_000.0;
 /// The time in milliseconds for the end of the stream after the two Close frames.
 const END_MS: f64 = 2_000.0;
@@ -237,7 +237,7 @@ impl Core {
             headers.push(("Cookie".to_string(), cookie));
         }
         let site = self.site_of(&socket.http);
-        add_fetch_metadata(&mut headers, &socket.http, site, "websocket", "websocket", false);
+        add_fetch_metadata(&mut headers, &socket.http, site, "websocket", "empty", false);
         let (handshake, request) = Handshake::new(&socket.http, &headers, protocols, nonce);
         let charge = Charge::take(&self.workers.memory, request.len(), socket.foreign).ok_or("the page has no memory for the connection")?;
         let target = StreamTarget { host, port: socket.http.port_or_default().unwrap_or(80), tls: url.scheme() == "wss" };
@@ -299,7 +299,8 @@ impl Core {
             return self.fail_socket(id, s, None, "the page has no memory for the message");
         }
         s.close_sent = true;
-        s.deadline = self.clock_now() + CLOSE_MS;
+        // The time limit starts when the host has the frame: the messages before it can need more time.
+        s.deadline = f64::INFINITY;
     }
 
     /// Takes a socket out of the map for a change. The caller puts it back.
@@ -352,7 +353,7 @@ impl Core {
         }
     }
 
-    /// Handles a network event of a byte stream.
+    /// Handles a network event of a network stream.
     pub(crate) fn socket_event(&mut self, id: RequestId, event: NetworkEvent) {
         let id = id.0;
         let Some(mut s) = self.take_socket(id, |s| !s.ended) else { return };
@@ -360,7 +361,7 @@ impl Core {
             NetworkEvent::Data(bytes) => self.socket_data(id, &mut s, &bytes),
             NetworkEvent::Done => self.finish_socket(id, &mut s, "the server closed the stream"),
             NetworkEvent::Error(message) => self.finish_socket(id, &mut s, &message),
-            // A byte stream has no response.
+            // A network stream has no response.
             NetworkEvent::Response { .. } => {}
         }
         self.sockets.map.insert(id, s);
@@ -476,6 +477,9 @@ impl Core {
                     break;
                 }
                 s.out.pop_front();
+            }
+            if s.close_sent && s.out.is_empty() && s.deadline == f64::INFINITY {
+                s.deadline = now + CLOSE_MS;
             }
             if s.deadline <= now {
                 self.finish_socket(id, &mut s, "the server did not answer in time");

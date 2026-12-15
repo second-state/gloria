@@ -1,4 +1,4 @@
-//! `WebSocket`: the handshake, the messages, the close, and the failures. The host gives a byte stream
+//! `WebSocket`: the handshake, the messages, the close, and the failures. The host gives a network stream
 //! (`Network::open_stream`), and the page does the protocol. The attack tests are in `tests/sockets_security.rs`.
 
 mod sockets;
@@ -79,7 +79,12 @@ fn the_handshake_has_the_headers_of_the_standard() {
     assert_eq!(h.eval("return [w.protocol, document.cookie.includes('from=socket')]"), r#"["two",true]"#);
     // The target of TLS, of an IPv6 address, and of a default port. Each connection has a new key.
     h.eval("sock('wss://s.test/'); sock('ws://[::1]:9/')");
-    let keys: Vec<_> = [1, 2].map(|i| header(&String::from_utf8(h.take(i)).unwrap(), "Sec-WebSocket-Key")).to_vec();
+    let requests = [1, 2].map(|i| String::from_utf8(h.take(i)).unwrap());
+    // The Fetch Metadata headers go only to a URL that is potentially trustworthy.
+    for (name, value) in [("Sec-Fetch-Mode", "websocket"), ("Sec-Fetch-Dest", "empty"), ("Sec-Fetch-Site", "cross-site")] {
+        assert_eq!(header(&requests[0], name).as_deref(), Some(value), "{name}");
+    }
+    let keys = requests.map(|r| header(&r, "Sec-WebSocket-Key"));
     assert_ne!(keys[0], keys[1]);
     let state = h.net.state.borrow();
     let targets: Vec<_> = state.streams[1..].iter().map(|s| (s.target.host.as_str(), s.target.port, s.target.tls)).collect();
@@ -232,7 +237,7 @@ fn a_server_that_sends_pings_gets_the_last_pong() {
 
 #[test]
 fn a_connection_that_fails_gives_error_and_close() {
-    // The host has no byte streams (the default of `Network::open_stream`).
+    // The host has no network streams (the default of `Network::open_stream`).
     let mut h = Harness::new();
     h.net.state.borrow_mut().refuse = true;
     assert_eq!(h.eval("w = sock('ws://s.test/'); return w.readyState"), "0");
@@ -286,7 +291,19 @@ fn a_server_that_does_not_answer_has_a_time_limit() {
     assert_eq!(h.log(), "");
     h.wait(2_000.0);
     assert_eq!(h.log(), "error 3 | close false 1006 ");
-    // The closing handshake.
+    // The closing handshake. Its time starts when the host has all messages and the Close frame.
+    let mut h = open();
+    h.net.state.borrow_mut().room = Some(3);
+    h.eval("w.send('a long message'); w.close()");
+    h.wait(60_000.0);
+    assert_eq!(h.log(), "");
+    h.net.state.borrow_mut().room = None;
+    h.settle();
+    assert_eq!(h.frames(0), [text(1, "a long message"), (8, Vec::new())]);
+    h.wait(9_000.0);
+    assert_eq!(h.log(), "");
+    h.wait(2_000.0);
+    assert_eq!(h.log(), "error 3 | close false 1006 ");
     let mut h = open();
     assert_eq!(h.settle().next_timer, None, "an open connection needs no timer");
     h.eval("w.close()");

@@ -14,7 +14,7 @@ use gloria::host::ScriptedResponse;
 
 const A: &str = "http://a.test";
 
-/// A page without a document. Its network accepts each byte stream and sends each message of a `WebSocket` back.
+/// A page without a document. Its network accepts each network stream and sends each message of a `WebSocket` back.
 fn empty() -> Harness {
     let mut h = common::empty();
     h.page = sockets::echo_page(&h.net, &h.clock);

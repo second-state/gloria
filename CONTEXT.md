@@ -16,6 +16,7 @@ Use one name for one concept. Read this page before you write documents or code.
 | host | The program that uses the engine. The browser is a host. The test runner is a host. | embedder |
 | host object | An object that the host puts into the heap, for example a node of the DOM tree. The GC can scan it. | |
 | host interface | A trait that Gloria defines and the host implements: text, paint, network, clock. | |
+| network stream | The bytes of one TCP connection, with or without TLS, that the host gives for a `WebSocket` (`Network::open_stream`). | byte stream (the Streams Standard uses that name), socket, channel |
 | reference backend | An implementation of the host interfaces that comes with Gloria. It paints a page to an image on a development machine. | |
 | baseline JIT | A compiler that changes each bytecode instruction to machine code. It does not speculate on types. | |
 | Test262 | The official test suite of ECMAScript. | |

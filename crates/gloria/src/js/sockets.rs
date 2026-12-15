@@ -107,14 +107,20 @@ fn event_stream(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// `$.eventStreamPush(state, buffer)`: reads the next bytes. The result is `[lastId, retry, events]`: `retry` is the
 /// reconnection time that the bytes set, or `null`, and each event is `[type, data, lastEventId]`. `null`: the
-/// page has no memory for the event that is not complete.
+/// page has no memory for the event that is not complete. With `null` in the place of the buffer, the stream is at its
+/// end, and the bytes of the event that is not complete go back to the page.
 fn event_stream_push(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let end = arg(args, 1).is_null();
     let bytes = super::net::buffer_bytes(vm, arg(args, 1));
     vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
     let Some(state) = vm.host_data_mut::<StreamState>(arg(args, 0)) else { return vm.type_err("Illegal invocation") };
     let events = state.parser.push(&bytes);
     drop(bytes);
     state.held = None;
+    if end {
+        state.parser = EventStream::new("");
+        return Ok(Value::NULL);
+    }
     state.held = Charge::take(&state.memory, state.parser.held(), state.foreign);
     if state.held.is_none() {
         state.parser = EventStream::new("");

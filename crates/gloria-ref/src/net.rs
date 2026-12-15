@@ -1,17 +1,23 @@
-//! The Network interface for local files.
+//! The Network interface for local files, and the network streams of `WebSocket` without TLS.
 
 use std::collections::VecDeque;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::time::Duration;
 
-use gloria::host::{Network, NetworkEvent, Request, RequestId};
+use gloria::host::{Network, NetworkEvent, Request, RequestId, StreamTarget};
 
 /// A `Network` that reads `file://` URLs and plain paths. All events of a request are ready after `start`.
+/// A `WebSocket` with the scheme `ws` gets a TCP connection.
 pub struct FileNetwork {
     events: VecDeque<(RequestId, NetworkEvent)>,
+    streams: TcpStreams,
 }
 
 impl FileNetwork {
     pub fn new() -> FileNetwork {
-        FileNetwork { events: VecDeque::new() }
+        FileNetwork { events: VecDeque::new(), streams: TcpStreams::default() }
     }
 }
 
@@ -43,11 +49,109 @@ impl Network for FileNetwork {
 
     fn cancel(&mut self, id: RequestId) {
         self.events.retain(|(event_id, _)| *event_id != id);
+        self.streams.close(id);
     }
 
     fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
-        self.events.pop_front()
+        self.events.pop_front().or_else(|| self.streams.poll())
     }
+
+    fn open_stream(&mut self, id: RequestId, target: &StreamTarget) -> bool {
+        self.streams.open(id, target)
+    }
+
+    fn write_stream(&mut self, id: RequestId, bytes: &[u8]) -> usize {
+        self.streams.write(id, bytes)
+    }
+}
+
+/// The TCP connections of the network streams. A thread looks up the name of the server and connects, because these two
+/// steps block. After that, no function blocks.
+#[derive(Default)]
+struct TcpStreams {
+    list: Vec<(RequestId, Tcp)>,
+}
+
+enum Tcp {
+    Connecting(Receiver<std::io::Result<TcpStream>>),
+    Open(TcpStream),
+}
+
+impl TcpStreams {
+    /// Returns false for TLS: the reference backend has no TLS.
+    fn open(&mut self, id: RequestId, target: &StreamTarget) -> bool {
+        if target.tls {
+            return false;
+        }
+        let (sender, receiver) = channel();
+        let address = (target.host.clone(), target.port);
+        std::thread::spawn(move || {
+            // If the page closed the stream, no one receives the result.
+            let _ = sender.send(connect(&address));
+        });
+        self.list.push((id, Tcp::Connecting(receiver)));
+        true
+    }
+
+    fn write(&mut self, id: RequestId, bytes: &[u8]) -> usize {
+        match self.list.iter_mut().find(|(i, _)| *i == id) {
+            // `poll` reports the error of a connection that broke.
+            Some((_, Tcp::Open(stream))) => stream.write(bytes).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn close(&mut self, id: RequestId) {
+        self.list.retain(|(i, _)| *i != id);
+    }
+
+    fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
+        for at in 0..self.list.len() {
+            let (id, tcp) = &mut self.list[at];
+            let id = *id;
+            let event = match tcp {
+                Tcp::Connecting(receiver) => match receiver.try_recv() {
+                    Ok(Ok(stream)) => {
+                        *tcp = Tcp::Open(stream);
+                        continue;
+                    }
+                    Ok(Err(error)) => NetworkEvent::Error(error.to_string()),
+                    Err(TryRecvError::Empty) => continue,
+                    Err(TryRecvError::Disconnected) => NetworkEvent::Error("the connection failed".to_string()),
+                },
+                Tcp::Open(stream) => {
+                    let mut buffer = vec![0; 64 * 1024];
+                    match stream.read(&mut buffer) {
+                        Ok(0) => NetworkEvent::Done,
+                        Ok(size) => {
+                            buffer.truncate(size);
+                            return Some((id, NetworkEvent::Data(buffer)));
+                        }
+                        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => continue,
+                        Err(error) => NetworkEvent::Error(error.to_string()),
+                    }
+                }
+            };
+            self.list.remove(at);
+            return Some((id, event));
+        }
+        None
+    }
+}
+
+fn connect(address: &(String, u16)) -> std::io::Result<TcpStream> {
+    let mut last = std::io::Error::new(ErrorKind::NotFound, "the name of the server has no address");
+    for address in (address.0.as_str(), address.1).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, Duration::from_secs(30)) {
+            Ok(stream) => {
+                stream.set_nonblocking(true)?;
+                stream.set_nodelay(true)?;
+                return Ok(stream);
+            }
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 /// Returns the path of the file that a URL names. A string without a scheme is a path and is not decoded.
