@@ -620,6 +620,38 @@ fn worker_page_counts_in_a_worker_and_updates_the_page() {
 }
 
 #[test]
+fn offscreen_page_shows_the_frames_of_a_worker_and_a_bitmap() {
+    use gloria_ref::{log_lines, run_script, settle, ManualClock};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("offscreen.html");
+    let text = SharedText::new(CosmicText::new());
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 320.0, device_pixel_ratio: 1.0 });
+    page.navigate(&format!("file://{}", path.to_str().expect("a path in UTF-8")));
+    settle(&mut page);
+    run_script(&mut page, &text, &clock, "wait 20; wait 20; wait 20; wait 20").expect("the steps");
+    assert_eq!(log_lines(&mut page), ["bitmap: 120 by 80 after 3 frames"]);
+    assert!(page.dump_layout().contains("The worker drew 3 frames and sent a bitmap of 120 by 80 pixels."));
+    let picture = render_page(&page, &text);
+    let mut corner = |id: &str| {
+        let r = page.eval(&format!("(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); return Math.round(r.x + 1) + ',' + Math.round(r.y + 1); }})()")).expect("the script runs");
+        let (x, y) = r.split_once(',').expect("two numbers");
+        (x.parse::<u32>().expect("x"), y.parse::<u32>().expect("y"))
+    };
+    let mut at = |id: &str, dx: u32, dy: u32| {
+        let (x, y) = corner(id);
+        pixel(&picture, x + dx, y + dy)
+    };
+    let (blue, orange, green, white) = ((0x15, 0x65, 0xc0), (0xef, 0x6c, 0x00), (0x2e, 0x7d, 0x32), (0xff, 0xff, 0xff));
+    // The canvas of the worker shows the third frame: three bars.
+    assert_eq!([at("worker", 5, 5), at("worker", 20, 40), at("worker", 60, 40), at("worker", 100, 40), at("worker", 35, 40)], [blue, orange, orange, orange, blue]);
+    // The canvas of the page has the picture of its OffscreenCanvas.
+    assert_eq!([at("local", 5, 5), at("local", 60, 40)], [green, white]);
+    // The bitmap is the left half of the frame at two times its width: one bar and the start of the second bar.
+    assert_eq!([at("bitmap", 5, 5), at("bitmap", 40, 40), at("bitmap", 70, 40), at("bitmap", 110, 40)], [blue, orange, blue, orange]);
+}
+
+#[test]
 fn filters_page() {
     let (_, p) = render("filters.html");
     let near = |a: (u8, u8, u8), b: (u8, u8, u8)| a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2 && a.2.abs_diff(b.2) <= 2;

@@ -17,7 +17,7 @@
 use super::canvas::{done, memory, picture, spend, with_pixels};
 use super::node::{set_slot, slot, SLOT_CANVAS};
 use super::{arg, core, define, dom_err, js, Method, R};
-use crate::canvas::bitmap::{resample, Bitmap, Offscreen, Placeholder, Renderer, Surface};
+use crate::canvas::bitmap::{resample, Bitmap, Offscreen, Owned, Placeholder, Renderer, Surface};
 use crate::canvas::paint::{COPY_BYTES, PIXEL_WORK};
 use crate::canvas::{over_limits, Charge, Context};
 use crate::dom::{DomTree, NodeId, Target};
@@ -35,14 +35,14 @@ fn new_bitmap(vm: &mut Vm, px: Vec<u8>, width: u32, height: u32, clean: bool) ->
         vm.request_gc();
         return dom_err(vm, "InvalidStateError", "The canvases of the page hold too much memory for an ImageBitmap");
     };
-    let bitmap = wrap_bitmap(vm, Rc::new(px), width, height, clean, Rc::new(charge));
+    let bitmap = wrap_bitmap(vm, Owned { px: Rc::new(px), width, height, clean, charge: Rc::new(charge) });
     super::canvas::collect_if_much_memory(vm);
     Ok(bitmap)
 }
 
-fn wrap_bitmap(vm: &mut Vm, px: Rc<Vec<u8>>, width: u32, height: u32, clean: bool, charge: Rc<Charge>) -> Value {
+fn wrap_bitmap(vm: &mut Vm, from: Owned) -> Value {
     let proto = js(vm).proto("ImageBitmap");
-    Value::obj(vm.new_host_object(proto, Box::new(Bitmap { px: Some(px), width, height, clean, charge: Some(charge) })))
+    Value::obj(vm.new_host_object(proto, Box::new(Bitmap { px: Some(from.px), width: from.width, height: from.height, clean: from.clean, charge: Some(from.charge) })))
 }
 
 fn this_bitmap(vm: &mut Vm, this: Value) -> JsResult<&mut Bitmap> {
@@ -127,7 +127,7 @@ impl Plan {
     fn pixels(&self, px: &[u8], width: u32, height: u32, natural: (f64, f64)) -> Vec<u8> {
         let (kx, ky) = (width as f64 / natural.0, height as f64 / natural.1);
         let [sx, sy, sw, sh] = self.rect;
-        resample(px, width, height, [sx * kx, sy * ky, sw * kx, sh * ky], self.width, self.height, self.smooth, self.flip)
+        resample(px, (width, height), [sx * kx, sy * ky, sw * kx, sh * ky], (self.width, self.height), self.smooth, self.flip)
     }
 }
 
@@ -184,13 +184,13 @@ fn bitmap_decode(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// The pixels of a bitmap that can go into a message. A `DataCloneError`: the bitmap is closed, or it is not
 /// origin-clean (HTML Standard, the serialization steps of `ImageBitmap`).
-fn sendable(vm: &mut Vm, v: Value) -> JsResult<(Rc<Vec<u8>>, u32, u32, Rc<Charge>)> {
+fn sendable(vm: &mut Vm, v: Value) -> JsResult<Owned> {
     let found = vm.host_data::<Bitmap>(v).map(|b| (b.px.clone().zip(b.charge.clone()), b.width, b.height, b.clean));
     match found {
         None => vm.type_err("The value is not an ImageBitmap"),
         Some((None, ..)) => dom_err(vm, "DataCloneError", "An ImageBitmap that is closed cannot be cloned"),
         Some((_, _, _, false)) => dom_err(vm, "DataCloneError", "An ImageBitmap with pixels of an image from another origin cannot be cloned"),
-        Some((Some((px, charge)), width, height, true)) => Ok((px, width, height, charge)),
+        Some((Some((px, charge)), width, height, true)) => Ok(Owned { px, width, height, clean: true, charge }),
     }
 }
 
@@ -201,8 +201,8 @@ fn is_bitmap(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// `$.bitmapClone(bitmap)`: a new object with the same pixels (the structured clone in one heap).
 fn bitmap_clone(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let (px, width, height, charge) = sendable(vm, arg(args, 0))?;
-    Ok(wrap_bitmap(vm, px, width, height, true, charge))
+    let pixels = sendable(vm, arg(args, 0))?;
+    Ok(wrap_bitmap(vm, pixels))
 }
 
 /// `$.bitmapCheck(bitmap)`: throws if the bitmap cannot go into a message.
@@ -213,17 +213,17 @@ fn bitmap_check(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// `$.bitmapMove(bitmap)`: a new object with the pixels (a transfer in one heap). The old object is closed.
 fn bitmap_move(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let (px, width, height, charge) = sendable(vm, arg(args, 0))?;
+    let pixels = sendable(vm, arg(args, 0))?;
     if let Some(b) = vm.host_data_mut::<Bitmap>(arg(args, 0)) {
         b.close();
     }
-    Ok(wrap_bitmap(vm, px, width, height, true, charge))
+    Ok(wrap_bitmap(vm, pixels))
 }
 
 /// `$.bitmapBytes(bitmap, close)`: `[buffer, width, height]`, the pixels for another heap or for a text. With
 /// `close`, the bitmap is closed after the copy.
 fn bitmap_bytes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let (px, width, height, _) = sendable(vm, arg(args, 0))?;
+    let Owned { px, width, height, .. } = sendable(vm, arg(args, 0))?;
     spend(vm, px.len() as u64 / COPY_BYTES)?;
     let buffer = Value::obj(vm.new_array_buffer(&px)?);
     if vm.to_boolean(arg(args, 1)) {
@@ -365,7 +365,8 @@ fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let link = vm.host_data::<Offscreen>(state).and_then(|o| o.link.clone());
     let read = |vm: &Vm| vm.host_data::<Offscreen>(state).map_or(Value::UNDEFINED, |o| o.context);
     let size = |vm: &Vm| vm.host_data::<Offscreen>(state).map_or((0, 0), |o| (o.width, o.height));
-    super::canvas::make_context(vm, this, &kind, arg(args, 1), &read, &size, link, "OffscreenCanvasRenderingContext2D")
+    let owner = super::canvas::Owner { canvas: this, existing: &read, size: &size, link, proto: "OffscreenCanvasRenderingContext2D" };
+    super::canvas::make_context(vm, owner, &kind, arg(args, 1))
 }
 
 /// `offscreen.transferToImageBitmap()`: a bitmap with the pixels of the canvas. The canvas is transparent black
@@ -381,12 +382,12 @@ fn transfer_to_image_bitmap(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         let taken = c.take_bitmap();
         done(vm, context)?;
         let Some((px, charge)) = taken else { return dom_err(vm, "InvalidStateError", "The OffscreenCanvas has no bitmap") };
-        return Ok(wrap_bitmap(vm, px, width, height, clean, Rc::new(charge)));
+        return Ok(wrap_bitmap(vm, Owned { px, width, height, clean, charge: Rc::new(charge) }));
     }
-    let taken = vm.host_data_mut::<Renderer>(context).and_then(|r| Some((r.px.take()?, r.charge.take()?, r.width, r.height, r.clean)));
+    let taken = vm.host_data_mut::<Renderer>(context).and_then(|r| Some(Owned { px: r.px.take()?, charge: r.charge.take()?, width: r.width, height: r.height, clean: r.clean }));
     set_output(vm, context, None);
     match taken {
-        Some((px, charge, w, h, clean)) => Ok(wrap_bitmap(vm, px, w, h, clean, charge)),
+        Some(pixels) => Ok(wrap_bitmap(vm, pixels)),
         None => {
             if width == 0 || height == 0 || over_limits(width, height) {
                 return dom_err(vm, "InvalidStateError", "The OffscreenCanvas has no bitmap");
@@ -468,7 +469,7 @@ fn offscreen_arrive(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 // ---- ImageBitmapRenderingContext ----
 
 /// Sets the output bitmap of an `ImageBitmapRenderingContext`. `None`: transparent black with the size of the canvas.
-pub(crate) fn set_output(vm: &mut Vm, context: Value, bitmap: Option<(Rc<Vec<u8>>, u32, u32, bool, Rc<Charge>)>) {
+pub(crate) fn set_output(vm: &mut Vm, context: Value, bitmap: Option<Owned>) {
     let Some(canvas) = vm.host_data::<Renderer>(context).map(|r| r.canvas) else { return };
     let size = match state_of(vm, canvas) {
         Some(state) => vm.host_data::<Offscreen>(state).map_or((0, 0), |o| (o.width, o.height)),
@@ -476,7 +477,7 @@ pub(crate) fn set_output(vm: &mut Vm, context: Value, bitmap: Option<(Rc<Vec<u8>
     };
     let Some(r) = vm.host_data_mut::<Renderer>(context) else { return };
     match bitmap {
-        Some((px, width, height, clean, charge)) => (r.px, r.width, r.height, r.clean, r.charge) = (Some(px), width, height, clean, Some(charge)),
+        Some(b) => (r.px, r.width, r.height, r.clean, r.charge) = (Some(b.px), b.width, b.height, b.clean, Some(b.charge)),
         None => (r.px, r.width, r.height, r.clean, r.charge) = (None, size.0, size.1, true, None),
     }
     output_changed(vm, context);
@@ -515,7 +516,7 @@ fn transfer_from_image_bitmap(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         return Ok(Value::UNDEFINED);
     }
     let Some(b) = vm.host_data_mut::<Bitmap>(args[0]) else { return vm.type_err("The argument is not an ImageBitmap") };
-    let taken = b.px.take().zip(b.charge.take()).map(|(px, charge)| (px, b.width, b.height, b.clean, charge));
+    let taken = b.px.take().zip(b.charge.take()).map(|(px, charge)| Owned { px, width: b.width, height: b.height, clean: b.clean, charge });
     b.close();
     match taken {
         Some(bitmap) => set_output(vm, this, Some(bitmap)),

@@ -326,3 +326,15 @@ fn a_worker_gets_no_pixel_of_another_origin() {
     settle(&mut h);
     assert_eq!(eval(&mut h, "return [out, drawn(image('c')) === CLEAN].join()"), "drawn,true");
 }
+
+#[test]
+fn a_clean_bitmap_goes_to_a_window_of_another_origin_as_a_copy() {
+    let frame = "<!doctype html><script>onmessage = (e) => { const b = e.data.b; const g = new OffscreenCanvas(4, 4).getContext('2d'); g.drawImage(b, 0, 0);
+      parent.postMessage([b instanceof ImageBitmap, b.width, b.height, Array.from(g.getImageData(3, 3, 1, 1).data).join(), typeof e.data.b.close], '*'); };</script>";
+    let mut h = page(&format!("{BITMAP_TOOLS}<img id=own src='/red.png'><iframe src='{B}/frame'></iframe>"), &[(&format!("{A}/red.png"), red()), (&format!("{B}/frame"), ScriptedResponse::html(frame))]);
+    eval(&mut h, "onmessage = (e) => { out = e.data; }; createImageBitmap(image('own')).then((b) => { globalThis.b = b; frames[0].postMessage({ b }, '*'); }); return 0");
+    settle(&mut h);
+    // The frame has a bitmap of its own realm with the pixels, and the bitmap of the page stays.
+    assert_eq!(eval(&mut h, "return [out.join(' '), b.width].join(' ')"), "true 4 4 255,0,0,255 function 4");
+    assert_eq!(eval_frame(&mut h, 0, "return typeof b"), "undefined");
+}

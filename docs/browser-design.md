@@ -1418,7 +1418,10 @@ rule is: each face has a number (`font::FaceId`), and the `FontFace` object of a
 - **Not implemented.** A setter of a face of a rule changes the text that the script reads, not the rule. A change
   of `unicodeRange` after the host has the font does not reach the host. The set of a document that a script
   made keeps a list only: it is always `loaded`, and `check` and `load` find no face. `new FontFaceSet()` throws a
-  `TypeError`. The API is not in the global scope of a worker (`self.fonts`, `FontFace`).
+  `TypeError`.
+- **Workers.** The global scope of a worker has the API too (`self.fonts`, `FontFace`): its set has only the
+  faces that its scripts add, it does not wait for a document, and its faces are for the text of its canvases
+  (`crates/gloria/tests/worker_canvas.rs`).
 
 The tests are `crates/gloria/tests/fonts.rs` (with `FixedText::with_web_fonts`), `crates/gloria/tests/font_loading.rs`,
 and `crates/gloria-ref/tests/web_fonts.rs`; the page is `crates/gloria-ref/pages/fonts.html`. Its font, "Gloria Blocks",
@@ -1774,16 +1777,95 @@ scripts of six saved pages that read each character of that string used more ste
 The writer gives each row the filter `Up`, and it compresses the rows with the compressor of the page
 (`deflate::compress`; "DEFLATE and the compression streams").
 
+**`OffscreenCanvas` and `ImageBitmap`.** `canvas/bitmap.rs` has the state, and `js/offscreen.rs` has the
+bindings. A document and a dedicated worker have the same interfaces; a worker has no `canvas` element.
+
+- An `ImageBitmap` is a host object with pixels that do not change, a size, the origin-clean flag, and a part of
+  the budget of the canvases. `createImageBitmap` takes an `img` element (also an SVG image), a `canvas`
+  element, an `OffscreenCanvas`, an `ImageBitmap`, an `ImageData`, and a `Blob`. Each source except the last two
+  goes through `js::canvas::picture`, so the bitmap has the origin-clean flag of its source. The image file of a
+  `Blob` decodes in a later task, with the decoder and the limits of the images of a page; the work counts as
+  steps of that task. `resizeQuality: 'pixelated'` takes the nearest pixel; each other quality is bilinear.
+  `imageOrientation: 'flipY'` turns the rows over. The decoders do not read the orientation of Exif, so
+  `from-image` changes nothing. `premultiplyAlpha` and `colorSpaceConversion` are checked and change nothing: a
+  bitmap keeps its pixels without premultiplied alpha, and the only color space is sRGB.
+- An `ImageBitmap` is an image source of `drawImage`, `createPattern`, and `createImageBitmap`. A closed bitmap
+  throws `InvalidStateError`.
+- An `OffscreenCanvas` object is an event target that keeps its state (`bitmap::Offscreen`) in a slot. A script
+  cannot make that state, so the slot is the brand check. `getContext('2d')` gives an
+  `OffscreenCanvasRenderingContext2D`: it has the host data (`canvas::Context`), the native functions, and the
+  functions of `canvas.js` of `CanvasRenderingContext2D`. The context has no element: `currentColor` is black,
+  the font is `10px sans-serif`, a relative length is relative to that font, and a viewport unit is 0.
+- `getContext('bitmaprenderer')` of a `canvas` element and of an `OffscreenCanvas` gives an
+  `ImageBitmapRenderingContext` (`bitmap::Renderer`). `transferFromImageBitmap` takes the pixels and the part of
+  the budget of the bitmap, without a copy, and closes the bitmap. A canvas has one context: `getContext` with the
+  type of another context gives `null`. Each other type gives `null`; WebGL is not implemented.
+- `transferToImageBitmap` gives the pixels of the canvas to a new bitmap without a copy, and the canvas is
+  transparent black after the call. `convertToBlob` writes PNG for each type, as `toBlob` does.
+- The limits of the size of a canvas element apply to an `OffscreenCanvas` and to a bitmap. A bitmap for which
+  the page has no memory fails with `InvalidStateError`; a canvas without memory draws nothing and tells the
+  console log. `close()` and the collector give the memory back. A worker counts for the page; a foreign
+  document and its workers hold at most one half.
+
+**The placeholder.** `transferControlToOffscreen` puts a `bitmap::Placeholder` into the slot of the `canvas`
+element and gives a new `OffscreenCanvas`. The two share a `bitmap::Surface`. The element then has no context
+(`getContext` throws `InvalidStateError`), and a script cannot set its `width` or `height`.
+
+- **The rule of the frame.** A context that changed its bitmap offers the bitmap to the surface (`report`,
+  `output_changed`). The offer is a reference to the pixels, not a copy; the next draw takes the offer back
+  before it changes a pixel. At the end of each task (`Page::after_task`, and the end of a whole task of a
+  worker), `Core::commit_surfaces` turns each offer into the frame of the placeholder. Thus the element shows
+  the bitmap as it was at the end of the last task that drew, never a part of a task: a task of a worker that
+  runs in slices shows nothing until its last slice ends. The standard commits a frame in the "update the
+  rendering" steps of the event loop of the canvas; here each task is such a step.
+- A new frame asks the page for paint only. The element keeps the size of its attributes, and the frame has
+  the size of the `OffscreenCanvas`: the image is scaled to the box. The standard changes the natural size of
+  the element to the size of the frame; this is not done.
+- The frame holds its pixels in the budget of the canvases, for the document of the placeholder. While the
+  context does not draw, the frame and the bitmap are the same allocation, and the budget counts it two times.
+  A frame for which the page has no memory does not show, and the console log gets a warning.
+- The frame has the origin-clean flag of the bitmap. `drawImage` of the placeholder draws the frame, and
+  `toDataURL` reads it, with that flag.
+- The frame stays when the `OffscreenCanvas` or its worker goes away.
+
+**Messages.** `serialize` and `deserialize` of `js/prelude.js` know the two objects (`structuredClone`,
+`postMessage` of a window, a worker, and a port).
+
+- A clone of an `ImageBitmap` in one heap shares the pixels and the part of the budget. A transfer moves them to
+  a new object and closes the first one. For another heap, the pixels go as bytes of the message (they count in
+  the budget of the messages while they wait), and the receiver makes a bitmap in its heap; Rust checks the
+  size against the bytes and the limits (`$.bitmapMake`). A message for a window of another origin has the
+  pixels as text. The state of a history entry does not take a bitmap (`DataCloneError`): a state is text that
+  a later document reads. A `BroadcastChannel` takes a bitmap.
+- Rust refuses a bitmap that is not origin-clean and a closed bitmap in each of these paths with
+  `DataCloneError` (`sendable` in `offscreen.rs`). The bindings cannot skip the check: the functions that give
+  pixels or a second object for a message do it.
+- An `OffscreenCanvas` only moves. A canvas with a context throws `InvalidStateError`, and a detached canvas
+  throws `DataCloneError`. In one heap the state moves to a new object. For another heap the state (the size and
+  the surface) goes into a record of the page (`worker::Hub::surfaces`, `Transit`), and the message has the
+  number of the record. The number is not a fact: `Hub::accept` keeps only the numbers of records that the
+  sender made, and `Hub::surface_arrive` gives a record only to the global scope that has the message in its
+  current task, and only one time. A record that no queue names goes away (`sweep_surfaces`). The page has at
+  most `worker::MAX_SURFACES` records. No pixel is in a record: a canvas with a context does not move.
+- A window of another origin and a `BroadcastChannel` take no transfer, thus no `OffscreenCanvas`.
+
+**The fonts of a worker.** The text of a context uses the fonts of the host and the web fonts of the global
+scope of the context: the faces of the `@font-face` rules and of `document.fonts` in a document, and the faces
+of `self.fonts` in a worker ("Web fonts", "The CSS Font Loading API"). The global scope of a worker has its own
+`font::FontSet`; the page puts it into the `Text` interface while a task of the worker runs.
+
 **Not implemented.**
 
 - `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`, `drawFocusIfNeeded`: not defined.
   `letterSpacing` and `wordSpacing` are implemented. `direction` changes only the meaning of `start` and `end`.
-- The text of a canvas uses the fonts of the host. A web font of the page (`@font-face`) is not used.
 - `imageSmoothingQuality` keeps its value, and each quality is bilinear.
 - `toDataURL` and `toBlob` write PNG for each type: the standard asks for PNG when a type is not supported.
-- `OffscreenCanvas`, `ImageBitmap`, `createImageBitmap`, the `bitmaprenderer` context, WebGL, `captureStream`, and
-  `transferControlToOffscreen` are not defined. `getContext` gives `null` for them.
-- A `video`, an `image` element of SVG, and an `ImageData` are not image sources (`TypeError`).
+- WebGL and `captureStream` are not defined. `getContext` gives `null` for `webgl`, `webgl2`, and `webgpu`.
+- A `video`, an `image` element of SVG, and an `ImageData` are not image sources of `drawImage` (`TypeError`).
+  A `video`, an `image` element of SVG, and a `VideoFrame` are not sources of `createImageBitmap`.
+- `requestAnimationFrame` is not in the global scope of a worker: a worker draws its frames from timers and
+  messages.
+- A frame of an `OffscreenCanvas` does not change the natural size of its placeholder.
 - The color space is sRGB with 8 bits. `colorSpace` of the settings is `srgb`; `display-p3` is not supported.
 - The string argument of `DOMMatrix` reads `matrix`, `matrix3d`, `translate`, `scale`, `rotate`, and `skew` with
   lengths in pixels. Another function throws `SyntaxError`.
@@ -3735,7 +3817,16 @@ The tests are `crates/gloria/tests/memory_limits.rs`.
 an object that a script keeps. The heap has its own limit ("The heap limit" below), and that section has the
 measurements of scripts that fill the heap.
 
-**Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
+**The canvas of a worker.** A worker has `OffscreenCanvas`, `OffscreenCanvasRenderingContext2D`, `ImageBitmap`,
+`ImageBitmapRenderingContext`, `createImageBitmap`, `Path2D`, `CanvasGradient`, `CanvasPattern`, `ImageData`,
+`DOMMatrix`, `DOMPoint`, and the CSS Font Loading API (`self.fonts`, `FontFace`). Section 6, "Canvas", has the
+rules: the frame of a placeholder comes at the end of a whole task of the worker, a canvas moves between heaps
+as a record of the page, and the bitmaps of a worker count in the budget of the canvases of the page. A worker
+loads the file of a `FontFace` with a request of its own, in CORS mode, as a document does; Rust tells the
+bindings of the worker the new state in a task of the worker (`Page::worker_fonts`). The host removes the
+fonts of a worker when the worker goes away.
+
+**Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `requestAnimationFrame` in a worker, `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
 (the message has a copy of the bytes), `worker-src`, the `Service-Worker-Allowed` and `Referrer-Policy` headers
 of the script, and the events `online`, `offline`, and `languagechange` in a worker (the handler attributes exist,
 and the page does not dispatch the events there).
@@ -4078,7 +4169,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
-- Canvas, not supported: the list of section 6, "Canvas" (WebGL and `OffscreenCanvas`, for example).
+- Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF,
   an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
@@ -4385,11 +4476,11 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
-| Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |
+| Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
-| Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly` | `OffscreenCanvas`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `canvas.transferControlToOffscreen`, `drawFocusIfNeeded` |
+| Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
 Notes on the table:

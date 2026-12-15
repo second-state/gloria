@@ -8,7 +8,7 @@
 //!
 //! A bitmap is memory that a page controls. The limits are constants of this module, of `path`, and of `paint`.
 
-pub mod bitmap;
+pub(crate) mod bitmap;
 pub mod paint;
 pub mod path;
 mod png;
@@ -323,7 +323,7 @@ pub struct Context {
     /// The work of the draws that the task did not get as steps yet (`crate::js::canvas::done`).
     pub work: Work,
     /// The context of an `OffscreenCanvas` with a placeholder: the placeholder shows the frames of this bitmap.
-    pub link: Option<Rc<bitmap::Surface>>,
+    pub(crate) link: Option<Rc<bitmap::Surface>>,
 }
 
 impl HostObject for Context {
@@ -362,7 +362,7 @@ pub fn context_of(dom: &crate::dom::Dom, node: crate::dom::NodeId) -> Option<&Co
 /// the pixels. They come from the bitmap of the 2D context, from the output bitmap of the
 /// `ImageBitmapRenderingContext`, or from the last frame of the `OffscreenCanvas` of a placeholder.
 /// `None`: the element shows nothing.
-pub fn shown(dom: &crate::dom::Dom, node: crate::dom::NodeId) -> Option<(Rc<Vec<u8>>, u32, u32, u64)> {
+pub(crate) fn shown(dom: &crate::dom::Dom, node: crate::dom::NodeId) -> Option<(Rc<Vec<u8>>, u32, u32, u64)> {
     let slot = crate::js::node::slot(dom, node.value(), crate::js::node::SLOT_CANVAS);
     if let Some(c) = dom.host_data::<Context>(slot) {
         return Some((c.pixels()?.clone(), c.width, c.height, c.version));
@@ -544,7 +544,7 @@ impl Context {
 
     /// `transferToImageBitmap()`: gives the pixels and their part of the budget away. The bitmap of the context
     /// is transparent black after the call, and the drawing state stays. `None`: the canvas has no bitmap.
-    pub fn take_bitmap(&mut self) -> Option<(Rc<Vec<u8>>, Charge)> {
+    pub(crate) fn take_bitmap(&mut self) -> Option<(Rc<Vec<u8>>, Charge)> {
         self.pixels_mut()?;
         let taken = self.px.take().zip(self.charge.take());
         self.version += 1;

@@ -175,7 +175,7 @@ impl Surface {
     }
 
     /// The frame that the placeholder shows: the pixels, the width, and the height.
-    pub fn shown(&self) -> Option<(Rc<Vec<u8>>, u32, u32)> {
+    pub fn shown(&self) -> Option<Shared> {
         self.frame.borrow().as_ref().map(|f| (f.px.clone(), f.width, f.height))
     }
 
@@ -188,14 +188,26 @@ impl Surface {
     }
 }
 
+/// Pixels that more than one object can hold, with their width and their height.
+pub type Shared = (Rc<Vec<u8>>, u32, u32);
+
+/// The pixels of a bitmap for another object: the pixels, the origin-clean flag, and their part of the budget.
+pub struct Owned {
+    pub px: Rc<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+    pub clean: bool,
+    pub charge: Rc<Charge>,
+}
+
 /// Makes the pixels of a bitmap from a part of an image.
 ///
 /// `src` is the rectangle of the image (x, y, width, height in pixels of the image; the width and the height are
-/// more than zero). It can be outside of the image: a pixel outside is transparent black. The result has `ow` by
-/// `oh` pixels. With `smooth`, a result of another size uses bilinear interpolation; without it, the nearest
-/// pixel. `flip` turns the result upside down.
-pub fn resample(px: &[u8], w: u32, h: u32, src: [f64; 4], ow: u32, oh: u32, smooth: bool, flip: bool) -> Vec<u8> {
-    let (w, h, ow, oh) = (w as usize, h as usize, ow as usize, oh as usize);
+/// more than zero). It can be outside of the image: a pixel outside is transparent black. `size` is the width and
+/// the height of the image, and `out_size` of the result. With `smooth`, a result of another size uses bilinear
+/// interpolation; without it, the nearest pixel. `flip` turns the result upside down.
+pub fn resample(px: &[u8], size: (u32, u32), src: [f64; 4], out_size: (u32, u32), smooth: bool, flip: bool) -> Vec<u8> {
+    let (w, h, ow, oh) = (size.0 as usize, size.1 as usize, out_size.0 as usize, out_size.1 as usize);
     let mut out = vec![0u8; ow * oh * 4];
     if px.len() < w * h * 4 || w == 0 || h == 0 {
         return out;
@@ -271,26 +283,26 @@ mod tests {
 
     #[test]
     fn a_part_of_the_same_size_is_a_copy() {
-        let out = resample(&image(), 2, 2, [1.0, 0.0, 1.0, 2.0], 1, 2, true, false);
+        let out = resample(&image(), (2, 2), [1.0, 0.0, 1.0, 2.0], (1, 2), true, false);
         assert_eq!(out, [0, 255, 0, 255, 255, 255, 255, 255]);
         // The part outside of the image is transparent black.
-        let out = resample(&image(), 2, 2, [-1.0, 1.0, 2.0, 2.0], 2, 2, true, false);
+        let out = resample(&image(), (2, 2), [-1.0, 1.0, 2.0, 2.0], (2, 2), true, false);
         assert_eq!(out, [0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
     fn flip_turns_the_lines() {
-        let out = resample(&image(), 2, 2, [0.0, 0.0, 2.0, 2.0], 2, 2, true, true);
+        let out = resample(&image(), (2, 2), [0.0, 0.0, 2.0, 2.0], (2, 2), true, true);
         assert_eq!(&out[..4], [0, 0, 255, 255]);
         assert_eq!(&out[8..12], [255, 0, 0, 255]);
     }
 
     #[test]
     fn a_larger_result_has_the_nearest_pixel_or_a_mix() {
-        let out = resample(&image(), 2, 2, [0.0, 0.0, 2.0, 2.0], 4, 4, false, false);
+        let out = resample(&image(), (2, 2), [0.0, 0.0, 2.0, 2.0], (4, 4), false, false);
         assert_eq!(&out[..8], [255, 0, 0, 255, 255, 0, 0, 255]);
         assert_eq!(&out[8..16], [0, 255, 0, 255, 0, 255, 0, 255]);
-        let out = resample(&image(), 2, 2, [0.0, 0.0, 2.0, 2.0], 4, 4, true, false);
+        let out = resample(&image(), (2, 2), [0.0, 0.0, 2.0, 2.0], (4, 4), true, false);
         // The second pixel of the first line is between red and green.
         assert!(out[4] > 150 && out[5] > 30 && out[5] < 100 && out[7] == 255, "{:?}", &out[4..8]);
     }

@@ -212,13 +212,27 @@ fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if vm.host_data::<Placeholder>(slot(vm, this, SLOT_CANVAS)).is_some() {
         return dom_err(vm, "InvalidStateError", "The canvas gave its control to an OffscreenCanvas");
     }
-    make_context(vm, this, &kind, arg(args, 1), &|vm| slot(vm, this, SLOT_CANVAS), &|vm| crate::canvas::element_size(vm, node), None, "CanvasRenderingContext2D")
+    let owner = Owner { canvas: this, existing: &|vm| slot(vm, this, SLOT_CANVAS), size: &|vm| crate::canvas::element_size(vm, node), link: None, proto: "CanvasRenderingContext2D" };
+    make_context(vm, owner, &kind, arg(args, 1))
 }
 
-/// Makes or gives the context of a canvas. `existing` reads the context of the canvas, and `size` reads the size
-/// of its bitmap. The result is `null` for a type that is not implemented, and for a type that is not the type of
-/// the context that the canvas has. The caller keeps a new context in the canvas.
-pub(crate) fn make_context(vm: &mut Vm, canvas: Value, kind: &str, options: Value, existing: &dyn Fn(&Vm) -> Value, size: &dyn Fn(&Vm) -> (u32, u32), link: Option<Rc<crate::canvas::bitmap::Surface>>, proto: &str) -> R {
+/// The canvas that asks for a context: a `canvas` element or an `OffscreenCanvas`.
+pub(crate) struct Owner<'a> {
+    pub canvas: Value,
+    /// Reads the context of the canvas (`undefined`: it has none).
+    pub existing: &'a dyn Fn(&Vm) -> Value,
+    /// Reads the size of the bitmap of the canvas.
+    pub size: &'a dyn Fn(&Vm) -> (u32, u32),
+    /// The connection to the placeholder of the canvas.
+    pub link: Option<Rc<crate::canvas::bitmap::Surface>>,
+    /// The interface of the 2D context of the canvas.
+    pub proto: &'a str,
+}
+
+/// Makes or gives the context of a canvas. The result is `null` for a type that is not implemented, and for a
+/// type that is not the type of the context that the canvas has.
+pub(crate) fn make_context(vm: &mut Vm, owner: Owner, kind: &str, options: Value) -> R {
+    let Owner { canvas, existing, size, link, proto } = owner;
     if kind != "2d" && kind != "bitmaprenderer" {
         return Ok(Value::NULL);
     }
@@ -279,7 +293,7 @@ fn keep_context(vm: &mut Vm, canvas: Value, context: Value) {
 /// The pixels that a context object of a canvas holds and that are not the bitmap of a 2D context: the output
 /// bitmap of an `ImageBitmapRenderingContext`, or the frame of a placeholder. The result has the pixels (`None`:
 /// transparent black with the size of the canvas), their size, and the origin-clean flag.
-pub(crate) fn held_pixels(vm: &Vm, context: Value) -> Option<(Option<(Rc<Vec<u8>>, u32, u32)>, bool)> {
+pub(crate) fn held_pixels(vm: &Vm, context: Value) -> Option<(Option<crate::canvas::bitmap::Shared>, bool)> {
     if let Some(r) = vm.host_data::<Renderer>(context) {
         return Some((r.px.clone().map(|px| (px, r.width, r.height)), r.clean));
     }
