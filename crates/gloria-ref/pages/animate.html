@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Web Animations API</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: sans-serif; font-size: 14px; color: #101828; background: #f8fafc; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; padding: 10px; background: #fff;
+         border: 1px solid #d0d5dd; border-radius: 10px; }
+  .label { width: 150px; color: #667085; font-size: 12px; }
+  .lane { position: relative; flex: 1; height: 36px; background: #eef2ff; border-radius: 8px; }
+  .box { position: absolute; left: 0; top: 4px; width: 28px; height: 28px; border-radius: 6px; background: #2463eb; }
+  /* The cascade starts these two effects. A script reads them and changes them. */
+  @keyframes slide { from { transform: translateX(0) } to { transform: translateX(200px) } }
+  #css .box { animation: slide 2s linear infinite alternate; }
+  #move .box { transition: left 2s linear; }
+  #move.on .box { left: 200px; }
+  pre { margin: 12px 0 0; padding: 10px; background: #101828; color: #d1fadf; border-radius: 10px; font-size: 12px;
+        white-space: pre-wrap; overflow-wrap: anywhere; min-height: 150px; }
+</style>
+</head>
+<body>
+<h1>The Web Animations API</h1>
+<div class="row" id="plain"><div class="label">animate(), linear</div><div class="lane"><div class="box"></div></div></div>
+<div class="row" id="eased"><div class="label">linear() with stops</div><div class="lane"><div class="box"></div></div></div>
+<div class="row" id="steps"><div class="label">keyframe easing, offsets</div><div class="lane"><div class="box"></div></div></div>
+<div class="row" id="added"><div class="label">two effects, composite add</div><div class="lane"><div class="box"></div></div></div>
+<div class="row" id="paused"><div class="label">paused at 500 ms</div><div class="lane"><div class="box"></div></div></div>
+<div class="row" id="filled"><div class="label">finished, fill forwards</div><div class="lane"><div class="box"></div></div></div>
+<div class="row" id="css"><div class="label">CSSAnimation, rate 0.5</div><div class="lane"><div class="box"></div></div></div>
+<div class="row" id="move"><div class="label">CSSTransition, reversed</div><div class="lane"><div class="box"></div></div></div>
+<pre id="out"></pre>
+<script>
+  const box = (id) => document.querySelector('#' + id + ' .box');
+  const out = document.getElementById('out');
+  const lines = [];
+  const say = (line) => { lines.push(line); out.textContent = lines.join('\n'); };
+  const slide = [{ transform: 'translateX(0)' }, { transform: 'translateX(200px)' }];
+
+  // Each lane moves its box by 200 pixels in 2 seconds. At 500 ms a linear box is at 50 pixels.
+  const plain = box('plain').animate(slide, { duration: 2000, iterations: Infinity, direction: 'alternate', id: 'plain' });
+  box('eased').animate(slide, { duration: 2000, iterations: Infinity, direction: 'alternate', easing: 'linear(0, 0.8 25%, 1)' });
+  box('steps').animate([
+    { transform: 'translateX(0)', backgroundColor: '#2463eb', easing: 'steps(4, end)' },
+    { transform: 'translateX(100px)', backgroundColor: '#12b76a', offset: 0.5, easing: 'ease-in' },
+    { transform: 'translateX(200px)', backgroundColor: '#b42318' },
+  ], { duration: 2000, iterations: Infinity, direction: 'alternate' });
+  box('added').animate(slide, { duration: 2000, iterations: Infinity, direction: 'alternate' });
+  box('added').animate({ transform: ['translateY(-4px) scale(0.6)', 'translateY(4px) scale(1)'] },
+    { duration: 500, iterations: Infinity, direction: 'alternate', composite: 'add' });
+
+  const paused = box('paused').animate(slide, { duration: 2000, fill: 'both' });
+  paused.pause();
+  paused.currentTime = 500;
+
+  const filled = box('filled').animate({ transform: ['translateX(0)', 'translateX(200px)'], opacity: [1, 0.4] }, { duration: 300, fill: 'forwards' });
+  filled.onfinish = (e) => say('finish event: currentTime ' + e.currentTime + ', playState ' + filled.playState);
+  filled.finished.then(() => say('finished promise: replaceState ' + filled.replaceState));
+
+  // The effects that the cascade made are animations too. A transition starts from a style that the page
+  // computed, so the script reads the style before it changes the class.
+  getComputedStyle(box('move')).left;
+  document.getElementById('move').className = 'row on';
+  const css = box('css').getAnimations()[0];
+  css.updatePlaybackRate(0.5);
+  const move = box('move').getAnimations()[0];
+  move.ready.then(() => {
+    say('ready: ' + move.constructor.name + ' of ' + move.transitionProperty + ', ' + css.constructor.name + ' ' + css.animationName);
+    say('timing of the animation of CSS: ' + JSON.stringify(css.effect.getTiming()));
+    say('keyframes of the transition: ' + JSON.stringify(move.effect.getKeyframes().map((f) => f.left)));
+  });
+  setTimeout(() => {
+    move.reverse();
+    say('at ' + Math.round(document.timeline.currentTime - plain.startTime) + ' ms: the transition goes back; '
+      + document.getAnimations().length + ' animations run; progress of the first: ' + plain.effect.getComputedTiming().progress.toFixed(2));
+  }, 1000);
+</script>
+</body>
+</html>

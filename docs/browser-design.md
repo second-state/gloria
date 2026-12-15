@@ -732,7 +732,7 @@ writing modes, `@container`, `::first-line`, `@counter-style`.
 is a transition or an animation.
 
 **The values.** A timing function is `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()`,
-`steps()`, `step-start`, or `step-end`. `linear()` with stops does not parse. The properties with values that the
+`steps()`, `step-start`, `step-end`, or `linear()` with stops (CSS Easing 2; at most 4096 stops). The properties with values that the
 engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
 `letter-spacing`, `word-spacing`, `text-indent`, the gaps, `column-count` (an integer), `column-width`, the width
@@ -798,8 +798,82 @@ is not sent for an element that lost its box or left the document.
 **Reduced motion.** `Page::set_reduced_motion(true)` makes `(prefers-reduced-motion: reduce)` match, in style
 sheets and in `matchMedia`. The page still runs each effect: a style sheet turns them off with the media query.
 
-Not implemented: effects on pseudo-elements; `linear()`; `transition-behavior`; `@starting-style`;
-`animation-composition` and `animation-timeline`; the Web Animations API (`element.animate`, `getAnimations`);
+**The Web Animations API.** `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`,
+`DocumentTimeline`, `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `Element.animate`,
+`Element.getAnimations`, `Document.getAnimations`, `ShadowRoot.getAnimations`, and `document.timeline` are in
+`js/animations.js` and `js/animations.rs`. The model is Web Animations Level 1, with the two interfaces of CSS
+Animations 2 and CSS Transitions 2.
+
+- *One model.* A transition, an animation of CSS, and an animation of a script are the same thing in the
+  `Animator` (`animate::Anim`): the playback state of Web Animations (`animate/timing.rs`: the start time, the hold
+  time, the playback rate, and the pending task) and an effect with its timing and its keyframes. The cascade makes
+  and changes the first two kinds (`Animator::restyle`); the bindings make and change all of them. The `Animator`
+  of a document is the one place that has the state. The `Animation` object of a script holds a handle
+  (`AnimHandle`), and the bindings read each value from Rust.
+- *The objects.* `getAnimations` makes the `CSSAnimation` or `CSSTransition` object of an effect of the cascade at
+  the first read, and it gives the same object later. A script can pause such an animation, set its time and its
+  rate, change its timing (`updateTiming`), and give it new keyframes (`setKeyframes`). A timing property that a
+  script set stays when the style changes that property, and keyframes of a script stay when the `@keyframes` rule
+  changes (CSS Animations 2, section 4). `animation-play-state` wins over an earlier `play` or `pause`. An
+  animation that a script canceled does not start again while the element names it. When the style ends an
+  animation, the object stays: it is idle, and a script can play it.
+- *The lifetime.* The bindings keep the object of an animation while the animation is relevant (its effect is
+  current or in effect) or has a pending task, and until the events of its last frame went out. Thus
+  `el.animate(...).onfinish = f` works with no other reference. Rust drops an animation that is not relevant when
+  no object holds its handle.
+- *The time.* The time of `document.timeline` is the time of the last `Animator::tick` in milliseconds from the
+  time origin of the document, so each animation of a frame reads the same time. It comes from the times of
+  scripts (section 9, "The precision of time"). If no animation runs, the time follows the Clock. A pending play or
+  pause task runs in the next `tick`: `ready` settles there, and the start time is the time of that frame. A
+  `DocumentTimeline` of a script has its own origin time.
+- *Keyframes.* The two forms (a sequence of keyframes, and one object with lists of values), `offset`, `easing`
+  for each keyframe, and `composite` (`replace`, `add`, `accumulate`). The bindings read the object of a script one
+  time, in the order of the specification, and they keep the text of each value. Rust parses the text as a
+  declaration and computes it for the target in each cascade pass for the target (`Animator::compile`), so `em`,
+  `inherit`, and `var()` follow the element. A value that does not parse is dropped. A shorthand sets its
+  longhands. A missing keyframe at 0 or at 1 uses the underlying value. `add` and `accumulate` add numbers,
+  lengths, and colors; for `transform`, `add` puts the list after the underlying list and `accumulate` adds the
+  functions when the two lists have the same functions; for a shadow list and a filter list, `add` puts the lists
+  together and `accumulate` adds the items when the two lists match. A value that has no sum replaces the
+  underlying value.
+- *The effect stack.* The effects of an element apply in the composite order: its transitions (by the time of
+  their start, then by the name of the property), its animations of CSS (by the place of the name in
+  `animation-name`), then the other animations by the order in which they were made. An animation of CSS whose
+  effect a script moved to another element sorts with the animations of scripts there. `getAnimations` of a
+  document gives the animations of CSS in the tree order of the elements that name them.
+- *Replacement.* A finished animation of a script that fills forwards is removed when later animations of its
+  target set each of its properties (`Animator::remove_replaced`): `replaceState` is `removed`, and a `remove` event
+  goes out. `persist` keeps it. `commitStyles` writes the values of the effect stack up to the animation into the
+  `style` attribute.
+- *The frame.* `Page::pump` calls `tick`, then it updates the styles, then it gives the changes to the bindings
+  (`hooks.animationsUpdate`) in two tasks: the first settles the `ready` and `finished` promises, and the second
+  dispatches the `finish`, `cancel`, and `remove` events in the order in which Rust recorded them. Thus the reactions of the
+  promises run before the events, and the events run before the animation frame callbacks. A call of `finish` or
+  `cancel` settles the promises in the call, and its event waits for the frame. No callback of a script runs in
+  `tick` or in a cascade pass: the `Animator` only records the changes (`animate::Notes`).
+- *The other documents.* An animation belongs to the document of the realm that made it. Rust takes that document
+  from the caller, and a handle works only in its document (a `TypeError` in another one). The target can be an
+  element of another document of the same origin (a frame, or a document of `DOMParser`): the animation has its
+  timing and its events, and it shows nothing there. `document.getAnimations()` gives only the animations whose
+  target is in the tree of that document.
+- *The limits.* A document has at most 65536 animations with an `Animation` object (`MAX_SCRIPT_ANIMATIONS`), and
+  an effect has at most 4096 keyframes (`MAX_KEYFRAMES`): a `RangeError` above them. The keyframes that Rust holds
+  for an animation of a script count in the Blob budget of the page (section 9), with the part of the foreign
+  documents; a `RangeError` without room. A call that must read all animations counts them as steps of its task.
+- *The incremental update.* A change of an animation asks for a new style of its target (`dom::request_restyle`),
+  and `tick` gives the damage as it does for the effects of CSS, so an animation of a paint property runs no
+  layout. When a cascade pass changes an animation of CSS whose effect is on another element, the page runs one
+  more pass for that element in the same update (`Animator::take_stale`).
+
+Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and the group effects (they are not
+defined); `iterationComposite`; effects on pseudo-elements (`pseudoElement` keeps its value, and the effect has its
+timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
+`getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
+specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
+API is not in the global scope of a worker.
+
+Not implemented: `transition-behavior`; `@starting-style`;
+`animation-composition` and `animation-timeline`;
 interpolation of gradients, `clip-path`, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation and have no transition). A length in `em` in a keyframe uses the font
 size of the style of the cascade, also when the keyframe sets the font size. A change of an inherited property by
@@ -4308,7 +4382,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts") | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |

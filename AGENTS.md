@@ -376,6 +376,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "Transitions and animations"). The cascade gives each element with an effect to `Animator::restyle`, and `Page::pump`
   calls `Animator::tick` for each frame. The tests are `crates/gloria/tests/animation.rs`.
   `crates/gloria-ref/pages/spinner.html` is a page with a spinner; `--do "wait 250; shot a.png"` shows a frame of it.
+- The Web Animations API is done (`js/animations.js`, `js/animations.rs`, `animate/timing.rs`; `docs/browser-design.md`,
+  section 5, "Transitions and animations", "The Web Animations API"; tests: `crates/gloria/tests/web_animations.rs`,
+  `crates/gloria-ref/pages/animate.html`). A transition, an animation of CSS, and an animation of a script are one
+  kind of thing in the `Animator` (`animate::Anim`), and only the `Animator` has their state: an `Animation` object
+  holds a handle and reads each value from Rust. The `Animator` runs no script: it records the changes
+  (`animate::Notes`), and `Page::pump` gives them to `hooks.animationsUpdate` after the style update (the promises
+  first, then the events). A new operation that changes an animation must set `dirty` and `unscanned`, ask for a new
+  style of the target (`dom::request_restyle`), and push the animation to `notes.changed`. A cascade pass that
+  changes an animation whose effect is on another element records that element (`Animator::moved`). The keyframes of
+  a script count in the Blob budget. `ScrollTimeline`, `ViewTimeline`, and the group effects are not defined.
+  `linear()` is a timing function (`Easing::LinearStops`), so `Easing` is not `Copy`.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
   its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree

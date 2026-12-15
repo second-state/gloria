@@ -957,14 +957,14 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
                 _ if d.important => {}
                 Decl::Longhand(Prop::AnimationTimingFunction, PValue::Value(Sv::List(list))) => {
                     if let Some(Sv::Easing(e)) = list.first() {
-                        easing = Some(*e);
+                        easing = Some(e.clone());
                     }
                 }
                 Decl::Longhand(p, _) if p.name().starts_with("animation-") || p.name().starts_with("transition-") => {}
                 _ => declarations.push(d),
             }
         }
-        Ok(offsets.into_iter().map(|offset| Keyframe { offset, easing, declarations: declarations.clone() }).collect())
+        Ok(offsets.into_iter().map(|offset| Keyframe { offset, easing: easing.clone(), declarations: declarations.clone() }).collect())
     }
 }
 

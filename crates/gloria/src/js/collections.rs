@@ -668,7 +668,7 @@ fn inline_decls(vm: &Vm, el: NodeId) -> Vec<Decl> {
     parse_decls(vm.attr(el, "style").unwrap_or(""))
 }
 
-fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
+pub(crate) fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
     let mut decls = inline_decls(vm, el);
     let value = value.trim_ascii();
     if value.is_empty() {
@@ -753,8 +753,73 @@ fn filters_text(list: &[crate::style::FilterFn<f32>], s: &ComputedStyle) -> Stri
     parts.join(" ")
 }
 
-/// The computed value of a property as text. The used value is given for `width` and `height` when the element has a box.
-fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<String> {
+fn number_text(v: f32) -> String {
+    // The sum with zero makes a negative zero positive.
+    (((v as f64) * 10000.0).round() / 10000.0 + 0.0).to_string()
+}
+
+fn lp_text(l: crate::css::values::LP) -> String {
+    size(Size::Lp(l))
+}
+
+/// The computed value of a list of shadows as text. A text shadow has no spread.
+fn shadows_text(list: &[crate::style::Shadow], spread: bool, s: &ComputedStyle) -> String {
+    if list.is_empty() {
+        return "none".to_string();
+    }
+    let parts: Vec<String> = list
+        .iter()
+        .map(|d| {
+            let mut text = format!("{} {} {} {}", color(&d.color, s), px(d.x), px(d.y), px(d.blur));
+            if spread {
+                text.push(' ');
+                text.push_str(&px(d.spread));
+            }
+            if d.inset {
+                text.push_str(" inset");
+            }
+            text
+        })
+        .collect();
+    parts.join(", ")
+}
+
+/// The value of `transform` as text. With the size of the border box, the text is the matrix of the list (the
+/// resolved value); without it, the text is the list of the functions.
+fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], border_box: Option<(f32, f32)>) -> String {
+    use crate::style::TransformOp as T;
+    if list.is_empty() {
+        return "none".to_string();
+    }
+    let matrix = |m: &[f32; 6]| format!("matrix({})", m.map(number_text).join(", "));
+    if let Some((w, h)) = border_box {
+        let fixed: Vec<_> = list
+            .iter()
+            .map(|op| match op {
+                T::Translate(x, y) => T::Translate(crate::css::values::LP::px(x.resolve(w)), crate::css::values::LP::px(y.resolve(h))),
+                other => other.clone(),
+            })
+            .collect();
+        if let Some(m) = crate::animate::list_matrix(&fixed) {
+            return matrix(&m);
+        }
+    }
+    let parts: Vec<String> = list
+        .iter()
+        .map(|op| match op {
+            T::Translate(x, y) => format!("translate({}, {})", lp_text(*x), lp_text(*y)),
+            T::Scale(x, y) => format!("scale({}, {})", number_text(*x), number_text(*y)),
+            T::Rotate(a) => format!("rotate({}deg)", number_text(*a)),
+            T::Skew(x, y) => format!("skew({}deg, {}deg)", number_text(*x), number_text(*y)),
+            T::Matrix(m) => matrix(m),
+        })
+        .collect();
+    parts.join(" ")
+}
+
+/// The computed value of a property as text. The used value is given for `width` and `height` when `el` is an
+/// element that has a box.
+pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name: &str) -> Option<String> {
     let kw = |v: &dyn std::fmt::Debug| Some(kebab(&format!("{v:?}")));
     let border = |style: crate::style::BorderStyle, width: f32| {
         if matches!(style, crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden) {
@@ -763,8 +828,9 @@ fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<S
             width
         }
     };
-    let rect = vm.layout_rect(el);
+    let rect = el.and_then(|el| vm.layout_rect(el));
     let pad = |lp: crate::css::values::LP| lp.px;
+    let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };
     Some(match name {
         "display" => return kw(&s.display),
         "position" => return kw(&s.position),
@@ -864,6 +930,30 @@ fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<S
         "border-right-width" => px(border(s.border_right_style, s.border_right_width)),
         "border-bottom-width" => px(border(s.border_bottom_style, s.border_bottom_width)),
         "border-left-width" => px(border(s.border_left_style, s.border_left_width)),
+        "border-top-left-radius" => pair(s.border_top_left_radius),
+        "border-top-right-radius" => pair(s.border_top_right_radius),
+        "border-bottom-right-radius" => pair(s.border_bottom_right_radius),
+        "border-bottom-left-radius" => pair(s.border_bottom_left_radius),
+        "outline-width" => px(border(s.outline_style, s.outline_width)),
+        "outline-color" => color(&s.outline_color, s),
+        "outline-offset" => px(s.outline_offset),
+        "text-decoration-color" => color(&s.text_decoration_color, s),
+        "text-indent" => lp_text(s.text_indent),
+        "row-gap" if s.row_gap.is_normal() => "normal".to_string(),
+        "row-gap" => lp_text(s.row_gap),
+        "flex-basis" => size(s.flex_basis),
+        "box-shadow" => shadows_text(&s.box_shadow, true, s),
+        "text-shadow" => shadows_text(&s.text_shadow, false, s),
+        "transform" => transform_text(&s.transform, rect.map(|r| (r.width, r.height))),
+        "transform-origin" => format!("{} {}", lp_text(s.transform_origin[0]), lp_text(s.transform_origin[1])),
+        "translate" if s.translate == [crate::css::values::LP::ZERO; 2] => "none".to_string(),
+        "translate" => format!("{} {}", lp_text(s.translate[0]), lp_text(s.translate[1])),
+        "rotate" if s.rotate == 0.0 => "none".to_string(),
+        "rotate" => format!("{}deg", number_text(s.rotate)),
+        "scale" if s.scale == [1.0, 1.0] => "none".to_string(),
+        "scale" => format!("{} {}", number_text(s.scale[0]), number_text(s.scale[1])),
+        "object-position" => format!("{} {}", lp_text(s.object_position[0]), lp_text(s.object_position[1])),
+        "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
         _ if name.starts_with("--") => s.custom.get(name)?.clone(),
         _ => return None,
     })
@@ -873,7 +963,7 @@ fn computed_value(vm: &mut Vm, el: NodeId, name: &str) -> String {
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
     let Some(style) = vm.style(el).cloned() else { return String::new() };
-    computed_text(vm, el, &style, name).unwrap_or_default()
+    computed_text(vm, Some(el), &style, name).unwrap_or_default()
 }
 
 // ---- The hooks ----

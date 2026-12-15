@@ -21,6 +21,8 @@ const FUNCTIONS: &str = "
     Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent PointerEvent WheelEvent
     MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent
     TransitionEvent AnimationEvent ClipboardEvent DataTransfer
+    Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
+    document.body.animate document.body.getAnimations document.getAnimations Animation.prototype.commitStyles KeyframeEffect.prototype.setKeyframes
     EventTarget AbortController AbortSignal DOMException
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
@@ -105,14 +107,14 @@ const VALUES: &str = "
     number:innerWidth number:innerHeight number:outerWidth number:devicePixelRatio number:scrollX number:scrollY number:pageYOffset
     number:screen.width number:screen.height number:screen.availWidth number:screen.colorDepth number:length number:history.length
     number:navigator.maxTouchPoints number:navigator.hardwareConcurrency number:performance.timeOrigin
-    number:document.documentElement.clientWidth number:document.body.offsetHeight number:Node.ELEMENT_NODE number:NodeFilter.SHOW_ELEMENT
+    number:document.timeline.currentTime number:document.documentElement.clientWidth number:document.body.offsetHeight number:Node.ELEMENT_NODE number:NodeFilter.SHOW_ELEMENT
 ";
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
-/// `element.animate` and the others here have no partial object in their place.
+/// `ScrollTimeline` and the others here have no partial object in their place.
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket WebSocketStream EventSource Notification indexedDB caches
-    document.body.animate document.body.requestFullscreen
+    document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
     location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
     OffscreenCanvas WebGLRenderingContext WebGL2RenderingContext ImageBitmap createImageBitmap ImageBitmapRenderingContext

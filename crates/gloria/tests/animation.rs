@@ -494,7 +494,7 @@ fn the_events_of_a_transition_have_the_property_and_the_time() {
     assert_eq!(eval(&mut h, "attr + prop"), "opacity width width");
     assert_eq!(
         eval(&mut h, "const e = new AnimationEvent('animationend', { animationName: 'x', elapsedTime: 2 }); [e.animationName, e.elapsedTime, e.pseudoElement, 'onanimationend' in a, 'animate' in a]"),
-        "x,2,,true,false"
+        "x,2,,true,true"
     );
 }
 
@@ -586,6 +586,6 @@ fn supports_is_true_for_transitions_and_animations() {
             "[CSS.supports('transition', 'width 1s'), CSS.supports('animation', 'spin 1s linear infinite'), CSS.supports('transition-timing-function', 'cubic-bezier(0.1, 0.7, 1, 0.1)'),
               CSS.supports('animation-timing-function', 'linear(0, 0.5, 1)'), CSS.supports('-webkit-animation-name', 'spin'), 'animate' in document.body]"
         ),
-        "true,true,true,false,true,false"
+        "true,true,true,true,true,true"
     );
 }

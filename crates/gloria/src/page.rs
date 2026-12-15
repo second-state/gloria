@@ -1227,6 +1227,11 @@ impl Core {
         whole_steps(wall_ns as f64 / 1e6 - self.now())
     }
 
+    /// The time of the Clock at the time origin of the document.
+    pub(crate) fn time_origin(&self) -> f64 {
+        self.time_origin
+    }
+
     pub(crate) fn clock_now(&self) -> f64 {
         self.hosts.clock.now()
     }
@@ -1833,8 +1838,27 @@ impl Core {
         };
     }
 
-    /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
+    /// Makes the styles and the layout current (`update_pass`).
+    ///
+    /// A script can move the effect of an animation of CSS to another element. A pass that changes such an
+    /// animation for the element that names it does not give the element with the effect a new style: that
+    /// element gets its style in one more pass.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
+        self.update_pass(dom);
+        for _ in 0..2 {
+            let moved = self.animator.take_stale();
+            if moved.is_empty() {
+                break;
+            }
+            for n in moved {
+                crate::dom::request_restyle(dom, n);
+            }
+            self.update_pass(dom);
+        }
+    }
+
+    /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
+    fn update_pass(&mut self, dom: &mut Dom) {
         self.seen_tree = Some(dom.tree_version());
         // The changes of the document since the last call say which elements need new styles.
         let changes = crate::dom::take_changes(dom);
@@ -1888,7 +1912,7 @@ impl Core {
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
             // runs after it, so the old results go away first.
             self.drop_layout();
-            self.animator.sync(self.script_clock());
+            self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
             rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {
@@ -1897,7 +1921,7 @@ impl Core {
             styled = dom.composed_descendants(dom.document());
             self.layout_dirty = true;
         } else if !roots.is_empty() {
-            self.animator.sync(self.script_clock());
+            self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
             let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {
