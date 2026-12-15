@@ -1927,6 +1927,18 @@ pub enum PageEvent {
   no cookie to another origin, `use-credentials` sends them, and the response needs `Access-Control-Allow-Origin`
   (`Page::cors_ok`). The page makes the CORS check for the last response only, not for each redirect on the way.
   The `crossorigin` attribute of an image changes nothing. Import maps have no `integrity`.
+- Referrer Policy (`navigate::ReferrerPolicy`, `navigate::referrer_with`; tests: `tests/net_referrer.rs`). The
+  eight policies of the standard are done; the default is `strict-origin-when-cross-origin`. The policy of a
+  document is the last known token of the `Referrer-Policy` header of its response (`Core.referrer_policy`), or
+  the policy of a `<meta name=referrer>` element of the document (`Core::policy`; with more than one such
+  element, one of them decides). The `referrerpolicy` attribute of `a`, `area`, `img`, `script`, `link`, and
+  `iframe`, `rel=noreferrer` of a link, and the `referrerPolicy` option of `fetch` set the policy of one request.
+  The policy is a decision of security: Rust calculates the `Referer` header and `document.referrer` from the
+  URL and the policy of the document in `Core`. The bindings give only the policy of the request and a
+  referrer that Rust accepts only if it is a URL of the origin of the document (`net_start`). A worker has the
+  default policy. Not implemented: the `Referrer-Policy` header of a redirect and of the script of a worker, the
+  policy of an `about:` document from the document that made it, and `referrerpolicy` of an image whose URL
+  another element loaded first.
 
 ### Scripts
 
@@ -3441,8 +3453,8 @@ Not implemented:
 - In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
   stream that gives its first chunk when the body is complete); a stream as the body of a request; readable
   byte streams; the HTTP cache (`cache` is stored and not used); `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
-  the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
-  policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
+  the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the `Referrer-Policy` header
+  of a redirect; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte.
 - The names in the column "absent on purpose" of the table below, and `contenteditable`.
 - `document.write` after the end of the parse, or in a script that the parser did not start (a timer, a listener,

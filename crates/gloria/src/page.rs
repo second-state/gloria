@@ -438,6 +438,8 @@ pub(crate) struct Load {
     pub(crate) cors: Option<bool>,
     /// The integrity metadata of the element (the `integrity` attribute), or empty.
     pub(crate) integrity: String,
+    /// The referrer policy of the `referrerpolicy` attribute of the element, if it has one.
+    pub(crate) policy: Option<crate::navigate::ReferrerPolicy>,
 }
 
 /// What `drawImage` and `createPattern` of a canvas get for an `img` element.
@@ -625,6 +627,8 @@ pub(crate) struct Asker {
     /// The URL of the document for the `Referer` header, the `Origin` header, and the `SameSite` rule of the
     /// request. A document with an `about:` URL gives the URL that gives its origin.
     pub(crate) url: String,
+    /// The referrer policy of the request: the policy of the document, or of the element that asked.
+    pub(crate) policy: crate::navigate::ReferrerPolicy,
 }
 
 pub(crate) struct FrameRec {
@@ -757,6 +761,8 @@ frame_core! {
     dynamic_scripts: Vec<NodeId> = Vec::new(),
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     referrer: String = String::new(),
+    referrer_policy: crate::navigate::ReferrerPolicy = crate::navigate::ReferrerPolicy::StrictOriginWhenCrossOrigin,
+    next_policy: Option<crate::navigate::ReferrerPolicy> = None,
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
@@ -1041,6 +1047,11 @@ pub(crate) struct Core {
     pub(crate) online: bool,
     /// `document.referrer`.
     pub(crate) referrer: String,
+    /// The referrer policy of the `Referrer-Policy` header of the document. `Core::policy` gives the policy of
+    /// the document: a `meta` element can set another one.
+    pub(crate) referrer_policy: crate::navigate::ReferrerPolicy,
+    /// The policy of the header of the document that the next commit shows.
+    pub(crate) next_policy: Option<crate::navigate::ReferrerPolicy>,
     /// The name of the encoding of the document (`document.characterSet`). A form submits its entries in it.
     pub(crate) encoding: &'static str,
     /// The encoding of the document that the next commit shows.
@@ -1107,6 +1118,19 @@ fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
     dom.attr(node, "crossorigin").map(|v| v.eq_ignore_ascii_case("use-credentials"))
 }
 
+/// The referrer policy of a `<meta name=referrer>` element of the current document (see `Core::policy`).
+pub(crate) fn meta_policy(dom: &Dom) -> Option<crate::navigate::ReferrerPolicy> {
+    let metas = crate::dom::indexed(dom, dom.document(), crate::dom::Table::Name, "referrer");
+    let policy = |n: NodeId| crate::navigate::ReferrerPolicy::from_meta(dom.attr(n, "content")?);
+    let found = metas.filter(|n| crate::dom::in_doc(dom, *n) && dom.is_html(*n, "meta")).filter_map(|n| policy(n).map(|p| (n, p))).max_by_key(|(n, _)| n.0);
+    found.map(|(_, p)| p)
+}
+
+/// The referrer policy of the `referrerpolicy` attribute of an element, if the attribute has a policy.
+pub(crate) fn element_policy(dom: &Dom, node: NodeId) -> Option<crate::navigate::ReferrerPolicy> {
+    crate::navigate::ReferrerPolicy::from_token(dom.attr(node, "referrerpolicy")?)
+}
+
 fn data_url(url: &str) -> Option<Vec<u8>> {
     if !url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
         return None;
@@ -1161,15 +1185,25 @@ impl Core {
     }
 
     fn request(&mut self, url: &str, what: Pending) {
-        self.request_with(url, what, None, String::new());
+        self.request_with(url, what, None, String::new(), None);
+    }
+
+    /// The referrer policy of the document: the policy of a `<meta name=referrer>` element of the document, or
+    /// the policy of the `Referrer-Policy` header. With more than one element, one of them decides: the page
+    /// does not keep their order. The global scope of a worker has no document.
+    pub(crate) fn policy(&self, dom: &Dom) -> crate::navigate::ReferrerPolicy {
+        if self.worker_id != 0 {
+            return self.referrer_policy;
+        }
+        meta_policy(dom).unwrap_or(self.referrer_policy)
     }
 
     /// A request for an element with the `crossorigin` attribute (`cors`, see `Load`) or with integrity metadata.
-    fn request_with(&mut self, url: &str, what: Pending, cors: Option<bool>, integrity: String) {
+    fn request_with(&mut self, url: &str, what: Pending, cors: Option<bool>, integrity: String, policy: Option<crate::navigate::ReferrerPolicy>) {
         let id = self.new_request_id();
         self.outbox.push((id, url.to_string(), what.kind()));
         let foreign = self.other_origin(url);
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity });
+        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy });
     }
 
     /// The check of Subresource Integrity for the bytes of a resource. A resource of another origin without a
@@ -1212,11 +1246,11 @@ impl Core {
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32) {
-        self.load_sheet_with(slot, target, media, depth, None, String::new());
+        self.load_sheet_with(slot, target, media, depth, None, String::new(), None);
     }
 
     /// Loads the style sheet of a `link` element with its CORS mode and its integrity metadata (see `Load`).
-    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, cors: Option<bool>, integrity: String) {
+    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, cors: Option<bool>, integrity: String, policy: Option<crate::navigate::ReferrerPolicy>) {
         if let Some(bytes) = data_url(target) {
             if !crate::net::integrity::matches(&integrity, &bytes) {
                 self.log(LogLevel::Error, format!("The bytes of a style sheet do not have a digest of the integrity metadata '{integrity}'."));
@@ -1226,7 +1260,7 @@ impl Core {
             let css = String::from_utf8_lossy(&bytes).into_owned();
             self.install_sheet(slot, &css, "", media, depth);
         } else {
-            self.request_with(target, Pending::Sheet { slot, media, depth }, cors, integrity);
+            self.request_with(target, Pending::Sheet { slot, media, depth }, cors, integrity, policy);
         }
     }
 
@@ -1256,6 +1290,11 @@ impl Core {
     }
 
     fn load_image(&mut self, target: &str) {
+        self.load_image_with(target, None);
+    }
+
+    /// Loads an image for an element with the referrer policy of its `referrerpolicy` attribute.
+    fn load_image_with(&mut self, target: &str, policy: Option<crate::navigate::ReferrerPolicy>) {
         if self.image_urls.contains_key(target) {
             return;
         }
@@ -1263,7 +1302,7 @@ impl Core {
             self.install_image(target, &bytes);
         } else {
             self.image_urls.insert(target.to_string(), ImageState::Loading);
-            self.request(target, Pending::Image);
+            self.request_with(target, Pending::Image, None, String::new(), policy);
         }
     }
 
@@ -1434,7 +1473,7 @@ impl Core {
     pub(crate) fn script_image(&mut self, dom: &Dom, node: NodeId) {
         self.image_waiters.retain(|(n, _)| *n != node);
         let Some((target, _)) = self.element_source(dom, node) else { return };
-        self.load_image(&target);
+        self.load_image_with(&target, element_policy(dom, node));
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(_)) => self.resource_events.push((node, true)),
             Some(ImageState::Failed) => self.resource_events.push((node, false)),
@@ -1496,7 +1535,7 @@ impl Core {
                     let target = resolve(&self.base_url, href);
                     let cors = cors_mode(dom, n);
                     let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
-                    (format!("l{media}\0{target}\0{cors:?}\0{integrity}"), Some((target, cors, integrity)))
+                    (format!("l{media}\0{target}\0{cors:?}\0{integrity}"), Some((target, cors, integrity, element_policy(dom, n))))
                 };
                 // A `style` element in a shadow tree with the text of another one has the sheet of that one:
                 // each instance of a component has the same text.
@@ -1508,7 +1547,7 @@ impl Core {
                         let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
                         let slot = self.new_slot(None);
                         match link {
-                            Some((target, cors, integrity)) => self.load_sheet_with(slot, &target, media, 0, cors, integrity),
+                            Some((target, cors, integrity, policy)) => self.load_sheet_with(slot, &target, media, 0, cors, integrity, policy),
                             None => {
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0);
@@ -1524,7 +1563,7 @@ impl Core {
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
-                    self.load_image(&target);
+                    self.load_image_with(&target, element_policy(dom, n));
                 }
             } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
                 if let Some(src) = dom.attr(n, "src").filter(|s| !s.is_empty()) {
@@ -2153,7 +2192,10 @@ pub struct Page {
     pub(crate) about_asker: Option<(DocOrigin, String)>,
     /// The URL of the document that asked for the navigation that starts now (`Asker::url`). `None`: the
     /// current document asked.
-    pub(crate) nav_initiator: Option<String>,
+    pub(crate) nav_initiator: Option<(String, crate::navigate::ReferrerPolicy)>,
+    /// The referrer policy of the element that asks for the navigation that starts now (`referrerpolicy`,
+    /// `rel=noreferrer`). `None`: the policy of the document.
+    pub(crate) nav_policy: Option<crate::navigate::ReferrerPolicy>,
     /// The id of the frame whose state is in `input` and `nav` now, and whose document is `dom.document()`.
     pub(crate) frame: u32,
     /// The frames that the page left with `enter_frame`: the id, the realm, and the number of events at that time.
@@ -2298,6 +2340,8 @@ impl Page {
             module_files: Rc::default(),
             online: true,
             referrer: String::new(),
+            referrer_policy: Default::default(),
+            next_policy: None,
             encoding: "UTF-8",
             next_encoding: None,
             nav_state: None,
@@ -2335,6 +2379,7 @@ impl Page {
             later: Vec::new(),
             about_asker: None,
             nav_initiator: None,
+            nav_policy: None,
             frame: 0,
             frame_stack: Vec::new(),
             sides: HashMap::new(),
@@ -2733,8 +2778,8 @@ impl Page {
         }
         for (id, url, kind) in std::mem::take(&mut self.c.outbox) {
             if self.c.loads.contains_key(&id) {
-                let cors = self.c.loads.get(&id).and_then(|load| load.cors);
-                let request = self.subresource_request(&url, kind, cors);
+                let (cors, policy) = self.c.loads.get(&id).map_or((None, None), |load| (load.cors, load.policy));
+                let request = self.subresource_request(&url, kind, cors, policy);
                 self.c.hosts.network.start(id, request);
             }
         }
@@ -2830,7 +2875,7 @@ impl Page {
         }
         // The document around the frame asked (`Page::load_frame`), or the document of the frame.
         let (asker, own) = match (self.about_asker.clone(), self.nav_initiator.clone()) {
-            (Some((origin, origin_url)), Some(url)) => (Asker { doc: 0, origin, origin_url, url }, false),
+            (Some((origin, origin_url)), Some((url, policy))) => (Asker { doc: 0, origin, origin_url, url, policy }, false),
             _ => (self.asker(), true),
         };
         self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
@@ -2841,7 +2886,8 @@ impl Page {
     pub(crate) fn asker(&self) -> Asker {
         // The base URL of a document is not its identity: a `base` element sets it to each URL.
         let url = if self.c.url.starts_with("about:") { self.c.origin_url().to_string() } else { self.c.url.clone() };
-        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url }
+        let policy = self.nav_policy.unwrap_or_else(|| self.c.policy(&self.dom));
+        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy }
     }
 
     fn run_later(&mut self) {
@@ -2861,7 +2907,7 @@ impl Page {
                 // The document of an `about:` URL gets the origin of the document that asked.
                 self.about_asker = Some((asker.origin, asker.origin_url));
                 // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
-                self.nav_initiator = Some(asker.url);
+                self.nav_initiator = Some((asker.url, asker.policy));
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
                 self.about_asker = None;
                 self.nav_initiator = None;
@@ -3086,7 +3132,8 @@ impl Page {
                     Some(bytes) => ScriptState::Ready(String::from_utf8_lossy(&bytes).into_owned()),
                     None if src.is_empty() => ScriptState::Failed,
                     None => {
-                        self.c.request_with(&url, Pending::Script(index), cors, integrity);
+                        let policy = element_policy(&self.dom, node);
+                        self.c.request_with(&url, Pending::Script(index), cors, integrity, policy);
                         self.flush_requests();
                         ScriptState::Loading
                     }

@@ -998,8 +998,9 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null) => {
-    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept);
+  // `policy`: the referrer policy of the request, or empty for the policy of the document.
+  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, policy = '') => {
+    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept, policy);
     if (id === -1) {
       on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
       return () => {};
@@ -1065,6 +1066,7 @@
       cb.fail(kind, message);
     };
     const include = req.credentials === 'include';
+    const policy = req.referrerPolicy === undefined ? '' : req.referrerPolicy;
     const requestOrigin = () => (taintedOrigin ? 'null' : origin);
     // The CORS check of a response.
     const corsCheck = (url, responseHeaders) => {
@@ -1166,7 +1168,7 @@
           if (kind === 'timeout') return failWith('The request did not end in its time limit', 'timeout');
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []));
+        }, req.keepalive === true, kept(false, []), policy);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1243,7 +1245,7 @@
           }
         }
         send();
-      }, keep, kept(true, unsafe));
+      }, keep, kept(true, unsafe), policy);
     };
     step(req.url);
     return () => {
@@ -1254,8 +1256,6 @@
   };
   // The functions that the bindings of the workers use (`worker.js`, `scope.js`).
   S.net = { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN };
-  // The referrer for `$.netStart`: no referrer with the policy `no-referrer`.
-  const referrerOf = (s) => (s.referrerPolicy === 'no-referrer' ? '' : s.referrer);
 
   expose('fetch', (input, init) => new Promise((resolve, reject) => {
     const s = requestState(new Request(input, init));
@@ -1264,7 +1264,7 @@
     let response = null;
     let body = null;
     let settle = null;
-    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: referrerOf(s), keepalive: s.keepalive, integrity: s.integrity }, null, {
+    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity }, null, {
       response(info) {
         response = makeResponse(info);
         body = responseState(response).body;

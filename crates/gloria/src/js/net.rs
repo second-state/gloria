@@ -8,7 +8,7 @@
 use super::{arg, core, string, R};
 use crate::budget::{much_memory, Charge};
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
-use crate::navigate::{no_public_suffix, referrer_for, same_site};
+use crate::navigate::{no_public_suffix, referrer_with, same_site, ReferrerPolicy};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
 use crate::net::form::{self, Entry, EntryValue};
 use crate::net::http;
@@ -207,6 +207,7 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
         redirects: if redirects.is_finite() && redirects > 0.0 { redirects.min(100.0) as u32 } else { 0 },
         unsafe_names,
         referrer: String::new(),
+        policy: ReferrerPolicy::default(),
         origin: String::new(),
         origin_url: String::new(),
         third_party: false,
@@ -215,11 +216,13 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
     })
 }
 
-/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch)`: starts a request and returns its id.
+/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch, policy)`: starts a request and returns its id.
 /// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`, and -2 if the budget of the
 /// messages has no room for the body: the page does not send the request.
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
-/// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL, or empty for none), and
+/// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL of the origin of the
+/// document, or empty for none; `policy` is the referrer policy of the request, or empty for the policy of the
+/// document; Rust calculates the value with the URL and the policy of the document from `Core`), and
 /// `Cookie` (if `credentials` is true). The script gets the events through `hooks.netEvent`.
 fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let method = string(vm, arg(args, 0))?;
@@ -258,7 +261,18 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         return vm.type_err("The method or a header of the request is not valid");
     }
     let foreign = super::worker::foreign(vm);
+    // The referrer policy: the policy of the request, or the policy of the document.
+    let policy = string(vm, arg(args, 8))?;
+    let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
+    let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
+    let policy = ReferrerPolicy::from_token(&policy).or(meta).unwrap_or(c.referrer_policy);
+    // A script names only a URL of its origin as the referrer. `net.js` makes this check; Rust makes it again.
+    let own_referrer = |r: &str| match (Url::parse(r, None), Url::parse(c.origin_url(), None)) {
+        (Ok(r), Ok(document)) => r.origin().same_origin(&document.origin()),
+        _ => false,
+    };
+    let referrer = if referrer.is_empty() || own_referrer(&referrer) { referrer } else { "client".to_string() };
     let scheme_ok = match Url::parse(&target, None) {
         Ok(u) => matches!(u.scheme(), "http" | "https") || (u.scheme() == "file" && c.origin_url().starts_with("file:")),
         Err(_) => false,
@@ -294,11 +308,12 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         fetch.origin = Url::parse(c.origin_url(), None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
         fetch.third_party = c.third_party;
         fetch.referrer = if referrer == "client" { c.origin_url().to_string() } else { referrer.clone() };
+        fetch.policy = policy;
     }
     if let Ok(parsed) = Url::parse(&target, None) {
         if !referrer.is_empty() {
             let from = if referrer == "client" { c.origin_url().to_string() } else { referrer };
-            if let Some(value) = referrer_for(&from, &parsed) {
+            if let Some(value) = referrer_with(&from, &parsed, policy) {
                 headers.push(("Referer".to_string(), value));
             }
         }

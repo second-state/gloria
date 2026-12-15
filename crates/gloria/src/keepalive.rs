@@ -12,7 +12,7 @@
 //! origin, and `KEPT_MS` for each fetch. Thus one site does not take the place of the beacons of the next sites.
 
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
-use crate::navigate::{referrer_for, same_site};
+use crate::navigate::{referrer_with, same_site, ReferrerPolicy};
 use crate::net::cookie::RequestContext;
 use crate::net::http;
 use crate::net::url::Url;
@@ -82,6 +82,8 @@ pub(crate) struct KeptFetch {
     pub(crate) unsafe_names: Vec<String>,
     /// The URL for the `Referer` header, or empty for none.
     pub(crate) referrer: String,
+    /// The referrer policy of the request.
+    pub(crate) policy: ReferrerPolicy,
     /// The origin of the document (`null` for an opaque origin), the URL that gives it, and its context.
     pub(crate) origin: String,
     pub(crate) origin_url: String,
@@ -370,7 +372,7 @@ impl Core {
             }
         }
         if !fetch.referrer.is_empty() {
-            if let Some(value) = referrer_for(&fetch.referrer, &target) {
+            if let Some(value) = referrer_with(&fetch.referrer, &target, fetch.policy) {
                 headers.push(("Referer".to_string(), value));
             }
         }

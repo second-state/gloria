@@ -777,8 +777,9 @@ impl Page {
             None => {
                 // The document of the element asked: an `about:` document gets its origin.
                 let me = self.asker();
+                let frame_policy = crate::page::element_policy(&self.dom, self.c.frames[at].element);
                 self.about_asker = Some((me.origin, me.origin_url));
-                self.nav_initiator = Some(me.url);
+                self.nav_initiator = Some((me.url, frame_policy.unwrap_or(me.policy)));
                 self.in_frame(id, move |page| page.navigate_with(NavRequest::get(&target), NavKind::New));
                 self.about_asker = None;
                 self.nav_initiator = None;
