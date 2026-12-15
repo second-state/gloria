@@ -535,6 +535,28 @@ parse and index their rules one time.
   `tests/incremental.rs` (`shadow_trees`) makes random changes of slots, parts, hosts, and sheets and calls
   `Page::check_incremental`.
 
+### The sheet objects
+
+A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/globals.js`; tests:
+`crates/gloria/tests/link_sheets.rs`). `sheet` of a `style` element and of a `link` element gives the object, and
+`styleSheets` of a document and of a shadow root has the sheets of both in the order of the tree. The value of
+`styleSheets` is an array, not a `StyleSheetList`.
+
+- A `link` element has a sheet when its file is complete. It is `null` before that, after a load that failed, for
+  an element that is not in a document, with the `disabled` attribute, and for an alternate sheet.
+- Rust keeps the text of the file of each `link` element (`SheetSlot::file`). The object parses it at the first read
+  of the rules. `#source` of the object is the number of the load: a new load gives a new object, and an old object
+  changes nothing in the document.
+- A change of the rules gives the text of all rules to the element (`DomTree::set_sheet_rules`). The page parses that
+  text into a slot of its own (`Core::edited_slot`) with the URL of the file as the base URL. The slot of the file
+  stays, so the page does not load the file again.
+- **The document reads only a file that it may read.** The file is readable if each URL of its request has the origin
+  of the document, or if the element has `crossorigin` and the CORS check passed. Else each read and each change of
+  the rules gives a `SecurityError`, and Rust keeps no text (CSSOM, section 6.1, the origin-clean flag). `href` is the
+  URL of the element, not the target of a redirect.
+- `disabled` of a sheet takes its rules away and keeps the sheet in the list. The attribute of the element does not
+  change. `disabled` of a `link` element is the attribute: it removes the sheet.
+
 ### The incremental update
 
 **The changes.** The DOM tree keeps a list of its changes since the last update (`dom::Change`): an attribute with
@@ -666,7 +688,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -2142,10 +2164,16 @@ interfaces did not change: the host draws an `Image` item.
    The content type has no effect. The natural size comes from `width`, `height`, and `viewBox` (CSS Images 3,
    section 5.2): a file with only a `viewBox` has a ratio and no size, and a file with nothing is 300 by 150.
    An image with only a ratio is as wide as its containing block lets it be, also if it floats or is an
-   inline-block or an absolute box (CSS 2.2, section 10.3.2). Its min-content width is zero. Its max-content width is
-   the width that `min-width` or `min-height` gives, or the width of the initial containing block (CSS Sizing 3,
-   section 5.1). An `svg` element with only a `viewBox` has the same rules. As a background, the image has the size of
-   `contain`. The file has its own style sheets (`<style>`); the styles of the page do not apply in it.
+   inline-block or an absolute box (CSS 2.2, section 10.3.2). It adds no width to a box that shrinks to fit: its
+   min-content width and its max-content width are the width that `min-width` or `min-height` gives, or zero. So an
+   icon of this kind that is alone in a float is not visible, and one next to a text of 120 pixels is 120 pixels wide.
+   CSS Sizing 3, section 5.1, gives it the width of the initial containing block as its max-content width. Chrome does
+   not do that, and neither does Gloria: pages are made for the browsers that people use, and the text of the
+   specification makes the float as wide as the page. A percentage in `width` gives a max-content width of 300 pixels,
+   or the width from the ratio if the height is definite. An item that stretches in a row of a flex container with a
+   definite height has the width from the ratio. The results were compared with headless Chrome for 24 kinds of
+   containers and 19 styles of the element. An `svg` element with only a `viewBox` has the same rules. As a
+   background, the image has the size of `contain`. The file has its own style sheets (`<style>`); the styles of the page do not apply in it.
 2. An `svg` element in an HTML document. It is a replaced inline box. The `width` and `height` attributes are
    presentational hints, and the `viewBox` gives the ratio. The cascade of the page computes the styles of the
    elements in it: the presentation attributes are presentational hints, and the rules of the document, the
@@ -2905,7 +2933,69 @@ test follows stacking contexts, `z-index`, positioned boxes, and floats exactly 
 - If only the viewport has the point, the result is the root element.
 
 `Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
-scroll containers that are ancestors of the result in the fragment tree.
+scroll containers that are ancestors of the result in the fragment tree. A box with `overflow: hidden` or
+`overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll a box with
+`overflow: hidden`. The viewport has the `overflow` of the root element, or of the body if the root element has
+`visible`.
+
+### Touch
+
+`InputEvent::Touch` is one finger that changed. `crates/gloria/src/input/touch.rs` has the fingers and the gesture,
+`input/pointer.rs` has the capture and the events of the borders, and `js/touch.js` has `Touch`, `TouchList`, and
+`TouchEvent`. The tests are `crates/gloria/tests/touch.rs`.
+
+A finger belongs to the document that it touched, also when it moves out of the frame. `touches` has only the
+fingers of that document: a document of another origin does not see that the user touches the page at another place.
+The page keeps the numbers of a finger (`TouchState`). The document keeps its nodes (`DocumentData::pointers`), so
+a navigation cannot leave a handle of an old heap.
+
+| Step of the user | Events at the element |
+|---|---|
+| A finger comes | `pointerover`, `pointerenter`, `pointerdown`, `touchstart` |
+| It moves more than 10 px | `gotpointercapture` (before the first event after `pointerdown`), `pointermove`, `touchmove` |
+| The page starts to scroll | `pointercancel`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchcancel`; then only `scroll` |
+| It leaves | `pointerup`, `lostpointercapture`, `pointerout`, `pointerleave`, `touchend` |
+| It was a tap | `mouseover`, `mouseenter`, `mousemove`, `mousedown`, `mouseup`, `click` (with `pointerType` `touch`) |
+
+- **The tap.** One finger that moves 10 px or less. The page does not give moves below this distance to the
+  document, as Chrome does. The page gives the tap to itself as the events of a pointer, so the focus, the caret, a
+  control, and the list of a `select` do what they do for a click. It looks for the element again, because a listener
+  can have changed the tree. A canceled `touchstart` or `touchend` stops the tap. A canceled `pointerdown` stops
+  only the mouse events. There is no time limit, no long press, and no double tap. The hover state stays at the
+  element until the next tap or the next scroll, as on a phone.
+- **The scroll.** After the first `touchmove` that no listener canceled, the page decides. It scrolls if there is
+  one finger, `touchstart` was not canceled, `touch-action` permits the direction, and something at the place has a
+  range on the axis. The scroll has one axis (the axis of the larger distance), it starts after the 10 px, and it
+  keeps its scroll container until the finger leaves. The order of the search is: the open list of a `select`, the
+  text of a text control, the scroll containers from the innermost one, the viewport, and then the documents around
+  the frame. The first one that can move in the direction is the result. If none can move, the first one with a
+  range is the result: a finger at the end of a list scrolls nothing. If nothing has a range, the events go on.
+- A second finger before the scroll ends the tap and the scroll: the events of all fingers go to the document.
+- A drag along a slider moves its thumb. A drag across it scrolls.
+- The inertia is the work of the host: it knows the speed of the finger and the frame rate of the display. It reads
+  `Page::touch_scrolls` before the `End` and sends `Wheel` events after it.
+- Chrome goes on with `touchmove` events that a listener cannot cancel while it scrolls. Gloria sends `touchcancel`
+  at the start of the scroll, as older browsers did: a page then has one end for each touch.
+- **`touch-action`** has `auto`, `none`, `manipulation`, `pan-x`, `pan-y`, the four directions, and `pinch-zoom` (it
+  parses; there is no zoom). The used value is the intersection of the values from the target to the nearest scroll
+  container.
+- **Passive listeners.** A listener of `touchstart`, `touchmove`, `wheel`, or `mousewheel` of the window, the document,
+  the root element, or the body is passive if its options do not say `passive` (DOM Standard, "default passive
+  value"). An event handler (`window.ontouchmove`) is passive there too, and its result `false` does nothing.
+- **The capture.** The element under the finger captures the pointer before `pointerdown`. `setPointerCapture`,
+  `releasePointerCapture`, and `hasPointerCapture` work for a finger and for the mouse while a button is down. A
+  number of a pointer of another document gives `NotFoundError`. The capture of the mouse ends at the edge of the
+  frame that has the element.
+- **The borders.** `pointerover`, `pointerenter`, `pointerout`, `pointerleave`, and the same events of the mouse
+  come before the move that made them. The enter events go to at most 256 elements, and the page skips them if
+  nothing listens.
+- **The touch screen of the device.** `Page::set_touch_points` gives `navigator.maxTouchPoints` and the media features
+  `pointer`, `any-pointer` (`coarse`), `hover`, and `any-hover` (`none`). A document has `TouchEvent`, `Touch`, `TouchList`,
+  and the handlers `ontouchstart`, `ontouchmove`, `ontouchend`, and `ontouchcancel` only if the number was not 0 when the
+  page made it: pages use `'ontouchstart' in window` to find a phone. Without the setting, a finger gives the
+  pointer events and the mouse events and no touch events.
+- Not implemented: `getCoalescedEvents`, `getPredictedEvents`, the size and the pressure of a finger,
+  `overscroll-behavior`, and pinch zoom.
 
 ### The selection of a document
 
@@ -2986,10 +3076,32 @@ Each dispatches a `ClipboardEvent` (`copy`, `cut`, `paste`) at the element with 
 the text and the HTML of the selection go to the clipboard; if a listener cancels it, the data that the listener
 put into the `DataTransfer` goes to the clipboard. The `DataTransfer` of a `paste` event is read-only. After the
 dispatch the object gives no data. A script cannot start one of these events with data of the clipboard: the
-events come only from the functions of `Page` that the host calls for the user, and `navigator.clipboard` is not
-defined. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
+events come only from the functions of `Page` that the host calls for the user. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
+
+### The clipboard for scripts
+
+`navigator.clipboard` has `readText`, `writeText`, `read`, and `write`, and `ClipboardItem` has the types `text/plain`
+and `text/html` (`js/editing.js`, `js/editing.rs`; tests: `crates/gloria/tests/clipboard_api.rs`). Only a secure context
+has these names. Each function gives a promise. Rust makes each decision (`clipboard_allowed`), and it reads the facts
+from `Core`, not from the bindings. A call without permission gives a `NotAllowedError`:
+
+- **The secure context.** The URL of the document and of each document around it has the scheme `https`
+  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent.
+  `http://localhost` is not a secure context here.
+- **The origin.** The document has the origin of the page. A frame of another origin and a sandboxed frame without
+  `allow-same-origin` get no access, also after a click of the user in the frame. The `allow` attribute that gives a
+  frame this permission in other browsers is not implemented.
+- **The action of the user.** The user acted in the document less than five seconds ago, as for a picker.
+- **The host.** A read needs the permission of the host: `Clipboard::allow_script_read` refuses it by default. There is
+  no permission prompt of the page. A page without a clipboard of the host permits the read of its own data.
+
+`write` takes one item. The values of an item can be promises, for example the body of a request. The permission is
+the permission at the call, so Rust counts the calls that it permitted: at most 8 calls wait in one document, and each
+gives one write. A write has at most 16 MiB, and it replaces the text and the HTML. `read` gives the HTML as the
+`paste` event gives it: the page does not remove the elements that run code. The `clipboardchange` event, images, and
+the custom formats are not implemented.
 
 ### Editing hosts
 
@@ -3310,7 +3422,8 @@ The page puts that clock on the grid of 0.1 ms of the page after the setup (sect
 ### What the interaction adds to the host interfaces
 
 - `Clock::unix_time` gives the wall time in seconds. Cookies use it. It has a default implementation.
-- `Clipboard` is an interface that a host can give with `Page::set_clipboard`: `read_text` and `write_text`.
+- `Clipboard` is an interface that a host can give with `Page::set_clipboard`: `read_text` and `write_text`, the same
+  for HTML, and `allow_script_read` for `navigator.clipboard`.
   Without it, the page keeps the text of a copy in the page, so copy and paste work in one page.
   `read_html` and `write_html` have default implementations (no HTML): a host that keeps formats implements them.
   The page calls `write_text` and then `write_html` for one copy.
@@ -3349,6 +3462,8 @@ impl Page {
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
     pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
     pub fn set_reduced_motion(&mut self, reduce: bool);          // the answer of `(prefers-reduced-motion: reduce)`
+    pub fn set_touch_points(&mut self, points: u32);             // the fingers that the touch screen sees; 0 at the start
+    pub fn touch_scrolls(&self) -> bool;                         // a finger scrolls now
     pub fn content_size(&self) -> Size;
     pub fn title(&self) -> &str;
     pub fn url(&self) -> &str;
@@ -3367,14 +3482,15 @@ pub enum InputEvent {
     PointerLeave,
     PointerCancel,                                               // a press that does not end in a click
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    Touch { id: u32, x: f32, y: f32, phase: TouchPhase },        // one finger: Start, Move, End, Cancel
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
     Text(String),                                                // committed text from the keyboard or the input method
 }
 ```
 
-- Touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`. Multi-touch is not in this round.
-  A touch that becomes a scroll gesture sends `PointerCancel` and then `Wheel` events.
+- A finger is `InputEvent::Touch` (section 7, "Touch"). A host that sends a finger as `PointerDown` and `PointerUp`
+  still works.
 - `set_viewport` keeps the text control with the focus in view: a host makes the viewport smaller for its on-screen keyboard.
 - [embedding.md](embedding.md) is the guide for the author of a host: the contract of each host interface, the loop, and an example program.
 - `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
@@ -3596,10 +3712,11 @@ impl Page {
 
   | Input | DOM events | Default action |
   |---|---|---|
-  | pointer move | `pointermove`, `mousemove` | the hover state, the selection drag |
+  | pointer move | the events of the borders, `pointermove`, then the same for the mouse: `mousemove` | the hover state, the selection drag |
   | pointer down | `pointerdown`, `mousedown` | the focus (`blur`, `focusout`, `focus`, `focusin`), the selection, the list of a `select` |
   | pointer up | `pointerup`, `mouseup`, then `click` | `Page::activate` after `click`: a link, a button, a label, `details` |
   | wheel | `wheel` | the scroll |
+  | touch | section 7, "Touch" | the tap, the scroll |
   | key down | `keydown` | `default_key_action`: Tab, the keys of a control, implicit submission, the scroll |
   | key up | `keyup` | none |
   | text | `beforeinput` | the text goes into the control; then `input` |
@@ -5083,8 +5200,9 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
+  `--touch` states a touch screen before the load.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
 - The command loads the page with a `file:` URL through `FileNetwork`. `FileNetwork` ignores the method and the query of a
   request, so a form of a local page can submit to a local file.
@@ -5548,14 +5666,14 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
@@ -5568,9 +5686,15 @@ Notes on the table:
   uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
 - `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
+- `visualViewport` has the size and the place of the layout viewport, because there is no pinch zoom: `scale` is 1, and
+  `offsetLeft` and `offsetTop` are 0. The host makes the viewport smaller for its on-screen keyboard
+  (`Page::set_viewport`), so `height` follows the keyboard. The page dispatches the events at the end of a `pump`
+  (`Page::visual_viewport_events`): `resize` after a change of the size in CSS pixels, and `scroll` after a change of
+  `pageLeft` or `pageTop`, also by a script. Chrome dispatches `scroll` there only when a zoomed viewport moves in the
+  page. Gloria dispatches it for each scroll, so a listener that reads `pageTop` gets the new value. `scrollend` is
+  not implemented. The tests are `crates/gloria/tests/visual_viewport.rs`.
 - `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
   "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
-  `disabled` has no setter.
   `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.
 - The element interfaces are in `js/mod.rs` (`INTERFACES`, `ELEMENTS`, and `PLAIN`), and their members are in
   `js/dom.js`. The `audio` and `video` elements are `HTMLElement`. An `object` or an `embed` element loads no content:

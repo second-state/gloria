@@ -34,7 +34,7 @@ fn span(limits: &number::Limits) -> (f64, f64) {
 }
 
 impl Page {
-    fn is_slider(&self, n: NodeId) -> bool {
+    pub(crate) fn is_slider(&self, n: NodeId) -> bool {
         self.dom.is_html(n, "input") && forms::input_type(&self.dom, n) == "range"
     }
 

@@ -224,6 +224,15 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             Size::Auto => None,
             kw => keyword(cx, kw),
         };
+        // An item in a row that has only a ratio and that stretches: its height is definite if the height of the
+        // line is, and the ratio gives the width (section 9.2, step 3, B).
+        let stretched = match (&c.kind, definite_cross) {
+            (BoxKind::Replaced(r), Some(h)) if row && !wrap && LayoutCx::ratio_only(r) && cs.height.is_auto() => {
+                let stretches = item.align(style) == AlignItems::Stretch && !cs.margin_top.is_auto() && !cs.margin_bottom.is_auto();
+                stretches.then(|| cx.replaced_width_of(c, r, (h - idims.margin.vertical() - idims.bp_v()).max(0.0), item_cb, &idims))
+            }
+            _ => None,
+        };
         // The content size on the main axis. In a column, it is the height after layout at the width of the item.
         let mut content_main: Option<f32> = None;
         let mut content_size = |cx: &mut LayoutCx<'a>, item: &mut Item<'a>| -> f32 {
@@ -232,7 +241,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             }
             let v = if row {
                 match (&c.kind, cx.control_size(c).0) {
-                    (BoxKind::Replaced(r), _) => cx.replaced_size(c, r, item_cb, &idims).width,
+                    (BoxKind::Replaced(r), _) => stretched.unwrap_or_else(|| cx.replaced_size(c, r, item_cb, &idims).width),
                     (_, Some(w)) => w,
                     _ => cx.intrinsic(c).1,
                 }
@@ -271,7 +280,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             _ => {
                 let content = if row {
                     match &c.kind {
-                        BoxKind::Replaced(r) => cx.replaced_size(c, r, item_cb, &idims).width,
+                        BoxKind::Replaced(r) => stretched.unwrap_or_else(|| cx.replaced_size(c, r, item_cb, &idims).width),
                         _ => cx.intrinsic(c).0,
                     }
                 } else {
@@ -705,14 +714,16 @@ fn column_content_height<'a>(item: &mut Item<'a>, cx: &mut LayoutCx<'a>, w: f32,
     let frag = cx.layout_box(item.b, w, Cb { width: cb.width, height: None }, None);
     cx.end_measure();
     let h = (frag.rect.height - item.dims.bp_v()).max(0.0);
-    if item.b.style.height.is_auto() {
+    let calc = matches!(item.b.style.height, Size::Calc(_));
+    // A replaced element has no children. A percentage in its height is `auto` here.
+    if item.b.style.height.is_auto() || (matches!(item.b.kind, BoxKind::Replaced(_)) && !calc) {
         return h;
     }
     // The style gives a height, so the fragment has that height. The content height is the bottom of the content.
     let content: f32 = frag.children.iter().map(|c| c.rect.bottom()).fold(0.0, f32::max);
     let content = (content - item.dims.border.top - item.dims.padding.top).max(0.0);
     // The fragment of a box with `calc-size()` has the height of the calculation: it is not a limit of the content.
-    if matches!(item.b.style.height, Size::Calc(_)) {
+    if calc {
         content
     } else {
         content.min(h)

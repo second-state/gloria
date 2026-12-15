@@ -24,6 +24,7 @@ pub(crate) mod named;
 pub(crate) mod net;
 pub(crate) mod state;
 pub(crate) mod node;
+pub(crate) mod pointer;
 pub(crate) mod offscreen;
 pub(crate) mod shadow;
 mod sockets;
@@ -46,7 +47,7 @@ pub(crate) const BYTES_PER_STEP: u64 = 64;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
 const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
@@ -382,6 +383,17 @@ pub(crate) fn js_mut(vm: &mut Vm) -> &mut Js {
 }
 
 /// Calls a function of the prelude.
+/// Calls a function of the hooks that only some documents have. `None`: this document does not have it.
+pub(crate) fn optional_hook(vm: &mut Vm, name: &str, args: &[Value]) -> JsResult<Option<Value>> {
+    let hooks = js(vm).hooks;
+    let key = vm.key(name);
+    let f = vm.get(hooks, key, Value::obj(hooks))?;
+    if f.is_undefined() {
+        return Ok(None);
+    }
+    vm.call(f, Value::UNDEFINED, args).map(Some)
+}
+
 pub(crate) fn hook(vm: &mut Vm, name: &str, args: &[Value]) -> R {
     let hooks = js(vm).hooks;
     let key = vm.key(name);
@@ -599,6 +611,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     events::install(vm, &protos);
     collections::install(vm, &protos);
     canvas::install(vm, &protos);
+    pointer::install(vm, &protos);
 
     // The global object is the window: an event target with the prototype `Window.prototype`.
     let global = vm.realm.global;
@@ -626,6 +639,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     globals::install_internal(vm, internal);
     documents::install_internal(vm, internal);
     editing::install_internal(vm, internal);
+    pointer::install_internal(vm, internal);
     internals::install_internal(vm, internal);
     frames::install_internal(vm, internal);
     shadow::install_internal(vm, internal);

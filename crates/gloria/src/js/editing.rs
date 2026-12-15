@@ -168,6 +168,95 @@ pub(crate) fn fire_clipboard(vm: &mut Vm, target: NodeId, kind: &str, text: &str
     Ok(ClipboardResult { go, text, html })
 }
 
+// ---- The clipboard for scripts ----
+
+/// The largest number of bytes of one write of a script.
+const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
+/// The largest number of calls of `write` of one document that wait for the values of their item.
+const MAX_WAITING_WRITES: u32 = 8;
+
+/// True if a script of the document of the current realm can use the clipboard now: the document is a secure
+/// context of the origin of the page, and the user acted in it less than `ACTIVATION_MS` ago.
+fn clipboard_allowed(vm: &mut Vm) -> bool {
+    let allowed = crate::frames::secure_context(vm) && !crate::frames::foreign_document(vm);
+    allowed && with_core(vm, |_, c| c.hosts.clock.now() - c.activated <= crate::page::ACTIVATION_MS).unwrap_or(false)
+}
+
+/// `$.secureContext()`: true if the document is a secure context. The bindings call it at their start.
+fn secure_context(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    Ok(Value::bool(crate::dom::state(vm).secure))
+}
+
+/// `$.clipboardStart()`: a call of `write` starts. The values of its item can come after the activation of the
+/// user ended, so Rust counts the calls that it permitted. False refuses the call.
+fn clipboard_start(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    let ok = clipboard_allowed(vm)
+        && with_core(vm, |_, c| {
+            let room = c.clipboard_writes < MAX_WAITING_WRITES;
+            c.clipboard_writes += u32::from(room);
+            room
+        })
+        .unwrap_or(false);
+    Ok(Value::bool(ok))
+}
+
+/// `$.clipboardWrite(text, html, started)`: writes the clipboard. `text` and `html` are strings or `null`. With
+/// `started`, the call uses one call of `$.clipboardStart`; with `null` for both, it only ends that call. False
+/// refuses the write.
+fn clipboard_write(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let mut data = [None, None];
+    for (i, part) in data.iter_mut().enumerate() {
+        if !arg(args, i).is_null() {
+            *part = Some(string(vm, arg(args, i))?);
+        }
+    }
+    let [text, html] = data;
+    let allowed = if vm.to_boolean(arg(args, 2)) {
+        with_core(vm, |_, c| {
+            let started = c.clipboard_writes > 0;
+            c.clipboard_writes = c.clipboard_writes.saturating_sub(1);
+            started
+        })
+        .unwrap_or(false)
+    } else {
+        clipboard_allowed(vm)
+    };
+    let size = text.as_ref().map_or(0, String::len) + html.as_ref().map_or(0, String::len);
+    if !allowed || size > MAX_CLIPBOARD_BYTES {
+        return Ok(Value::bool(false));
+    }
+    if text.is_some() || html.is_some() {
+        with_core(vm, |_, c| {
+            // A write replaces the text and the HTML of the clipboard.
+            c.clipboard.write_text(text.as_deref().unwrap_or(""));
+            if let Some(html) = &html {
+                c.clipboard.write_html(html);
+            }
+        });
+    }
+    Ok(Value::bool(true))
+}
+
+/// `$.clipboardRead(rich)`: the text and, with `rich`, the HTML of the clipboard: strings or `null`. The result is
+/// `null` if the page or the host refuses the read.
+fn clipboard_read(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let rich = vm.to_boolean(arg(args, 0));
+    if !clipboard_allowed(vm) {
+        return Ok(Value::NULL);
+    }
+    let data = with_core(vm, |_, c| {
+        let url = c.url.clone();
+        if c.clipboard.host.as_mut().is_some_and(|h| !h.allow_script_read(&url)) {
+            return None;
+        }
+        Some((c.clipboard.read_text(), if rich { c.clipboard.read_html() } else { None }))
+    });
+    let Some((text, html)) = data.flatten() else { return Ok(Value::NULL) };
+    let mut value = |part: Option<String>| part.map_or(Value::NULL, |t| vm.str(&t));
+    let parts = vec![value(text), value(html)];
+    Ok(Value::obj(vm.new_array(parts)))
+}
+
 // ---- The editing of an editing host ----
 
 /// The size of the step of a deletion at a collapsed selection.
@@ -821,6 +910,10 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("commandValue", 2, command_value),
         ("editable", 1, editable),
         ("designMode", 2, design_mode),
+        ("secureContext", 0, secure_context),
+        ("clipboardStart", 0, clipboard_start),
+        ("clipboardWrite", 3, clipboard_write),
+        ("clipboardRead", 1, clipboard_read),
     ];
     for (name, length, func) in list {
         let f = Value::obj(vm.make_native(name, *length, *func, false));

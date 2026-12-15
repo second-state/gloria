@@ -11,6 +11,7 @@ mod sockets;
 
 use common::Harness;
 use gloria::host::ScriptedResponse;
+use gloria::page::{InputEvent, TouchPhase};
 
 const A: &str = "http://a.test";
 
@@ -1362,6 +1363,33 @@ try {
   say('edit2 ' + getSelection().toString().length + ' ' + document.designMode + ' ' + ed.isContentEditable + ' ' + ed.contentEditable);
   document.designMode = 'off';
   ed.remove();
+  // The sheet of a `link` element.
+  const styleLink = own(document.createElement('link'));
+  styleLink.rel = 'stylesheet';
+  styleLink.href = 'data:text/css,u{top:0}';
+  document.head.append(styleLink);
+  const linkSheet = own(styleLink.sheet);
+  say('link sheet ' + linkSheet.insertRule('s { top: 0 }', 1) + ' ' + linkSheet.cssRules.length + ' ' + linkSheet.href + ' ' + linkSheet.disabled + ' ' + (document.styleSheets[document.styleSheets.length - 1] === linkSheet));
+  linkSheet.disabled = true;
+  linkSheet.deleteRule(0);
+  styleLink.remove();
+  own(visualViewport);
+  visualViewport.onresize = P(() => say('visual resize'));
+  say('visual ' + [visualViewport.offsetTop, visualViewport.pageTop, visualViewport.scale].join(' ') + ' ' + (visualViewport.width === innerWidth));
+  visualViewport.dispatchEvent(new Event('resize'));
+  // The touch events of a script and of the host, and the capture of a pointer.
+  const pad = own(document.createElement('div'));
+  document.body.prepend(pad);
+  pad.style.height = '40px';
+  const touch = new Touch(D({ identifier: 3, target: pad, clientX: 4 }));
+  pad.addEventListener('touchmove', P((e) => say('touch ' + e.touches.length + e.targetTouches.length + ' ' + e.touches[0].clientX + ' ' + e.touches.item(0).target.tagName + ' ' + [...e.changedTouches].length + ' ' + e.shiftKey)), D({ once: true }));
+  pad.dispatchEvent(new TouchEvent('touchmove', D({ touches: L(touch), changedTouches: L(touch), shiftKey: true, bubbles: true })));
+  try { pad.setPointerCapture(77); } catch (e) { say('capture ' + e.name + ' ' + pad.hasPointerCapture(77)); }
+  const finger = own(document.createElement('div'));
+  const fingerRoot = finger.attachShadow(D({ mode: 'open' }));
+  fingerRoot.innerHTML = '<p style="margin:0;height:40px"></p>';
+  pad.append(finger);
+  for (const k of ['touchstart', 'touchend', 'gotpointercapture', 'mouseenter', 'click']) pad.addEventListener(k, P((e) => say('finger ' + k + ' ' + (e.touches ? e.touches.length + ' ' + e.changedTouches[0].target.tagName + ' ' + e.changedTouches[0].pageX : e.pointerType))));
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -1370,11 +1398,16 @@ try {
 /// Runs the operations as a script file of the page, after the file of the sweep if `sweep` is true.
 fn operations(sweep: bool) -> (String, String) {
     let mut h = empty();
+    h.page.set_touch_points(5);
     let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
     h.net.respond("GET", &format!("{A}/sweep.js"), ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
     h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", OPERATIONS.as_bytes()));
     serve(&mut h, "<script src=/sweep.js></script><script src=/operations.js></script>");
     settle(&mut h);
+    settle(&mut h);
+    for phase in [TouchPhase::Start, TouchPhase::End] {
+        h.page.handle_event(InputEvent::Touch { id: 1, x: 12.0, y: 12.0, phase });
+    }
     settle(&mut h);
     let hits = eval(&mut h, "hits");
     let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
@@ -1406,7 +1439,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
-        "edit2 6 on true inherit", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
+        "edit2 6 on true inherit", "link sheet 1 2 data:text/css,u{top:0} false true", "visual 0 0 1 true", "visual resize", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch",
+        "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
         "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
@@ -1422,6 +1456,48 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     a.sort_unstable();
     b.sort_unstable();
     assert_eq!(a, b, "the operations give the same lines with the changed functions");
+}
+
+/// The same check for the bindings that only a secure context has. The operations run after a click of the user.
+#[test]
+fn the_bindings_of_a_secure_context_call_no_function_that_a_page_changed() {
+    let code = r#"
+var out = [];
+var say = (line) => { out[out.length] = line; };
+var D = (o) => { o.__proto__ = null; return o; };
+var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () => D({ done: i >= a.length, value: a[i++] }) }); }; return a; };
+onclick = async () => {
+  try {
+    const board = own(navigator.clipboard);
+    await board.writeText('one');
+    say('text ' + (await board.readText()));
+    const blob = own(new Blob(L('<b>two</b>'), D({ type: 'text/html' })));
+    const item = own(new ClipboardItem(D({ 'text/plain': 'two', 'text/html': blob }), D({ presentationStyle: 'inline' })));
+    await board.write(L(item));
+    const got = (await board.read())[0];
+    const html = await got.getType('text/html');
+    say('item ' + got.types.length + ' ' + html.type + ' ' + (await html.text()) + ' ' + item.presentationStyle + ' ' + ClipboardItem.supports('text/html'));
+    try { await board.write(L(item, item)); } catch (e) { say('two ' + e.name); }
+    try { await item.getType('a/b'); } catch (e) { say('type ' + e.name); }
+  } catch (e) {
+    say('ERROR ' + e + ' ' + e.stack);
+  }
+};
+"#;
+    for sweep in [false, true] {
+        let mut h = empty();
+        let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
+        h.net.respond("GET", "https://a.test/sweep.js", ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
+        h.net.respond("GET", "https://a.test/operations.js", ScriptedResponse::new(200, "text/javascript", code.as_bytes()));
+        h.net.respond("GET", "https://a.test/", ScriptedResponse::html("<!doctype html><body><p>text</p><script src=/sweep.js></script><script src=/operations.js></script>"));
+        h.page.navigate("https://a.test/");
+        settle(&mut h);
+        h.click(20.0, 20.0);
+        settle(&mut h);
+        let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\n", "sweep: {sweep}");
+        assert_eq!(eval(&mut h, "hits"), "");
+    }
 }
 
 // ---- Attacks ----

@@ -871,6 +871,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "cursor" => return kw(&s.cursor),
         "pointer-events" => return kw(&s.pointer_events),
         "user-select" => return kw(&s.user_select),
+        "touch-action" => s.touch_action.text(),
         "appearance" => return kw(&s.appearance),
         "image-rendering" => return kw(&s.image_rendering),
         "font-style" => return kw(&s.font_style),

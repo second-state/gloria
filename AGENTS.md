@@ -359,6 +359,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- Touch input is done: `InputEvent::Touch`, the Touch Events, the capture of a pointer, `touch-action`, the tap, and
+  the scroll of a drag (`crates/gloria/src/input/touch.rs`, `input/pointer.rs`, `js/touch.js`, `js/pointer.rs`;
+  `docs/browser-design.md`, section 7, "Touch"; tests: `crates/gloria/tests/touch.rs`). A tap goes through
+  `handle_local` as the events of a pointer (`TouchState::tap`), so a new default action of a press needs no code for
+  touch. The fingers are the state of the page, and their nodes are in `dom::DocumentData::pointers`: do not keep a
+  `NodeId` in `TouchState`. A pointer event goes through `Page::fire_pointer` (the capture and the events of the
+  borders), and a mouse event goes through `Page::fire_mouse`. A document sees only its own fingers. A new way for the
+  user to scroll reads `Page::user_range` or `Page::viewport_scroll_range` (`overflow: hidden` does not scroll).
+  `Page::set_touch_points` decides if a document has `TouchEvent` and `ontouchstart`. The inertia is the work of the host.
+  `visualViewport` follows the layout viewport (`Page::visual_viewport_events`; tests: `crates/gloria/tests/visual_viewport.rs`).
+  `gloria-ref --touch --do "swipe 200,600 200,200; tap 50,50; shot a.png"` operates a page with a finger.
 - The selection of a document by the user is done (`crates/gloria/src/editing/`, `input/select.rs`;
   `docs/browser-design.md`, section 7, "The selection of a document"; tests: `crates/gloria/tests/selection_user.rs`).
   The state is in Rust (`DomTree::doc_selection`, `set_doc_selection`); the `Selection` object of `js/documents.js`
@@ -366,6 +377,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `TextFrag.src`, so a new place that makes a text fragment must give the bytes of its text node. The highlight
   is in `paint::build::SelectionPaint`. `user-select` and `::selection` are done. The `copy`, `cut`, and `paste`
   events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
+  Scripts have `navigator.clipboard` in a secure context (`docs/browser-design.md`, section 7, "The clipboard for
+  scripts"; tests: `tests/clipboard_api.rs`). A new way for a script to the clipboard asks `clipboard_allowed` of
+  `js/editing.rs`. A new name for secure contexts only goes into an `if ($.secureContext())`, and its operations go into
+  the second test of `tests/bindings_hardening.rs`.
   A selection belongs to one document: a new path that reads a selection reads the one of the document of the caller.
   `Selection.modify` and the arrow keys move the focus with `Map::moved`; `left` and `right` are moves on the
   screen (`Map::visual_step`), also in bidirectional text. A boundary point at a change of the direction has its
@@ -554,6 +569,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
   its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
   and `crates/gloria-ref/pages/filters.html`.
+- The sheet objects: `sheet` of a `style` element and of a `link` element, and `document.styleSheets` with both
+  (`docs/browser-design.md`, section 5, "The sheet objects"; tests: `crates/gloria/tests/link_sheets.rs`). Rust decides
+  if a document reads the rules of a file (`page::SheetFile`): a file of another origin needs a CORS check. A new
+  member that gives a script something of a rule must go through `#open` of `CSSStyleSheet` in `js/globals.js`.
 - Border images are done (`crates/gloria/src/paint/border_image.rs`; `docs/browser-design.md`, section 7, "Border
   images"). The paint makes `Image` and `Gradient` items, with a limit for the number of tiles. The shorthand `border`
   resets `border-image`. The tests are `crates/gloria/tests/border_image.rs`.
@@ -622,7 +641,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`cargo run --release -p gloria --example deflate_tool`).
 - SVG: the engine draws SVG itself into an RGBA image (`crates/gloria/src/svg/`; `docs/browser-design.md`, section 6,
   "SVG"). An SVG file is an image in each place for an image, and an `svg` element of a document is a replaced box
-  whose children get their styles from the cascade of the page. The display list has no item for SVG.
+  whose children get their styles from the cascade of the page. An `svg` element with only a `viewBox` has the sizes of
+  Chrome, not the sizes of CSS Sizing 3, section 5.1 (`LayoutCx::ratio_only`). The display list has no item for SVG.
   `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
   does not show. Text in SVG, `image`, `filter`, `pattern`, `marker`, and animations are not drawn. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and

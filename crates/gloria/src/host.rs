@@ -311,6 +311,13 @@ pub trait Clipboard {
     /// The HTML of a copy of the selection of the document. It comes after `write_text` for the same copy.
     /// The default does nothing.
     fn write_html(&mut self, _html: &str) {}
+    /// A script of the document with this URL asks for the content of the clipboard (`navigator.clipboard`), and
+    /// the user acted in the document less than five seconds ago. False refuses the read. A host can ask the
+    /// user here; it must not call the page. The default refuses the read: the clipboard of a system can have a
+    /// secret of another program.
+    fn allow_script_read(&mut self, _url: &str) -> bool {
+        false
+    }
 }
 
 /// A network that fails each request. Use it for pages that have no sub-resources.

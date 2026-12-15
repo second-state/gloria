@@ -1,9 +1,8 @@
 <!DOCTYPE html>
 <title>An svg element with only a viewBox</title>
 <style>html,body{margin:0;font-size:10px;line-height:12px} .w{width:100px;overflow:hidden;position:relative} .f{float:left}</style>
-<!-- With a definite width around it, the element fills that width (CSS 2.2, section 10.3.2). The box that shrinks to
-     fit asks for the min-content and the max-content width: zero, and the initial containing block or the minimum
-     size (CSS Sizing 3, section 5.1). -->
+<!-- With a definite width around it, the element fills that width (CSS 2.2, section 10.3.2). It adds no width to a
+     box that shrinks to fit, unless a minimum size gives it one, as in Chrome. -->
 <div class=w><svg id=float class=f viewBox="0 0 2 1"></svg></div>
 <div class=w><svg id=inline style="display:inline-block;vertical-align:top" viewBox="0 0 2 1"></svg></div>
 <div class=w style="height:60px"><svg id=absolute style="position:absolute" viewBox="0 0 2 1"></svg></div>
@@ -11,3 +10,5 @@
 <div class=w><div class=f><svg id=min style="display:block;min-width:30px" viewBox="0 0 2 1"></svg></div></div>
 <div class=w><div class=f style="width:min-content"><svg id=least style="display:block" viewBox="0 0 2 1"></svg></div></div>
 <div style="width:900px;overflow:hidden"><div class=f><svg id=icb style="display:block" viewBox="0 0 8 1"></svg></div></div>
+<div class=w><div class=f><div style="width:40px;height:5px"></div><svg id=beside style="display:block" viewBox="0 0 2 1"></svg></div></div>
+<div class=w style="display:flex;height:20px"><svg id=header viewBox="0 0 2 1"></svg></div>

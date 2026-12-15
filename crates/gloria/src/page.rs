@@ -17,6 +17,8 @@ use crate::input::InputState;
 use crate::js;
 use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
+use crate::input::pointer::{Border, MOUSE};
+use crate::input::touch::TouchState;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::cache::{CacheMode, CacheUse, HttpCache, Start};
 use crate::net::url::{Url, MAX_URL_LEN};
@@ -139,6 +141,11 @@ pub enum InputEvent {
     /// dispatches no `click`.
     PointerCancel,
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    /// One finger on a touch screen. The host sends one event for each finger that changed. `id` names the finger
+    /// from its `Start` to its `End` or `Cancel`; the host selects the number, and it can use it again later.
+    /// The page makes the pointer events, the touch events (`Page::set_touch_points`), and the scroll of a drag.
+    /// For a tap it makes the mouse events and the `click`. The host sends no pointer event for a finger.
+    Touch { id: u32, x: f32, y: f32, phase: TouchPhase },
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
     /// Committed text from the keyboard or the input method. A key that makes a character sends this event:
@@ -149,6 +156,16 @@ pub enum InputEvent {
     Composition { text: String, cursor: usize },
     /// The input method ended the composition. The text of the composition goes away.
     CompositionEnd,
+}
+
+/// The phase of a finger (`InputEvent::Touch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Start,
+    Move,
+    End,
+    /// The system took the touch. It does not end in a tap.
+    Cancel,
 }
 
 /// One field of the init dictionary of a DOM event.
@@ -271,6 +288,36 @@ pub(crate) struct ScriptErrorInfo {
 pub(crate) struct SheetSlot {
     sheet: Option<Rc<Stylesheet>>,
     imports: Vec<usize>,
+    /// The file of the sheet of a `link` element.
+    file: Option<SheetFile>,
+}
+
+/// The file of the sheet of a `link` element, for the bindings (`link.sheet`).
+struct SheetFile {
+    /// The URL of the response: the base URL of the sheet.
+    base: String,
+    /// The text, or `None` if the document must not read it: the file is of another origin, and no CORS check
+    /// permitted it (the origin-clean flag of CSSOM, section 6.1).
+    text: Option<String>,
+}
+
+/// What the bindings get for the sheet of a `link` element (`Core::link_sheet`).
+pub(crate) struct LinkSheet {
+    /// The number of the load. A new load of the element has a new number.
+    pub(crate) id: usize,
+    /// The URL of the element. It is not the target of a redirect: the document must not learn that URL.
+    pub(crate) href: String,
+    /// True if the document can read the rules.
+    pub(crate) readable: bool,
+}
+
+/// What a `link` element says about its style sheet.
+struct LinkSource {
+    key: String,
+    target: String,
+    cors: Option<bool>,
+    integrity: String,
+    policy: Option<crate::navigate::ReferrerPolicy>,
 }
 
 /// A `style` element or a `link` element with its sheet. The key says if the source changed.
@@ -278,6 +325,10 @@ pub(crate) struct DocSheet {
     node: NodeId,
     key: String,
     slot: usize,
+    /// The slot of the file of a `link` element. It is `slot`, until a script changes the rules: then `slot` has
+    /// the rules of `edited`.
+    file: Option<usize>,
+    edited: Option<String>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
     scope: Option<NodeId>,
 }
@@ -716,6 +767,7 @@ frame_core! {
     third_party: bool = false,
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
+    clipboard_writes: u32 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
     frames_version: Option<u64> = None,
@@ -783,6 +835,7 @@ frame_core! {
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
     fonts_watched: bool = false,
+    visual: Option<(Size, Point)> = None,
     reselect: bool = false,
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
@@ -972,6 +1025,8 @@ pub(crate) struct Core {
     pub(crate) revalidate: bool,
     /// The time of the Clock of the last input event of the user in this document or in a frame in it.
     pub(crate) activated: f64,
+    /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
+    pub(crate) clipboard_writes: u32,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
     pub(crate) fallback_base: Option<String>,
     pub(crate) sandbox: Sandbox,
@@ -1069,6 +1124,9 @@ pub(crate) struct Core {
     pub(crate) animator: crate::animate::Animator,
     /// True if the user asked for less motion (`Page::set_reduced_motion`).
     pub(crate) reduced_motion: bool,
+    pub(crate) clipboard: crate::input::editing::PageClipboard,
+    /// The number of `Page::set_touch_points`. `DomState::touch_points` is the copy for the bindings.
+    pub(crate) touch_points: u32,
     /// True if the display list has the scroll bars.
     pub(crate) scrollbars: bool,
     // Scripts.
@@ -1156,6 +1214,9 @@ pub(crate) struct Core {
     /// True after the first use of the CSS Font Loading API in the document. Before it, no binding needs to
     /// know a change.
     pub(crate) fonts_watched: bool,
+    /// The size and the place of the visual viewport that the scripts know: a change gives the events of
+    /// `visualViewport`. `None` before the first `pump` of the document.
+    visual: Option<(Size, Point)>,
     /// True after a change of the viewport: the `img` elements select their sources again.
     reselect: bool,
     /// The errors of scripts of this task that no code handled: the message and the URL.
@@ -1198,6 +1259,11 @@ impl Resources for PageResources<'_> {
             _ => ElementImage::Loading,
         }
     }
+}
+
+/// The media query of a `media` attribute, for `Core::install_sheet`.
+fn media_list(media: &str) -> Vec<Rc<MediaList>> {
+    if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] }
 }
 
 /// The bytes of a `data:` URL.
@@ -1379,6 +1445,9 @@ impl Core {
             }
             let css = String::from_utf8_lossy(&bytes).into_owned();
             self.install_sheet(slot, &css, "", media, depth, &layers);
+            if depth == 0 {
+                self.slots[slot].file = Some(SheetFile { base: String::new(), text: Some(css) });
+            }
         } else {
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, cors, integrity, policy);
         }
@@ -1481,6 +1550,11 @@ impl Core {
                 if ok {
                     let css = crate::navigate::decode_subresource(&load.data, self.encoding);
                     self.install_sheet(slot, &css, &load.url, media, depth, &layers);
+                    if depth == 0 {
+                        // A load with a CORS mode ended with an error if its CORS check failed.
+                        let readable = !load.foreign || load.cors.is_some();
+                        self.slots[slot].file = Some(SheetFile { base: load.url, text: readable.then_some(css) });
+                    }
                 }
             }
             Pending::Image => {
@@ -1667,6 +1741,54 @@ impl Core {
         }
     }
 
+    /// The style sheet that a `link` element asks for, or `None`.
+    fn link_source(&self, dom: &Dom, n: NodeId) -> Option<LinkSource> {
+        let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
+        let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet") && !rel.split_ascii_whitespace().any(|t| t == "alternate");
+        // A script disables a sheet with the `disabled` attribute (`link.disabled = true`).
+        let is_sheet = is_sheet && dom.attr(n, "disabled").is_none();
+        let href = dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty())?;
+        let media = dom.attr(n, "media").map(str::trim_ascii).unwrap_or("");
+        let target = resolve(&self.base_url, href);
+        let cors = cors_mode(dom, n);
+        let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
+        Some(LinkSource { key: format!("l{media}\0{target}\0{cors:?}\0{integrity}"), target, cors, integrity, policy: element_policy(dom, n) })
+    }
+
+    /// The sheet of a `link` element whose file is complete. The bindings call it (`link.sheet`).
+    pub(crate) fn link_sheet(&mut self, dom: &Dom, n: NodeId) -> Option<LinkSheet> {
+        let key = self.link_source(dom, n)?.key;
+        if !self.doc_sheets.iter().any(|s| s.node == n && s.key == key) {
+            // The element is new, or it has new attributes.
+            self.collect(dom);
+        }
+        let source = self.link_source(dom, n)?;
+        let id = self.doc_sheets.iter().find(|s| s.node == n && s.key == source.key)?.file?;
+        let file = self.slots[id].file.as_ref()?;
+        Some(LinkSheet { id, href: source.target, readable: file.text.is_some() })
+    }
+
+    /// The text of the file of a `LinkSheet`, if the document can read it.
+    pub(crate) fn link_sheet_text(&self, id: usize) -> Option<&str> {
+        self.slots.get(id)?.file.as_ref()?.text.as_deref()
+    }
+
+    /// The slot that the document uses for a `link` element: the slot of its file, or a slot with the rules that a
+    /// script gave to the sheet.
+    fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<String>) {
+        let Some(rules) = dom.edited_rules(n, &file.to_string()) else { return (file, None) };
+        let Some(base) = self.slots[file].file.as_ref().map(|f| f.base.clone()) else { return (file, None) };
+        let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_deref() == Some(rules)) {
+            Some(s) => s.slot,
+            None => {
+                let slot = self.new_slot(None);
+                self.install_sheet(slot, rules, &base, media_list(media), 0, &ImportLayers::default());
+                slot
+            }
+        };
+        (slot, Some(rules.to_string()))
+    }
+
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
     fn collect(&mut self, dom: &Dom) {
@@ -1688,30 +1810,25 @@ impl Core {
             } else if dom.is_html(n, "style") || dom.is_html(n, "link") || crate::svg::inline::is_svg(dom, n, "style") {
                 let media = media_of(n);
                 // A `style` element of SVG is a style sheet of the document, as a `style` element of HTML is.
-                let (key, link) = if !dom.is_html(n, "link") {
-                    (format!("s{media}\0{}", dom.sheet_text(n)), None)
+                let link = if dom.is_html(n, "link") {
+                    let Some(link) = self.link_source(dom, n) else { continue };
+                    Some(link)
                 } else {
-                    let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
-                    let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet") && !rel.split_ascii_whitespace().any(|t| t == "alternate");
-                    // A script disables a sheet with the `disabled` attribute (`link.disabled = true`).
-                    let is_sheet = is_sheet && dom.attr(n, "disabled").is_none();
-                    let Some(href) = dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty()) else { continue };
-                    let target = resolve(&self.base_url, href);
-                    let cors = cors_mode(dom, n);
-                    let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
-                    (format!("l{media}\0{target}\0{cors:?}\0{integrity}"), Some((target, cors, integrity, element_policy(dom, n))))
+                    None
                 };
+                let is_link = link.is_some();
+                let key = link.as_ref().map_or_else(|| format!("s{media}\0{}", dom.sheet_text(n)), |l| l.key.clone());
                 // A `style` element in a shadow tree with the text of another one has the sheet of that one:
                 // each instance of a component has the same text.
-                let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && link.is_none()));
-                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
+                let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && !is_link));
+                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.file.unwrap_or(s.slot));
                 let slot = match found {
                     Some(slot) => slot,
                     None => {
-                        let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
+                        let media = media_list(&media);
                         let slot = self.new_slot(None);
                         match link {
-                            Some((target, cors, integrity, policy)) => self.load_sheet_with(slot, &target, media, 0, ImportLayers::default(), (cors, integrity, policy)),
+                            Some(l) => self.load_sheet_with(slot, &l.target, media, 0, ImportLayers::default(), (l.cors, l.integrity, l.policy)),
                             None => {
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0, &ImportLayers::default());
@@ -1720,10 +1837,12 @@ impl Core {
                         slot
                     }
                 };
+                let file = is_link.then_some(slot);
+                let (slot, edited) = if is_link { self.edited_slot(dom, n, slot, &media, &old) } else { (slot, None) };
                 if scope.is_none() {
                     self.top_slots.push(slot);
                 }
-                self.doc_sheets.push(DocSheet { node: n, key, slot, scope });
+                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope });
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
@@ -1751,7 +1870,7 @@ impl Core {
                 let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
                 let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
                 let slot = found.unwrap_or_else(|| {
-                    let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] };
+                    let media = media_list(media);
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
                     self.install_sheet(slot, text, &base, media, 0, &ImportLayers::default());
@@ -1760,7 +1879,7 @@ impl Core {
                 if scope.is_none() {
                     self.top_slots.push(slot);
                 }
-                self.doc_sheets.push(DocSheet { node: root, key, slot, scope });
+                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope });
             }
         }
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
@@ -1831,6 +1950,7 @@ impl Core {
             height: self.viewport.height,
             device_pixel_ratio: self.viewport.device_pixel_ratio,
             reduced_motion: self.reduced_motion,
+            touch: self.touch_points > 0,
         }
     }
 
@@ -2467,6 +2587,8 @@ pub struct Page {
     pub(crate) tab_out: Option<bool>,
     /// The state of user interaction: the caret, the selection drag, the list of a `select` (see `crate::input`).
     pub(crate) input: InputState,
+    /// The fingers on the touch screen. It is the state of the page, not of one frame.
+    pub(crate) touch: TouchState,
     /// The session history, the cookies, and the navigation that waits for its response (see `crate::navigate`).
     pub(crate) nav: NavState,
     /// The events for the host that `take_events` returns.
@@ -2511,6 +2633,7 @@ impl Page {
             third_party: false,
             revalidate: false,
             activated: f64::NEG_INFINITY,
+            clipboard_writes: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
             frames_version: None,
@@ -2570,6 +2693,8 @@ impl Page {
             control_items: HashMap::new(),
             animator: Default::default(),
             reduced_motion: false,
+            clipboard: Default::default(),
+            touch_points: 0,
             scrollbars: true,
             log: Vec::new(),
             log_bytes: 0,
@@ -2617,6 +2742,7 @@ impl Page {
             image_done: Vec::new(),
             fonts_changed: false,
             fonts_watched: false,
+            visual: None,
             reselect: false,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
@@ -2649,6 +2775,7 @@ impl Page {
             frame_lists: HashMap::new(),
             tab_out: None,
             input: InputState::new(),
+            touch: TouchState::new(),
             nav: NavState::new(),
             events: Vec::new(),
         }
@@ -3249,6 +3376,7 @@ impl Page {
         core.third_party = false;
         core.revalidate = std::mem::take(&mut self.nav.reload_commit);
         core.activated = f64::NEG_INFINITY;
+        core.clipboard_writes = 0;
         core.realm = 0;
         core.free_images.clear();
         core.cancel_loads();
@@ -3284,6 +3412,7 @@ impl Page {
         core.resource_dispatch.clear();
         core.sheet_done.clear();
         core.image_done.clear();
+        core.visual = None;
         core.time_origin = core.time.now_ms();
         self.c.scripts.clear();
         self.c.deferred.clear();
@@ -3852,6 +3981,7 @@ impl Page {
         self.resource_events();
         self.advance();
         self.font_events();
+        self.visual_viewport_events();
         self.nav_after_update();
         // The events of the transitions and the animations that the update started.
         self.dispatch_effect_events();
@@ -3866,12 +3996,28 @@ impl Page {
         }
     }
 
+    /// Dispatches `resize` and `scroll` at `visualViewport` after a change of the viewport or of its scroll offset.
+    /// There is no pinch zoom, so the visual viewport is the layout viewport.
+    fn visual_viewport_events(&mut self) {
+        let now = (Size::new(self.c.viewport.width, self.c.viewport.height), self.c.scroll);
+        let Some(before) = self.c.visual.replace(now) else { return };
+        // The window gets no `resize` before the end of the load.
+        for (kind, changed) in [("resize", before.0 != now.0 && self.c.phase == Phase::Complete), ("scroll", before.1 != now.1)] {
+            if changed {
+                self.task(|vm| {
+                    let target = js::hook(vm, "visualViewport", &[])?;
+                    js::events::fire(vm, target, "Event", kind, false, false, true).map(|_| ())
+                });
+            }
+        }
+    }
+
     /// Dispatches `load` and `error` at the `link` and `img` elements whose resource is complete.
     fn resource_events(&mut self) {
         let core = &mut *self.c;
         let mut events = std::mem::take(&mut core.resource_events);
         for (slot, ok) in std::mem::take(&mut core.sheet_done) {
-            if let Some(sheet) = core.doc_sheets.iter().find(|s| s.slot == slot) {
+            if let Some(sheet) = core.doc_sheets.iter().find(|s| s.file == Some(slot)) {
                 events.push((sheet.node, ok));
             }
         }
@@ -3993,6 +4139,21 @@ impl Page {
         if self.c.reduced_motion != reduce {
             self.c.reduced_motion = reduce;
             self.c.style_dirty = true;
+        }
+    }
+
+    /// States the largest number of fingers that the touch screen of the device sees. 0 (the start value) means
+    /// that the device has no touch screen.
+    ///
+    /// `navigator.maxTouchPoints` has this number. With a touch screen, the media features `pointer` and
+    /// `any-pointer` are `coarse`, and `hover` and `any-hover` are `none`. The interfaces `TouchEvent`, `Touch`,
+    /// and `TouchList` and the handlers `ontouchstart` and the others are in a document only if the number was
+    /// not 0 when the page made the document. Thus call this function before the first navigation.
+    pub fn set_touch_points(&mut self, points: u32) {
+        if self.c.touch_points != points {
+            self.c.touch_points = points;
+            self.c.style_dirty = true;
+            dom::state_mut(&mut self.dom).touch_points = points;
         }
     }
 
@@ -4469,21 +4630,72 @@ impl Page {
         if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
             return true;
         }
-        let path = self.c.hit_path(&self.dom, x, y);
-        for hit in path.iter().rev() {
-            let (Some(node), Some(range)) = (hit.node, hit.range) else { continue };
-            let old = self.dom.scroll_offset(node);
-            let new = range.clamp(Point::new(old.x + dx, old.y + dy));
-            if new != old {
-                self.dom.set_scroll_offset(node, new);
-                self.c.paint_dirty = true;
-                self.dispatch_event(node, DomEvent::new("scroll", false, false));
+        for (node, range) in self.scroll_boxes(x, y) {
+            if self.scroll_box(node, range, dx, dy) {
                 return true;
             }
         }
         let old = self.c.scroll;
-        self.scroll_by(dx, dy);
+        let to = self.viewport_scroll_range().clamp(Point::new(old.x + dx, old.y + dy));
+        self.scroll_to(to.x, to.y);
         self.c.scroll != old
+    }
+
+    /// The scroll containers at a point of the viewport, the innermost one first, each with the range that the
+    /// user can scroll.
+    pub(crate) fn scroll_boxes(&self, x: f32, y: f32) -> Vec<(NodeId, crate::paint::build::ScrollRange)> {
+        let path = self.c.hit_path(&self.dom, x, y);
+        path.iter().rev().filter_map(|hit| Some((hit.node?, hit.range?))).map(|(n, range)| (n, self.user_range(n, range))).collect()
+    }
+
+    /// Scrolls one scroll container in its range. Returns true if its offset changed.
+    pub(crate) fn scroll_box(&mut self, node: NodeId, range: crate::paint::build::ScrollRange, dx: f32, dy: f32) -> bool {
+        let old = self.dom.scroll_offset(node);
+        let new = range.clamp(Point::new(old.x + dx, old.y + dy));
+        if new == old {
+            return false;
+        }
+        self.dom.set_scroll_offset(node, new);
+        self.c.paint_dirty = true;
+        self.dispatch_event(node, DomEvent::new("scroll", false, false));
+        true
+    }
+
+    /// The mouse is over an element of this document: dispatches the pointer events and the mouse events of the
+    /// borders. For a tap, the pointer events came before.
+    pub(crate) fn mouse_moves_over(&mut self, to: Option<NodeId>, x: f32, y: f32) {
+        self.dom.document_data_mut().held.clear();
+        let at = Point::new(x, y);
+        match self.touch.tap {
+            None => self.move_over(Border::Pointer(MOUSE), to, at, false),
+            Some(tap) if !tap.mouse => return,
+            Some(_) => {}
+        }
+        self.move_over(Border::Mouse, to, at, false);
+    }
+
+    /// Dispatches a pointer event and the mouse event that follows it, at the element `hit` or at the element
+    /// that captured the mouse. For a tap, the pointer events came before: only the mouse event follows, if no
+    /// listener canceled `pointerdown`. Returns false if a listener canceled the mouse event.
+    fn fire_mouse(&mut self, hit: Option<NodeId>, name: &str, at: Point, button: PointerButton, pressed: bool) -> bool {
+        let captured = self.captured(MOUSE);
+        match self.touch.tap {
+            None => {
+                self.fire_pointer(MOUSE, &format!("pointer{name}"), hit, at, button, pressed);
+                if name == "up" {
+                    self.release_pointer(MOUSE, at);
+                }
+            }
+            Some(tap) if !tap.mouse => return true,
+            Some(_) => {}
+        }
+        // The capture that `pointerdown` asked for starts before the next pointer event.
+        let target = captured.filter(|n| self.dom.is_connected(*n)).or(hit);
+        self.move_over(Border::Mouse, target, at, pressed);
+        match target {
+            Some(t) => self.dispatch_event(t, DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed)),
+            None => true,
+        }
     }
 
     /// The element that gets the events of the keyboard: the element with the focus, or the body.
@@ -4508,34 +4720,34 @@ impl Page {
     /// Handles an input event in the current frame. Returns false for a wheel event that scrolled nothing.
     pub(crate) fn handle_local(&mut self, event: InputEvent) -> bool {
         let mut used = true;
+        self.dom.document_data_mut().held.clear();
         match event {
             InputEvent::PointerMove { x, y } => {
-                if let Some(t) = self.element_at(x, y) {
-                    let pressed = self.dom.document_data().active.is_some();
-                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointermove", x, y, PointerButton::Primary, pressed));
-                    self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousemove", x, y, PointerButton::Primary, pressed));
-                    self.update_layout();
-                }
+                let hit = self.element_at(x, y);
+                let pressed = self.dom.document_data().active.is_some();
+                self.fire_mouse(hit, "move", Point::new(x, y), PointerButton::Primary, pressed);
+                self.update_layout();
                 // ==== default action ====
                 self.pointer_move_default(x, y);
             }
-            InputEvent::PointerLeave => self.set_hover(None),
+            InputEvent::PointerLeave => {
+                self.mouse_moves_over(None, 0.0, 0.0);
+                self.set_hover(None);
+            }
             InputEvent::PointerCancel => {
                 if let Some(t) = self.dom.document_data().active {
-                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointercancel", 0.0, 0.0, PointerButton::Primary, false));
+                    self.fire_pointer(MOUSE, "pointercancel", Some(t), Point::default(), PointerButton::Primary, false);
+                    self.release_pointer(MOUSE, Point::default());
                 }
                 self.pointer_cancel_default();
             }
             InputEvent::PointerDown { x, y, button } => {
-                let go = match self.element_at(x, y) {
-                    Some(t) => {
-                        self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerdown", x, y, button, true));
-                        let go = self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousedown", x, y, button, true));
-                        self.update_layout();
-                        go
-                    }
-                    None => true,
-                };
+                let hit = self.element_at(x, y);
+                if self.touch.tap.is_none() {
+                    self.pointer_state(MOUSE).down = true;
+                }
+                let go = self.fire_mouse(hit, "down", Point::new(x, y), button, true);
+                self.update_layout();
                 // ==== default action ====
                 if go {
                     self.pointer_down_default(x, y, button);
@@ -4549,16 +4761,19 @@ impl Page {
                 }
             }
             InputEvent::PointerUp { x, y, button } => {
-                if let Some(t) = self.element_at(x, y) {
-                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerup", x, y, button, false));
-                    self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mouseup", x, y, button, false));
-                    self.update_layout();
-                }
+                let captured = self.captured(MOUSE).filter(|_| self.touch.tap.is_none());
+                self.hold(&captured.into_iter().collect::<Vec<_>>());
+                let hit = self.element_at(x, y);
+                self.fire_mouse(hit, "up", Point::new(x, y), button, false);
+                self.update_layout();
                 // ==== default action ====
                 // The result is the element that the pointer clicked. The activation behavior runs after the
                 // `click` event, if no listener canceled it (`after_task`).
                 if let Some(target) = self.pointer_up_default(x, y, button) {
-                    self.dispatch_event(target, DomEvent::pointer("PointerEvent", "click", x, y, button, false));
+                    // The element that captured the mouse gets the `click` too.
+                    let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
+                    let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);
+                    self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false));
                 }
             }
             InputEvent::Wheel { x, y, dx, dy } => {
@@ -4625,6 +4840,8 @@ impl Page {
             }
             InputEvent::Composition { text, cursor } => self.compose(&text, cursor),
             InputEvent::CompositionEnd => self.finish_composition(None),
+            // `Page::touch` gives a tap to this function as the events of a pointer.
+            InputEvent::Touch { .. } => {}
         }
         used
     }
@@ -4745,6 +4962,8 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
+    dom::state_mut(vm).touch_points = core.touch_points;
+    dom::state_mut(vm).secure = crate::frames::secure_url(&core.url, None);
     if let Err(error) = js::install(vm) {
         panic!("the bindings failed: {error}");
     }

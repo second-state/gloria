@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 fn styled(html: &str) -> Dom {
     let mut dom = gloria::html::parse(html);
-    let mut stylist = Stylist::new(Device { width: 400.0, height: 300.0, device_pixel_ratio: 1.0, reduced_motion: false });
+    let mut stylist = Stylist::new(Device { width: 400.0, height: 300.0, device_pixel_ratio: 1.0, reduced_motion: false, touch: false });
     stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(UA_CSS, false)));
     for n in dom.descendants(dom.document()) {
         if dom.is_html(n, "style") {

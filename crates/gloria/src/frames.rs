@@ -12,6 +12,7 @@
 //! of a frame. A frame whose navigation fails a check shows nothing: the page unloads its document and tells the
 //! host (`PageEvent::FrameBlocked`).
 
+use crate::input::pointer::MOUSE;
 use crate::dom::{self, Dom, DomTree, NodeId, ReadyState};
 use crate::geom::Point;
 use crate::html::DocumentParser;
@@ -186,6 +187,35 @@ pub(crate) fn can_read(vm: &Vm, id: u32) -> bool {
     core.frame_id == id || doc_facts(vm, core, id).is_some_and(|f| f.0.same(&core.origin))
 }
 
+/// True if the document of the current realm is a secure context (Secure Contexts, section 3.1): its URL and the
+/// URL of each document around it have the scheme `https`. A document with the URL `about:srcdoc` or `about:blank`
+/// has the URL of the document that made it.
+pub(crate) fn secure_context(vm: &Vm) -> bool {
+    dom::state(vm).page.as_deref().is_some_and(|core| secure_from(vm, core, core.frame_id))
+}
+
+/// The same for the document of a frame. `core` is the state of the current realm.
+fn secure_from(vm: &Vm, core: &Core, mut id: u32) -> bool {
+    // The tree of the frames has no circle, and each step goes to the parent.
+    loop {
+        let secure = if core.frame_id == id { !core.dead && secure_url(&core.url, core.origin_source.as_deref()) } else { core.realm_of(id).and_then(|r| dom::state(vm).frames.get(&r)).is_some_and(|f| !f.core.dead && secure_url(&f.core.url, f.core.origin_source.as_deref())) };
+        if !secure {
+            return false;
+        }
+        match core.frames.iter().find(|f| f.id == id) {
+            Some(f) => id = f.parent,
+            None => return id == 0,
+        }
+    }
+}
+
+/// True if the URL of a document has the scheme `https`. `source` is `FrameCore::origin_source`: the URL of the
+/// document that made a document with an `about:` URL.
+pub(crate) fn secure_url(url: &str, source: Option<&str>) -> bool {
+    let url = source.filter(|_| url.starts_with("about:")).unwrap_or(url);
+    url.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("https:"))
+}
+
 /// The window of a frame for a script of the current realm. This is the one function that gives a window to a
 /// script. The result is the global object of the document only if the two documents have the same origin. If
 /// not, it is the cross-origin window of the current realm for the frame (`js/cross.js`). `null`: the frame
@@ -351,7 +381,9 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
 fn make_realm(vm: &mut Vm, core: &mut Core, at: usize, new_core: FrameCore) -> Option<u16> {
     // The same answer as `foreign_core` gives for the new document. The origin of a document does not change.
     let foreign = !doc_facts(vm, core, 0).is_some_and(|top| top.0.same(&new_core.origin));
+    let secure = secure_url(&new_core.url, new_core.origin_source.as_deref()) && secure_from(vm, core, core.frames[at].parent);
     let (realm, document) = dom::create_frame_realm(vm, Box::new(new_core), foreign)?;
+    dom::state_mut(vm).secure = secure;
     // The document has no owner in the heap until the bindings keep it.
     let document_root = vm.root(document.value());
     let global_root = vm.realm_global(realm).map(|g| vm.root(Value::obj(g)));
@@ -478,9 +510,7 @@ impl Page {
         let (mut input, mut nav) = self.sides.remove(&to).unwrap_or_else(|| (InputState::new(), NavState::new()));
         std::mem::swap(&mut self.input, &mut input);
         std::mem::swap(&mut self.nav, &mut nav);
-        // The clipboard and the state for the on-screen keyboard belong to the page.
-        self.input.clipboard = input.clipboard.take();
-        self.input.own_clipboard = std::mem::take(&mut input.own_clipboard);
+        // The state for the on-screen keyboard belongs to the page.
         self.input.modifiers = input.modifiers;
         self.input.text_input = input.text_input.take();
         self.sides.insert(from, (input, nav));
@@ -1172,7 +1202,7 @@ impl Page {
 
     /// The child frame of the current frame at a point of the viewport, with its `iframe` element and the point
     /// in the viewport of the child frame.
-    fn frame_at(&self, x: f32, y: f32) -> Option<(u32, NodeId, Point)> {
+    pub(crate) fn frame_at(&self, x: f32, y: f32) -> Option<(u32, NodeId, Point)> {
         let me = self.frame;
         if self.input.popup.is_some() || !self.c.frames.iter().any(|f| f.parent == me && f.realm.is_some()) {
             return None;
@@ -1206,6 +1236,12 @@ impl Page {
             self.c.activated = self.c.hosts.clock.now();
         }
         match event {
+            InputEvent::Touch { id, x, y, phase } => {
+                self.touch(id, x, y, phase);
+                true
+            }
+            // The element that captured the mouse gets the events, also over a child frame.
+            InputEvent::PointerMove { .. } | InputEvent::PointerUp { .. } if self.touch.tap.is_none() && self.captured(MOUSE).is_some() => self.handle_local(event),
             InputEvent::PointerMove { x, y } | InputEvent::PointerDown { x, y, .. } | InputEvent::PointerUp { x, y, .. } | InputEvent::Wheel { x, y, .. } => {
                 let Some((id, element, at)) = self.frame_at(x, y) else {
                     // The pointer is not in a child frame: no element of a child frame has the pointer.
@@ -1225,6 +1261,7 @@ impl Page {
                 let inner = match event.clone() {
                     InputEvent::PointerMove { .. } => {
                         self.set_hover(Some(element));
+                        self.mouse_moves_over(Some(element), x, y);
                         InputEvent::PointerMove { x: at.x, y: at.y }
                     }
                     InputEvent::PointerDown { button, .. } => {

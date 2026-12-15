@@ -21,6 +21,43 @@ fn shown_preedit(c: &Composition, mask: bool) -> (String, usize) {
     }
 }
 
+/// The clipboard of the page: the clipboard of the host, or the text and the HTML that the page keeps itself.
+#[derive(Default)]
+pub(crate) struct PageClipboard {
+    pub host: Option<Box<dyn crate::host::Clipboard>>,
+    own: (String, String),
+}
+
+impl PageClipboard {
+    pub fn write_text(&mut self, text: &str) {
+        match &mut self.host {
+            Some(c) => c.write_text(text),
+            None => self.own = (text.to_string(), String::new()),
+        }
+    }
+
+    pub fn write_html(&mut self, html: &str) {
+        match &mut self.host {
+            Some(c) => c.write_html(html),
+            None => self.own.1 = html.to_string(),
+        }
+    }
+
+    pub fn read_text(&mut self) -> Option<String> {
+        match &mut self.host {
+            Some(c) => c.read_text(),
+            None => Some(self.own.0.clone()).filter(|t| !t.is_empty()),
+        }
+    }
+
+    pub fn read_html(&mut self) -> Option<String> {
+        match &mut self.host {
+            Some(c) => c.read_html(),
+            None => Some(self.own.1.clone()).filter(|t| !t.is_empty()),
+        }
+    }
+}
+
 impl Page {
     /// The lines of the text of a text control, and the offset of the caret in the shown text.
     pub(crate) fn text_layout(&mut self, n: NodeId, geom: &BoxGeom) -> Option<(TextLayout, usize)> {
@@ -324,32 +361,20 @@ impl Page {
     }
 
     pub(crate) fn write_clipboard(&mut self, text: &str) {
-        match &mut self.input.clipboard {
-            Some(c) => c.write_text(text),
-            None => self.input.own_clipboard = (text.to_string(), String::new()),
-        }
+        self.c.clipboard.write_text(text);
     }
 
     pub(crate) fn read_clipboard(&mut self) -> Option<String> {
-        match &mut self.input.clipboard {
-            Some(c) => c.read_text(),
-            None => Some(self.input.own_clipboard.0.clone()).filter(|t| !t.is_empty()),
-        }
+        self.c.clipboard.read_text()
     }
 
     /// Gives the HTML of a copy to the clipboard. `write_clipboard` comes first.
     pub(crate) fn write_clipboard_html(&mut self, html: &str) {
-        match &mut self.input.clipboard {
-            Some(c) => c.write_html(html),
-            None => self.input.own_clipboard.1 = html.to_string(),
-        }
+        self.c.clipboard.write_html(html);
     }
 
     pub(crate) fn read_clipboard_html(&mut self) -> Option<String> {
-        match &mut self.input.clipboard {
-            Some(c) => c.read_html(),
-            None => Some(self.input.own_clipboard.1.clone()).filter(|t| !t.is_empty()),
-        }
+        self.c.clipboard.read_html()
     }
 
     /// Copies the selection of the text control with the focus. A password field does not give its text.
@@ -604,19 +629,27 @@ impl Page {
 
     /// Scrolls the text of the text control at a point. Returns true if the text moved.
     pub(crate) fn wheel_text(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
-        let Some(n) = self.element_at(x, y).filter(|n| text_control_kind(&self.dom, *n).is_some()) else { return false };
-        let Some(geom) = self.box_of(n) else { return false };
-        let Some((layout, _)) = self.text_layout(n, &geom) else { return false };
-        let content = geom.content();
+        self.element_at(x, y).is_some_and(|n| self.scroll_text(n, dx, dy))
+    }
+
+    /// Scrolls the text of a text control. Returns true if the text moved.
+    pub(crate) fn scroll_text(&mut self, n: NodeId, dx: f32, dy: f32) -> bool {
         let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
-        let size = (layout.width(self.c.hosts.text.as_mut()), layout.height());
-        let new = text::clamp_scroll(Point::new(old.x + dx, old.y + dy), size, (content.width, content.height), None, layout.line_height);
-        if new == old {
-            return false;
-        }
+        let Some(new) = self.text_scrolled(n, dx, dy).filter(|new| *new != old) else { return false };
         self.input.scrolls.insert(n, new);
         self.c.paint_dirty = true;
         true
+    }
+
+    /// The scroll offset that the text of a text control has after a scroll. `None` for another element.
+    pub(crate) fn text_scrolled(&mut self, n: NodeId, dx: f32, dy: f32) -> Option<Point> {
+        text_control_kind(&self.dom, n)?;
+        let geom = self.box_of(n)?;
+        let (layout, _) = self.text_layout(n, &geom)?;
+        let content = geom.content();
+        let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
+        let size = (layout.width(self.c.hosts.text.as_mut()), layout.height());
+        Some(text::clamp_scroll(Point::new(old.x + dx, old.y + dy), size, (content.width, content.height), None, layout.line_height))
     }
 
     /// Makes the display items of the text controls in `controls`: the selection, the text or the placeholder, the line under

@@ -455,7 +455,7 @@ fn copy_gives_the_selection_to_the_clipboard_of_the_host() {
     // A copy and a cut in the control.
     h.steps("Ctrl+a Ctrl+x");
     assert_eq!((h.value("i"), board.0.borrow().0.clone()), (String::new(), "fieldmine".to_string()));
-    // The page has no clipboard for scripts.
+    // The document is not a secure context, so it has no clipboard for scripts (`tests/clipboard_api.rs`).
     assert_eq!(eval(&mut h, "[typeof navigator.clipboard, document.execCommand('copy')].join()"), "undefined,false");
     // An event of a script has the data that the script gives.
     assert_eq!(eval(&mut h, "(() => { const d = new DataTransfer(); d.setData('Text', 'a'); d.setData('text/html', 'b'); d.clearData('text/html'); const e = new ClipboardEvent('copy', { clipboardData: d }); return [e.clipboardData === d, d.types, d.getData('text/plain'), e.isTrusted, new ClipboardEvent('x').clipboardData].join(); })()"), "true,text/plain,a,false,");

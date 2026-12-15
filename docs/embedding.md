@@ -53,6 +53,8 @@ A `Page` is one browsing context: one document at a time, a session history, a c
     let mut page = Page::new(hosts, Viewport { width: 320.0, height: 240.0, device_pixel_ratio: 1.0 });
     // The locale data and the time zone data of the engine. Without them `Intl` has only the root locale.
     page.set_engine_setup(gloria_ref::engine_setup());
+    // The device has a touch screen that sees five fingers. A host without a touch screen does not call this.
+    page.set_touch_points(5);
     page.set_dialogs(Box::new(PrintDialogs));
     // The cookies that the host saved in its last run.
     page.set_cookies(CookieJar::deserialize(""));
@@ -594,6 +596,7 @@ pub trait Clipboard {
     fn write_text(&mut self, text: &str);
     fn read_html(&mut self) -> Option<String> { None }
     fn write_html(&mut self, _html: &str) {}
+    fn allow_script_read(&mut self, _url: &str) -> bool { false }
 }
 impl Page { pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>); }
 ```
@@ -606,6 +609,11 @@ one page. A password field does not copy.
   gives an empty string. A host that keeps only text does not implement the two HTML functions.
 - Call `Page::copy`, `cut`, and `paste` only when the user asked for the action. Each call dispatches a `copy`,
   `cut`, or `paste` event to the scripts of the document, and a `paste` event shows them the data of the clipboard.
+- **Scripts use it too.** A document with an `https` URL has `navigator.clipboard`. A script reads and writes the
+  clipboard only in the five seconds after an action of the user in its document, and only in a document with the
+  origin of the page. The page calls `allow_script_read` before each read with the URL of the document. The default
+  refuses the read, because the clipboard can have a secret of another program. A host that permits it asks the user.
+  The script waits for the function, as for a dialog, and the function must not call the page.
 - A host with its own clipboard code reads the selection with `Page::selected_text()` and `Page::selected_html()`.
   These two functions dispatch no event. `Page::clear_selection()` removes the selection.
 
@@ -682,6 +690,7 @@ pub enum InputEvent {
     PointerLeave,
     PointerCancel,
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    Touch { id: u32, x: f32, y: f32, phase: TouchPhase },    // Start, Move, End, Cancel
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
     Text(String),
@@ -697,25 +706,50 @@ canceled the event. The changes show after the next `pump`.
 
 ### 4.1 Pointer and touch
 
-- A touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`, and a touch up is `PointerUp`.
-  Multi-touch is not implemented.
-- A mouse sends `PointerMove` for the hover state. A touch screen sends `PointerMove` only while the finger is
-  down, and `PointerLeave` after the touch up, so that no element keeps the hover state.
+The mouse:
+
+- A mouse sends `PointerMove` for the hover state, `PointerDown` and `PointerUp` for a button, and `PointerLeave`
+  when it leaves the page.
 - A press and a release on the same element are a click. The page counts the presses itself: two presses in
   500 ms at one place select a word, and three select all the text.
-- **A touch that becomes a scroll.** The host decides that a touch is a scroll gesture when the finger moved more
-  than a small distance. It then sends `PointerCancel` and no `PointerUp`: the page dispatches `pointercancel`,
-  ends the active state, and dispatches no `click`. The host sends the movement as `Wheel` events (section 5).
-  The `PointerDown` already moved the focus. A host that does not want this sends `PointerDown` and `PointerUp`
-  together when the finger goes up without a move.
+- `PointerCancel` ends a press that is not a click: the page dispatches `pointercancel`, ends the active state, and
+  dispatches no `click`.
+- An element that captured the mouse (`setPointerCapture`) gets the moves and the release outside of its box too.
+
+The touch screen:
+
+```rust
+pub enum TouchPhase { Start, Move, End, Cancel }
+impl Page {
+    pub fn set_touch_points(&mut self, points: u32);  // 0 at the start: the device has no touch screen
+    pub fn touch_scrolls(&self) -> bool;              // a finger scrolls now
+}
+```
+
+- **One event for each finger that changed.** `id` names the finger from its `Start` to its `End` or `Cancel`. The
+  host selects the number, and it can use the number again for a later finger. `Cancel` says that the system took
+  the touch: no click follows. The host sends no `PointerDown` and no `Wheel` for the finger.
+- **The page does the rest.** It makes the pointer events, the touch events, the mouse events and the `click` of a
+  tap, and the scroll of a drag. A tap is a finger that moves 10 px or less. A larger move scrolls the list, the box,
+  or the page under the finger, if the page of the author permits it (`touch-action`, `preventDefault`).
+- **`set_touch_points`** states how many fingers the screen sees. The scripts and the style sheets of a page read it:
+  `navigator.maxTouchPoints`, `ontouchstart` in the window, `TouchEvent`, and the media features `pointer` and `hover`.
+  Call it before the first navigation: a document gets the names `ontouchstart` and `TouchEvent` when the page makes
+  it. `Touch` events work without this call, but the scripts then get only pointer events and mouse events.
+- **The inertia is the work of the host.** The page moves the content only as far as the finger moves. A host that
+  wants inertia reads `touch_scrolls()` before it sends the `End`. If the value is true, the host sends `Wheel` events
+  at the place of the finger after the `End`, with smaller and smaller distances, until the next `Start`. The host
+  knows the speed of the finger and the frame rate of the display, and the page does not.
+- A host that sends a finger as `PointerDown` and `PointerUp`, and its drag as `PointerCancel` and `Wheel`, still
+  works. Its pages get the events of a mouse.
+- There is no event for a long press, and there is no pinch zoom.
 
 <!-- minimal_host: input -->
 ```rust
-fn touch(page: &mut Page, clock: &ManualClock, (x, y): (f32, f32)) {
-    // Two touches with less than 500 ms between them are a double click. The clock of this program is manual.
-    clock.advance(1000.0);
-    page.handle_event(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
-    page.handle_event(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+fn tap(page: &mut Page, (x, y): (f32, f32)) {
+    // The number names the finger until it leaves the screen. The page makes the `click`.
+    page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::Start });
+    page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::End });
     settle(page);
 }
 
@@ -797,7 +831,8 @@ How to drive an on-screen keyboard:
 4. `None`: hide the keyboard.
 5. When the keyboard covers a part of the screen, call `Page::set_viewport` with the height that stays visible.
    The next `pump` scrolls the page so that the control with the focus shows. Set the old height when the
-   keyboard hides.
+   keyboard hides. The scripts get `resize` at the window and at `visualViewport`, and `visualViewport.height` is the
+   new height.
 6. A character key sends `InputEvent::Text`. Backspace sends `KeyDown` and `KeyUp` with `Key::Backspace`.
    The Enter key sends `Key::Enter`: the page submits the form or adds a line. A "next" key sends `Key::Tab`.
 7. A "hide keyboard" key calls `page.focus_element(None, false)`: the control loses the focus, and the state
@@ -862,8 +897,10 @@ impl Page {
 - `InputEvent::Wheel { x, y, dx, dy }` scrolls the deepest scroll container at the place that can move in the
   direction: the open list of a `select`, the text of a text control, an element with `overflow`, or the
   viewport. A positive `dy` scrolls down. The numbers are CSS pixels. A script can cancel the `wheel` event.
-- A touch drag is a sequence of `Wheel` events at the place of the finger, with the negative movement of the
-  finger. The host does the inertia: it sends more `Wheel` events after the finger went up.
+- A box with `overflow: hidden` or `overflow: clip` does not scroll for the user. A script can scroll a box with
+  `overflow: hidden`.
+- The drag of a finger scrolls with the same rules (section 4.1). It moves on one axis, and it keeps its scroll
+  container until the finger leaves the screen. The host does the inertia with `Wheel` events.
 - `scroll_to` and `scroll_by` move only the viewport. A scroll of the viewport dispatches `scroll`.
 - The scroll origin is the start of the content, as in CSSOM View. In a document from left to right the range of
   `x` is from 0 to `content_size().width - viewport().width`. In a document from right to left (`direction: rtl`
@@ -1262,12 +1299,14 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `Clock` | Expected to stay. |
 | `Entropy` | Expected to stay. |
 | `Clipboard`, `Dialogs` | Expected to stay. `Dialogs` can get an asynchronous form. |
+| `Clipboard::allow_script_read` | New. It can get an asynchronous form. |
 | `set_engine_setup`, `gloria_js::LocaleData`, `TimeZoneData`, `Clock` | Expected to change: the data traits follow the engine. |
 | `DisplayItem`, `DisplayList` | The variants stay. New variants will come (glyph runs). `#[non_exhaustive]`. |
 | Coordinates of the display list in the viewport | Expected to change if scroll layers come (browser-design.md, section 13). |
 | `Page::new`, `navigate`, `load_html`, `pump`, `Pump`, `handle_event`, `display_list`, `image` | Expected to stay. `Pump` can get fields. |
 | `take_dirty` | Expected to change: it will give a smaller region. |
-| `InputEvent`, `Key`, `Modifiers` | Expected to stay. Variants for multi-touch can come. |
+| `InputEvent`, `Key`, `Modifiers` | Expected to stay. New variants can come. |
+| `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |

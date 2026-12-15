@@ -22,6 +22,7 @@ const FUNCTIONS: &str = "
     MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent
     TransitionEvent AnimationEvent ClipboardEvent DataTransfer
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
+    document.body.setPointerCapture document.body.releasePointerCapture document.body.hasPointerCapture
     document.body.animate document.body.getAnimations document.getAnimations Animation.prototype.commitStyles KeyframeEffect.prototype.setKeyframes
     EventTarget AbortController AbortSignal DOMException
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
@@ -50,7 +51,7 @@ const FUNCTIONS: &str = "
     ReadableStream.from ReadableStream.prototype.pipeTo ReadableStream.prototype.pipeThrough ReadableStream.prototype.tee
     Blob.prototype.stream
     Storage History Location
-    CSSStyleDeclaration DOMRect DOMRectReadOnly
+    CSSStyleDeclaration DOMRect DOMRectReadOnly VisualViewport
     setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame queueMicrotask
     requestIdleCallback cancelIdleCallback
     alert confirm prompt atob btoa structuredClone getComputedStyle matchMedia reportError
@@ -100,7 +101,7 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    navigator.languages visualViewport document.createElement('iframe').sandbox document.fonts document.fonts.ready
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.
@@ -122,17 +123,16 @@ const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification indexedDB caches
     document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
     location.ancestorOrigins
-    navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
+    navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext
     CanvasRenderingContext2D.prototype.drawFocusIfNeeded
     document.createElement('canvas').captureStream
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
-    document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
-    TouchEvent ontouchstart document.ontouchstart
-    Audio visualViewport screen.orientation
+    TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
+    Audio screen.orientation
     document.createElement('video').canPlayType document.all
     HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
 ";
@@ -191,6 +191,25 @@ fn the_feature_tests_of_pages_get_true_answers() {
         out,
         r#"[false,true,true,false,true,true,false,true,true,true,true,true,"undefined",true,null,true,true,true,true,true,"CSS1Compat","UTF-8",true,false,true,false,"\\31 a\\.b\\ c",false,false]"#
     );
+}
+
+/// The names that a document has only in a secure context.
+#[test]
+fn a_secure_context_gives_the_names_of_the_clipboard() {
+    let mut h = common::empty();
+    h.page.load_html("<!doctype html><body>", "https://secure.test/");
+    let out = eval(&mut h, "return [typeof navigator.clipboard, typeof Clipboard, typeof ClipboardItem, isSecureContext];");
+    assert_eq!(out, r#"["object","function","function",true]"#);
+}
+
+/// The names that a document has only on a device with a touch screen (`Page::set_touch_points`).
+#[test]
+fn a_touch_screen_gives_the_names_of_the_touch_events() {
+    let mut h = common::empty();
+    h.page.set_touch_points(2);
+    h.page.load_html("<!doctype html><body>", &format!("{ORIGIN}/"));
+    let out = eval(&mut h, "return [typeof TouchEvent, typeof Touch, typeof TouchList, ontouchstart, document.ontouchmove, document.body.ontouchend, document.body.ontouchcancel, navigator.maxTouchPoints, document.createEvent('TouchEvent') instanceof TouchEvent];");
+    assert_eq!(out, r#"["function","function","function",null,null,null,null,2,true]"#);
 }
 
 #[test]

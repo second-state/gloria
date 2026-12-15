@@ -747,7 +747,8 @@
     userAgent: 'Mozilla/5.0 (Gloria)', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (Gloria)', product: 'Gecko', platform: '',
     language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, hardwareConcurrency: 1,
   });
-  if (dom) Object.assign(navigator, { vendor: '', cookieEnabled: false, maxTouchPoints: 0 });
+  if (dom) Object.assign(navigator, { vendor: '', cookieEnabled: false });
+  if (dom) Object.defineProperty(navigator, 'maxTouchPoints', { get() { return $.touchPoints(); }, enumerable: true, configurable: true });
   expose('navigator', navigator);
 
   // The values that the other parts of the bindings use.

@@ -149,7 +149,7 @@
 
   const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
-    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel',
+    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
   const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
     'pagehide', 'message', 'online', 'offline', 'storage'];
@@ -1431,6 +1431,7 @@
 
   const createEventNames = { event: Event, events: Event, htmlevents: Event, customevent: CustomEvent, uievent: UIEvent, uievents: UIEvent,
     mouseevent: MouseEvent, mouseevents: MouseEvent, keyboardevent: KeyboardEvent, focusevent: FocusEvent };
+  S.createEventNames = createEventNames;
   mix(P('Document'), {
     get defaultView() { return win; },
     get location() { return location; },
@@ -1629,6 +1630,8 @@
   expose('close', () => {});
   expose('stop', () => {});
   expose('getSelection', () => null);
+  // The state of a document does not change: its URL keeps its origin.
+  const secureContext = $.secureContext();
   const readOnly = {
     innerWidth: () => $.viewportSize()[0],
     innerHeight: () => $.viewportSize()[1],
@@ -1644,7 +1647,7 @@
     length: () => $.frameCount(),
     closed: () => false,
     origin: () => $.ownOrigin(),
-    isSecureContext: () => location.protocol === 'https:',
+    isSecureContext: () => secureContext,
   };
   for (const name of Object.keys(readOnly)) {
     // A script can replace these properties (`[Replaceable]` in WebIDL).
@@ -1655,6 +1658,32 @@
       configurable: true,
     });
   }
+  // The visual viewport (CSSOM View, section 11). There is no pinch zoom, so it has the place and the size of the
+  // layout viewport. Rust dispatches its events (`Page::visual_viewport_events`).
+  class VisualViewport extends win.EventTarget {
+    #own = true;
+    constructor(key) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      super();
+    }
+    get offsetLeft() { this.#own; return 0; }
+    get offsetTop() { this.#own; return 0; }
+    get pageLeft() { this.#own; return $.viewport()[3]; }
+    get pageTop() { this.#own; return $.viewport()[4]; }
+    get width() { this.#own; return $.viewportSize()[0]; }
+    get height() { this.#own; return $.viewportSize()[1]; }
+    get scale() { this.#own; return 1; }
+  }
+  for (const kind of ['resize', 'scroll']) handlerAccessor(VisualViewport.prototype, kind);
+  Object.defineProperty(VisualViewport.prototype, Symbol.toStringTag, { value: 'VisualViewport', configurable: true });
+  expose('VisualViewport', VisualViewport);
+  const visualViewport = new VisualViewport(secret);
+  hooks.visualViewport = () => visualViewport;
+  Object.defineProperty(win, 'visualViewport', {
+    get: () => visualViewport,
+    set(v) { Object.defineProperty(win, 'visualViewport', { value: v, writable: true, enumerable: true, configurable: true }); },
+    enumerable: true, configurable: true,
+  });
   const screenSize = (i) => () => $.viewportSize()[i];
   const screen = { colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0 };
   for (const [name, i] of [['width', 0], ['height', 1], ['availWidth', 0], ['availHeight', 1]]) {

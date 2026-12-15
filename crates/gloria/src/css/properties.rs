@@ -32,6 +32,7 @@ pub enum Sv {
     /// A counter style: the value of `list-style-type`.
     CounterStyle(CounterStyle),
     DecorLines(u8),
+    TouchAction(u8),
     Tracks(Rc<TrackList<Len>>),
     AutoTracks(Vec<TrackSize<Len>>),
     Areas(Rc<GridAreas>),
@@ -205,6 +206,7 @@ pub enum Syn {
     Content,
     VAlign,
     DecorLine,
+    TouchAction,
     /// `ruby-position`: `alternate || [over | under]`.
     RubyPosition,
     /// `text-emphasis-style`.
@@ -498,6 +500,7 @@ properties! {
     AccentColor, "accent-color", inherited.accent_color, true, Syn::AutoColor;
     Appearance, "appearance", appearance, false, kw!(Appearance);
     UserSelect, "user-select", user_select, false, kw!(UserSelect);
+    TouchAction, "touch-action", touch_action, false, Syn::TouchAction;
     Fill, "fill", inherited.fill, true, Syn::Svg("fill");
     Stroke, "stroke", inherited.stroke, true, Syn::Svg("stroke");
     FillOpacity, "fill-opacity", inherited.fill_opacity, true, Syn::Svg("fill-opacity");
@@ -1219,6 +1222,23 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 return Err(());
             }
             Ok(Sv::DecorLines(bits))
+        }
+        Syn::TouchAction => {
+            use crate::style::TouchAction as T;
+            let first = ident_in(input, |s| T::bits(s).is_some())?;
+            let mut bits = T::bits(&first).ok_or(())?;
+            if matches!(first.as_str(), "auto" | "none" | "manipulation") {
+                return Ok(Sv::TouchAction(bits));
+            }
+            // One value for each axis, and `pinch-zoom`.
+            while let Ok(s) = ident_in(input, |s| s.starts_with("pan-") || s == "pinch-zoom") {
+                let more = T::bits(&s).ok_or(())?;
+                if [T::X, T::Y, T::PINCH].iter().any(|axis| bits & axis != 0 && more & axis != 0) {
+                    return Err(());
+                }
+                bits |= more;
+            }
+            Ok(Sv::TouchAction(bits))
         }
         Syn::RubyPosition => {
             let (mut alternate, mut side) = (false, None);

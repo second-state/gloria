@@ -281,6 +281,9 @@
   const cloneParts = (v) => (isBlob(v) ? [blobBytes(v), holdOf(v), blobType(v), isFile(v) ? fileName(v) : null, isFile(v) ? fileTime(v) : 0] : null);
   hooks.blobParts = cloneParts;
   S.blobs.parts = (v) => (isBlob(v) ? cloneParts(v) : $.realmBlob(v));
+  // The text of a Blob, or `null` for another value, and a Blob with a text.
+  S.blobs.read = (v) => { const p = S.blobs.parts(v); return p === null ? null : utf8Text(p[0]); };
+  S.blobs.ofText = (text, type) => makeBlob([utf8(text)], type);
   S.blobs.make = (bytes, hold, type, name, time) => {
     const shared = [bytes, hold === undefined ? holdBytes(bytes.length) : hold];
     return name === null ? new Blob(made, [null, type, shared]) : new File(made, [null, name, type, time, shared]);

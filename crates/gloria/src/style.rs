@@ -1285,6 +1285,62 @@ impl DecorLines {
     pub const LINE_THROUGH: u8 = 4;
 }
 
+/// `touch-action`: the actions that the page can do for a finger on the element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchAction(pub u8);
+
+impl TouchAction {
+    /// The finger shows more of the content at the left, at the right, at the top, or at the bottom.
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+    pub const UP: u8 = 4;
+    pub const DOWN: u8 = 8;
+    pub const PINCH: u8 = 16;
+    /// The zoom of a double tap. The page has no zoom, so no code reads the bits `PINCH` and `DOUBLE_TAP`.
+    pub const DOUBLE_TAP: u8 = 32;
+    pub const X: u8 = Self::LEFT | Self::RIGHT;
+    pub const Y: u8 = Self::UP | Self::DOWN;
+    pub const AUTO: TouchAction = TouchAction(Self::X | Self::Y | Self::PINCH | Self::DOUBLE_TAP);
+
+    /// The actions of one keyword.
+    pub fn bits(keyword: &str) -> Option<u8> {
+        Some(match keyword {
+            "auto" => Self::AUTO.0,
+            "manipulation" => Self::X | Self::Y | Self::PINCH,
+            "none" => 0,
+            "pan-x" => Self::X,
+            "pan-y" => Self::Y,
+            "pan-left" => Self::LEFT,
+            "pan-right" => Self::RIGHT,
+            "pan-up" => Self::UP,
+            "pan-down" => Self::DOWN,
+            "pinch-zoom" => Self::PINCH,
+            _ => return None,
+        })
+    }
+
+    /// The computed value as text.
+    pub fn text(self) -> String {
+        for word in ["auto", "manipulation", "none"] {
+            if Self::bits(word) == Some(self.0) {
+                return word.to_string();
+            }
+        }
+        let axis = |all: u8, words: [&'static str; 3]| words.into_iter().find(|w| Self::bits(w) == Some(self.0 & all));
+        let words = [axis(Self::X, ["pan-x", "pan-left", "pan-right"]), axis(Self::Y, ["pan-y", "pan-up", "pan-down"]), axis(Self::PINCH, ["pinch-zoom"; 3])];
+        words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
+}
+
+impl FromSv for TouchAction {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TouchAction> {
+        match sv {
+            Sv::TouchAction(bits) => Some(TouchAction(*bits)),
+            _ => None,
+        }
+    }
+}
+
 impl FromSv for DecorLines {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<DecorLines> {
         match sv {
@@ -1453,6 +1509,7 @@ pub struct ComputedStyle {
     pub pointer_events: PointerEvents,
     /// `user-select`. The used value is `crate::editing::user_select`.
     pub user_select: UserSelect,
+    pub touch_action: TouchAction,
 
     /// The custom properties (`--name`), inherited.
     pub custom: Rc<HashMap<String, String>>,
@@ -2025,6 +2082,7 @@ impl ComputedStyle {
             hyphens: Hyphens::Manual,
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
+            touch_action: TouchAction::AUTO,
             custom: Rc::new(HashMap::new()),
             decor_lines: DecorLines(0),
             decor_color: Color::BLACK,
@@ -2079,6 +2137,7 @@ impl ComputedStyle {
             hyphens: parent.hyphens,
             pointer_events: parent.pointer_events,
             user_select: UserSelect::Auto,
+            touch_action: TouchAction::AUTO,
             custom: parent.custom.clone(),
             decor_lines: parent.decor_lines,
             decor_color: parent.decor_color,
@@ -2105,7 +2164,7 @@ impl ComputedStyle {
             ($to:ident $from:ident $($field:ident)*) => { $($to.$field = $from.$field.clone();)* };
         }
         copy!(s new
-            color visibility cursor pointer_events user_select opacity z_index
+            color visibility cursor pointer_events user_select touch_action opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color background_color
             text_decoration_line text_decoration_color decor_lines decor_color text_underline_position
             appearance text_shadow interpolate_size image_rendering
