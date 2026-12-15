@@ -1,14 +1,20 @@
-//! The time of layout for nested containers. A container can lay out one child more than one time. If each level
-//! does that without a table of the results, the time grows exponentially with the depth: 40 levels with two
-//! layouts for each level are 2^40 layouts. Each test builds 40 levels and has a time limit that a layout with
-//! a linear or a quadratic time passes on a slow machine, and that an exponential time does not pass.
+//! The work of layout for nested containers. A container can lay out one child more than one time. If each level
+//! does that without a table of the results, the work grows exponentially with the depth: 40 levels with two
+//! layouts for each level are 2^40 layouts.
+//!
+//! The tests do not measure time: a time depends on the load of the machine. Each test counts the fragments of
+//! boxes that the layout makes and its questions for intrinsic widths (`gloria::work::boxes`) for 6 levels and
+//! for 12 levels. A linear count has the quotient 2 and a quadratic count has 4. An exponential count with two
+//! layouts for each level has 64.
+//! Then the test builds 40 levels, which ends only if the work is not exponential.
 
 mod common;
 
-use std::time::{Duration, Instant};
-
 const LEVELS: usize = 40;
-const LIMIT: Duration = Duration::from_secs(20);
+/// The test compares the count of this number of levels with the count of two times the number.
+const SMALL: usize = 6;
+/// The quotient of the two counts that a test accepts.
+const QUOTIENT: u64 = 8;
 /// The tests run on a thread with this stack, so that the stack guard does not cut the tree in a debug build.
 const STACK: usize = 64 << 20;
 
@@ -20,23 +26,27 @@ fn nested(level: &'static str) -> gloria::geom::Rect {
 
 /// The same, with `outer` around the levels.
 fn nested_in(outer: &'static str, level: &'static str) -> gloria::geom::Rect {
-    let run = move || {
+    // Loads `levels` levels. Returns the rectangle of `x` and the count of the layout.
+    let load = move |levels: usize| {
         let mut html = String::from("<!doctype html><body style='height:100%'>");
         html.push_str(outer);
-        for i in 0..LEVELS {
-            html.push_str(&level.replace("{h}", &((LEVELS - i) * 30).to_string()));
+        for i in 0..levels {
+            html.push_str(&level.replace("{h}", &((levels - i) * 30).to_string()));
         }
         html.push_str("<b id=x>x</b>");
-        let start = Instant::now();
+        let boxes = gloria::work::boxes();
         let mut h = common::empty();
         h.page.set_stack_budget(STACK - (1 << 20));
         h.page.load_html(&html, &format!("{}/", common::ORIGIN));
         h.settle();
         let rect = h.rect("x");
         let _ = h.page.display_list().items.len();
-        let time = start.elapsed();
-        assert!(time < LIMIT, "the layout of {LEVELS} levels of {level:?} took {time:?}");
-        rect
+        (rect, gloria::work::boxes() - boxes)
+    };
+    let run = move || {
+        let (small, large) = (load(SMALL).1, load(2 * SMALL).1);
+        assert!(large < small * QUOTIENT, "the layout of {level:?} has the count {small} for {SMALL} levels and {large} for {} levels", 2 * SMALL);
+        load(LEVELS).0
     };
     std::thread::Builder::new().stack_size(STACK).spawn(run).expect("a thread").join().expect("the thread did not panic")
 }

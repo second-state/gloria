@@ -842,7 +842,8 @@ height and then for its used size, and a stretched item of a row or of a grid ar
 `LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
 containing block, the forced height, and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
 key, so a box with one layout makes no copy of its fragment. Without the table, the time for nested containers
-grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode with a time limit.
+grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode. It does not measure time: it compares the number of
+the fragments of boxes that the layout makes (`gloria::work::boxes`) for 6 levels and for 12 levels.
 The layout has three modes: the usual one, a layout that only measures (it does not record the positioned boxes),
 and a layout for an intrinsic width (in addition, the inline content does not place its floats).
 
