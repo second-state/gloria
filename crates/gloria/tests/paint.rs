@@ -527,6 +527,28 @@ fn clip_path_makes_a_clip_and_the_hit_test_reads_it() {
 }
 
 #[test]
+fn the_background_image_of_an_inline_box_is_cut_into_its_lines() {
+    // The place of each tile that shows, and the part of it in the fragment.
+    let show = |dir: &str, position: &str| {
+        let p = page(&format!(
+            "<style>html,body{{margin:0;font-size:10px;line-height:20px}}</style><div dir={dir} style='width:60px'><a style='padding:0 6px;\
+             background:linear-gradient(red,red) {position} / 6px 10px no-repeat'>aaaaaaaa bbbbbbbb cccc</a></div>"
+        ));
+        p.display_list().items.iter().filter_map(|i| match i {
+            DisplayItem::Gradient { rect, .. } => Some((rect.x, rect.y, rect.width)),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    // Each character has a width of 5. The lines have the widths 46, 40, and 26.
+    assert_eq!(show("ltr", "left center"), [(0.0, 5.0, 6.0)]);
+    assert_eq!(show("ltr", "right center"), [(20.0, 45.0, 6.0)]);
+    // The box on one line is 112 wide: its center is 53 to 59, and that is 7 to 13 in the second line.
+    assert_eq!(show("ltr", "center"), [(7.0, 25.0, 6.0)]);
+    assert_eq!(show("rtl", "right center"), [(54.0, 5.0, 6.0)]);
+    assert_eq!(show("rtl", "left center"), [(34.0, 45.0, 6.0)]);
+}
+
+#[test]
 fn the_clip_property_clips_a_positioned_box_and_its_descendants() {
     let show = |style: &str| {
         let mut p = page(&format!(

@@ -1364,6 +1364,15 @@ impl<'a> Builder<'a> {
             BgBox::PaddingBox => (padding_box, padding_radii),
             BgBox::ContentBox => (padding_box.inset(&b.padding), padding_radii.shrink(&b.padding)),
         };
+        // The border box of the full box, and the box that gives a background image its place. A fragment of an
+        // inline box shows its part of the background of the full box.
+        let whole = b.slice.as_ref().map_or(rect, |s| rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)));
+        let origin_of = |kind: BgBox| match &b.slice {
+            None => box_of(kind).0,
+            Some(_) if kind == BgBox::BorderBox => whole,
+            Some(s) if kind == BgBox::PaddingBox => whole.inset(&s.border),
+            Some(s) => whole.inset(&s.border).inset(&s.padding),
+        };
         let layers = style.background_image.0.len();
         // The color is below the images. It has the clip of the last layer.
         let color = style.background_color.resolve(style.color);
@@ -1378,7 +1387,7 @@ impl<'a> Builder<'a> {
                     Some(info) if plain && !color.is_transparent() && info.width > 0 && info.height > 0 && !rect.is_empty() => {
                         self.mask = Some([color.r, color.g, color.b, color.a]);
                         let layer = Layer { size: *style.mask_size.get(0), repeat: *style.mask_repeat.get(0), position: *style.mask_position.get(0) };
-                        self.background_layer(Tile::Image(info), style, layer, rect, rect, radii);
+                        self.background_layer(Tile::Image(info), style, layer, whole, rect, radii);
                         self.mask = None;
                     }
                     _ => {}
@@ -1401,7 +1410,7 @@ impl<'a> Builder<'a> {
                 BgImage::Gradient(g) => Tile::Gradient(g),
             };
             let (mut clip, mut clip_radii) = box_of(*style.background_clip.get(i));
-            let origin = box_of(*style.background_origin.get(i)).0;
+            let origin = origin_of(*style.background_origin.get(i));
             // The positioning area: the image has its place and its size in this rectangle.
             let area = match style.background_attachment.get(i) {
                 BgAttachment::Scroll => origin,
@@ -1520,6 +1529,9 @@ impl<'a> Builder<'a> {
         }
         let last = tile(columns - 1, rows - 1);
         let all = Rect::new(first.x, first.y, last.right() - first.x, last.bottom() - first.y);
+        if all.intersect(&clip).is_empty() {
+            return;
+        }
         let clipped = !(clip_radii.is_zero() && contains(&clip, &all));
         if clipped {
             self.push_clip(clip, clip_radii);

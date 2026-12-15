@@ -85,6 +85,18 @@ pub enum BoxContent {
     Bullet(Bullet),
 }
 
+/// The place of a fragment of an inline box in the full box, for a box with a background image and with more than
+/// one fragment. The background is the background of the box on one line, cut into the fragments
+/// (`box-decoration-break: slice`, CSS Fragmentation 3, section 5.4.1).
+#[derive(Clone, Debug)]
+pub struct Slice {
+    /// The widths of the fragments before and after this one, at the two sides of the line.
+    pub outside: Edges,
+    /// The border and the padding of the full box.
+    pub border: Edges,
+    pub padding: Edges,
+}
+
 #[derive(Clone, Debug)]
 pub struct BoxFrag {
     pub style: Rc<ComputedStyle>,
@@ -108,6 +120,8 @@ pub struct BoxFrag {
     /// boxes with the same `z-index` this order: layout puts an absolutely positioned box after the other children
     /// of its containing block.
     pub order: u32,
+    /// The place in the full box, if the box goes over more than one line and has a background image.
+    pub slice: Option<Box<Slice>>,
     /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
     pub role: &'static str,
 }
@@ -151,7 +165,10 @@ impl Fragment {
         use super::meter::BLOCK;
         std::mem::size_of::<Fragment>()
             + match &self.kind {
-                FragKind::Box(_) => std::mem::size_of::<BoxFrag>() + BLOCK,
+                FragKind::Box(b) => {
+                    let slice = b.slice.as_ref().map_or(0, |_| std::mem::size_of::<Slice>() + BLOCK);
+                    std::mem::size_of::<BoxFrag>() + BLOCK + slice
+                }
                 FragKind::Line => 0,
                 FragKind::Text(t) => std::mem::size_of::<TextFrag>() + 2 * BLOCK + t.text.capacity(),
             }

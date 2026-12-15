@@ -2593,6 +2593,10 @@ the padding box. `background-size` gives the size of one tile in the area. A gra
 number of tiles fills the area. `space` puts the tiles that fit at equal distances; if only one tile fits,
 `background-position` gives its place.
 
+An inline box with more than one line has one background: the positioning area is the box on one line, and each
+fragment shows its part (`fragment::Slice`; `box-decoration-break: slice`). If a block breaks the inline box, the
+part before the block and the part after it have a background each.
+
 Each tile is one `Image` or `Gradient` item. A `PushClip` with the clip box surrounds the tiles if a tile goes
 outside of the box or the box has round corners. One gradient tile that covers the clip box is one item with the
 shape of the box, and no clip. One layer makes 4096 tiles at most.

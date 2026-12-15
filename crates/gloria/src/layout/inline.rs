@@ -2,7 +2,7 @@
 
 use super::block::Flow;
 use super::float::{FloatCtx, FloatRun};
-use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
+use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, Slice, TextFrag};
 use super::linebreak::{cluster_start, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR};
 use super::tree::{BoxKind, LayoutBox};
 use super::{AbsPending, Cb, Dims, LayoutCx};
@@ -949,6 +949,9 @@ pub fn layout_inline<'a>(
             y = y.max(floats.clear_y(line_clear) - origin.y);
         }
     }
+    if !measuring && flow.fragments.len() > 1 {
+        slice_backgrounds(&mut flow, &boxes);
+    }
     if !contained.is_empty() && !super::meter::over() {
         place_contained(cx, &mut flow, abs_mark, &boxes, contained, cb, style.direction == Direction::Rtl);
     }
@@ -956,6 +959,44 @@ pub fn layout_inline<'a>(
     // The units go away with this function.
     super::meter::sub(unit_bytes);
     flow
+}
+
+/// Gives each fragment of an inline box with a background image its place in the full box (`Slice`).
+fn slice_backgrounds(flow: &mut Flow, boxes: &[IBox]) {
+    // For each such box: the width of its fragments, the number of its fragments, and the width that is used.
+    let mut full: HashMap<u32, (&IBox, f32, usize, f32)> = boxes
+        .iter()
+        .filter(|ib| {
+            let s = &ib.b.style;
+            s.background_image.0.iter().chain(s.mask_image.0.iter()).any(|i| !matches!(i, BgImage::None))
+        })
+        .map(|ib| (ib.b.order, (ib, 0.0, 0, 0.0)))
+        .collect();
+    if full.is_empty() {
+        return;
+    }
+    let in_flow = |f: &Fragment| matches!(&f.kind, FragKind::Line) || f.as_box().is_some_and(|b| b.inline);
+    let mut work: Vec<&Fragment> = flow.fragments.iter().filter(|f| in_flow(f)).collect();
+    while let Some(f) = work.pop().filter(|_| !super::meter::over()) {
+        if let Some((_, width, count, _)) = f.as_box().and_then(|b| full.get_mut(&b.order)) {
+            *width += f.rect.width;
+            *count += 1;
+        }
+        work.extend(f.children.iter().filter(|c| in_flow(c)));
+    }
+    let mut work: Vec<&mut Fragment> = flow.fragments.iter_mut().rev().filter(|f| in_flow(f)).collect();
+    while let Some(f) = work.pop() {
+        let width = f.rect.width;
+        if let Some(b) = f.as_box_mut() {
+            if let Some((ib, total, _, used)) = full.get_mut(&b.order).filter(|e| e.2 > 1) {
+                let (before, after) = (*used, *total - *used - width);
+                *used += width;
+                let (left, right) = if ib.b.style.direction == Direction::Rtl { (after, before) } else { (before, after) };
+                b.slice = Some(Box::new(Slice { outside: Edges::new(0.0, right, 0.0, left), border: ib.dims.border, padding: ib.dims.padding }));
+            }
+        }
+        work.extend(f.children.iter_mut().rev().filter(|c| in_flow(c)));
+    }
 }
 
 /// Lays out the boxes out of flow whose containing block is an inline box of this formatting context. They are
@@ -1068,6 +1109,7 @@ fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
         sticky: Default::default(),
         flow: Default::default(),
         order: b.order,
+        slice: None,
         role: "inline",
     }
 }

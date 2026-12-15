@@ -347,6 +347,7 @@ fn part(b: &LayoutBox, style: &Rc<ComputedStyle>, node: Option<crate::dom::NodeI
             sticky: Default::default(),
             flow: Default::default(),
             order: b.order,
+            slice: None,
             role,
         },
     )

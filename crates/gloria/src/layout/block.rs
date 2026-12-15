@@ -487,6 +487,7 @@ impl<'a> LayoutCx<'a> {
                             sticky: Default::default(),
                             flow: Default::default(),
                             order: 0,
+                            slice: None,
                             role: "marker",
                         },
                     );
@@ -512,6 +513,7 @@ impl<'a> LayoutCx<'a> {
                             sticky: Default::default(),
                             flow: Default::default(),
                             order: 0,
+                            slice: None,
                             role: "marker",
                         },
                     )
