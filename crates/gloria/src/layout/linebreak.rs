@@ -317,6 +317,26 @@ impl Default for Finder {
     }
 }
 
+/// The break before each character of one paragraph of text that keeps its white space: the text of a text
+/// control (`crate::input::text`). A space and a tab are spaces of the algorithm.
+pub fn plain_breaks(text: &str, tailor: &Tailor) -> Vec<Break> {
+    let mut before = Before::default();
+    let entries: Vec<Entry> = text
+        .chars()
+        .map(|c| {
+            if matches!(c, ' ' | '\t' | '\r' | '\x0C') {
+                before = Before::default();
+                Entry::new(Class::SP, false)
+            } else {
+                tailor.entry(c, &mut before)
+            }
+        })
+        .collect();
+    let mut breaks = Vec::new();
+    linebreak::find_breaks(&entries, &mut breaks);
+    breaks
+}
+
 /// Splits text into words, spaces, and forced breaks, and gives each character that is not white space to
 /// the finder. A word has no white space; it can have break opportunities.
 pub fn segments(text: &str, mode: SpaceMode, tailor: &Tailor, state: &mut SegState, finder: &mut Finder) -> Vec<Seg> {

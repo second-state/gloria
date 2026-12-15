@@ -445,7 +445,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `line-break`, and `hyphens` change the class of a character before the algorithm runs (`Tailor`): a new
   tailoring goes there, not into the rules of `linebreak`. A new kind of item of the inline content that is not
   text must tell the finder what it is (`Finder::boundary`, `Finder::atom`). The finder adds its bytes to the meter
-  (`FINDER_BYTES_PER_CHAR`). A text control still breaks its lines with its own rules (`input/text.rs`). The tests
+  (`FINDER_BYTES_PER_CHAR`). A text control breaks its lines with the same algorithm and the same tailoring
+  (`plain_breaks`, `input/text.rs`). The tests
   are `tests/linebreak_layout.rs`, the unit tests of the two modules, and `crates/gloria-ref/pages/linebreak.html`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the

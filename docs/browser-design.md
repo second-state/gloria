@@ -1122,7 +1122,15 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
   `word-break: auto-phrase`, and the layout of `text-wrap-style: balance` and `pretty` (they are `auto`). The
   spaces of `pre-wrap` at the end of a line do not hang: they are in the width of the line.
-  A text control breaks its lines with its own small rules (`input/text.rs`).
+- A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
+  each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
+  `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line.
+  With `overflow-wrap` other than `normal` (the style of the user agent has `break-word`), a word that is wider
+  than the box breaks between two clusters. A line of a text control is a byte range of the value, so the
+  caret, the selection, and the hit test read the same lines. The place after the last character of a line
+  that ends at an opportunity is the start of the next line: the End key stops before that character.
+  A text control does not read `white-space`: its lines wrap always, and a soft hyphen shows no hyphen.
+  The tests are in `crates/gloria/tests/interaction_edit.rs`.
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
   `crates/gloria-ref/pages/linebreak.html`.
 - The Text interface measures each word. The measurements are cached for one layout.
