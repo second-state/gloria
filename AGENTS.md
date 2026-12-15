@@ -523,6 +523,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
   its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
   and `crates/gloria-ref/pages/filters.html`.
+- The sheet objects: `sheet` of a `style` element and of a `link` element, and `document.styleSheets` with both
+  (`docs/browser-design.md`, section 5, "The sheet objects"; tests: `crates/gloria/tests/link_sheets.rs`). Rust decides
+  if a document reads the rules of a file (`page::SheetFile`): a file of another origin needs a CORS check. A new
+  member that gives a script something of a rule must go through `#open` of `CSSStyleSheet` in `js/globals.js`.
 - Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
   update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,

@@ -1706,12 +1706,35 @@ fn internal_set_slot(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.setSheetRules(style, source, rules)`: a script changed the rules of the sheet of a `style` element.
+/// `$.setSheetRules(el, source, rules)`: a script changed the rules of the sheet of a `style` element or of a
+/// `link` element. `source` is the text of a `style` element, or the number that `$.linkSheet` gave. With `null` for
+/// the rules, the sheet has the rules of its source again.
 fn internal_set_sheet_rules(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
-    let (source, rules) = (string(vm, arg(args, 1))?, string(vm, arg(args, 2))?);
-    vm.set_sheet_rules(el, &source, &rules);
+    let source = string(vm, arg(args, 1))?;
+    let rules = if arg(args, 2).is_null() { None } else { Some(string(vm, arg(args, 2))?) };
+    vm.set_sheet_rules(el, &source, rules.as_deref());
     Ok(Value::UNDEFINED)
+}
+
+/// `$.linkSheet(link)`: the number of the load, the URL, and the readability of the sheet of a `link` element, or
+/// `null` if the element has no sheet.
+fn internal_link_sheet(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    if !vm.is_html(el, "link") || !vm.is_connected(el) {
+        return Ok(Value::NULL);
+    }
+    let Some(sheet) = super::with_core(vm, |vm, c| c.link_sheet(vm, el)).flatten() else { return Ok(Value::NULL) };
+    let (id, href) = (vm.str(&sheet.id.to_string()), vm.str(&sheet.href));
+    Ok(Value::obj(vm.new_array(vec![id, href, Value::bool(sheet.readable)])))
+}
+
+/// `$.linkSheetText(id)`: the text of the sheet with the number that `$.linkSheet` gave, or `null` if the document
+/// must not read it. The numbers are the numbers of one document.
+fn internal_link_sheet_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let id = string(vm, arg(args, 0))?;
+    let text = id.parse().ok().and_then(|id| super::with_core(vm, |_, c| c.link_sheet_text(id).map(str::to_string)).flatten());
+    Ok(text.map_or(Value::NULL, |t| vm.str(&t)))
 }
 
 /// `$.control(el, what)` and `$.setControl(el, what, value)`: the state of a form control.
@@ -1958,6 +1981,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("slot", 2, internal_slot),
         ("setSlot", 3, internal_set_slot),
         ("setSheetRules", 3, internal_set_sheet_rules),
+        ("linkSheet", 1, internal_link_sheet),
+        ("linkSheetText", 1, internal_link_sheet_text),
         ("control", 2, internal_control),
         ("setControl", 3, internal_set_control),
         ("descendants", 1, internal_descendants),

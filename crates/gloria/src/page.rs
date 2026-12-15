@@ -288,6 +288,36 @@ pub(crate) struct ScriptErrorInfo {
 pub(crate) struct SheetSlot {
     sheet: Option<Rc<Stylesheet>>,
     imports: Vec<usize>,
+    /// The file of the sheet of a `link` element.
+    file: Option<SheetFile>,
+}
+
+/// The file of the sheet of a `link` element, for the bindings (`link.sheet`).
+struct SheetFile {
+    /// The URL of the response: the base URL of the sheet.
+    base: String,
+    /// The text, or `None` if the document must not read it: the file is of another origin, and no CORS check
+    /// permitted it (the origin-clean flag of CSSOM, section 6.1).
+    text: Option<String>,
+}
+
+/// What the bindings get for the sheet of a `link` element (`Core::link_sheet`).
+pub(crate) struct LinkSheet {
+    /// The number of the load. A new load of the element has a new number.
+    pub(crate) id: usize,
+    /// The URL of the element. It is not the target of a redirect: the document must not learn that URL.
+    pub(crate) href: String,
+    /// True if the document can read the rules.
+    pub(crate) readable: bool,
+}
+
+/// What a `link` element says about its style sheet.
+struct LinkSource {
+    key: String,
+    target: String,
+    cors: Option<bool>,
+    integrity: String,
+    policy: Option<crate::navigate::ReferrerPolicy>,
 }
 
 /// A `style` element or a `link` element with its sheet. The key says if the source changed.
@@ -295,6 +325,10 @@ pub(crate) struct DocSheet {
     node: NodeId,
     key: String,
     slot: usize,
+    /// The slot of the file of a `link` element. It is `slot`, until a script changes the rules: then `slot` has
+    /// the rules of `edited`.
+    file: Option<usize>,
+    edited: Option<String>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
     scope: Option<NodeId>,
 }
@@ -1208,6 +1242,11 @@ impl Resources for PageResources<'_> {
     }
 }
 
+/// The media query of a `media` attribute, for `Core::install_sheet`.
+fn media_list(media: &str) -> Vec<Rc<MediaList>> {
+    if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] }
+}
+
 /// The bytes of a `data:` URL.
 /// The CORS mode of the `crossorigin` attribute of an element: `None` without the attribute (the request is in
 /// the mode `no-cors`), `Some(true)` for `use-credentials`, and `Some(false)` for each other value (`anonymous`).
@@ -1387,6 +1426,9 @@ impl Core {
             }
             let css = String::from_utf8_lossy(&bytes).into_owned();
             self.install_sheet(slot, &css, "", media, depth, &layers);
+            if depth == 0 {
+                self.slots[slot].file = Some(SheetFile { base: String::new(), text: Some(css) });
+            }
         } else {
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, cors, integrity, policy);
         }
@@ -1489,6 +1531,11 @@ impl Core {
                 if ok {
                     let css = crate::navigate::decode_subresource(&load.data, self.encoding);
                     self.install_sheet(slot, &css, &load.url, media, depth, &layers);
+                    if depth == 0 {
+                        // A load with a CORS mode ended with an error if its CORS check failed.
+                        let readable = !load.foreign || load.cors.is_some();
+                        self.slots[slot].file = Some(SheetFile { base: load.url, text: readable.then_some(css) });
+                    }
                 }
             }
             Pending::Image => {
@@ -1675,6 +1722,54 @@ impl Core {
         }
     }
 
+    /// The style sheet that a `link` element asks for, or `None`.
+    fn link_source(&self, dom: &Dom, n: NodeId) -> Option<LinkSource> {
+        let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
+        let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet") && !rel.split_ascii_whitespace().any(|t| t == "alternate");
+        // A script disables a sheet with the `disabled` attribute (`link.disabled = true`).
+        let is_sheet = is_sheet && dom.attr(n, "disabled").is_none();
+        let href = dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty())?;
+        let media = dom.attr(n, "media").map(str::trim_ascii).unwrap_or("");
+        let target = resolve(&self.base_url, href);
+        let cors = cors_mode(dom, n);
+        let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
+        Some(LinkSource { key: format!("l{media}\0{target}\0{cors:?}\0{integrity}"), target, cors, integrity, policy: element_policy(dom, n) })
+    }
+
+    /// The sheet of a `link` element whose file is complete. The bindings call it (`link.sheet`).
+    pub(crate) fn link_sheet(&mut self, dom: &Dom, n: NodeId) -> Option<LinkSheet> {
+        let key = self.link_source(dom, n)?.key;
+        if !self.doc_sheets.iter().any(|s| s.node == n && s.key == key) {
+            // The element is new, or it has new attributes.
+            self.collect(dom);
+        }
+        let source = self.link_source(dom, n)?;
+        let id = self.doc_sheets.iter().find(|s| s.node == n && s.key == source.key)?.file?;
+        let file = self.slots[id].file.as_ref()?;
+        Some(LinkSheet { id, href: source.target, readable: file.text.is_some() })
+    }
+
+    /// The text of the file of a `LinkSheet`, if the document can read it.
+    pub(crate) fn link_sheet_text(&self, id: usize) -> Option<&str> {
+        self.slots.get(id)?.file.as_ref()?.text.as_deref()
+    }
+
+    /// The slot that the document uses for a `link` element: the slot of its file, or a slot with the rules that a
+    /// script gave to the sheet.
+    fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<String>) {
+        let Some(rules) = dom.edited_rules(n, &file.to_string()) else { return (file, None) };
+        let Some(base) = self.slots[file].file.as_ref().map(|f| f.base.clone()) else { return (file, None) };
+        let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_deref() == Some(rules)) {
+            Some(s) => s.slot,
+            None => {
+                let slot = self.new_slot(None);
+                self.install_sheet(slot, rules, &base, media_list(media), 0, &ImportLayers::default());
+                slot
+            }
+        };
+        (slot, Some(rules.to_string()))
+    }
+
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
     fn collect(&mut self, dom: &Dom) {
@@ -1696,30 +1791,25 @@ impl Core {
             } else if dom.is_html(n, "style") || dom.is_html(n, "link") || crate::svg::inline::is_svg(dom, n, "style") {
                 let media = media_of(n);
                 // A `style` element of SVG is a style sheet of the document, as a `style` element of HTML is.
-                let (key, link) = if !dom.is_html(n, "link") {
-                    (format!("s{media}\0{}", dom.sheet_text(n)), None)
+                let link = if dom.is_html(n, "link") {
+                    let Some(link) = self.link_source(dom, n) else { continue };
+                    Some(link)
                 } else {
-                    let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
-                    let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet") && !rel.split_ascii_whitespace().any(|t| t == "alternate");
-                    // A script disables a sheet with the `disabled` attribute (`link.disabled = true`).
-                    let is_sheet = is_sheet && dom.attr(n, "disabled").is_none();
-                    let Some(href) = dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty()) else { continue };
-                    let target = resolve(&self.base_url, href);
-                    let cors = cors_mode(dom, n);
-                    let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
-                    (format!("l{media}\0{target}\0{cors:?}\0{integrity}"), Some((target, cors, integrity, element_policy(dom, n))))
+                    None
                 };
+                let is_link = link.is_some();
+                let key = link.as_ref().map_or_else(|| format!("s{media}\0{}", dom.sheet_text(n)), |l| l.key.clone());
                 // A `style` element in a shadow tree with the text of another one has the sheet of that one:
                 // each instance of a component has the same text.
-                let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && link.is_none()));
-                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
+                let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && !is_link));
+                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.file.unwrap_or(s.slot));
                 let slot = match found {
                     Some(slot) => slot,
                     None => {
-                        let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
+                        let media = media_list(&media);
                         let slot = self.new_slot(None);
                         match link {
-                            Some((target, cors, integrity, policy)) => self.load_sheet_with(slot, &target, media, 0, ImportLayers::default(), (cors, integrity, policy)),
+                            Some(l) => self.load_sheet_with(slot, &l.target, media, 0, ImportLayers::default(), (l.cors, l.integrity, l.policy)),
                             None => {
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0, &ImportLayers::default());
@@ -1728,10 +1818,12 @@ impl Core {
                         slot
                     }
                 };
+                let file = is_link.then_some(slot);
+                let (slot, edited) = if is_link { self.edited_slot(dom, n, slot, &media, &old) } else { (slot, None) };
                 if scope.is_none() {
                     self.top_slots.push(slot);
                 }
-                self.doc_sheets.push(DocSheet { node: n, key, slot, scope });
+                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope });
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
@@ -1754,7 +1846,7 @@ impl Core {
                 let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
                 let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
                 let slot = found.unwrap_or_else(|| {
-                    let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] };
+                    let media = media_list(media);
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
                     self.install_sheet(slot, text, &base, media, 0, &ImportLayers::default());
@@ -1763,7 +1855,7 @@ impl Core {
                 if scope.is_none() {
                     self.top_slots.push(slot);
                 }
-                self.doc_sheets.push(DocSheet { node: root, key, slot, scope });
+                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope });
             }
         }
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
@@ -3864,7 +3956,7 @@ impl Page {
         let core = &mut *self.c;
         let mut events = std::mem::take(&mut core.resource_events);
         for (slot, ok) in std::mem::take(&mut core.sheet_done) {
-            if let Some(sheet) = core.doc_sheets.iter().find(|s| s.slot == slot) {
+            if let Some(sheet) = core.doc_sheets.iter().find(|s| s.file == Some(slot)) {
                 events.push((sheet.node, ok));
             }
         }

@@ -2374,16 +2374,24 @@ pub trait DomTree {
     /// content is the same as at the time of the change.
     fn sheet_text(&self, n: NodeId) -> String {
         let text = self.text_content(n);
-        match self.element(n).and_then(|e| e.sheet_rules.as_ref()) {
-            Some((source, rules)) if *source == text => rules.clone(),
-            _ => text,
+        match self.edited_rules(n, &text) {
+            Some(rules) => rules.to_string(),
+            None => text,
         }
     }
 
-    /// Sets the rules of a `style` element that a script changed. `source` is the text content of the element.
-    fn set_sheet_rules(&mut self, n: NodeId, source: &str, rules: &str) {
+    /// The rules that a script gave to the sheet of an element, if `source` is the source at the time of the change.
+    fn edited_rules(&self, n: NodeId, source: &str) -> Option<&str> {
+        let (from, rules) = self.element(n)?.sheet_rules.as_ref()?;
+        (from == source).then_some(rules.as_str())
+    }
+
+    /// Sets the rules of a `style` element or of a `link` element that a script changed. `source` is the text
+    /// content of a `style` element, or the number of the load of a `link` element (`page::LinkSheet`). `None` gives
+    /// the element the rules of its source again.
+    fn set_sheet_rules(&mut self, n: NodeId, source: &str, rules: Option<&str>) {
         if let Some(e) = self.element_mut(n) {
-            e.sheet_rules = Some((source.to_string(), rules.to_string()));
+            e.sheet_rules = rules.map(|r| (source.to_string(), r.to_string()));
             // The rules of the document are different now: all styles are unknown.
             touch(self.vm_mut(), n);
         }

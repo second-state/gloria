@@ -127,7 +127,6 @@ const ABSENT: &str = "
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
-    document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
     Audio screen.orientation
