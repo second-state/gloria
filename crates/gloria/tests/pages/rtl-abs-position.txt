@@ -1,0 +1,31 @@
+viewport <anon> 0,0 400x770
+  block <html> 0,0 400x760
+    block <body> 0,0 400x760
+      block <div> 0,0 300x60
+        block <div#block> 243,0 50x20
+      block <div> 0,70 300x60
+        line 0,70 300x20
+          text "אב" 280,70 20x20
+        block <span#inline> 230,70 50x20
+      block <div> 0,140 300x60
+        block <div> 0,140 220x0
+        block <div#inner> 160,140 50x20
+      block <div> 0,210 300x60
+        block <div> 100,210 200x0
+        block <div#ltr-in-rtl> 100,210 50x20
+      block <div> 0,280 300x60
+        block <div#over> 230,280 50x20
+      block <div> 0,350 300x60
+        block <div#over-ltr> 10,350 50x20
+      block <div> 0,420 300x60
+        block <div#wide> -40,420 340x20
+      flex <div> 0,490 310x60
+        block <div#flex> 255,490 50x20
+      grid <div> 0,560 300x60
+        block <div#area> 0,560 200x20
+        block <div#area-static> 50,560 50x20
+        block <div#grid> 250,560 50x20
+      block <div> 0,630 300x60
+        block <div#rel> 220,630 50x20
+      block <div> 0,700 300x60
+        block <div#rel-ltr> 10,700 50x20

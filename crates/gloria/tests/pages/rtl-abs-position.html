@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- Absolutely positioned boxes in containing blocks from right to left (CSS 2.2, section 10.3.7): the static
+     position is at the right, and over-constrained offsets ignore `left`. -->
+<style>
+body { margin: 0; font-size: 20px; line-height: 20px; }
+.cb { position: relative; width: 300px; height: 60px; margin-bottom: 10px; }
+.a { position: absolute; width: 50px; height: 20px; }
+</style>
+<!-- A block-level box: its right margin edge is at the right edge of the content. -->
+<div class="cb" dir="rtl"><div class="a" id="block" style="margin-right: 7px"></div></div>
+<!-- An inline-level box after two letters: its right edge is at the left end of the letters. -->
+<div class="cb" dir="rtl">&#x5D0;&#x5D1;<span class="a" id="inline"></span></div>
+<!-- The static position is in a block from right to left, and the containing block is from left to right. -->
+<div class="cb"><div dir="rtl" style="width: 200px; padding: 0 10px"><div class="a" id="inner"></div></div></div>
+<!-- The static position is in a block from left to right, and the containing block is from right to left. -->
+<div class="cb" dir="rtl"><div dir="ltr" style="width: 200px"><div class="a" id="ltr-in-rtl"></div></div></div>
+<!-- `left`, `width`, and `right` do not agree: `left` is ignored. -->
+<div class="cb" dir="rtl"><div class="a" id="over" style="left: 10px; right: 20px"></div></div>
+<div class="cb"><div class="a" id="over-ltr" style="left: 10px; right: 20px"></div></div>
+<!-- Two `auto` margins and a box that is too wide: the box overflows at the left. -->
+<div class="cb" dir="rtl"><div class="a" id="wide" style="left: 0; right: 0; width: 340px; margin: 0 auto"></div></div>
+<!-- A flex container and a grid from right to left. -->
+<div class="cb" dir="rtl" style="display: flex; padding: 0 5px"><div class="a" id="flex"></div></div>
+<div class="cb" dir="rtl" style="display: grid; grid-template-columns: 100px 100px 100px">
+  <div class="a" id="grid"></div>
+  <div class="a" id="area" style="grid-column: 2; width: auto; left: 0; right: 0"></div>
+  <div class="a" id="area-static" style="grid-column: 3"></div>
+</div>
+<!-- A box with `position: relative`: `right` wins over `left` in a containing block from right to left. -->
+<div class="cb" dir="rtl"><div id="rel" style="position: relative; left: 10px; right: 30px; width: 50px; height: 20px"></div></div>
+<div class="cb"><div id="rel-ltr" style="position: relative; left: 10px; right: 30px; width: 50px; height: 20px"></div></div>
+<!-- The initial containing block of a document from right to left is in rtl-root.html. -->

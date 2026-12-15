@@ -10,6 +10,7 @@
 //! reads and writes the same state (`js/editing.rs`).
 
 pub(crate) mod commands;
+pub(crate) mod format;
 pub(crate) mod geom;
 
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pos};

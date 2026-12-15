@@ -1439,6 +1439,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // The positioned children. A child with a grid position has its grid area as its containing block, if the
     // grid is its containing block.
     let container = cx.abs_container(b);
+    let abs_rtl = style.direction == Direction::Rtl;
     for c in b.children.iter().filter(|c| c.is_out_of_flow()) {
         let cs = &c.style;
         let lines = [(&cs.grid_column_start, &cs.grid_column_end), (&cs.grid_row_start, &cs.grid_row_end)];
@@ -1448,13 +1449,16 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             None => false,
         };
         if no_position || !contained || cx.is_measuring() {
-            cx.push_abs(c, Point::new(ox, oy));
+            cx.push_abs(c, Point::new(if abs_rtl { ox + content_w } else { ox }, oy), abs_rtl);
             continue;
         }
         let mut edges = [(0.0f32, 0.0f32); 2];
         for axis in 0..2 {
             let pos = if axis == COL { col_pos } else { row_pos };
-            let (pad_start, pad_end, size) = if axis == COL {
+            // The column lines of a grid from right to left go from the right edge.
+            let (pad_start, pad_end, size) = if axis == COL && abs_rtl {
+                (dims.padding.right, dims.padding.left, content_w)
+            } else if axis == COL {
                 (dims.padding.left, dims.padding.right, content_w)
             } else {
                 (dims.padding.top, dims.padding.bottom, content_h)
@@ -1476,8 +1480,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             };
             edges[axis] = (start, (end - start).max(0.0));
         }
-        let rect = Rect::new(ox + edges[COL].0, oy + edges[ROW].0, edges[COL].1, edges[ROW].1);
-        let child = cx.layout_abs_in(c, rect, Point::new(rect.x, rect.y));
+        let col_start = if abs_rtl { content_w - edges[COL].0 - edges[COL].1 } else { edges[COL].0 };
+        let rect = Rect::new(ox + col_start, oy + edges[ROW].0, edges[COL].1, edges[ROW].1);
+        let static_x = if abs_rtl { rect.right() } else { rect.x };
+        let child = cx.layout_abs_in(c, rect, Point::new(static_x, rect.y), abs_rtl);
         frag.children.push(child);
     }
 
@@ -1527,7 +1533,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 m.top,
                 align_of(style, item.b),
             );
-        let (rx, ry) = cx.relative_offset(cs, Cb { width: aw, height: Some(ah) });
+        let (rx, ry) = cx.relative_offset(cs, Cb { width: aw, height: Some(ah) }, rtl);
         f.rect.x = ox + ax + x + rx;
         f.rect.y = oy + ay + y + ry;
         // The baseline of the container is the baseline of the first item of the first row.

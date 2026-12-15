@@ -346,6 +346,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is in `paint::build::SelectionPaint`. `user-select` and `::selection` are done. The `copy`, `cut`, and `paste`
   events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
   A selection belongs to one document: a new path that reads a selection reads the one of the document of the caller.
+  `Selection.modify` and the arrow keys move the focus with `Map::moved`; `left` and `right` are moves on the
+  screen (`Map::visual_step`), also in bidirectional text. A boundary point at a change of the direction has its
+  place in the fragment with the direction of the block (`Map::text_place`).
 - Editing hosts are done: `contenteditable`, `designMode`, the keys, the input events, undo and redo, the editing
   commands, and the paste (`docs/browser-design.md`, section 7, "Editing hosts", has the lists of the input types
   and of the commands; tests: `crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).
@@ -354,6 +357,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   variant of `js::editing::Edit`, so it gets the events, the history, and the checks of the editing host.
   A new path that puts HTML of the clipboard or of another document into the tree calls `commands::sanitize`.
   A new command of `execCommand` must be in `COMMANDS` of `js/editing.rs` and in the table of the design.
+  The commands for formats, links, lists, the indent, the alignment, and blocks are in `editing/format.rs`
+  (`format::Command`). A value of a script goes into an attribute of a new element with the functions of the
+  tree, never into HTML text. An element that a command made has no style in the same call: `format::blockish`
+  knows it by its name. A command of a script gives no `beforeinput` event.
+  The events of a composition (`CompositionEvent`) are done for text controls and editing hosts (`Page::compose`,
+  `Page::finish_composition` in `input/editing.rs`; section 7, "The events of a composition"; tests:
+  `crates/gloria/tests/composition_events.rs`). A `KeyDown` of the host ends a composition without text.
+  The input events of a paste and of `Page::replace_text` in an editing host have a `dataTransfer`.
 - The form controls (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation"):
   - Constraint validation is in Rust (`forms::problems`; `forms/number.rs` has the numbers, the dates, and the steps
     of each input type). The validity selectors, the bindings, and the submission read that one result. A script
@@ -418,6 +429,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   order; the host draws it from right to left (`docs/embedding.md`). A new per-run structure of the inline layout adds
   its bytes to the meter (`BIDI_BYTES_PER_CHAR`). The caret of a text control moves in logical order. The tests are
   `tests/bidi_style.rs`, `tests/bidi_layout.rs`, and `crates/gloria-ref/pages/bidi.html`.
+  `direction: rtl` is done for the scroll origin, the static position of an absolutely positioned box,
+  `text-overflow`, and list markers (tests: `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`). A scroll offset
+  is a value of CSSOM View: in a box or a document from right to left, the horizontal offset is zero at the
+  start and negative to the left (`paint::build::ScrollRange`, `Page::scroll_range`). New code that limits a
+  scroll offset uses the range, not `0..max`.
 - Line breaking is done (`crates/gloria/src/linebreak/`, `layout/linebreak.rs`, `layout/inline.rs`;
   `docs/browser-design.md`, section 6, "Inline layout", has the rules and what is not done). `linebreak` is UAX 14
   of Unicode 17.0.0 with the default behavior of the tailorable rules; `scripts/gen-linebreak-tables.py` writes

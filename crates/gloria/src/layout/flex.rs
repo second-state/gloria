@@ -155,7 +155,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
 
     for c in &b.children {
         if c.is_out_of_flow() {
-            cx.push_abs(c, Point::new(dims.content_x(), dims.content_y()));
+            // The static position is the start corner of the content box (CSS Flexible Box Layout 1, section 4.1).
+            let rtl = style.direction == Direction::Rtl;
+            cx.push_abs(c, Point::new(dims.content_x() + if rtl { content_w } else { 0.0 }, dims.content_y()), rtl);
         }
     }
 
@@ -603,7 +605,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for item in items {
         let Some(mut f) = item.frag else { continue };
         let (x, y) = if row { (item.main_pos, item.cross_pos) } else { (item.cross_pos, item.main_pos) };
-        let (rx, ry) = cx.relative_offset(&item.b.style, item_cb);
+        let (rx, ry) = cx.relative_offset(&item.b.style, item_cb, rtl);
         f.rect.x = ox + x + rx;
         f.rect.y = oy + y + ry;
         if first_baseline.is_none() {

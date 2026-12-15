@@ -144,3 +144,12 @@ pub fn auto_ancestor(dom: &Dom, n: NodeId) -> Option<NodeId> {
     }
     None
 }
+
+/// The principal direction of the document that the page shows: the direction of the viewport and of the
+/// initial containing block. It is the computed `direction` of the `body` element of an HTML document, or of
+/// the root element if no `body` element is there (CSS Writing Modes 4, section 8).
+pub fn principal(dom: &Dom) -> Direction {
+    let Some(root) = dom.root_element() else { return Direction::Ltr };
+    let body = if dom.is_html(root, "html") { dom.children(root).find(|c| dom.is_html(*c, "body")) } else { None };
+    body.and_then(|b| dom.style(b)).or_else(|| dom.style(root)).map_or(Direction::Ltr, |s| s.direction)
+}

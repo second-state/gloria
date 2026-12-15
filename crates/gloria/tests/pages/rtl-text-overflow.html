@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- `text-overflow` on lines from right to left: the content overflows at the left, and the ellipsis is at the
+     left end of the line. A character is 10 pixels wide, and the ellipsis too. -->
+<style>
+body { margin: 0; font-size: 20px; line-height: 20px; }
+.e { width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-bottom: 10px; }
+</style>
+<!-- 15 Hebrew letters: 9 letters stay, at the right. -->
+<div class="e" dir="rtl" id="a">&#x5D0;&#x5D1;&#x5D2;&#x5D3;&#x5D4;&#x5D5;&#x5D6;&#x5D7;&#x5D8;&#x5D9;&#x5DA;&#x5DB;&#x5DC;&#x5DD;&#x5DE;</div>
+<!-- Latin text in a block from right to left: the start of the Latin text is at the left, and it goes away. -->
+<div class="e" dir="rtl" id="b">abcdefghijklmno</div>
+<!-- An inline box that crosses the limit becomes shorter at its left. -->
+<div class="e" dir="rtl" id="c">&#x5D0;&#x5D1;&#x5D2;&#x5D3;<span id="s">&#x5D4;&#x5D5;&#x5D6;&#x5D7;&#x5D8;&#x5D9;&#x5DA;&#x5DB;</span>&#x5DC;&#x5DD;</div>
+<!-- An atomic inline that does not fit goes away. -->
+<div class="e" dir="rtl" id="d">&#x5D0;&#x5D1;&#x5D2;&#x5D3;&#x5D4;&#x5D5;<span style="display: inline-block; width: 50px; height: 10px"></span></div>
+<!-- `clip` has no ellipsis, and the content that fits has no ellipsis. -->
+<div class="e" dir="rtl" id="f" style="text-overflow: clip">&#x5D0;&#x5D1;&#x5D2;&#x5D3;&#x5D4;&#x5D5;&#x5D6;&#x5D7;&#x5D8;&#x5D9;&#x5DA;&#x5DB;&#x5DC;&#x5DD;&#x5DE;</div>
+<div class="e" dir="rtl" id="g">&#x5D0;&#x5D1;&#x5D2;</div>
+<!-- Hebrew text in a block from left to right: the logical start of the Hebrew text is at the right, and it goes away. -->
+<div class="e" id="h">&#x5D0;&#x5D1;&#x5D2;&#x5D3;&#x5D4;&#x5D5;&#x5D6;&#x5D7;&#x5D8;&#x5D9;&#x5DA;&#x5DB;&#x5DC;&#x5DD;&#x5DE;</div>

@@ -70,7 +70,7 @@
     static { props(this, pointerF, (o) => o.#d); }
   }
   const keyF = { key: '', code: '', location: 0, repeat: false, isComposing: false, ...modF };
-  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, Unidentified: 229 };
+  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, Unidentified: 229, Process: 229 };
   class KeyboardEvent extends UIEvent {
     #d;
     constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, keyF); }
@@ -87,17 +87,31 @@
   class InputEvent extends UIEvent {
     #d;
     #ranges;
+    // The content of a paste or of a replacement in an editing host, or null.
+    #transfer;
     constructor(type, init) {
       super(eventType(arguments.length, type), init);
       this.#d = fill(init, inputF);
+      const transfer = member(init, 'dataTransfer');
+      if (transfer !== undefined && transfer !== null && !S.isTransfer(transfer)) throw new TypeError('The member dataTransfer is not a DataTransfer');
+      this.#transfer = transfer === undefined ? null : transfer;
       const ranges = member(init, 'targetRanges');
       this.#ranges = ranges === undefined ? [] : seq(ranges, S.staticRangeItem);
     }
     static {
       props(this, inputF, (o) => o.#d);
       S.setTargetRanges = (event, ranges) => { event.#ranges = ranges; };
+      S.setDataTransfer = (event, transfer) => { event.#transfer = transfer; };
     }
+    get dataTransfer() { return this.#transfer; }
     getTargetRanges() { return [...this.#ranges]; }
+  }
+  // The events of a composition of the input method (UI Events, section 3.8).
+  const compositionF = { data: '' };
+  class CompositionEvent extends UIEvent {
+    #d;
+    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, compositionF); }
+    static { props(this, compositionF, (o) => o.#d); }
   }
   const focusF = { relatedTarget: null };
   class FocusEvent extends UIEvent {
@@ -129,7 +143,7 @@
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, animationF); }
     static { props(this, animationF, (o) => o.#d); }
   }
-  exposeEvents({ UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, SubmitEvent, TransitionEvent, AnimationEvent, ToggleEvent });
+  exposeEvents({ UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, CompositionEvent, FocusEvent, SubmitEvent, TransitionEvent, AnimationEvent, ToggleEvent });
 
   // ---- Event handlers (`onclick`) ----
 
@@ -465,9 +479,9 @@
     get clientHeight() { return clientSize(this, 1); },
     get clientLeft() { return $.rect(this)[6] === 0 ? 0 : Math.round(px(this, 'border-left-width')); },
     get clientTop() { return $.rect(this)[6] === 0 ? 0 : Math.round(px(this, 'border-top-width')); },
-    // The size of the content of a scroll container that is not the viewport is not known here: the result is the client size.
-    get scrollWidth() { return isRoot(this) ? $.viewport()[5] : clientSize(this, 0); },
-    get scrollHeight() { return isRoot(this) ? $.viewport()[6] : clientSize(this, 1); },
+    // The size of the scrollable overflow: the client size and the part of the content that is not in it.
+    get scrollWidth() { return isRoot(this) ? $.viewport()[5] : clientSize(this, 0) + Math.round($.scrollArea(this)[0]); },
+    get scrollHeight() { return isRoot(this) ? $.viewport()[6] : clientSize(this, 1) + Math.round($.scrollArea(this)[1]); },
     get scrollLeft() { return isViewportElement(this) ? $.viewport()[3] : $.scroll(this)[0]; },
     set scrollLeft(v) { v = num(v); if (isViewportElement(this)) $.scrollTo(v, $.viewport()[4]); else $.setScroll(this, v, $.scroll(this)[1]); },
     get scrollTop() { return isViewportElement(this) ? $.viewport()[4] : $.scroll(this)[1]; },
@@ -476,12 +490,17 @@
       // `(boolean or ScrollIntoViewOptions)`. The engine scrolls the start of the element to the start of the view.
       if (arg !== null && (typeof arg === 'object' || typeof arg === 'function')) {
         enumMember(arg, 'behavior', ['auto', 'instant', 'smooth']);
-        enumMember(arg, 'block', ['start', 'center', 'end', 'nearest']);
         enumMember(arg, 'container', ['all', 'nearest']);
-        enumMember(arg, 'inline', ['start', 'center', 'end', 'nearest']);
       }
-      const r = $.rect(this);
-      $.scrollTo(r[4], r[5]);
+      // `true` and no argument: the top edge. `false`: the bottom edge. The default of the inline axis is `nearest`.
+      let block = arg === false ? 2 : 0, inline = 3;
+      if (arg !== null && (typeof arg === 'object' || typeof arg === 'function')) {
+        const names = ['start', 'center', 'end', 'nearest'];
+        const b = enumMember(arg, 'block', names), i = enumMember(arg, 'inline', names);
+        if (b !== undefined) block = names.indexOf(b);
+        if (i !== undefined) inline = names.indexOf(i);
+      }
+      $.scrollIntoView(this, block, inline);
     },
     scrollTo(x, y) {
       [x, y] = scrollPoint(x, y);

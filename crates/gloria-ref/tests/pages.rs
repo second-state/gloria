@@ -735,6 +735,15 @@ fn editable_page_selects_and_edits() {
     let shown = render_page(&page, &text);
     run_script(&mut page, &text, &clock, "wait 530").expect("the steps");
     assert_ne!(shown.data(), render_page(&page, &text).data());
+    // A button of the tools runs a command for the block of the caret. The press keeps the focus in the host.
+    let (x, y, _, _) = rect(&mut page, "tools");
+    let list = page.eval("(() => { const r = document.querySelector('[data-command=insertUnorderedList]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2].join(); })()").expect("a place");
+    assert!(x >= 0.0 && y >= 0.0);
+    run_script(&mut page, &text, &clock, &format!("click {list}")).expect("the steps");
+    let html = page.eval("document.getElementById('editor').innerHTML").expect("the content");
+    assert!(html.starts_with("<ul><li>NewType here. "), "{html}");
+    let log = page.eval("document.getElementById('log').textContent").expect("the log");
+    assert!(log.ends_with("input insertUnorderedList"), "{log}");
 }
 
 #[test]

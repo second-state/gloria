@@ -508,7 +508,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
             let margin = cx.dims(&spanner.style, content_w).margin;
             let span_cb = Cb { width: content_w, height: inner_h };
             let placed = cx.layout_block_level(spanner, span_cb, &mut FloatCtx::new(), Point::default(), y + margin.top, Some(style));
-            let (_, ry) = cx.relative_offset(&spanner.style, span_cb);
+            let (_, ry) = cx.relative_offset(&spanner.style, span_cb, false);
             y = placed.fragment.rect.y - ry + placed.fragment.rect.height + margin.bottom;
             spans.push((cols.len(), placed.fragment));
             start = at.max(start);

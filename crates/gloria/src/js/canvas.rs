@@ -147,7 +147,7 @@ fn finite_nums<const N: usize>(vm: &mut Vm, args: &[Value], what: &str) -> JsRes
     }
 }
 
-fn css_color(text: &str) -> Option<CssColor> {
+pub(crate) fn css_color(text: &str) -> Option<CssColor> {
     let mut input = cssparser::ParserInput::new(text);
     let mut parser = cssparser::Parser::new(&mut input);
     let color = parse_color(&mut parser).ok()?;

@@ -1117,6 +1117,10 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
   characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
   stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
+  The content of a paragraph from right to left overflows at the left: there the left part of the content goes
+  away, and the ellipsis is at the left end of the line. The cut is visual: a text fragment loses the characters
+  on the side of the cut, which are its last characters if the fragment and the cut have the same direction, and
+  its first characters if not (Latin text in a paragraph from right to left loses its start).
 - Bidirectional text: `crate::bidi` is the Unicode Bidirectional Algorithm (UAX 9, Unicode 17.0.0) with all rules
   (P2 and P3, X1 to X10, W1 to W7, N0 to N2, I1 and I2, L1 and L2). `scripts/gen-bidi-tables.py` writes its tables from
   the files of `scripts/get-ucd.sh`. `tests/bidi_conformance.rs` runs `BidiTest.txt` and `BidiCharacterTest.txt`
@@ -1141,11 +1145,27 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - A box with `direction: rtl`: the flex row starts at the right; the cross axis of a flex column starts at the right;
   the first column of a grid, of a table, and of a multi-column container is at the right; `justify-self: start` is the right side of a grid area;
   a block box whose margins are over-constrained gives the free space to its left margin; the list marker is at the right
-  of the list item. These are not done for `rtl`: the static position of an absolutely positioned box, the
-  over-constrained offsets of an absolutely positioned box, the absolutely positioned children of a grid, the
-  ellipsis of `text-overflow`, the visual order of the text of a list marker, the scroll origin of a scroll
-  container, and the initial containing block (a root with `dir=rtl` makes its content go from right to left, but the
-  page scrolls from the left). The tests are `crates/gloria/tests/bidi_layout.rs` and `crates/gloria-ref/pages/bidi.html`.
+  of the list item; the content of a scroll container overflows to the left ("Overflow and scrolling").
+- An absolutely positioned box in a containing block with `direction: rtl` (CSS 2.2, section 10.3.7): if `left`,
+  `width`, and `right` do not agree, `left` is ignored; a box with two `auto` margins that is too wide overflows
+  at the left. If `left` and `right` are `auto`, the box is at its static position, and the direction of the
+  block that has the static position decides the side: in a block from right to left, the right margin edge of
+  the box is at the right edge of the content, or at the place in the line where the box is in logical order
+  (`AbsPending::rtl`). The same for the static position in a flex container and in a grid. The grid area of an
+  absolutely positioned child of a grid from right to left counts its column lines from the right.
+- The initial containing block has the principal direction of the document ("Overflow and scrolling"): a root
+  element that is narrower than the viewport is at the right, and the rules above apply to the boxes whose
+  containing block is the viewport.
+- The text of a list marker outside of the list item is one paragraph with the direction of the marker
+  (`inline::marker_runs`): each run of one level is a text fragment, and the fragments are in visual order. The
+  marker `1.` of a list from right to left shows as `.1`. A marker in the line is text of the line.
+- A box with `position: relative` and with `left` and `right`: `right` wins if the containing block is from
+  right to left (CSS 2.2, section 9.4.3). A float and a spanner of a multi-column container use `left`.
+- Not done for `rtl`: the caret of a text control moves in logical order, not in visual order (the caret of the
+  selection of a document and `Selection.modify` with `left` and `right` are visual, section 7); a float has
+  no logical values (`inline-start`, `inline-end`).
+  The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
+  `crates/gloria-ref/pages/bidi.html`.
 
 ### Flex layout
 
@@ -1246,7 +1266,8 @@ end is outside of the column; the next content starts the next column. `break-be
   has no second layout.
 - A container with a `height` or a `max-height` has columns that are not higher. The content that does not fit makes
   more columns in the inline direction, outside of the content box. For `direction: rtl` these columns are at the
-  left of the content box, and the container does not scroll to them ("Inline layout": the scroll origin).
+  left of the content box, and a container that scrolls reaches them with a negative scroll offset ("Overflow and
+  scrolling").
 - `column-fill: auto` with a height fills each column to the height. Without a height, the content is in the first column.
 - A container makes at most 1000 columns. The content after the last break stays in the last column.
 
@@ -1343,6 +1364,24 @@ The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol
   child gives to that child. A change of a transform runs no layout: the page calculates the rectangles again.
 - `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
 - The page keeps a scroll offset for the viewport and for each scroll container (by `NodeId`). The display list applies the offsets.
+- The scroll origin is the start of the content (CSSOM View, section 4, "scrolling area"). The content of a box
+  from left to right overflows to the right: the offset `x` is from zero to a positive number, and content at the
+  left of the padding box cannot be reached. The content of a box with `direction: rtl` overflows to the left:
+  `x` is from a negative number to zero, and content at the right of the padding box cannot be reached.
+  `paint::build::ScrollRange` is the range of a box (`overflow_range`, `scroll_range`, `viewport_range`). The code
+  that applies an offset subtracts it from the place of the content; it has no case for the direction.
+- The direction of the viewport and of the initial containing block is the principal direction of the document
+  (`direction::principal`): the computed `direction` of the `body` element, or of the root element if there is no
+  `body` element (CSS Writing Modes 4, section 8). The box of the root element keeps its own direction.
+- After each layout the page records the range of each box whose content overflows (`Core::scroll_areas`), and it
+  puts the offset of each scroll container into its range. A write of `scrollLeft`, `scrollTop`, and `scrollTo`
+  makes the layout current and puts the value into the range; an element that is not a scroll container keeps
+  the offset zero. `scrollWidth` and `scrollHeight` are the client size plus the size of the range, also for a
+  box with `overflow: visible`.
+- `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
+  `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
+  `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. The move has no
+  animation (`behavior` is read and not used), and a box with `position: fixed` gets no special case.
 - The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
@@ -2315,9 +2354,28 @@ a forced line break makes an empty text fragment that marks the end of its line.
   columns has one fragment for each column, and the map reads each of them.
 - A range gives rectangles (`Map::range_parts`): one part for each text fragment that the range touches, and one
   part for each replaced box in the range. The parts of a line that wraps are in each of its lines.
-- The keys move the focus of the selection in logical order: by a character, by a word, to the edge of the line,
+- The keys move the focus of the selection: by a character, by a word, to the edge of the line,
   and to the line above or below at the same horizontal place. The line below the last line of a column is the
   first line of the next column.
+- The left and the right arrow key move by one place on the screen (`Map::visual_step`): the next place of the
+  line on that side, also in text of the other direction. At the end of a line the move goes to the start of
+  the next line in the order of the text, or to the end of the line before; the direction of the block says
+  which. The moves by a word and to the edge of a line use the direction of the element: `right` is forward in
+  an element from left to right.
+- A boundary point at a change of the direction of the text has two places on the line. Its place is in the
+  fragment that has the direction of the block (`Map::text_place`). Thus each place of a line between two
+  characters has a boundary point. Not done: the end of a line whose last fragment has the other direction
+  has its place at the end of that fragment, not at the edge of the line.
+- `Selection.modify(alter, direction, granularity)` moves the focus with the same functions (`Map::moved`;
+  `$.selModify` in `js/editing.rs`). `alter` is `move` or `extend`. `direction` is `forward`, `backward`
+  (the order of the text), `left`, or `right` (the screen). `granularity` is `character`, `word`, `line`,
+  `lineboundary`, `paragraph`, `paragraphboundary`, or `documentboundary`. The keywords are not
+  case-sensitive, and another word changes nothing (`sentence` and `sentenceboundary` are not implemented).
+  A paragraph is the lines of one block. `paragraph` goes to the next paragraph at the same horizontal place;
+  without a next paragraph it goes to the edge of the paragraph. A move by a character from a range goes to
+  the end of the range on that side. In an editing host the focus stays in the host. A document of another
+  frame has no layout in the call, so the call changes nothing there. The call counts as steps of the task
+  for each line of the document.
 
 The input of the user:
 
@@ -2385,8 +2443,12 @@ An edit is one task with three steps (`js::editing::edit`):
 
 The events are `InputEvent` objects. `getTargetRanges()` of a `beforeinput` event has one `StaticRange`: the range
 that the edit changes (for a deletion at a collapsed selection: the content that goes away). The `input` event
-and the history events have no ranges. `dataTransfer` is not implemented: the event of a paste has `data` null
-for HTML and the text for plain text.
+and the history events have no ranges. The events of a paste (`insertFromPaste`) and of a replacement
+(`insertReplacementText`) have `data` null and a `dataTransfer` object with the plain text (`text/plain`) and the
+HTML (`text/html`) of the content (Input Events, section 5.1.3). The object is in the read-only mode. The HTML
+is the HTML of the clipboard before the page removes the elements that run code: it is data for the listener.
+The other events have `dataTransfer` null. The events of a text control have the text in `data`, and
+`dataTransfer` is null.
 
 The input of the user and its `inputType`:
 
@@ -2394,7 +2456,8 @@ The input of the user and its `inputType`:
 |---|---|---|
 | Text (`InputEvent::Text`) | `insertText` | The text replaces the selection. |
 | A composition (`InputEvent::Composition`) | `insertCompositionText` | The text of the composition is in the document, and it replaces the text of the composition before it. A listener cannot cancel it. |
-| The end of a composition | `deleteCompositionText` | The text of the composition goes away. The committed text comes as `insertText`. |
+| Text in a composition session (`InputEvent::Text`) | `insertCompositionText` | The text that the user accepted replaces the text of the composition. A listener cannot cancel it. |
+| The end of a composition without text (`InputEvent::CompositionEnd`, a key) | `deleteCompositionText` | The text of the composition goes away. |
 | Backspace, Delete | `deleteContentBackward`, `deleteContentForward` | The selection, or one place before or after the caret. At the edge of a block the two blocks join. |
 | The same with Ctrl or Alt | `deleteWordBackward`, `deleteWordForward` | One word. |
 | The same with Meta | `deleteSoftLineBackward`, `deleteSoftLineForward` | To the edge of the line. |
@@ -2404,8 +2467,9 @@ The input of the user and its `inputType`:
 | Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, `Page::undo`, `Page::redo` | `historyUndo`, `historyRedo` | See "The history" below. |
 | `Page::cut`, Ctrl+X | `deleteByCut` | The selection goes to the clipboard and away. |
 | `Page::paste`, Ctrl+V | `insertFromPaste` | See "The paste" below. |
+| `Page::replace_text` | `insertReplacementText` | The text replaces the selection: the word of a spelling correction or of a suggestion of the keyboard of the host. |
 
-The arrow keys, Home, and End move the caret in logical order through the elements of the host, by the same
+The arrow keys, Home, and End move the caret through the elements of the host, by the same
 functions as the selection of a document. The caret does not leave the host.
 
 Rules of the changes:
@@ -2420,7 +2484,8 @@ Rules of the changes:
 - A selection whose two ends are not in one editing host is not edited.
 - A `plaintext-only` host takes text and line breaks only: a format does nothing, and HTML goes in as its text.
 
-The formats. A format command with a selection puts each selected text node into a `b`, `i`, or `u` element. If
+The formats. A format command with a selection puts each selected text node into a `b`, `i`, or `u` element
+(`s`, `sub`, and `sup` for the commands of a script). If
 all of the selected text has the format (by an element of the format, or by its computed style), the command
 takes the format away: it splits the `b`, `strong`, `i`, `em`, `u`, or `ins` element around the text. A format
 that comes only from a style sheet stays. With a collapsed selection, the next text that the user types gets the
@@ -2455,22 +2520,108 @@ depend on the case.
 | `delete`, `forwardDelete` | `deleteContentBackward`, `deleteContentForward` |
 | `insertParagraph`, `insertLineBreak` | the same names |
 | `bold`, `italic`, `underline` | `formatBold`, `formatItalic`, `formatUnderline` |
+| `strikeThrough`, `subscript`, `superscript` | `formatStrikeThrough`, `formatSubscript`, `formatSuperscript` |
+| `foreColor`, `backColor`, `hiliteColor`, `fontName` | `formatFontColor`, `formatBackColor`, `formatBackColor`, `formatFontName`; `data` is the value |
+| `fontSize`, `unlink`, `formatBlock`, `insertImage` | the empty string |
+| `createLink` | `insertLink`; `data` is the URL |
+| `removeFormat` | `formatRemove` |
+| `insertOrderedList`, `insertUnorderedList`, `insertHorizontalRule` | the same names |
+| `indent`, `outdent` | `formatIndent`, `formatOutdent` |
+| `justifyLeft`, `justifyCenter`, `justifyRight`, `justifyFull` | `formatJustifyLeft`, `formatJustifyCenter`, `formatJustifyRight`, `formatJustifyFull` |
 | `undo`, `redo` | `historyUndo`, `historyRedo` |
 | `selectAll` | none: the command selects the editing host of the selection, or the body |
+| `styleWithCSS`, `useCSS`, `defaultParagraphSeparator` | none: the command sets a state of the document |
+
+The commands for formats and blocks (`editing/format.rs`, `format::Command`). Each one is one edit: one `input`
+event and one step of the history. A `plaintext-only` host takes none of them (`execCommand` gives false).
+
+- `strikeThrough`, `subscript`, and `superscript` are formats as `bold` is: the elements are `s`, `sub`, and
+  `sup` (`strike` and `del` count as `s`). `subscript` takes `superscript` away, and the reverse.
+- `foreColor`, `fontName`, and `fontSize` put each selected text node into a `font` element with `color`,
+  `face`, or `size`. `backColor` and `hiliteColor` make a `span` element with `background-color`. A color must
+  be a color of CSS; a hexadecimal color without the number sign gets one; another value makes the command give
+  false. `fontSize` takes a number from 1 to 7 (a larger number is 7), or a number with a sign that is relative
+  to 3. With a collapsed selection these commands change nothing.
+- `createLink` puts the selected text into `a` elements with the URL in `href`, and it takes the old links of
+  that text away. `unlink` takes the `a` elements away; with a collapsed selection in a link, it takes that link
+  away. `insertImage` replaces the selection with an `img` element.
+- A value of a script (a URL, a color, a font name) goes into an attribute of a new element with the functions
+  of the tree, never into HTML text. Thus markup in a value makes no element, and a `javascript:` URL in a
+  link is content, as it is in the content of `innerHTML`: the command runs nothing.
+- `removeFormat` takes the format elements of the editing specification away from the selected text (`b`, `i`,
+  `font`, `span`, `code`, and the others of `format::FORMAT_ELEMENTS`). A link and a block stay.
+- `styleWithCSS` with a value that is not `false` makes the format commands write `span` elements with a
+  declaration (`font-weight: bold`, `color`, `font-family`, `font-size` with a keyword), and `indent` a `div`
+  element with `margin-left: 40px`. A command takes away a `span` element that has the declaration of its
+  format. `useCSS` is the old name with the opposite value.
+- The block commands work on the blocks of the selection (`format::blocks`): the nearest block around each line.
+  Inline content that is directly in the host goes into a new block first, one block for each line. The element
+  of a new block is `div`, or `p` after `defaultParagraphSeparator` with the value `p`; `insertParagraph` uses
+  the same name.
+- `formatBlock` takes `address`, `blockquote`, `dd`, `div`, `h1` to `h6`, `p`, and `pre`, with or without angle
+  brackets. A block with one of these names (or `dt`) becomes the new element, without its attributes. Another
+  block (a list item, for example) keeps its element, and its content goes into the new element.
+- `insertUnorderedList` and `insertOrderedList` make each block an `li` element; blocks that are next to each
+  other share one list. If each block is an item of a list of that kind, the command takes the list away: the
+  items become blocks, and the list splits. An item of a list of the other kind moves into a list of the new kind.
+- `indent` puts the blocks into a `blockquote` element, and an item of a list into a list in its list.
+  `outdent` moves a block out of the nearest `blockquote` element (or `div` element of `styleWithCSS`), and an
+  item out of its list: an item of a list in a list becomes an item of the outer list, and an item of an
+  outer list becomes a block.
+- The `justify` commands set `text-align` in the `style` attribute of each block and remove its `align` attribute.
+- `insertHorizontalRule` replaces the selection with an `hr` element. A block that the caret is in splits.
+- After a block command, a boundary point of the selection that was in a replaced element is in the new element.
 
 `queryCommandSupported` is true for these names and false for each other name. `copy`, `cut`, and `paste` are
 not commands here: `execCommand` gives false for them, because only the user starts a clipboard action
 (`Page::copy`, `cut`, `paste`). `queryCommandEnabled` is true if the command can work now. `queryCommandState`
-is true if the selected text has the format of `bold`, `italic`, or `underline`; `queryCommandValue` gives the
-same state as the text `true` or `false` for these three, and the empty string for the others.
+is true if the selected text has the format of a format command (by an element, or by its computed style), if
+the first block of the selection is an item of a list of the kind of a list command, if its computed
+`text-align` is the alignment of a `justify` command, and for `styleWithCSS` if the state is on.
+`queryCommandValue` gives the state as the text `true` or `false` for the commands with a state. For
+`foreColor`, `backColor`, `hiliteColor`, `fontName`, and `fontSize` it gives the computed value at the first text of
+the selection: a color as `rgb()` (for the background: the first color behind the text that is not
+transparent), the first font family, and the number from 1 to 7 of the font size. For `formatBlock` it gives the
+name of the block, and for `defaultParagraphSeparator` `div` or `p`. It gives the empty string for the others.
 `queryCommandIndeterm` is false. A page with a frame of the same origin in design mode can call the commands
 of the document of the frame; a deletion at a collapsed selection then removes one character of a text node,
 because the script has no layout of the other document.
 
-Not implemented: the other commands (lists, links, colors, alignment, `formatBlock`, `indent`, `styleWithCSS`),
-the events `compositionstart`, `compositionupdate`, and `compositionend` (`CompositionEvent` is not defined), a
-line under the text of a composition, `InputEvent.dataTransfer`, the drop of dragged content, spelling, and
-`Selection.modify`. A text control in an editing host edits as a text control.
+### The events of a composition
+
+A composition session is the time from the first `InputEvent::Composition` with text to its end
+(`input::Ime`; `Page::compose`, `Page::finish_composition` in `input/editing.rs`). A text control and an editing
+host have the same events in the same order (UI Events, section 3.8.5). The target is the element with the focus.
+
+| Input of the host | Events |
+|---|---|
+| The first `Composition` | `keydown`, `compositionstart`, `beforeinput`, `compositionupdate`, the change, `input`, `keyup` |
+| The next `Composition` | `keydown`, `beforeinput`, `compositionupdate`, the change, `input`, `keyup` |
+| `Text` in a session | `keydown`, `beforeinput`, `compositionupdate`, the change, `input`, `compositionend`, `keyup` |
+| `CompositionEnd`, or `Composition` with an empty text | the same, with `deleteCompositionText` |
+
+- The events are `CompositionEvent` objects. `data` of `compositionstart` is the selected text; `data` of the
+  others is the text of the composition, and `compositionend` has the text that stays (the empty string after an
+  end without text).
+- `compositionupdate` comes only if the text is not the text of the event before it.
+- The input events have `insertCompositionText` or `deleteCompositionText`, and `isComposing` is true. A
+  listener cannot cancel them.
+- The key events have the key `Process` and the key code 229. `isComposing` is true for the events between
+  `compositionstart` and `compositionend`. The page makes them only if the host sent no `KeyDown` for the input.
+- A listener that cancels `compositionstart` stops the session: the text of the input method does not show, and
+  no other event comes until the next `Composition`.
+- A `KeyDown` of the host, and a move of the focus, end the session without text. Thus a host sends the text
+  that the user accepted before it sends the key.
+- The text of a composition has a line under it. In a text control the text is not in the value; in an editing
+  host it is in the document, and `paint_selection` gives the builder of the display list the range
+  (`TextMark::underline`). The line is the same in the two places.
+
+The tests are `crates/gloria/tests/composition_events.rs`.
+
+Not implemented: the commands `insertBrOnReturn`, `enableObjectResizing`, `enableInlineTableEditing`,
+`enableAbsolutePositionEditor`, `contentReadOnly`, `decreaseFontSize`, `increaseFontSize`, and `heading`
+(other browsers removed them or never had them); a value format for the text that the user types next at a
+collapsed selection; the drop of dragged content (and `dataTransfer` of `insertFromDrop`); and spelling. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
 
@@ -2732,7 +2883,8 @@ pub enum PageEvent {
 - `Pump` has the field `text_input_changed`. It is true when the result of `text_input_state` is not the result of the
   pump before. The event `TextInputChanged` says the same thing.
 - `InputEvent` has `Composition { text, cursor }` and `CompositionEnd` for an input method. The composition shows in the
-  control with a line under it and is not in the value. `Text` commits text and ends a composition.
+  control with a line under it and is not in the value. `Text` commits text and ends a composition. Section 7,
+  "The events of a composition", has the events.
 - The modules: `input` (the focus, the edit operations, the layout and paint of the text of a control, the other controls),
   `forms` (the form owner, the entry list, the validation, reset), and `navigate` (requests, redirects, cookies, decoding,
   the session history, the events).
@@ -4536,7 +4688,7 @@ Not implemented:
   the changes that the range makes. The box of a range has the full box of each text node that the range
   touches: the offsets in a text node do not make it smaller.
 - `Selection`: the selection has at most one range. The selection of a text control stays separate
-  (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is not implemented.
+  (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is in section 7.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
 - `structuredClone`, the state of `history.pushState`, and each `postMessage` use one implementation of the
   structured clone algorithm (`serialize` and `deserialize` in `js/prelude.js`). It copies primitive values, plain
@@ -4632,7 +4784,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |

@@ -16,18 +16,18 @@ use std::collections::HashMap;
 
 /// An offset in the text of a node that is not in a character: the offset of a boundary point can be in one
 /// after a script changed the text.
-fn floor(text: &str, at: usize) -> usize {
+pub(super) fn floor(text: &str, at: usize) -> usize {
     crate::input::edit::floor_boundary(text, at.min(text.len()))
 }
 
 /// Inserts a node at a boundary point that is not in a text node.
-fn insert_at(vm: &mut Vm, at: Pos, node: NodeId) -> JsResult<()> {
+pub(super) fn insert_at(vm: &mut Vm, at: Pos, node: NodeId) -> JsResult<()> {
     let next = vm.child_at(at.node, at.offset);
     insert(vm, at.node, node, next)
 }
 
 /// Splits a text node at a boundary point. The result is the same place as a boundary point of the parent.
-fn split_text(vm: &mut Vm, pos: Pos) -> JsResult<Pos> {
+pub(super) fn split_text(vm: &mut Vm, pos: Pos) -> JsResult<Pos> {
     let Some(text) = vm.text(pos.node).map(str::to_string) else { return Ok(pos) };
     let Some(parent) = vm.parent(pos.node) else { return Ok(pos) };
     let index = vm.index_of(pos.node);
@@ -48,7 +48,7 @@ fn split_text(vm: &mut Vm, pos: Pos) -> JsResult<Pos> {
 
 /// Splits the elements around a boundary point, up to `until`. The result is the same place as a boundary
 /// point of `until`.
-fn split_tree(vm: &mut Vm, pos: Pos, until: NodeId) -> JsResult<Pos> {
+pub(super) fn split_tree(vm: &mut Vm, pos: Pos, until: NodeId) -> JsResult<Pos> {
     let mut p = split_text(vm, pos)?;
     while p.node != until {
         let n = p.node;
@@ -72,7 +72,7 @@ fn split_tree(vm: &mut Vm, pos: Pos, until: NodeId) -> JsResult<Pos> {
 }
 
 /// The nearest block around a node that is in the editing host. `None` if the host is the nearest block.
-fn block_of(dom: &Dom, host: NodeId, n: NodeId) -> Option<NodeId> {
+pub(super) fn block_of(dom: &Dom, host: NodeId, n: NodeId) -> Option<NodeId> {
     let mut cur = if dom.is_element(n) { Some(n) } else { dom.parent(n) };
     while let Some(e) = cur {
         if e == host {
@@ -96,7 +96,7 @@ fn shows_nothing(dom: &Dom, n: NodeId) -> bool {
 }
 
 /// Gives an empty block a `br` element, so that the block has a line for the caret.
-fn fill_empty(vm: &mut Vm, block: NodeId) -> JsResult<()> {
+pub(super) fn fill_empty(vm: &mut Vm, block: NodeId) -> JsResult<()> {
     if vm.children(block).all(|c| shows_nothing(vm, c)) {
         let br = vm.create_html_element("br");
         insert(vm, block, br, None)?;
@@ -117,7 +117,7 @@ fn is_filler(dom: &Dom, br: NodeId) -> bool {
 
 /// The text nodes of a range with the part of each one, without the content of the elements that the user
 /// cannot edit.
-fn text_parts(dom: &Dom, start: Pos, end: Pos) -> Vec<(NodeId, usize, usize)> {
+pub(super) fn text_parts(dom: &Dom, start: Pos, end: Pos) -> Vec<(NodeId, usize, usize)> {
     let mut out = Vec::new();
     if compare(dom, start, end) != Ordering::Less {
         return out;
@@ -146,6 +146,11 @@ fn text_parts(dom: &Dom, start: Pos, end: Pos) -> Vec<(NodeId, usize, usize)> {
         cur = dom.next_in_tree(root, n, skip);
     }
     out
+}
+
+/// The first text node of a range that has text in the range.
+pub(crate) fn first_text(dom: &Dom, start: Pos, end: Pos) -> Option<NodeId> {
+    text_parts(dom, start, end).first().map(|p| p.0)
 }
 
 // ---- Deletion ----
@@ -383,7 +388,7 @@ pub(crate) fn insert_paragraph(vm: &mut Vm, host: NodeId, pos: Pos) -> JsResult<
         // The caret is in the inline content of the host: the rest of the line goes into a new `div` element.
         None => {
             let at = split_tree(vm, pos, host)?;
-            let div = vm.create_html_element("div");
+            let div = vm.create_html_element(separator(vm, host));
             let moved: Vec<NodeId> = vm.children(host).skip(at.offset).take_while(|n| !(vm.is_element(*n) && is_block(vm, *n))).collect();
             let next = moved.last().and_then(|n| vm.next_sibling(*n)).or_else(|| if moved.is_empty() { vm.child_at(host, at.offset) } else { None });
             // The line before the caret is empty: a `br` element keeps it.
@@ -480,6 +485,9 @@ pub(crate) enum Format {
     Bold,
     Italic,
     Underline,
+    Strike,
+    Subscript,
+    Superscript,
 }
 
 impl Format {
@@ -488,6 +496,9 @@ impl Format {
             "bold" => Some(Format::Bold),
             "italic" => Some(Format::Italic),
             "underline" => Some(Format::Underline),
+            "strikethrough" => Some(Format::Strike),
+            "subscript" => Some(Format::Subscript),
+            "superscript" => Some(Format::Superscript),
             _ => None,
         }
     }
@@ -498,15 +509,34 @@ impl Format {
             Format::Bold => "b",
             Format::Italic => "i",
             Format::Underline => "u",
+            Format::Strike => "s",
+            Format::Subscript => "sub",
+            Format::Superscript => "sup",
+        }
+    }
+
+    /// The declaration that the command makes in a `span` element while `styleWithCSS` is on.
+    fn css(self) -> &'static str {
+        match self {
+            Format::Bold => "font-weight: bold",
+            Format::Italic => "font-style: italic",
+            Format::Underline => "text-decoration-line: underline",
+            Format::Strike => "text-decoration-line: line-through",
+            Format::Subscript => "vertical-align: sub",
+            Format::Superscript => "vertical-align: super",
         }
     }
 
     fn is_element(self, dom: &Dom, n: NodeId) -> bool {
-        match self {
+        let named = match self {
             Format::Bold => dom.is_html(n, "b") || dom.is_html(n, "strong"),
             Format::Italic => dom.is_html(n, "i") || dom.is_html(n, "em"),
             Format::Underline => dom.is_html(n, "u") || dom.is_html(n, "ins"),
-        }
+            Format::Strike => dom.is_html(n, "s") || dom.is_html(n, "strike") || dom.is_html(n, "del"),
+            Format::Subscript => dom.is_html(n, "sub"),
+            Format::Superscript => dom.is_html(n, "sup"),
+        };
+        named || (dom.is_html(n, "span") && has_declaration(dom, n, self.css()))
     }
 
     pub(crate) fn input_type(self) -> &'static str {
@@ -514,8 +544,24 @@ impl Format {
             Format::Bold => "formatBold",
             Format::Italic => "formatItalic",
             Format::Underline => "formatUnderline",
+            Format::Strike => "formatStrikeThrough",
+            Format::Subscript => "formatSubscript",
+            Format::Superscript => "formatSuperscript",
         }
     }
+}
+
+/// True if the `style` attribute of an element has a declaration. The compare ignores white space and case:
+/// it finds the declarations that the editing commands write.
+pub(super) fn has_declaration(dom: &Dom, n: NodeId, declaration: &str) -> bool {
+    let pack = |text: &str| text.chars().filter(|c| !c.is_ascii_whitespace()).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    let wanted = pack(declaration);
+    dom.attr(n, "style").is_some_and(|style| style.split(';').any(|d| pack(d) == wanted))
+}
+
+/// True if the editing commands of the document of a node write `span` elements with styles (`styleWithCSS`).
+pub(super) fn style_with_css(vm: &Vm, n: NodeId) -> bool {
+    vm.doc_data(vm.document_of(n)).edits.style_with_css
 }
 
 /// The element of the format around a node, in the editing host.
@@ -541,6 +587,9 @@ fn has_format(dom: &Dom, host: NodeId, n: NodeId, format: Format) -> bool {
         Format::Bold => s.font_weight >= 600,
         Format::Italic => s.font_style != crate::style::FontStyle::Normal,
         Format::Underline => s.decor_lines.0 & crate::style::DecorLines::UNDERLINE != 0,
+        Format::Strike => s.decor_lines.0 & crate::style::DecorLines::LINE_THROUGH != 0,
+        Format::Subscript => s.vertical_align == crate::style::VerticalAlign::Sub,
+        Format::Superscript => s.vertical_align == crate::style::VerticalAlign::Super,
     })
 }
 
@@ -555,7 +604,7 @@ pub(crate) fn format_state(dom: &Dom, host: NodeId, start: Pos, end: Pos, format
 }
 
 /// Moves a node out of its parent: the parent splits into the part before the node and the part after it.
-fn lift(vm: &mut Vm, node: NodeId) -> JsResult<()> {
+pub(super) fn lift(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     let Some(parent) = vm.parent(node) else { return Ok(()) };
     let Some(grand) = vm.parent(parent) else { return Ok(()) };
     let rest: Vec<NodeId> = std::iter::successors(vm.next_sibling(node), |n| vm.next_sibling(*n)).collect();
@@ -577,14 +626,12 @@ fn lift(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     Ok(())
 }
 
-/// Gives the text of a range an inline format, or takes the format away. Returns the range of the text.
-/// The function takes away only the elements of the format (`b`, `strong`, `i`, `em`, `u`, `ins`).
-pub(crate) fn set_format(vm: &mut Vm, host: NodeId, start: Pos, end: Pos, format: Format, on: bool) -> JsResult<(Pos, Pos)> {
+/// Makes each part of the text of a range a text node of its own. Returns the nodes.
+pub(super) fn isolate(vm: &mut Vm, start: Pos, end: Pos) -> JsResult<Vec<NodeId>> {
     let parts = text_parts(vm, start, end);
     let mut done: Vec<NodeId> = Vec::new();
     for (node, from, to) in parts {
         vm.tick(64)?;
-        // The part of the text node becomes a node of its own.
         let text = vm.text(node).unwrap_or("").to_string();
         let mut middle = node;
         if to < text.len() {
@@ -598,38 +645,81 @@ pub(crate) fn set_format(vm: &mut Vm, host: NodeId, start: Pos, end: Pos, format
             }
         }
         done.push(middle);
+    }
+    Ok(done)
+}
+
+/// Puts a node into a new element at the place of the node.
+pub(super) fn wrap(vm: &mut Vm, node: NodeId, element: NodeId) -> JsResult<()> {
+    let Some(parent) = vm.parent(node) else { return Ok(()) };
+    insert(vm, parent, element, Some(node))?;
+    insert(vm, element, node, None)
+}
+
+/// Moves a node out of each element around it that `is_target` names, in the editing host. Each such element
+/// splits. The other elements between them stay around the node.
+pub(super) fn unwrap_from(vm: &mut Vm, host: NodeId, node: NodeId, is_target: &dyn Fn(&Dom, NodeId) -> bool) -> JsResult<()> {
+    let around = |vm: &Vm| {
+        let mut cur = vm.parent(node);
+        while let Some(e) = cur.filter(|e| *e != host) {
+            if is_target(vm, e) {
+                return Some(e);
+            }
+            cur = vm.parent(e);
+        }
+        None
+    };
+    while let Some(target) = around(vm) {
+        let mut inner = node;
+        while let Some(parent) = vm.parent(inner) {
+            vm.tick(16)?;
+            // The node leaves its parent. A copy of a parent that is not a target goes with it.
+            let wrapper = (parent != target).then(|| vm.clone_node(parent, false));
+            lift(vm, inner)?;
+            let (Some(w), Some(grand)) = (wrapper, vm.parent(inner)) else { break };
+            if vm.has_attr(w, "id") {
+                vm.remove_attr(w, "id");
+            }
+            insert(vm, grand, w, Some(inner))?;
+            insert(vm, w, inner, None)?;
+            inner = w;
+        }
+    }
+    Ok(())
+}
+
+/// The range of the text nodes that a command changed, or the range before the command.
+pub(super) fn range_of(vm: &Vm, done: &[NodeId], start: Pos, end: Pos) -> (Pos, Pos) {
+    match (done.first(), done.last()) {
+        (Some(first), Some(last)) => (Pos::new(*first, 0), Pos::new(*last, vm.text(*last).map_or(0, str::len))),
+        _ => (start, end),
+    }
+}
+
+/// Gives the text of a range an inline format, or takes the format away. Returns the range of the text.
+/// The function takes away only the elements of the format (`b`, `strong`, `i`, `em`, `u`, `ins`, and the
+/// others of `Format::is_element`).
+pub(crate) fn set_format(vm: &mut Vm, host: NodeId, start: Pos, end: Pos, format: Format, on: bool) -> JsResult<(Pos, Pos)> {
+    let done = isolate(vm, start, end)?;
+    let css = style_with_css(vm, host);
+    for middle in &done {
         if on {
-            if has_format(vm, host, middle, format) {
+            if has_format(vm, host, *middle, format) {
                 continue;
             }
-            let Some(parent) = vm.parent(middle) else { continue };
-            let element = vm.create_html_element(format.tag());
-            insert(vm, parent, element, Some(middle))?;
-            insert(vm, element, middle, None)?;
-            continue;
-        }
-        // Each element of the format around the text splits. The other elements between them stay around it.
-        while let Some(target) = format_element(vm, host, middle, format) {
-            let mut inner = middle;
-            while let Some(parent) = vm.parent(inner) {
-                vm.tick(16)?;
-                // The text leaves its parent. A copy of a parent that is not the element of the format goes with it.
-                let wrapper = (parent != target).then(|| vm.clone_node(parent, false));
-                lift(vm, inner)?;
-                let (Some(w), Some(grand)) = (wrapper, vm.parent(inner)) else { break };
-                if vm.has_attr(w, "id") {
-                    vm.remove_attr(w, "id");
-                }
-                insert(vm, grand, w, Some(inner))?;
-                insert(vm, w, inner, None)?;
-                inner = w;
-            }
+            let element = if css {
+                let span = vm.create_html_element("span");
+                vm.set_attr(span, "style", &format!("{};", format.css()));
+                span
+            } else {
+                vm.create_html_element(format.tag())
+            };
+            wrap(vm, *middle, element)?;
+        } else {
+            unwrap_from(vm, host, *middle, &|dom, e| format.is_element(dom, e))?;
         }
     }
-    match (done.first(), done.last()) {
-        (Some(first), Some(last)) => Ok((Pos::new(*first, 0), Pos::new(*last, vm.text(*last).map_or(0, str::len)))),
-        _ => Ok((start, end)),
-    }
+    Ok(range_of(vm, &done, start, end))
 }
 
 // ---- The history ----
@@ -721,6 +811,19 @@ pub(crate) struct EditState {
     pub(crate) pending: Vec<(Format, bool)>,
     /// The epoch of the selection for which `pending` applies.
     pub(crate) pending_epoch: u64,
+    /// The commands write `span` elements with styles, not the elements of HTML (`styleWithCSS`).
+    pub(crate) style_with_css: bool,
+    /// The new blocks are `p` elements, not `div` elements (`defaultParagraphSeparator`).
+    pub(crate) paragraphs: bool,
+}
+
+/// The name of the element of a new block of an editing host.
+pub(super) fn separator(vm: &Vm, n: NodeId) -> &'static str {
+    if vm.doc_data(vm.document_of(n)).edits.paragraphs {
+        "p"
+    } else {
+        "div"
+    }
 }
 
 impl EditState {
@@ -747,11 +850,17 @@ impl EditState {
         if history.current != before.html {
             history.undo.clear();
         }
+        // The edits of one composition are one group, also the edit that removes its text.
+        let removed = kind == "deleteCompositionText";
+        let kind = if removed { "insertCompositionText" } else { kind };
         let grouped = matches!(kind, "insertText" | "insertCompositionText" | "deleteContentBackward" | "deleteContentForward");
         let collapsed = before.selection.as_ref().is_some_and(|(a, f)| a == f);
         if !(grouped && kind == history.kind && collapsed && !history.undo.is_empty()) {
             history.undo.push(before);
             limit(&mut history.undo);
+        } else if removed && history.undo.last().is_some_and(|s| s.html == after.html) {
+            // The composition changed nothing: it is not a step of the history.
+            history.undo.pop();
         }
         history.redo.clear();
         history.current = after.html;

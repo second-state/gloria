@@ -4,7 +4,8 @@
 use super::{arg, hook, string, with_core, R};
 use crate::dom::{DomTree, NodeId, NodeKind, Pos};
 use crate::editing::commands::{self, Format, Snapshot};
-use crate::editing::geom::Map;
+use crate::editing::format::{self, Command, Valued};
+use crate::editing::geom::{Grain, Map, Way};
 use crate::editing;
 use crate::style::WhiteSpace;
 use gloria_js::heap::WEC;
@@ -79,6 +80,64 @@ fn sel_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(ok))
 }
 
+/// The steps of the task for one `Selection.modify`, and for each line of the document: the call makes the
+/// places of the boundary points from the fragment tree.
+const MODIFY_STEPS: u64 = 200;
+const MODIFY_LINE_STEPS: u64 = 20;
+
+/// `$.selModify(document, alter, direction, granularity)`: moves the focus of the selection of the document
+/// that the page shows. An argument that is not a keyword changes nothing.
+fn sel_modify(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    let (alter, direction, granularity) = (string(vm, arg(args, 1))?, string(vm, arg(args, 2))?, string(vm, arg(args, 3))?);
+    let word = |text: &str, names: &[&str]| names.iter().position(|n| text.eq_ignore_ascii_case(n));
+    let (Some(alter), Some(way), Some(grain)) = (
+        word(&alter, &["move", "extend"]),
+        word(&direction, &["forward", "backward", "left", "right"]),
+        word(&granularity, &["character", "word", "line", "lineboundary", "paragraph", "paragraphboundary", "documentboundary"]),
+    ) else {
+        return Ok(Value::UNDEFINED);
+    };
+    let extend = alter == 1;
+    let way = [Way::Forward, Way::Backward, Way::Left, Way::Right][way];
+    let grain = [Grain::Character, Grain::Word, Grain::Line, Grain::LineBoundary, Grain::Paragraph, Grain::ParagraphBoundary, Grain::DocumentBoundary][grain];
+    // A document of another frame has no layout here.
+    if doc != vm.document() || !vm.doc_data(doc).shown {
+        return Ok(Value::UNDEFINED);
+    }
+    let Some((anchor, focus)) = vm.selection_of(doc) else { return Ok(Value::UNDEFINED) };
+    let Some(root) = editing::editing_host(vm, focus.node).or_else(|| vm.root_element()) else { return Ok(Value::UNDEFINED) };
+    vm.tick(MODIFY_STEPS)?;
+    if !extend && anchor != focus && grain == Grain::Character {
+        // The caret goes to the end of the selection on the side of the move.
+        let rtl = editing::element_of(vm, focus.node).and_then(|e| vm.style(e)).is_some_and(|s| s.direction == crate::style::Direction::Rtl);
+        let forward = match way {
+            Way::Forward => true,
+            Way::Backward => false,
+            Way::Left | Way::Right => (way == Way::Right) != rtl,
+        };
+        let anchor_first = editing::compare(vm, anchor, focus) == Ordering::Less;
+        let to = if forward == anchor_first { focus } else { anchor };
+        vm.set_selection_of(doc, Some((to, to)));
+        return Ok(Value::UNDEFINED);
+    }
+    let found = with_core(vm, |vm, core| {
+        core.update_layout(vm);
+        core.update_sticky(vm);
+        let fragment = core.current_fragment(vm)?;
+        let map = Map::build(vm, fragment, core.scroll);
+        let to = map.moved(vm, core.hosts.text.as_mut(), focus, way, grain, root);
+        Some((to, map.lines.len() as u64))
+    })
+    .flatten();
+    let Some((to, lines)) = found else { return Ok(Value::UNDEFINED) };
+    vm.tick(lines * MODIFY_LINE_STEPS)?;
+    if let Some(to) = to {
+        vm.set_selection_of(doc, Some(if extend { (anchor, to) } else { (to, to) }));
+    }
+    Ok(Value::UNDEFINED)
+}
+
 /// `$.selWatch(document)`: a script has the Range object of the selection. The page asks the bindings for the
 /// state of that object before it reads the selection (`hooks.syncSelection`).
 fn sel_watch(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -125,7 +184,8 @@ pub(crate) enum Edit {
     /// Text replaces the selection. A line feed starts a new line.
     Text(String),
     /// The nodes of the HTML replace the selection. `clean` is true for the data of a paste (`commands::sanitize`).
-    Html { html: String, clean: bool },
+    /// `text` is the plain text of the same data, for the `dataTransfer` of the input events.
+    Html { html: String, text: String, clean: bool },
     /// The selected content goes away. A collapsed selection removes one unit before or after it.
     Delete { forward: bool, unit: Unit },
     /// The block of the selection splits (the Enter key).
@@ -139,6 +199,12 @@ pub(crate) enum Edit {
     /// The text of a composition replaces the text of the composition before it (`range`), or the selection.
     /// The text goes into the document as it is, so that the page finds it again.
     Composition { range: Option<(Pos, Pos)>, text: String },
+    /// A command of a script that changes the format or the blocks of the selection. `data` is the `data` of
+    /// its `input` event.
+    Command { command: Command, data: Option<String> },
+    /// The text that the user accepted in a composition replaces the text of the composition (`range`), or the
+    /// selection. `update` is true if a `compositionupdate` event comes before the change.
+    Commit { range: Option<(Pos, Pos)>, text: String, update: bool },
 }
 
 /// The place of an edit: the editing host, and the range that the edit changes.
@@ -200,7 +266,7 @@ fn target(vm: &mut Vm, doc: NodeId, edit: &Edit) -> Option<Target> {
                 }
             }
         }
-        Edit::Replace { range, .. } | Edit::Composition { range: Some(range), .. } => {
+        Edit::Replace { range, .. } | Edit::Composition { range: Some(range), .. } | Edit::Commit { range: Some(range), .. } => {
             let ok = [range.0, range.1].iter().all(|p| vm.is_connected(p.node) && editing::editing_host(vm, p.node) == Some(t.host) && p.offset <= vm.node_length(p.node));
             if !ok || editing::compare(vm, range.0, range.1) == Ordering::Greater {
                 return None;
@@ -213,7 +279,9 @@ fn target(vm: &mut Vm, doc: NodeId, edit: &Edit) -> Option<Target> {
 }
 
 /// Dispatches a `beforeinput` or an `input` event of an edit at the editing host.
-fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, data: Option<&str>, cancelable: bool, user: bool) -> JsResult<bool> {
+/// `content` has the `data` of the event, and the plain text and the HTML of its `dataTransfer`.
+fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, content: (Option<&str>, Option<(&str, &str)>), cancelable: bool, user: bool) -> JsResult<bool> {
+    let (data, transfer) = content;
     let (k, i) = (vm.str(kind), vm.str(input_type));
     let d = match data {
         Some(d) => vm.str(d),
@@ -227,7 +295,11 @@ fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, data: Optio
         Value::obj(vm.new_array(values))
     };
     let composing = Value::bool(input_type.ends_with("CompositionText"));
-    let event = hook(vm, "makeInputEvent", &[k, i, d, Value::bool(cancelable), composing, range])?;
+    let (text, html) = match transfer {
+        Some((text, html)) => (vm.str(text), vm.str(html)),
+        None => (Value::NULL, Value::NULL),
+    };
+    let event = hook(vm, "makeInputEvent", &[k, i, d, Value::bool(cancelable), composing, range, text, html])?;
     super::events::fire_made(vm, t.host.value(), event, user)
 }
 
@@ -315,7 +387,7 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
     let collapsed = t.start == t.end;
     let caret = |p: Pos| Some((p, p));
     Ok(match edit {
-        Edit::Text(text) | Edit::Replace { text, .. } => {
+        Edit::Text(text) | Edit::Replace { text, .. } | Edit::Commit { text, .. } => {
             if collapsed && text.is_empty() {
                 return Ok(None);
             }
@@ -345,7 +417,7 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
             let pos = commands::delete_range(vm, host, t.start, t.end)?;
             caret(commands::insert_text(vm, pos, text)?)
         }
-        Edit::Html { html, clean } => {
+        Edit::Html { html, clean, .. } => {
             let pos = commands::delete_range(vm, host, t.start, t.end)?;
             let fragment = super::node::parse_fragment_for(vm, host, html)?;
             if *clean {
@@ -377,6 +449,16 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
                 return Ok(None);
             }
             let on = !format_now(vm, t, *format);
+            // Text is not below and above the line at the same time.
+            let other = match format {
+                Format::Subscript => Some(Format::Superscript),
+                Format::Superscript => Some(Format::Subscript),
+                _ => None,
+            };
+            if let Some(other) = other.filter(|_| on && !collapsed) {
+                let (start, end) = commands::set_format(vm, host, t.start, t.end, other, false)?;
+                return Ok(Some(commands::set_format(vm, host, start, end, *format, true)?));
+            }
             if collapsed {
                 // The next text gets the format.
                 let d = vm.doc_data_mut(t.doc);
@@ -388,6 +470,12 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
                 return Ok(None);
             }
             Some(commands::set_format(vm, host, t.start, t.end, *format, on)?)
+        }
+        Edit::Command { command, .. } => {
+            if editing::plaintext_only(vm, host) {
+                return Ok(None);
+            }
+            format::run(vm, host, t.start, t.end, command)?
         }
         Edit::History { redo } => {
             if !commands::history_step(vm, host, *redo)? {
@@ -415,13 +503,26 @@ fn format_now(vm: &mut Vm, t: &Target, format: Format) -> bool {
 pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static str, before: bool, user: bool) -> JsResult<bool> {
     let Some(mut t) = target(vm, doc, &edit) else { return Ok(false) };
     let data = match &edit {
-        Edit::Text(text) | Edit::Replace { text, .. } | Edit::Composition { text, .. } => Some(text.clone()),
+        Edit::Text(text) | Edit::Replace { text, .. } | Edit::Composition { text, .. } | Edit::Commit { text, .. } => Some(text.clone()),
+        Edit::Command { data, .. } => data.clone(),
         _ => None,
     };
+    // The events of a paste and of a replacement have the content in `dataTransfer`, and `data` is null
+    // (Input Events, section 5.1.3).
+    let transfer = match &edit {
+        _ if !matches!(input_type, "insertFromPaste" | "insertReplacementText") => None,
+        Edit::Text(text) => Some((text.clone(), String::new())),
+        Edit::Html { html, text, .. } => Some((text.clone(), html.clone())),
+        _ => None,
+    };
+    let data = if transfer.is_some() { None } else { data };
+    let parts = transfer.as_ref().map(|(text, html)| (text.as_str(), html.as_str()));
+    // The `compositionupdate` event is between the `beforeinput` event and the change (UI Events, section 3.8.5).
+    let update = matches!(edit, Edit::Composition { .. } | Edit::Commit { update: true, .. });
     if before {
         // A listener cannot cancel the text of a composition (Input Events, section 5.1.1).
         let cancelable = input_type != "insertCompositionText" && input_type != "deleteCompositionText";
-        if !fire_input(vm, &t, "beforeinput", input_type, data.as_deref(), cancelable, user)? {
+        if !fire_input(vm, &t, "beforeinput", input_type, (data.as_deref(), parts), cancelable, user)? {
             return Ok(true);
         }
         // The listeners can change the tree and the selection.
@@ -429,6 +530,17 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
             Some(t) => t,
             None => return Ok(true),
         };
+        if update {
+            let init = super::events::event_init(vm);
+            let text = vm.str(data.as_deref().unwrap_or(""));
+            vm.data(init, "data", text, WEC);
+            vm.data(init, "bubbles", Value::TRUE, WEC);
+            super::events::fire_with(vm, t.host.value(), "CompositionEvent", "compositionupdate", init, false)?;
+            t = match target(vm, doc, &edit) {
+                Some(t) => t,
+                None => return Ok(true),
+            };
+        }
     }
     let history = matches!(edit, Edit::History { .. });
     let snapshot = if history { None } else { Snapshot::take(vm, t.host) };
@@ -440,7 +552,7 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
         vm.doc_data_mut(doc).edits = edits;
     }
     if vm.is_connected(t.host) {
-        fire_input(vm, &t, "input", input_type, data.as_deref(), false, user)?;
+        fire_input(vm, &t, "input", input_type, (data.as_deref(), parts), false, user)?;
     }
     Ok(true)
 }
@@ -453,11 +565,66 @@ pub(crate) fn can_step(vm: &Vm, doc: NodeId, redo: bool) -> bool {
 // ---- The editing commands of a script ----
 
 /// The commands of `document.execCommand`. A name that is not in the list is not supported.
-const COMMANDS: [&str; 12] = ["bold", "delete", "forwarddelete", "inserthtml", "insertlinebreak", "insertparagraph", "inserttext", "italic", "redo", "selectall", "underline", "undo"];
+const COMMANDS: [&str; 37] = [
+    "backcolor", "bold", "createlink", "defaultparagraphseparator", "delete", "fontname", "fontsize", "forecolor", "formatblock", "forwarddelete", "hilitecolor", "indent", "inserthorizontalrule",
+    "inserthtml", "insertimage", "insertlinebreak", "insertorderedlist", "insertparagraph", "inserttext", "insertunorderedlist", "italic", "justifycenter", "justifyfull", "justifyleft", "justifyright",
+    "outdent", "redo", "removeformat", "selectall", "strikethrough", "stylewithcss", "subscript", "superscript", "underline", "undo", "unlink", "usecss",
+];
 
 fn command_arg(vm: &mut Vm, v: Value) -> JsResult<Option<&'static str>> {
     let name = string(vm, v)?.to_ascii_lowercase();
     Ok(COMMANDS.iter().find(|c| **c == name).copied())
+}
+
+/// The command of a name that changes the format or the blocks of the selection, and the `inputType` and the
+/// `data` of its `input` event. `None` if the name is not such a command, or if the value is not correct.
+fn format_command(name: &str, value: &str) -> Option<(Command, &'static str, Option<String>)> {
+    let value = value.trim_ascii();
+    // A color is a color of CSS. A value without the number sign of a hexadecimal color gets one.
+    let color = || {
+        let ok = |text: &str| super::canvas::css_color(text).is_some();
+        if ok(value) {
+            Some(value.to_string())
+        } else {
+            Some(format!("#{value}")).filter(|v| ok(v))
+        }
+    };
+    Some(match name {
+        "forecolor" => {
+            let c = color()?;
+            (Command::Value(Valued::ForeColor, c.clone()), "formatFontColor", Some(c))
+        }
+        "backcolor" | "hilitecolor" => {
+            let c = color()?;
+            (Command::Value(Valued::BackColor, c.clone()), "formatBackColor", Some(c))
+        }
+        "fontname" if !value.is_empty() => (Command::Value(Valued::FontName, value.to_string()), "formatFontName", Some(value.to_string())),
+        "fontsize" => {
+            // A number from 1 to 7. A sign makes the number relative to the size 3.
+            let relative = value.starts_with('+') || value.starts_with('-');
+            let n: i32 = value.trim_start_matches('+').parse().ok()?;
+            let size = (if relative { 3 + n } else { n }).clamp(1, 7);
+            (Command::Value(Valued::FontSize, size.to_string()), "", None)
+        }
+        "createlink" if !value.is_empty() => (Command::Link(value.to_string()), "insertLink", Some(value.to_string())),
+        "unlink" => (Command::Unlink, "", None),
+        "removeformat" => (Command::RemoveFormat, "formatRemove", None),
+        "formatblock" => {
+            let wanted = value.trim_start_matches('<').trim_end_matches('>').to_ascii_lowercase();
+            (Command::Block(format::BLOCK_NAMES.iter().find(|n| **n == wanted).copied()?), "", None)
+        }
+        "insertorderedlist" => (Command::List { ordered: true }, "insertOrderedList", None),
+        "insertunorderedlist" => (Command::List { ordered: false }, "insertUnorderedList", None),
+        "indent" => (Command::Indent, "formatIndent", None),
+        "outdent" => (Command::Outdent, "formatOutdent", None),
+        "justifyleft" => (Command::Justify("left"), "formatJustifyLeft", None),
+        "justifycenter" => (Command::Justify("center"), "formatJustifyCenter", None),
+        "justifyright" => (Command::Justify("right"), "formatJustifyRight", None),
+        "justifyfull" => (Command::Justify("justify"), "formatJustifyFull", None),
+        "inserthorizontalrule" => (Command::Rule, "insertHorizontalRule", None),
+        "insertimage" if !value.is_empty() => (Command::Image(value.to_string()), "", None),
+        _ => return None,
+    })
 }
 
 /// `$.execCommand(document, name, value)`. A command gives no `beforeinput` event (as in other browsers).
@@ -467,16 +634,33 @@ fn exec_command(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let value = string(vm, arg(args, 2))?;
     let done = match name {
         "inserttext" => edit(vm, doc, Edit::Text(value), "insertText", false, false)?,
-        "inserthtml" => edit(vm, doc, Edit::Html { html: value, clean: false }, "insertHTML", false, false)?,
+        "inserthtml" => edit(vm, doc, Edit::Html { html: value, text: String::new(), clean: false }, "insertHTML", false, false)?,
         "delete" => edit(vm, doc, Edit::Delete { forward: false, unit: Unit::Char }, "deleteContentBackward", false, false)?,
         "forwarddelete" => edit(vm, doc, Edit::Delete { forward: true, unit: Unit::Char }, "deleteContentForward", false, false)?,
         "insertparagraph" => edit(vm, doc, Edit::Paragraph, "insertParagraph", false, false)?,
         "insertlinebreak" => edit(vm, doc, Edit::LineBreak, "insertLineBreak", false, false)?,
-        "bold" => edit(vm, doc, Edit::Format(Format::Bold), "formatBold", false, false)?,
-        "italic" => edit(vm, doc, Edit::Format(Format::Italic), "formatItalic", false, false)?,
-        "underline" => edit(vm, doc, Edit::Format(Format::Underline), "formatUnderline", false, false)?,
+        "bold" | "italic" | "underline" | "strikethrough" | "subscript" | "superscript" => match Format::from_command(name) {
+            // A host for plain text takes no format.
+            Some(_) if selection_target(vm, doc).is_some_and(|t| editing::plaintext_only(vm, t.host)) => false,
+            Some(f) => edit(vm, doc, Edit::Format(f), f.input_type(), false, false)?,
+            None => false,
+        },
         "undo" => can_step(vm, doc, false) && edit(vm, doc, Edit::History { redo: false }, "historyUndo", false, false)?,
         "redo" => can_step(vm, doc, true) && edit(vm, doc, Edit::History { redo: true }, "historyRedo", false, false)?,
+        // The two commands set a state of the document. `useCSS` is the old name with the opposite value.
+        "stylewithcss" | "usecss" => {
+            let on = !value.trim_ascii().eq_ignore_ascii_case("false");
+            vm.doc_data_mut(doc).edits.style_with_css = on == (name == "stylewithcss");
+            true
+        }
+        "defaultparagraphseparator" => {
+            let value = value.trim_ascii().to_ascii_lowercase();
+            let ok = value == "p" || value == "div";
+            if ok {
+                vm.doc_data_mut(doc).edits.paragraphs = value == "p";
+            }
+            ok
+        }
         "selectall" => {
             // All of the editing host of the selection, or all of the body.
             let root = selection_target(vm, doc).map(|t| t.host).or_else(|| {
@@ -492,7 +676,18 @@ fn exec_command(vm: &mut Vm, _: Value, args: &[Value]) -> R {
                 None => false,
             }
         }
-        _ => false,
+        _ => match format_command(name, &value) {
+            // A host for plain text takes no format.
+            Some(_) if selection_target(vm, doc).is_some_and(|t| editing::plaintext_only(vm, t.host)) => false,
+            Some((command, input_type, data)) => {
+                // The layout gives the blocks of the selection.
+                if doc == vm.document() {
+                    with_core(vm, |vm, core| core.update_layout(vm));
+                }
+                edit(vm, doc, Edit::Command { command, data }, input_type, false, false)?
+            }
+            None => false,
+        },
     };
     Ok(Value::bool(done))
 }
@@ -508,19 +703,88 @@ fn command_enabled(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let Some(name) = command_arg(vm, arg(args, 1))? else { return Ok(Value::FALSE) };
     Ok(Value::bool(match name {
         "selectall" => vm.doc_data(doc).shown,
+        "stylewithcss" | "usecss" | "defaultparagraphseparator" => true,
         "undo" => can_step(vm, doc, false),
         "redo" => can_step(vm, doc, true),
-        "bold" | "italic" | "underline" => selection_target(vm, doc).is_some_and(|t| !editing::plaintext_only(vm, t.host)),
-        _ => selection_target(vm, doc).is_some(),
+        "inserttext" | "inserthtml" | "delete" | "forwarddelete" | "insertparagraph" | "insertlinebreak" => selection_target(vm, doc).is_some(),
+        // A host for plain text takes no format.
+        _ => selection_target(vm, doc).is_some_and(|t| !editing::plaintext_only(vm, t.host)),
     }))
 }
 
-/// `$.commandState(document, name)`: true if the selected text has the format of the command.
+/// The node that gives a command its state and its value: the first text of the selection, or the node at its
+/// start.
+fn first_node(vm: &Vm, t: &Target) -> NodeId {
+    commands::first_text(vm, t.start, t.end).or_else(|| vm.child_at(t.start.node, t.start.offset)).unwrap_or(t.start.node)
+}
+
+/// The state of a command at the selection. `None` for a command without a state.
+fn state_of(vm: &mut Vm, doc: NodeId, name: &str) -> Option<bool> {
+    if name == "stylewithcss" || name == "usecss" {
+        return Some(vm.doc_data(doc).edits.style_with_css == (name == "stylewithcss"));
+    }
+    let block = match name {
+        "insertorderedlist" => Some(Command::List { ordered: true }),
+        "insertunorderedlist" => Some(Command::List { ordered: false }),
+        "justifyleft" => Some(Command::Justify("left")),
+        "justifycenter" => Some(Command::Justify("center")),
+        "justifyright" => Some(Command::Justify("right")),
+        "justifyfull" => Some(Command::Justify("justify")),
+        _ => None,
+    };
+    let format = Format::from_command(name);
+    if block.is_none() && format.is_none() {
+        return None;
+    }
+    let Some(t) = selection_target(vm, doc) else { return Some(false) };
+    Some(match (format, block) {
+        (Some(format), _) => format_now(vm, &t, format),
+        (None, Some(command)) => {
+            if doc == vm.document() {
+                with_core(vm, |vm, core| core.update_layout(vm));
+            }
+            let at = first_node(vm, &t);
+            format::block_state(vm, t.host, at, &command)
+        }
+        (None, None) => false,
+    })
+}
+
+/// `$.commandState(document, name)`: true if the selected content has the format of the command.
 fn command_state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let doc = doc_arg(vm, arg(args, 0))?;
     let Some(name) = command_arg(vm, arg(args, 1))? else { return Ok(Value::FALSE) };
-    let (Some(format), Some(t)) = (Format::from_command(name), selection_target(vm, doc)) else { return Ok(Value::FALSE) };
-    Ok(Value::bool(format_now(vm, &t, format)))
+    Ok(Value::bool(state_of(vm, doc, name).unwrap_or(false)))
+}
+
+/// `$.commandValue(document, name)`: the value of the command at the start of the selection, as text. A
+/// command with a state gives `true` or `false`, as other browsers do.
+fn command_value(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    let Some(name) = command_arg(vm, arg(args, 1))? else { return Ok(vm.str("")) };
+    if name == "defaultparagraphseparator" {
+        return Ok(vm.str(if vm.doc_data(doc).edits.paragraphs { "p" } else { "div" }));
+    }
+    if let Some(state) = state_of(vm, doc, name) {
+        return Ok(vm.str(if state { "true" } else { "false" }));
+    }
+    let valued = match name {
+        "forecolor" => Some(Valued::ForeColor),
+        "backcolor" | "hilitecolor" => Some(Valued::BackColor),
+        "fontname" => Some(Valued::FontName),
+        "fontsize" => Some(Valued::FontSize),
+        _ => None,
+    };
+    let Some(t) = selection_target(vm, doc).filter(|_| valued.is_some() || name == "formatblock") else { return Ok(vm.str("")) };
+    if doc == vm.document() {
+        with_core(vm, |vm, core| core.update_layout(vm));
+    }
+    let at = first_node(vm, &t);
+    let text = match valued {
+        Some(what) => format::value_of(vm, at, what),
+        None => format::block_name(vm, t.host, at).to_string(),
+    };
+    Ok(vm.str(&text))
 }
 
 /// `$.editable(node)`: 0 if the user cannot edit the node, 2 for an editing host, 1 for the other nodes.
@@ -550,10 +814,12 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("selGet", 1, sel_get),
         ("selSet", 5, sel_set),
         ("selWatch", 1, sel_watch),
+        ("selModify", 4, sel_modify),
         ("execCommand", 3, exec_command),
         ("commandSupported", 1, command_supported),
         ("commandEnabled", 2, command_enabled),
         ("commandState", 2, command_state),
+        ("commandValue", 2, command_value),
         ("editable", 1, editable),
         ("designMode", 2, design_mode),
     ];

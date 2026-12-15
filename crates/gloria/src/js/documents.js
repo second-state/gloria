@@ -630,6 +630,17 @@
       const startsIn = compare(p, i, s, so) !== -1, endsIn = compare(p, i + 1, e, eo) !== 1;
       return partial ? RP.intersectsNode.call(r, n) : startsIn && endsIn;
     }
+    // Moves the focus of the selection as the keys of the user do. Rust has the layout, so Rust moves it;
+    // the next read takes the new selection from Rust.
+    modify(alter = '', direction = '', granularity = '') {
+      alter = str(alter);
+      direction = str(direction);
+      granularity = str(granularity);
+      this.#sync();
+      if (this.#range === null) return;
+      $.selModify(doc, alter, direction, granularity);
+      this.#sync();
+    }
     toString() { this.#sync(); return this.#range === null ? '' : RP.toString.call(this.#range); }
   }
   const SP = Selection.prototype;

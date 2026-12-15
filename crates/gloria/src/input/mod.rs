@@ -86,6 +86,14 @@ pub(crate) struct Composition {
     pub cursor: usize,
 }
 
+/// A composition session of the input method: from the `compositionstart` event to the `compositionend` event.
+pub(crate) struct Ime {
+    /// The text control or the editing host that gets the events.
+    pub target: NodeId,
+    /// The text of the last `compositionupdate` event.
+    pub data: String,
+}
+
 /// A selection that the pointer makes while the primary button is down.
 pub(crate) struct Drag {
     pub node: NodeId,
@@ -111,6 +119,8 @@ pub(crate) struct InputState {
     pub composition: Option<Composition>,
     /// The composition of the input method in an editing host.
     pub rich_composition: Option<rich::RichComposition>,
+    /// The composition session, for the composition events.
+    pub ime: Option<Ime>,
     /// The host sent `KeyDown` and did not send `KeyUp` yet: text that comes now has the events of its key.
     pub key_down: bool,
     /// The time at which the caret started a period in which it shows.
@@ -159,6 +169,7 @@ impl InputState {
         InputState {
             composition: None,
             rich_composition: None,
+            ime: None,
             key_down: false,
             blink_start: 0.0,
             caret_on: false,
@@ -190,6 +201,7 @@ impl InputState {
         let mut out: Vec<NodeId> = self.scrolls.keys().copied().collect();
         out.extend(self.composition.as_ref().map(|c| c.node));
         out.extend(self.rich_composition.as_ref().map(|c| c.start.node));
+        out.extend(self.ime.as_ref().map(|c| c.target));
         out.extend(self.drag.as_ref().map(|d| d.node));
         if let Some(d) = &self.doc_drag {
             out.extend([d.base.0.node, d.base.1.node]);
@@ -212,6 +224,9 @@ impl InputState {
         }
         if self.rich_composition.as_ref().is_some_and(|c| gone(&c.start.node)) {
             self.rich_composition = None;
+        }
+        if self.ime.as_ref().is_some_and(|c| gone(&c.target)) {
+            self.ime = None;
         }
         if self.drag.as_ref().is_some_and(|d| gone(&d.node)) {
             self.drag = None;
