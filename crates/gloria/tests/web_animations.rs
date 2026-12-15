@@ -1190,3 +1190,138 @@ fn an_animation_of_a_paint_property_of_a_pseudo_element_runs_no_layout() {
     assert_eq!(count.get(), before, "layout did not run");
     assert!(page.check_incremental().is_ok());
 }
+
+// ---- The composite operations of each kind of value ----
+
+/// The computed value of `property` of `#a` with the style `under`, while an animation with one value `value`
+/// and the composite operation `composite` applies.
+fn composed(h: &mut Harness, under: &str, property: &str, value: &str, composite: &str) -> String {
+    // The name of the member of a keyframe: `marginLeft` for `margin-left`.
+    let mut member = String::new();
+    for (i, word) in property.split('-').enumerate() {
+        member.push_str(&if i == 0 { word.to_string() } else { word[..1].to_ascii_uppercase() + &word[1..] });
+    }
+    eval(
+        h,
+        &format!(
+            "{{ {A} a.getAnimations().forEach((n) => n.cancel()); a.style.cssText = '{under}';
+             const n = a.animate({{ {member}: ['{value}', '{value}'] }}, {{ duration: 1000, composite: '{composite}', fill: 'both' }}); n.pause(); n.currentTime = 500; }} 0"
+        ),
+    );
+    h.page.pump();
+    computed(h, "a", property)
+}
+
+#[test]
+fn add_and_accumulate_combine_each_kind_of_value() {
+    let mut h = page("<div id=a></div>");
+    // (the style of the element, the property, the value of the keyframes, the result of `add`, the result of `accumulate`)
+    let cases = [
+        ("opacity: 0.25", "opacity", "0.5", "0.75", "0.75"),
+        ("flex-grow: 2", "flex-grow", "1.5", "3.5", "3.5"),
+        ("column-count: 2", "column-count", "3", "5", "5"),
+        ("margin-left: 10px", "margin-left", "5px", "15px", "15px"),
+        ("width: 100px", "width", "10px", "110px", "110px"),
+        ("letter-spacing: 1px", "letter-spacing", "2px", "3px", "3px"),
+        ("line-height: 20px", "line-height", "5px", "25px", "25px"),
+        // The computed value of a number is the height of the line: 2 times the font size of 16px.
+        ("line-height: 1.5", "line-height", "0.5", "32px", "32px"),
+        ("background-color: rgb(10, 20, 30)", "background-color", "rgb(1, 2, 3)", "rgb(11, 22, 33)", "rgb(11, 22, 33)"),
+        ("color: rgb(200, 0, 0)", "color", "rgb(100, 5, 0)", "rgb(255, 5, 0)", "rgb(255, 5, 0)"),
+        ("transform-origin: 10px 20px", "transform-origin", "1px 2px", "11px 22px", "11px 22px"),
+        ("translate: 10px 5px", "translate", "1px 2px", "11px 7px", "11px 7px"),
+        ("rotate: 10deg", "rotate", "20deg", "30deg", "30deg"),
+        ("border-spacing: 2px 4px", "border-spacing", "1px 1px", "3px 5px", "3px 5px"),
+        // `scale`: `add` multiplies, and `accumulate` adds the distances from 1.
+        ("scale: 2 3", "scale", "2 2", "4 6", "3 4"),
+        // A list of functions: `add` puts the lists together, and `accumulate` adds function by function.
+        ("transform: scale(2)", "transform", "scale(3)", "matrix(6, 0, 0, 6, 0, 0)", "matrix(4, 0, 0, 4, 0, 0)"),
+        ("transform: translate(10px) rotate(90deg)", "transform", "translate(5px)", "matrix(0, 1, -1, 0, 10, 5)", "matrix(0, 1, -1, 0, 15, 0)"),
+        ("filter: blur(2px)", "filter", "blur(3px)", "blur(2px) blur(3px)", "blur(5px)"),
+        ("filter: brightness(2)", "filter", "brightness(3) blur(1px)", "brightness(2) brightness(3) blur(1px)", "brightness(4) blur(1px)"),
+        ("filter: opacity(0.5)", "filter", "opacity(0.75)", "opacity(0.5) opacity(0.75)", "opacity(0.25)"),
+        ("filter: drop-shadow(1px 2px 3px rgb(10, 20, 30))", "filter", "drop-shadow(1px 1px 1px rgb(1, 2, 3))", "drop-shadow(rgb(10, 20, 30) 1px 2px 3px) drop-shadow(rgb(1, 2, 3) 1px 1px 1px)", "drop-shadow(rgb(11, 22, 33) 2px 3px 4px)"),
+        ("box-shadow: 1px 2px 3px 4px rgb(10, 20, 30)", "box-shadow", "1px 1px 1px 1px rgb(1, 2, 3)", "rgb(10, 20, 30) 1px 2px 3px 4px, rgb(1, 2, 3) 1px 1px 1px 1px", "rgb(11, 22, 33) 2px 3px 4px 5px"),
+        ("text-shadow: 1px 2px 3px rgb(10, 20, 30)", "text-shadow", "1px 1px 1px rgb(1, 2, 3), 5px 5px 5px rgb(9, 9, 9)", "rgb(10, 20, 30) 1px 2px 3px, rgb(1, 2, 3) 1px 1px 1px, rgb(9, 9, 9) 5px 5px 5px", "rgb(11, 22, 33) 2px 3px 4px, rgb(9, 9, 9) 5px 5px 5px"),
+        // The values without a sum: the value of the keyframe replaces the underlying value.
+        ("visibility: visible", "visibility", "hidden", "hidden", "hidden"),
+        ("width: auto", "width", "10px", "10px", "10px"),
+        ("line-height: 1.5", "line-height", "30px", "30px", "30px"),
+        ("box-shadow: 1px 2px 3px 4px rgb(10, 20, 30)", "box-shadow", "inset 1px 1px 1px 1px rgb(1, 2, 3)", "rgb(10, 20, 30) 1px 2px 3px 4px, rgb(1, 2, 3) 1px 1px 1px 1px inset", "rgb(1, 2, 3) 1px 1px 1px 1px inset"),
+        ("transform: rotate(90deg)", "transform", "matrix(1, 0, 0, 1, 5, 5)", "matrix(0, 1, -1, 0, -5, 5)", "matrix(1, 0, 0, 1, 5, 5)"),
+        ("text-align: left", "text-align", "right", "right", "right"),
+    ];
+    for (under, property, value, add, accumulate) in cases {
+        assert_eq!(composed(&mut h, under, property, value, "replace"), composed(&mut h, "", property, value, "replace"), "{property}: replace");
+        assert_eq!(composed(&mut h, under, property, value, "add"), add, "{under}; add {value}");
+        assert_eq!(composed(&mut h, under, property, value, "accumulate"), accumulate, "{under}; accumulate {value}");
+    }
+    // The colors add with the alpha multiplied in.
+    assert_eq!(composed(&mut h, "background-color: rgba(255, 0, 0, 0.5)", "background-color", "rgba(0, 0, 255, 0.5)", "add"), "rgb(128, 0, 128)");
+    assert_eq!(composed(&mut h, "background-color: rgba(200, 0, 0, 0.5)", "background-color", "rgba(0, 100, 0, 0.25)", "add"), "rgba(133, 33, 0, 0.753)");
+}
+
+/// The computed value of `property` of `#a` at the middle of the third iteration of an animation with
+/// `iterationComposite: 'accumulate'`.
+fn third(h: &mut Harness, keyframes: &str, property: &str) -> String {
+    eval(h, &format!("{{ {A} a.getAnimations().forEach((n) => n.cancel()); const n = a.animate({keyframes}, {{ duration: 100, iterations: 4, iterationComposite: 'accumulate', fill: 'both' }}); n.pause(); n.currentTime = 250; }} 0"));
+    h.page.pump();
+    computed(h, "a", property)
+}
+
+#[test]
+fn iteration_composite_adds_the_last_keyframe_for_each_iteration() {
+    let mut h = page("<div id=a></div>");
+    let out = json(
+        &mut h,
+        &format!(
+            "{A} const fails = (f) => {{ try {{ f(); return 'no error'; }} catch (e) {{ return e.name; }} }};
+             window.x = a.animate({{ marginLeft: ['0px', '10px'] }}, {{ duration: 100, iterations: 4, iterationComposite: 'accumulate', fill: 'both' }}); x.pause(); x.currentTime = 250;
+             const e = new KeyframeEffect(a, [], {{ iterationComposite: 'accumulate' }});
+             return [x.effect.iterationComposite, new KeyframeEffect(a, []).iterationComposite, e.iterationComposite, new KeyframeEffect(e).iterationComposite,
+               fails(() => a.animate([], {{ iterationComposite: 'add' }})), fails(() => new KeyframeEffect(a, [], {{ iterationComposite: 'no' }})),
+               (e.iterationComposite = 'nothing', e.iterationComposite), (e.iterationComposite = 'replace', e.iterationComposite), 'iterationComposite' in KeyframeEffect.prototype]"
+        ),
+    );
+    assert_eq!(out, r#"["accumulate","replace","accumulate","accumulate","TypeError","TypeError","accumulate","replace",true]"#);
+    h.page.pump();
+    // The third iteration at its middle: 5px, and two times the 10px of the last keyframe.
+    assert_eq!(h.rect("a").x, 25.0);
+    eval(&mut h, "x.currentTime = 50");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 5.0);
+    eval(&mut h, "x.currentTime = 400");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 40.0);
+    eval(&mut h, "x.currentTime = 250; x.effect.iterationComposite = 'replace'");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 5.0);
+    eval(&mut h, "x.effect.iterationComposite = 'accumulate'; x.effect.updateTiming({ direction: 'alternate' }); x.currentTime = 175");
+    h.page.pump();
+    // The second iteration goes back: its progress is 0.25.
+    assert_eq!(h.rect("a").x, 12.5);
+    // The other kinds of value.
+    assert_eq!(third(&mut h, "{ opacity: [0, 0.2] }", "opacity"), "0.5");
+    assert_eq!(third(&mut h, "{ backgroundColor: ['rgb(0, 0, 0)', 'rgb(10, 20, 30)'] }", "background-color"), "rgb(25, 50, 75)");
+    assert_eq!(third(&mut h, "{ transform: ['translate(0px) scale(1)', 'translate(10px) scale(2)'] }", "transform"), "matrix(3.5, 0, 0, 3.5, 25, 0)");
+    assert_eq!(third(&mut h, "{ scale: ['1', '2'] }", "scale"), "3.5 3.5");
+    assert_eq!(third(&mut h, "{ filter: ['blur(0px)', 'blur(2px)'] }", "filter"), "blur(5px)");
+    assert_eq!(third(&mut h, "{ boxShadow: ['0px 0px 0px 0px rgb(0, 0, 0)', '2px 2px 0px 0px rgb(10, 0, 0)'] }", "box-shadow"), "rgb(25, 0, 0) 5px 5px 0px 0px");
+    // A value without a sum does not change with the iteration.
+    assert_eq!(third(&mut h, "{ visibility: ['hidden', 'visible'] }", "visibility"), "visible");
+    // The length of the last keyframe adds only to a keyframe that has a length.
+    assert_eq!(third(&mut h, "{ width: ['auto', '50px'] }", "width"), "150px");
+    assert_eq!(third(&mut h, "{ textAlign: ['left', 'right'] }", "text-align"), "right");
+    // The keyframe at the end is missing: the underlying value is the value of the last keyframe.
+    eval(&mut h, "document.getElementById('a').style.marginLeft = '7px'");
+    assert_eq!(third(&mut h, "[{ marginLeft: '1px', offset: 0 }]", "margin-left"), "18px");
+    // With `add`, the underlying value counts one time, and the last keyframe counts for each iteration.
+    eval(&mut h, "window.a = document.getElementById('a'); a.getAnimations().forEach((n) => n.cancel()); window.y = a.animate({ marginLeft: ['0px', '10px'] }, { duration: 100, iterations: 4, iterationComposite: 'accumulate', composite: 'add', fill: 'both' }); y.pause(); y.currentTime = 250;");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 32.0);
+    // A very large number of iterations needs no loop.
+    eval(&mut h, "y.cancel(); window.z = a.animate({ marginLeft: ['0px', '1px'] }, { duration: 1, iterations: 1e12, iterationComposite: 'accumulate', fill: 'both' }); z.pause(); z.currentTime = 1e9 + 0.5;");
+    h.page.pump();
+    assert_eq!(computed(&mut h, "a", "margin-left"), "1000000000px");
+    h.page.check_incremental().unwrap();
+}

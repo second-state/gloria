@@ -609,19 +609,87 @@ fn lp_add(a: &LP, b: &LP) -> Option<LP> {
     (plain(a) && plain(b)).then(|| LP::new(a.px + b.px, a.percent + b.percent))
 }
 
-fn color_add(a: Color, b: Color) -> Color {
-    Color { r: a.r.saturating_add(b.r), g: a.g.saturating_add(b.g), b: a.b.saturating_add(b.b), a: a.a.saturating_add(b.a) }
+/// The sum of `a` and `n` times `b`. The channels add with the alpha multiplied in (CSS Color 4, section 12.3).
+fn color_add(a: Color, b: Color, n: f32) -> Color {
+    let (aa, ba) = (a.a as f32 / 255.0, b.a as f32 / 255.0 * n);
+    let alpha = (aa + ba).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let channel = |x: u8, y: u8| ((x as f32 * aa + y as f32 * ba) / alpha).round().clamp(0.0, 255.0) as u8;
+    Color { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: (alpha * 255.0).round() as u8 }
+}
+
+/// The value that `n` accumulations of `v` add (`iterationComposite: accumulate`): `v` with each number
+/// multiplied by `n`. A number whose value without an effect is 1 keeps that 1. `None`: the value has no sum.
+fn scaled(prop: Prop, v: &Value, n: f32) -> Option<Value> {
+    let lp = |l: &LP| lp_add(l, l).map(|_| LP::new(l.px * n, l.percent * n));
+    let one = |x: f32| 1.0 + (x - 1.0) * n;
+    let color = |c: &CssColor| CssColor::Rgba(color_add(Color::TRANSPARENT, c.resolve(Color::BLACK), n));
+    Some(match v {
+        Value::Num2(a) if prop == Prop::Scale => Value::Num2([one(a[0]), one(a[1])]),
+        Value::Num(a) => Value::Num(a * n),
+        Value::Lp(a) => Value::Lp(lp(a)?),
+        Value::Size(Size::Lp(a)) => Value::Size(Size::Lp(lp(a)?)),
+        Value::Color(a) => Value::Color(color_add(Color::TRANSPARENT, *a, n)),
+        Value::Lp2(a) => Value::Lp2([lp(&a[0])?, lp(&a[1])?]),
+        Value::Num2(a) => Value::Num2([a[0] * n, a[1] * n]),
+        Value::LineHeight(LineHeight::Number(a)) => Value::LineHeight(LineHeight::Number(a * n)),
+        Value::LineHeight(LineHeight::Px(a)) => Value::LineHeight(LineHeight::Px(a * n)),
+        Value::Transform(list) => {
+            let mut out = Vec::with_capacity(list.len());
+            for op in list.iter() {
+                out.push(match op {
+                    Op::Translate(x, y) => Op::Translate(lp(x)?, lp(y)?),
+                    Op::Scale(x, y) => Op::Scale(one(*x), one(*y)),
+                    Op::Rotate(a) => Op::Rotate(a * n),
+                    Op::Skew(x, y) => Op::Skew(x * n, y * n),
+                    Op::Matrix(_) => return None,
+                });
+            }
+            Value::Transform(out.into())
+        }
+        Value::Shadows(list) => Value::Shadows(list.iter().map(|s| Shadow { x: s.x * n, y: s.y * n, blur: s.blur * n, spread: s.spread * n, color: color(&s.color), inset: s.inset }).collect()),
+        Value::Filters(list) => {
+            use FilterFn as F;
+            let mut out = Vec::with_capacity(list.len());
+            for f in list.iter() {
+                out.push(match f {
+                    F::Blur(p) => F::Blur(p * n),
+                    F::Brightness(p) => F::Brightness(one(*p).max(0.0)),
+                    F::Contrast(p) => F::Contrast(one(*p).max(0.0)),
+                    F::Grayscale(p) => F::Grayscale((p * n).clamp(0.0, 1.0)),
+                    F::HueRotate(p) => F::HueRotate(p * n),
+                    F::Invert(p) => F::Invert((p * n).clamp(0.0, 1.0)),
+                    F::Opacity(p) => F::Opacity(one(*p).clamp(0.0, 1.0)),
+                    F::Saturate(p) => F::Saturate(one(*p).max(0.0)),
+                    F::Sepia(p) => F::Sepia((p * n).clamp(0.0, 1.0)),
+                    F::DropShadow(x, y, b, c) => F::DropShadow(x * n, y * n, b * n, color(c)),
+                    F::Url(_) => return None,
+                });
+            }
+            Value::Filters(out.into())
+        }
+        _ => return None,
+    })
 }
 
 /// The sum of the underlying value `u` and the value `v` of a keyframe (Web Animations, section 5.3.5,
 /// `composite: add`). With `accumulate`, a list combines item by item; if not, the list of `v` goes after the
 /// list of `u`. Two values that do not combine give `v`.
-fn combine(u: &Value, v: &Value, accumulate: bool) -> Value {
+///
+/// The table of the kinds of value is in the design ("The Web Animations API", "The composite operations").
+fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
     let done = match (u, v) {
+        // `scale`: `add` multiplies, and `accumulate` adds the distances from 1 (CSS Transforms 2, section 12).
+        (Value::Num2(a), Value::Num2(b)) if prop == Prop::Scale && accumulate => Some(Value::Num2([a[0] + b[0] - 1.0, a[1] + b[1] - 1.0])),
+        (Value::Num2(a), Value::Num2(b)) if prop == Prop::Scale => Some(Value::Num2([a[0] * b[0], a[1] * b[1]])),
         (Value::Num(a), Value::Num(b)) => Some(Value::Num(a + b)),
+        (Value::LineHeight(LineHeight::Number(a)), Value::LineHeight(LineHeight::Number(b))) => Some(Value::LineHeight(LineHeight::Number(a + b))),
+        (Value::LineHeight(LineHeight::Px(a)), Value::LineHeight(LineHeight::Px(b))) => Some(Value::LineHeight(LineHeight::Px(a + b))),
         (Value::Lp(a), Value::Lp(b)) => lp_add(a, b).map(Value::Lp),
         (Value::Size(Size::Lp(a)), Value::Size(Size::Lp(b))) => lp_add(a, b).map(|l| Value::Size(Size::Lp(l))),
-        (Value::Color(a), Value::Color(b)) => Some(Value::Color(color_add(*a, *b))),
+        (Value::Color(a), Value::Color(b)) => Some(Value::Color(color_add(*a, *b, 1.0))),
         (Value::Lp2(a), Value::Lp2(b)) => match (lp_add(&a[0], &b[0]), lp_add(&a[1], &b[1])) {
             (Some(x), Some(y)) => Some(Value::Lp2([x, y])),
             _ => None,
@@ -638,14 +706,25 @@ fn combine(u: &Value, v: &Value, accumulate: bool) -> Value {
     done.unwrap_or_else(|| v.clone())
 }
 
-fn transform_accumulate(a: &[Op], b: &[Op]) -> Option<Rc<[Op]>> {
-    if a.len() != b.len() {
-        return None;
+/// The two lists as pairs. The shorter list gets the items of `fill`: an item that changes nothing.
+fn padded<T: Clone>(a: &[T], b: &[T], fill: impl Fn(&T) -> Option<T>) -> Option<Vec<(T, T)>> {
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for i in 0..a.len().max(b.len()) {
+        out.push(match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => (x.clone(), y.clone()),
+            (Some(x), None) => (x.clone(), fill(x)?),
+            (None, Some(y)) => (fill(y)?, y.clone()),
+            (None, None) => break,
+        });
     }
-    let mut out = Vec::with_capacity(a.len());
-    for (x, y) in a.iter().zip(b) {
+    Some(out)
+}
+
+fn transform_accumulate(a: &[Op], b: &[Op]) -> Option<Rc<[Op]>> {
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for (x, y) in padded(a, b, |op| Some(identity_of(op)))? {
         out.push(match (x, y) {
-            (Op::Translate(ax, ay), Op::Translate(bx, by)) => Op::Translate(lp_add(ax, bx)?, lp_add(ay, by)?),
+            (Op::Translate(ax, ay), Op::Translate(bx, by)) => Op::Translate(lp_add(&ax, &bx)?, lp_add(&ay, &by)?),
             (Op::Scale(ax, ay), Op::Scale(bx, by)) => Op::Scale(ax + bx - 1.0, ay + by - 1.0),
             (Op::Rotate(x), Op::Rotate(y)) => Op::Rotate(x + y),
             (Op::Skew(ax, ay), Op::Skew(bx, by)) => Op::Skew(ax + bx, ay + by),
@@ -656,11 +735,9 @@ fn transform_accumulate(a: &[Op], b: &[Op]) -> Option<Rc<[Op]>> {
 }
 
 fn shadows_accumulate(a: &[Shadow], b: &[Shadow]) -> Option<Rc<[Shadow]>> {
-    if a.len() != b.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(a.len());
-    for (x, y) in a.iter().zip(b) {
+    let clear = |other: &Shadow| Some(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: CssColor::Rgba(Color::TRANSPARENT), inset: other.inset });
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for (x, y) in padded(a, b, clear)? {
         if x.inset != y.inset {
             return None;
         }
@@ -669,7 +746,7 @@ fn shadows_accumulate(a: &[Shadow], b: &[Shadow]) -> Option<Rc<[Shadow]>> {
             y: x.y + y.y,
             blur: x.blur + y.blur,
             spread: x.spread + y.spread,
-            color: CssColor::Rgba(color_add(x.color.resolve(Color::BLACK), y.color.resolve(Color::BLACK))),
+            color: CssColor::Rgba(color_add(x.color.resolve(Color::BLACK), y.color.resolve(Color::BLACK), 1.0)),
             inset: x.inset,
         });
     }
@@ -678,24 +755,24 @@ fn shadows_accumulate(a: &[Shadow], b: &[Shadow]) -> Option<Rc<[Shadow]>> {
 
 fn filters_accumulate(a: &[FilterFn<f32>], b: &[FilterFn<f32>]) -> Option<Rc<[FilterFn<f32>]>> {
     use FilterFn as F;
-    if a.len() != b.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(a.len());
-    for (x, y) in a.iter().zip(b) {
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for (x, y) in padded(a, b, filter_identity)? {
         // A function whose initial value is 1 adds the distances from 1.
         let one = |p: f32, q: f32| (p + q - 1.0).max(0.0);
         let unit = |p: f32, q: f32| (p + q).clamp(0.0, 1.0);
         out.push(match (x, y) {
             (F::Blur(p), F::Blur(q)) => F::Blur(p + q),
-            (F::Brightness(p), F::Brightness(q)) => F::Brightness(one(*p, *q)),
-            (F::Contrast(p), F::Contrast(q)) => F::Contrast(one(*p, *q)),
-            (F::Grayscale(p), F::Grayscale(q)) => F::Grayscale(unit(*p, *q)),
+            (F::Brightness(p), F::Brightness(q)) => F::Brightness(one(p, q)),
+            (F::Contrast(p), F::Contrast(q)) => F::Contrast(one(p, q)),
+            (F::Grayscale(p), F::Grayscale(q)) => F::Grayscale(unit(p, q)),
             (F::HueRotate(p), F::HueRotate(q)) => F::HueRotate(p + q),
-            (F::Invert(p), F::Invert(q)) => F::Invert(unit(*p, *q)),
+            (F::Invert(p), F::Invert(q)) => F::Invert(unit(p, q)),
             (F::Opacity(p), F::Opacity(q)) => F::Opacity((p + q - 1.0).clamp(0.0, 1.0)),
-            (F::Saturate(p), F::Saturate(q)) => F::Saturate(one(*p, *q)),
-            (F::Sepia(p), F::Sepia(q)) => F::Sepia(unit(*p, *q)),
+            (F::Saturate(p), F::Saturate(q)) => F::Saturate(one(p, q)),
+            (F::Sepia(p), F::Sepia(q)) => F::Sepia(unit(p, q)),
+            (F::DropShadow(x1, y1, b1, c1), F::DropShadow(x2, y2, b2, c2)) => {
+                F::DropShadow(x1 + x2, y1 + y2, b1 + b2, CssColor::Rgba(color_add(c1.resolve(Color::BLACK), c2.resolve(Color::BLACK), 1.0)))
+            }
             _ => return None,
         });
     }
@@ -883,6 +960,8 @@ pub(crate) struct Effect {
     pub part: Part,
     pub timing: Timing,
     pub composite: Composite,
+    /// `iterationComposite: accumulate`: each iteration adds the values of the last keyframe.
+    pub accumulate: bool,
     body: Body,
     /// The timing function between two keyframes that have none: `animation-timing-function`.
     default_easing: Easing,
@@ -901,6 +980,7 @@ pub(crate) struct EffectInit {
     pub part: Part,
     pub timing: Timing,
     pub composite: Composite,
+    pub accumulate: bool,
     /// `None`: the effect keeps the keyframes that it has.
     pub frames: Option<Vec<ScriptFrame>>,
     pub charge: Option<Charge>,
@@ -1233,8 +1313,10 @@ fn declared_props(frames: &[ScriptFrame]) -> Vec<Prop> {
 }
 
 /// Puts the values of the keyframes of `e` at the progress `p` into `s` (Web Animations, section 5.3.4: the
-/// effect value of a keyframe effect). The value of `s` before the call is the underlying value.
-fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64) {
+/// effect value of a keyframe effect). The value of `s` before the call is the underlying value. `iteration` is
+/// the current iteration: with `iterationComposite: accumulate`, each iteration before it adds the value of the
+/// last keyframe (Web Animations Level 2, section 5.3.4).
+fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64) {
     for &prop in &e.props {
         // The keyframes of the property. `None` is a neutral keyframe: the underlying value.
         let mut points: Vec<(f64, Option<&Frame>)> = Vec::new();
@@ -1257,13 +1339,32 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64) {
             (i, (i + 1 < points.len()).then_some(i + 1))
         };
         let under = get(prop, s);
+        // The sum of the value of the last keyframe for the iterations before this one. A missing keyframe at
+        // the end has the underlying value. The sum has a closed form, so a large iteration needs no loop.
+        let before = if e.accumulate && iteration >= 1.0 && iteration.is_finite() {
+            let last = match points.last().and_then(|x| x.1) {
+                Some(f) => get(prop, &f.style),
+                None => under.clone(),
+            };
+            last.and_then(|v| scaled(prop, &v, iteration as f32))
+        } else {
+            None
+        };
         let value = |at: usize| -> Option<Value> {
-            let Some(f) = points[at].1 else { return under.clone() };
-            let v = get(prop, &f.style)?;
-            Some(match (f.composite.unwrap_or(e.composite), &under) {
-                (Composite::Replace, _) | (_, None) => v,
-                (Composite::Add, Some(u)) => combine(u, &v, false),
-                (Composite::Accumulate, Some(u)) => combine(u, &v, true),
+            let v = match points[at].1 {
+                None => under.clone()?,
+                Some(f) => {
+                    let v = get(prop, &f.style)?;
+                    match (f.composite.unwrap_or(e.composite), &under) {
+                        (Composite::Replace, _) | (_, None) => v,
+                        (Composite::Add, Some(u)) => combine(prop, u, &v, false),
+                        (Composite::Accumulate, Some(u)) => combine(prop, u, &v, true),
+                    }
+                }
+            };
+            Some(match &before {
+                Some(sum) => combine(prop, sum, &v, true),
+                None => v,
             })
         };
         // A property without a `Value` takes the value of one keyframe.
@@ -1620,10 +1721,11 @@ impl Animator {
             let Some(a) = self.anims.get(&id) else { continue };
             let last = until == Some(id);
             if let (Some(e), true) = (&a.effect, a.replace != Replace::Removed || last) {
-                if let Some(p) = e.timing.compute(a.local(t), a.play.rate).progress {
+                let c = e.timing.compute(a.local(t), a.play.rate);
+                if let Some(p) = c.progress {
                     match (&e.body, &a.owner) {
                         (Body::Transition, Owner::Transition { prop, from, to, .. }) => set(*prop, &mut s, &mix(from, to, p as f32)),
-                        _ => apply_frames(e, &mut s, p),
+                        _ => apply_frames(e, &mut s, p, c.iteration.unwrap_or(0.0)),
                     }
                 }
             }
@@ -1666,6 +1768,7 @@ impl Animator {
             part: node.part,
             timing: Timing { delay, duration: Some(duration.max(0.0)), fill: Fill::Backwards, easing, ..Timing::default() },
             composite: Composite::Replace,
+            accumulate: false,
             body: Body::Transition,
             default_easing: Easing::Linear,
             frames: Vec::new(),
@@ -1742,6 +1845,7 @@ impl Animator {
                         part: node.part,
                         timing: Timing::default(),
                         composite: Composite::Replace,
+                        accumulate: false,
                         body: Body::Rule,
                         default_easing: Easing::EASE,
                         frames: Vec::new(),
@@ -2101,7 +2205,7 @@ impl Animator {
                 (None, Some(e)) => (e.body, e.default_easing, e._charge, e.declared),
                 (None, None) => (Body::Script(Vec::new()), Easing::Linear, None, Vec::new()),
             };
-            Effect { target: i.target, part: i.part, timing: i.timing, composite: i.composite, body, default_easing, frames: Vec::new(), props: Vec::new(), declared, _charge: charge }
+            Effect { target: i.target, part: i.part, timing: i.timing, composite: i.composite, accumulate: i.accumulate, body, default_easing, frames: Vec::new(), props: Vec::new(), declared, _charge: charge }
         });
         let (tl, end) = (a.tl(t), a.end());
         a.play.update_finished(tl, end, false);

@@ -182,7 +182,8 @@ fn frames_arg(vm: &mut Vm, v: Value) -> JsResult<(Vec<ScriptFrame>, usize)> {
     Ok((frames, bytes))
 }
 
-/// `$.animSetEffect(handle, target, part, composite, timing, frames)`: gives an animation a keyframe effect.
+/// `$.animSetEffect(handle, target, part, composite, timing, frames, accumulate)`: gives an animation a keyframe
+/// effect. `accumulate`: true for `iterationComposite: 'accumulate'`.
 /// `part`: 0 the element, 1 its marker, 2 its `::before`, 3 its `::after`, 4 another pseudo-element.
 /// `frames` is the list of the keyframes of a script, or `null`: the effect keeps the keyframes that it has
 /// (the keyframes of CSS, for example). A RangeError: the effect has too many keyframes, or the page has no
@@ -209,7 +210,8 @@ fn anim_set_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             (Some(frames), Some(charge))
         }
     };
-    let init = EffectInit { target, part, timing, composite, frames, charge };
+    let accumulate = vm.to_boolean(arg(args, 6));
+    let init = EffectInit { target, part, timing, composite, accumulate, frames, charge };
     let nodes = animator(vm)?.map(|a| a.set_effect(id, Some(init)));
     restyle(vm, nodes.into_iter().flatten());
     Ok(Value::UNDEFINED)

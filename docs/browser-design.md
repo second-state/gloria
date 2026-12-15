@@ -964,11 +964,29 @@ Animations 2 and CSS Transitions 2.
   time, in the order of the specification, and they keep the text of each value. Rust parses the text as a
   declaration and computes it for the target in each cascade pass for the target (`Animator::compile`), so `em`,
   `inherit`, and `var()` follow the element. A value that does not parse is dropped. A shorthand sets its
-  longhands. A missing keyframe at 0 or at 1 uses the underlying value. `add` and `accumulate` add numbers,
-  lengths, and colors; for `transform`, `add` puts the list after the underlying list and `accumulate` adds the
-  functions when the two lists have the same functions; for a shadow list and a filter list, `add` puts the lists
-  together and `accumulate` adds the items when the two lists match. A value that has no sum replaces the
-  underlying value.
+  longhands. A missing keyframe at 0 or at 1 uses the underlying value.
+- *The composite operations.* `add` and `accumulate` combine the underlying value and the value of a keyframe
+  (`animate::combine`; the test `add_and_accumulate_combine_each_kind_of_value` has one case for each row). A
+  value that has no sum replaces the underlying value.
+
+  | Kind of value | `add` | `accumulate` |
+  |---|---|---|
+  | A number (`opacity`, the flex factors, `column-count`, `rotate`), a length or a percentage (the sizes, the offsets, the margins, the spacings, `font-size`), a pair (`transform-origin`, `translate`, `object-position`, `border-spacing`, a radius) | The sum | The sum |
+  | `line-height` | The sum of two numbers or of two lengths | The same |
+  | A color | The sum of the channels with the alpha multiplied in. Each channel stops at its largest value | The same |
+  | `scale` | The product | The sum of the distances from 1 |
+  | `transform` | The list of the keyframe goes after the underlying list | The sum function by function, if the two lists have the same functions in the same order; the shorter list gets identity functions. A scale adds the distances from 1 |
+  | `box-shadow`, `text-shadow` | The two lists together | The sum shadow by shadow; the shorter list gets shadows that show nothing |
+  | `filter`, `backdrop-filter` | The two lists together | The sum function by function, if the functions are the same in the same order; the shorter list gets functions with their initial values. A function whose initial value is 1 adds the distances from 1 |
+  | `auto`, a keyword, a length with the limits of `min()` or `max()`, `visibility`, a property without values between its values, an `inset` shadow with a shadow that is not `inset`, a `matrix()` with `accumulate`, `url()` in a filter list | The value of the keyframe | The value of the keyframe |
+
+- *`iterationComposite`.* The member of the options of `animate` and of `KeyframeEffect`, and the attribute of
+  `KeyframeEffect`, are `replace` or `accumulate` (Web Animations Level 2). With `accumulate`, each iteration
+  starts from the end of the iteration before it: the two keyframes around the progress get the value of the
+  last keyframe of the property, one time for each iteration before the current one, with the sum of the
+  `accumulate` column. A missing keyframe at 1 has the underlying value. Rust calculates the sum of N
+  iterations in one step (`animate::scaled`), so a large iteration count costs nothing. An animation of CSS has
+  `replace`.
 - *The effect stack.* The effects of an element apply in the composite order: its transitions (by the time of
   their start, then by the name of the property), its animations of CSS (by the place of the name in
   `animation-name`), then the other animations by the order in which they were made. An animation of CSS whose
@@ -1011,7 +1029,7 @@ Animations 2 and CSS Transitions 2.
   more pass for that element in the same update (`Animator::take_stale`).
 
 Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and the group effects (they are not
-defined); `iterationComposite`; effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
+defined); effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
 (`pseudoElement` keeps its value, and the effect has its timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The

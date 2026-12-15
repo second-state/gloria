@@ -26,6 +26,7 @@
   const FILLS = ['none', 'forwards', 'backwards', 'both', 'auto'];
   const DIRECTIONS = ['normal', 'reverse', 'alternate', 'alternate-reverse'];
   const COMPOSITES = ['replace', 'add', 'accumulate'];
+  const ITERATION_COMPOSITES = ['replace', 'accumulate'];
   // The largest number of keyframes of one effect (`animate::MAX_KEYFRAMES`).
   const MAX_KEYFRAMES = 4096;
   // The bits of `$.animSetTiming` (`animate::SET_DURATION` and the others).
@@ -178,7 +179,7 @@
   };
   // The options of the constructor of `KeyframeEffect` or of `animate`: a duration, or a dictionary.
   const readOptions = (options, forAnimate) => {
-    const o = { __proto__: null, timing: defaultTiming(), composite: 'replace', pseudo: null, id: '', timeline: undefined };
+    const o = { __proto__: null, timing: defaultTiming(), composite: 'replace', accumulate: false, pseudo: null, id: '', timeline: undefined };
     if (options === undefined || options === null) return o;
     if (!isObject(options)) {
       o.timing.duration = durationOf(num(options));
@@ -187,6 +188,8 @@
     readTiming(options, o.timing);
     let v = member(options, 'composite');
     if (v !== undefined) o.composite = enumOf(COMPOSITES, v, 'CompositeOperation');
+    v = member(options, 'iterationComposite');
+    if (v !== undefined) o.accumulate = enumOf(ITERATION_COMPOSITES, v, 'IterationCompositeOperation') === 'accumulate';
     o.pseudo = pseudoOf(member(options, 'pseudoElement'));
     if (forAnimate) {
       v = member(options, 'id');
@@ -334,7 +337,8 @@
 
   // ---- AnimationEffect and KeyframeEffect ----
 
-  // The state of an effect: `target`, `pseudo`, `composite`; `timing`, which has the timing while the effect has no
+  // The state of an effect: `target`, `pseudo`, `composite`, `accumulate` (true for `iterationComposite:
+  // 'accumulate'`); `timing`, which has the timing while the effect has no
   // animation (Rust has it while the effect has one); `frames`, the keyframes of a script, or `null` while the
   // keyframes are the keyframes of CSS that Rust has; `anim`, the animation of the effect.
   let effectState, isEffect;
@@ -356,7 +360,7 @@
   // Gives the state of an effect to the animation of the effect. With `frames`, Rust gets the keyframes again.
   const push = (e, timing, frames) => {
     if (!attached(e)) return;
-    $.animSetEffect(stateOf(e.anim).handle, e.target, partOf(e.pseudo), COMPOSITES.indexOf(e.composite), timingList(timing), frames && e.frames !== null ? framesList(e.frames) : null);
+    $.animSetEffect(stateOf(e.anim).handle, e.target, partOf(e.pseudo), COMPOSITES.indexOf(e.composite), timingList(timing), frames && e.frames !== null ? framesList(e.frames) : null, e.accumulate);
     settle(e.anim, false);
   };
   // The effect leaves its animation: the object of the effect keeps the timing and the keyframes.
@@ -371,7 +375,7 @@
     #e;
     constructor(key) {
       if (key !== secret) throw new TypeError('Illegal constructor');
-      this.#e = { __proto__: null, target: null, pseudo: null, composite: 'replace', timing: defaultTiming(), frames: [], anim: null };
+      this.#e = { __proto__: null, target: null, pseudo: null, composite: 'replace', accumulate: false, timing: defaultTiming(), frames: [], anim: null };
     }
     static {
       isEffect = (v) => isObject(v) && #e in v;
@@ -420,13 +424,13 @@
       if (presetEffect !== null) {
         const p = presetEffect;
         presetEffect = null;
-        e.target = p.target; e.pseudo = p.pseudo; e.composite = p.composite; e.timing = p.timing; e.frames = p.frames; e.anim = p.anim;
+        e.target = p.target; e.pseudo = p.pseudo; e.composite = p.composite; e.accumulate = p.accumulate === true; e.timing = p.timing; e.frames = p.frames; e.anim = p.anim;
         return;
       }
       if (arguments.length === 0) throw new TypeError('The constructor of KeyframeEffect needs 1 argument');
       if (arguments.length === 1 && isKeyframeEffect(target)) {
         const source = effectState(target);
-        e.target = source.target; e.pseudo = source.pseudo; e.composite = source.composite;
+        e.target = source.target; e.pseudo = source.pseudo; e.composite = source.composite; e.accumulate = source.accumulate;
         e.timing = timingOf(source);
         e.frames = copyFrames(framesOf(source));
         return;
@@ -434,7 +438,7 @@
       if (arguments.length < 2) throw new TypeError('The constructor of KeyframeEffect needs a target and the keyframes');
       e.target = elementOrNull(target);
       const o = readOptions(options, false);
-      e.pseudo = o.pseudo; e.composite = o.composite; e.timing = o.timing;
+      e.pseudo = o.pseudo; e.composite = o.composite; e.accumulate = o.accumulate; e.timing = o.timing;
       e.frames = processKeyframes(keyframes);
     }
     static {
@@ -460,6 +464,14 @@
       const s = str(value);
       if (!COMPOSITES.includes(s)) return;
       e.composite = s;
+      push(e, timingOf(e), false);
+    }
+    get iterationComposite() { return keyframeState(this).accumulate ? 'accumulate' : 'replace'; }
+    set iterationComposite(value) {
+      const e = keyframeState(this);
+      const s = str(value);
+      if (!ITERATION_COMPOSITES.includes(s)) return;
+      e.accumulate = s === 'accumulate';
       push(e, timingOf(e), false);
     }
     getKeyframes() {
@@ -741,7 +753,7 @@
       if (!isObject(this) || $.kind(this) !== 1) illegal();
       if (arguments.length === 0) throw new TypeError('The method animate needs 1 argument');
       const o = readOptions(options, true);
-      const effect = makeEffect({ __proto__: null, target: this, pseudo: o.pseudo, composite: o.composite, timing: o.timing, frames: processKeyframes(keyframes), anim: null });
+      const effect = makeEffect({ __proto__: null, target: this, pseudo: o.pseudo, composite: o.composite, accumulate: o.accumulate, timing: o.timing, frames: processKeyframes(keyframes), anim: null });
       const anim = o.timeline === undefined ? new Animation(effect) : new Animation(effect, o.timeline);
       stateOf(anim).name = o.id;
       run(anim, 'play');
