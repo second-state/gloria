@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<title>Cascade layers</title>
+<style>
+@layer base, theme;
+html,body{margin:0}
+div{height:10px;margin-bottom:2px;background:#ccc}
+/* A later layer wins: #a is 100px wide. */
+@layer theme { #a { width: 100px } }
+@layer base { #a.x#a { width: 50px } }
+/* The unlayered rule wins: #b is 120px wide. */
+@layer theme { #b { width: 60px } }
+#b { width: 120px }
+/* For !important the earlier layer wins: #c is 140px wide. */
+@layer base { #c { width: 140px !important } }
+@layer theme { #c { width: 70px !important } }
+/* A nested layer comes before its parent: #d is 160px wide. */
+@layer base { #d { width: 160px } @layer inner { #d { width: 80px } } }
+/* revert-layer rolls back to the layer before: #e is 180px wide. */
+@layer base { #e { width: 180px } }
+@layer theme { #e { width: 90px } #e { width: revert-layer } }
+</style>
+<div id=a class=x></div>
+<div id=b></div>
+<div id=c></div>
+<div id=d></div>
+<div id=e></div>

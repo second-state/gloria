@@ -2,7 +2,7 @@
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
 use gloria::host::{FontId, FontQuery, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
-use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId, Sampling};
+use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling};
 use gloria_ref::{CosmicText, FileNetwork, render, save_png};
 use tiny_skia::Pixmap;
 
@@ -502,7 +502,29 @@ fn text_item(text: &str, font: FontId, x: f32, y: f32, size: f32) -> DisplayItem
         letter_spacing: 0.0,
         word_spacing: 0.0,
         width: 0.0,
+        rtl: false,
     }
+}
+
+#[test]
+fn a_run_from_right_to_left_has_mirrored_brackets_and_the_reverse_order() {
+    let mut text = CosmicText::new();
+    let sans = font(&mut text, "sans-serif");
+    let item = |s: &str, rtl: bool| {
+        let DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width, .. } = text_item(s, sans, 5.0, 25.0, 20.0) else {
+            unreachable!()
+        };
+        DisplayItem::Text { origin, text, font, size, color, letter_spacing, word_spacing, width, rtl }
+    };
+    // Rule L4: an opening bracket in a run from right to left has the glyph of the closing bracket.
+    let mirrored = draw_with(&mut text, vec![item("(", true)], 60.0, 40.0, 1.0);
+    let closing = draw_with(&mut text, vec![item(")", false)], 60.0, 40.0, 1.0);
+    assert!(ink(&mirrored, 0, 0, 60, 40) > 0);
+    assert!(mirrored.data() == closing.data(), "the bracket is mirrored, and the mark before the run has no width");
+    // Neutral characters in a run from right to left: the first character is at the right end.
+    let reversed = draw_with(&mut text, vec![item("-.", true)], 60.0, 40.0, 1.0);
+    let forward = draw_with(&mut text, vec![item(".-", false)], 60.0, 40.0, 1.0);
+    assert!(reversed.data() == forward.data());
 }
 
 #[test]
@@ -548,6 +570,7 @@ fn spacing_moves_the_next_glyphs() {
         letter_spacing,
         word_spacing,
         width: 0.0,
+        rtl: false,
     };
     let plain = last_ink(&draw_with(&mut text, vec![item(0.0, 0.0)], 120.0, 40.0, 1.0));
     let letters = last_ink(&draw_with(&mut text, vec![item(10.0, 0.0)], 120.0, 40.0, 1.0));
@@ -793,6 +816,7 @@ fn a_picture_with_all_items() {
         letter_spacing: 1.0,
         word_spacing: 0.0,
         width: 0.0,
+        rtl: false,
     });
     items.push(DisplayItem::PopClip);
     let (sin, cos) = (-0.26f32).sin_cos();
@@ -853,4 +877,41 @@ fn a_polygon_clip_shows_only_the_inside_of_the_polygon() {
     let p = draw(items, 100.0, 100.0, 1.0);
     assert_eq!((px(&p, 50, 60), px(&p, 50, 95), px(&p, 20, 90)), ((255, 0, 0), (255, 0, 0), (255, 0, 0)));
     assert_eq!((px(&p, 10, 30), px(&p, 90, 30), px(&p, 2, 2)), (WHITE, WHITE, (0, 0, 255)));
+}
+
+fn effect(bounds: Rect, opacity: f32, filters: Vec<Filter>, blend: BlendMode, backdrop: Option<Backdrop>) -> DisplayItem {
+    DisplayItem::PushEffect { bounds, opacity, filters, blend, backdrop: backdrop.map(Box::new) }
+}
+
+#[test]
+fn an_effect_group_filters_and_blends_its_items() {
+    // The filter applies to the group; the clip that was open at the push applies to the result.
+    let shadow = Filter::DropShadow { offset: Point::new(25.0, 0.0), std_dev: 0.0, color: BLUE };
+    let items = vec![
+        DisplayItem::PushClip { rect: Rect::new(0.0, 0.0, 35.0, 40.0), radii: Radii::ZERO },
+        effect(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, vec![Filter::Grayscale(1.0), shadow], BlendMode::Normal, None),
+        rect(0.0, 0.0, 10.0, 10.0, RED),
+        DisplayItem::PopEffect,
+        DisplayItem::PopClip,
+    ];
+    for scale in [1u32, 2] {
+        let p = draw(items.clone(), 60.0, 20.0, scale as f32);
+        assert!(near(px(&p, 5 * scale, 5 * scale), (54, 54, 54)), "{:?}", px(&p, 5 * scale, 5 * scale));
+        assert_eq!(px(&p, 15 * scale, 5 * scale), WHITE);
+        assert_eq!(px(&p, 26 * scale, 5 * scale), (0, 0, 255));
+        assert_eq!(px(&p, 34 * scale, 5 * scale), (0, 0, 255));
+        assert_eq!(px(&p, 35 * scale, 5 * scale), WHITE, "the clip cuts the shadow of the group");
+    }
+    // The opacity and the blend mode apply when the group goes on the layer below: cyan multiplied with yellow is
+    // green, and one half of green over yellow is (128, 255, 0).
+    let p = draw(vec![rect(0.0, 0.0, 20.0, 20.0, Color::rgb(255, 255, 0)), effect(Rect::new(0.0, 0.0, 20.0, 20.0), 0.5, vec![], BlendMode::Multiply, None), rect(0.0, 0.0, 20.0, 20.0, Color::rgb(0, 255, 255)), DisplayItem::PopEffect], 20.0, 20.0, 1.0);
+    assert!(near(px(&p, 10, 10), (128, 255, 0)), "{:?}", px(&p, 10, 10));
+    // The backdrop filter reads the layer below inside its rectangle, before the items of the group.
+    let backdrop = Backdrop { rect: Rect::new(10.0, 0.0, 10.0, 20.0), radii: Radii::ZERO, filters: vec![Filter::Invert(1.0)] };
+    let p = draw(vec![rect(0.0, 0.0, 40.0, 20.0, RED), effect(Rect::new(10.0, 0.0, 10.0, 20.0), 1.0, vec![], BlendMode::Normal, Some(backdrop)), DisplayItem::PopEffect], 40.0, 20.0, 1.0);
+    assert_eq!((px(&p, 5, 5), px(&p, 15, 5), px(&p, 25, 5)), ((255, 0, 0), (0, 255, 255), (255, 0, 0)));
+    // An old host that does not know the item draws the items of the group: a group with no filters, no blend
+    // mode, and an opacity of 1 changes nothing.
+    let p = draw(vec![effect(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, vec![], BlendMode::Normal, None), rect(0.0, 0.0, 10.0, 10.0, RED), DisplayItem::PopEffect], 10.0, 10.0, 1.0);
+    assert_eq!(px(&p, 5, 5), (255, 0, 0));
 }

@@ -230,7 +230,7 @@
     text() { return Promise.resolve(utf8Text(this.#bytes)); }
     arrayBuffer() { return Promise.resolve(this.#bytes.slice().buffer); }
     bytes() { return Promise.resolve(this.#bytes.slice()); }
-    // The stream is not a byte stream: it gives Uint8Array chunks, and it has no BYOB reader.
+    // A byte stream of Uint8Array chunks: a BYOB reader can read it.
     stream() { return S.streams.fromBytes(this.#bytes); }
     static #is(v) { return v !== null && typeof v === 'object' && #bytes in v; }
     static {

@@ -159,19 +159,18 @@ fn the_arguments_of_the_constructors_are_checked() {
     );
 }
 
-/// A byte stream is not implemented: the constructor says so, and no partial interface is defined.
+/// The classes of a byte stream are defined, and a reader mode other than `byob` is a TypeError. The cases of the
+/// byte streams are in `tests/byte_streams.rs`.
 #[test]
-fn a_byte_stream_is_not_supported() {
+fn the_classes_of_a_byte_stream_are_defined() {
     let mut h = page();
     let got = run(
         &mut h,
-        "let error;
-         try { new ReadableStream({ type: 'bytes' }); } catch (e) { error = e; }
-         const s = new Blob(['abc']).stream();
-         return [error instanceof DOMException, error.name, typeof ReadableStreamBYOBReader, typeof ReadableByteStreamController, typeof ReadableStreamBYOBRequest,
-           thrown(() => s.getReader({ mode: 'byob' })), thrown(() => s.getReader({ mode: 'other' })), s.locked]",
+        "const s = new Blob(['abc']).stream();
+         return [typeof ReadableStreamBYOBReader, typeof ReadableByteStreamController, typeof ReadableStreamBYOBRequest,
+           String(new ReadableStream({ type: 'bytes' })), thrown(() => s.getReader({ mode: 'other' })), s.locked]",
     );
-    assert_eq!(got, r#"[true,"NotSupportedError","undefined","undefined","undefined","TypeError","TypeError",false]"#);
+    assert_eq!(got, r#"["function","function","function","[object ReadableStream]","TypeError",false]"#);
 }
 
 #[test]

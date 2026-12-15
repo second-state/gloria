@@ -321,8 +321,13 @@ impl<'a> LayoutCx<'a> {
             _ => {
                 // `text-align: -webkit-center` (the `center` element) also centers block boxes.
                 let centered = parent.is_some_and(|p| p.text_align == TextAlign::WebkitCenter);
+                // The box is over-constrained: the margin at the end of the containing block takes the free
+                // space. That is the left margin when the containing block is from right to left.
+                let rtl = parent.is_some_and(|p| p.direction == Direction::Rtl);
                 if centered && free > 0.0 {
                     dims.margin.left + free / 2.0
+                } else if rtl && !auto_l {
+                    dims.margin.left + free
                 } else {
                     dims.margin.left
                 }
@@ -349,9 +354,9 @@ impl<'a> LayoutCx<'a> {
             }
             through = self.collapses_through(c, cb.width);
             let mut frag = self.finish_block(c, flow, GSize::new(content_w, content_h), &dims, mark);
-            if style.is_positioned() {
+            if let Some(fixed) = self.abs_container(c) {
                 let pb = frag.padding_box();
-                self.resolve_abs(mark, &mut frag, pb, false);
+                self.resolve_abs(mark, &mut frag, pb, fixed);
             }
             frag
         };
@@ -401,12 +406,16 @@ impl<'a> LayoutCx<'a> {
                     oy + (lh - m.ascent - m.descent) / 2.0 + m.ascent
                 }
             };
+            // The marker is outside the start side of the content box: at the right in a list item from right
+            // to left.
+            let rtl = b.style.direction == Direction::Rtl;
+            let side = |w: f32, gap: f32| if rtl { ox + content.width + gap } else { ox - w - gap };
             let marker_frag = match marker {
                 Marker::Text(text) => {
                     let w = self.measure(style, text);
                     let gap = style.font_size * 0.3;
                     Fragment::new(
-                        Rect::new(ox - w - gap, baseline - m.ascent, w, m.ascent + m.descent),
+                        Rect::new(side(w, gap), baseline - m.ascent, w, m.ascent + m.descent),
                         FragKind::Text(Box::new(TextFrag {
                             text: text.clone(),
                             style: style.clone(),
@@ -414,6 +423,7 @@ impl<'a> LayoutCx<'a> {
                             font: self.font(style),
                             ascent: m.ascent,
                             justify: 0.0,
+                            rtl: false,
                         })),
                         Vec::new(),
                     )
@@ -422,7 +432,7 @@ impl<'a> LayoutCx<'a> {
                     let (w, h) = (info.width as f32, info.height as f32);
                     let gap = style.font_size * 0.3;
                     let mut image = Fragment::new_box(
-                        Rect::new(ox - w - gap, baseline - h, w, h),
+                        Rect::new(side(w, gap), baseline - h, w, h),
                         BoxFrag {
                             style: style.clone(),
                             node: None,
@@ -445,7 +455,7 @@ impl<'a> LayoutCx<'a> {
                     let gap = style.font_size * 0.55;
                     let center = baseline - m.x_height * 0.5;
                     Fragment::new_box(
-                        Rect::new(ox - size - gap, center - size / 2.0, size, size),
+                        Rect::new(side(size, gap), center - size / 2.0, size, size),
                         BoxFrag {
                             style: style.clone(),
                             node: None,

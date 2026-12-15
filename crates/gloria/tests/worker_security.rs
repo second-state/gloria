@@ -247,3 +247,27 @@ fn a_worker_with_an_opaque_origin_cannot_use_the_things_of_its_owner() {
     // It makes a worker from a `data:` URL, and that worker has an opaque origin of its own.
     assert_eq!(ask_top(&mut h, "new Promise((r) => { const v = new Worker('data:text/javascript,postMessage(origin)'); v.onmessage = (e) => r(e.data); })"), r#""null""#);
 }
+
+/// A byte stream of a worker: the worker replaces the functions that the stream needs, and the stream does not
+/// call them. The buffer that the stream took is detached, and the worker cannot send it.
+#[test]
+fn a_byte_stream_of_a_worker_uses_no_function_that_the_worker_changed() {
+    let mut h = pair("", None);
+    top(&mut h, "var w = new Worker('/eval.js'); 0");
+    let code = "(async () => {
+      const seen = [];
+      const was = ArrayBuffer.prototype.transferToFixedLength, then = Promise.prototype.then, U8 = Uint8Array;
+      ArrayBuffer.prototype.transferToFixedLength = function () { seen[seen.length] = 'transfer'; return was.call(this); };
+      Promise.prototype.then = function (...a) { seen[seen.length] = 'then'; return Reflect.apply(then, this, a); };
+      globalThis.Uint8Array = function () { seen[seen.length] = 'Uint8Array'; };
+      let ctl;
+      const s = new ReadableStream({ type: 'bytes', start(c) { ctl = c; } });
+      const chunk = new U8([1, 2, 3]);
+      ctl.enqueue(chunk);
+      const x = await s.getReader({ mode: 'byob' }).read(new U8(2));
+      let taken = 'sent';
+      try { postMessage(chunk, [chunk.buffer]); } catch (e) { taken = e.name; }
+      return [x.value[0], x.value[1], chunk.byteLength, taken, seen];
+    })()";
+    assert_eq!(ask_top(&mut h, code), r#"[1,2,0,"DataCloneError",[]]"#);
+}

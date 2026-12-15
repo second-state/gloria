@@ -90,19 +90,9 @@ fn bigint() {
 
 #[test]
 fn not_done_is_unsupported_not_syntax_error() {
-    // All syntax is implemented. The examples are a limit of the engine, and the part of decorators that is not done.
+    // All syntax is implemented. The example is a limit of the engine.
     let r = Engine::new().eval_script(&format!("/{}{}/", "(".repeat(251), ")".repeat(251)));
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
-    for src in [
-        "@(c => class {}) class C {}",
-        "class C { @((v, c) => function () {}) m() {} }",
-        "class C { @((v, c) => c.addInitializer(() => {})) m() {} }",
-        "class C { @((v, c) => { c.access }) x }",
-        "try { @(c => class {}) class C {} } catch (e) {}",
-    ] {
-        let r = Engine::new().eval_script(src);
-        assert!(matches!(r, Err(EngineError::Unsupported(_))), "{src}: {r:?}");
-    }
 }
 
 #[test]
@@ -325,7 +315,7 @@ fn module_link_errors() {
     let r = e.eval_module("export { a };", "m4");
     assert!(matches!(r, Err(EngineError::Parse { .. })), "{r:?}");
     // "Not implemented" in a module is not a syntax error.
-    let r = e.eval_module("@(c => class {}) class C {}", "m5");
+    let r = e.eval_module(&format!("/{}{}/;", "(".repeat(251), ")".repeat(251)), "m5");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
 }
 

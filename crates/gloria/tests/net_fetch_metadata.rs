@@ -154,3 +154,39 @@ fn a_navigation_of_a_document_has_its_site_and_the_user_flag() {
     eval(&mut h, "document.getElementById('f').submit(); 0");
     assert_eq!(sent(&h, "POST", &format!("{SITE}/frame")), "same-site navigate document -");
 }
+
+/// The font file of a `FontFace` object goes through the request path of the page: CORS mode, the destination
+/// `font`, an `Origin` header and no cookie for another origin, and the referrer of the policy of the document.
+#[test]
+fn a_font_of_a_font_face_object_has_the_destination_font() {
+    // A host that takes web fonts: without one, the page starts no request for a font.
+    let net = gloria::host::ScriptedNetwork::new();
+    let clock = gloria::host::ManualClock::new();
+    let hosts = gloria::page::Hosts {
+        text: Box::new(gloria::host::FixedText::with_web_fonts()),
+        network: Box::new(net.clone()),
+        clock: Box::new(clock.clone()),
+        entropy: Box::new(gloria::host::TestEntropy::new()),
+    };
+    let page = gloria::page::Page::new(hosts, gloria::page::Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    let mut h = Harness { page, net, clock };
+    h.net.respond("GET", &format!("{ORIGIN}/"), ScriptedResponse::html("<!doctype html><meta name=referrer content=origin>"));
+    for origin in [ORIGIN, OTHER] {
+        h.net.respond("GET", &format!("{origin}/f.ttf"), open());
+    }
+    h.page.navigate(&format!("{ORIGIN}/"));
+    h.settle();
+    eval(&mut h, &format!("document.cookie = 'a=1'; new FontFace('A', 'url(/f.ttf)').load().catch(() => 0); new FontFace('B', 'url({OTHER}/f.ttf)').load().catch(() => 0); 0"));
+    assert_eq!(meta(&h, &format!("{ORIGIN}/f.ttf")), "same-origin cors font -");
+    assert_eq!(meta(&h, &format!("{OTHER}/f.ttf")), "cross-site cors font -");
+    let requests = h.net.requests();
+    let header = |url: &str, name: &str| {
+        let r = requests.iter().find(|r| r.url == url).unwrap();
+        r.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map_or("-".to_string(), |(_, v)| v.clone())
+    };
+    let other = format!("{OTHER}/f.ttf");
+    assert_eq!(header(&other, "Origin"), ORIGIN);
+    assert_eq!(header(&other, "Cookie"), "-");
+    assert_eq!(header(&other, "Referer"), format!("{ORIGIN}/"));
+    assert_eq!(header(&format!("{ORIGIN}/f.ttf"), "Referer"), format!("{ORIGIN}/"));
+}

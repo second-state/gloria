@@ -300,3 +300,27 @@ fn a_worker_reads_the_parts_of_a_body() {
     h.push(NetworkEvent::Done);
     assert_eq!(h.log(), r#"["ab","cd","end"]"#);
 }
+
+/// The stream of the body is a byte stream: a BYOB reader gets the bytes of the parts in its own buffer while
+/// the network sends them, and the bytes that it did not read wait in the page.
+#[test]
+fn a_byob_reader_reads_the_parts() {
+    let mut h = Harness::new();
+    h.eval(
+        "fetch('/slow').then((r) => { globalThis.reader = r.body.getReader({ mode: 'byob' }); log.push('response'); });
+         globalThis.next = (size) => reader.read(new Uint8Array(size)).then((r) => log.push(r.done ? 'end' : text(r.value))); 0",
+    );
+    h.response(&[]);
+    h.eval("next(3); 0");
+    assert_eq!(h.log(), r#"["response"]"#);
+    h.data(b"abcde");
+    assert_eq!(h.log(), r#"["response","abc"]"#);
+    h.data(b"fg");
+    h.eval("next(8); 0");
+    assert_eq!(h.log(), r#"["response","abc","de"]"#);
+    h.eval("next(8); 0");
+    assert_eq!(h.log(), r#"["response","abc","de","fg"]"#);
+    h.eval("next(8); 0");
+    h.push(NetworkEvent::Done);
+    assert_eq!(h.log(), r#"["response","abc","de","fg","end"]"#);
+}
