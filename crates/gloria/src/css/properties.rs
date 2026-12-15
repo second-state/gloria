@@ -20,6 +20,8 @@ pub enum Sv {
     Shadows(Vec<ShadowSv>),
     ClipPath(ClipPath<Len>),
     Transform(Vec<TransformOp<Len>>),
+    /// A list of filter functions. An empty list is `none`.
+    Filters(Vec<FilterFn<Len>>),
     Str(String),
     DecorLines(u8),
     Tracks(Rc<TrackList<Len>>),
@@ -74,6 +76,10 @@ pub enum PValue {
     Inherit,
     Initial,
     Unset,
+    /// `revert`: the cascade rolls back to the origin before the origin of the declaration.
+    Revert,
+    /// `revert-layer`: the cascade rolls back to the cascade layer before the layer of the declaration.
+    RevertLayer,
 }
 
 /// One declaration after the expansion of shorthands.
@@ -90,6 +96,42 @@ pub enum Decl {
 pub struct Declaration {
     pub decl: Decl,
     pub important: bool,
+    /// The name is a name of the inline axis (`margin-inline-start`, `padding-inline`). The parser gives the
+    /// longhands for `direction: ltr`; the cascade puts the right longhand in the place of the left one for
+    /// `direction: rtl` (`Prop::mirrored`).
+    pub logical: bool,
+}
+
+/// True for the names of properties of the inline axis whose longhands depend on `direction`.
+pub fn is_inline_logical(name: &str) -> bool {
+    matches!(
+        name,
+        "margin-inline-start"
+            | "margin-inline-end"
+            | "-webkit-margin-start"
+            | "-webkit-margin-end"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "-webkit-padding-start"
+            | "-webkit-padding-end"
+            | "inset-inline-start"
+            | "inset-inline-end"
+            | "margin-inline"
+            | "padding-inline"
+            | "inset-inline"
+            | "border-inline"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-inline-width"
+            | "border-inline-style"
+            | "border-inline-color"
+            | "border-inline-start-width"
+            | "border-inline-start-style"
+            | "border-inline-start-color"
+            | "border-inline-end-width"
+            | "border-inline-end-style"
+            | "border-inline-end-color"
+    )
 }
 
 /// The syntax of the value of a longhand.
@@ -123,6 +165,8 @@ pub enum Syn {
     /// `text-shadow`: shadows without a spread and without `inset`.
     TextShadows,
     ClipPath,
+    /// `filter` and `backdrop-filter`: `none` or a list of filter functions.
+    Filter,
     Transform,
     /// `transform-origin`: a position, and a length for the third axis that the engine drops.
     Origin,
@@ -167,6 +211,25 @@ macro_rules! properties {
 
         impl Prop {
             pub const ALL: &'static [Prop] = &[$(Prop::$var),*];
+
+            /// The longhand on the other side of the inline axis: `margin-right` for `margin-left`.
+            pub fn mirrored(self) -> Prop {
+                match self {
+                    Prop::MarginLeft => Prop::MarginRight,
+                    Prop::MarginRight => Prop::MarginLeft,
+                    Prop::PaddingLeft => Prop::PaddingRight,
+                    Prop::PaddingRight => Prop::PaddingLeft,
+                    Prop::Left => Prop::Right,
+                    Prop::Right => Prop::Left,
+                    Prop::BorderLeftWidth => Prop::BorderRightWidth,
+                    Prop::BorderRightWidth => Prop::BorderLeftWidth,
+                    Prop::BorderLeftStyle => Prop::BorderRightStyle,
+                    Prop::BorderRightStyle => Prop::BorderLeftStyle,
+                    Prop::BorderLeftColor => Prop::BorderRightColor,
+                    Prop::BorderRightColor => Prop::BorderLeftColor,
+                    other => other,
+                }
+            }
 
             pub fn from_name(name: &str) -> Option<Prop> {
                 match name { $($name => Some(Prop::$var),)* _ => None }
@@ -298,6 +361,10 @@ properties! {
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
     TextShadow, "text-shadow", text_shadow, true, Syn::TextShadows;
     ClipPath, "clip-path", clip_path, false, Syn::ClipPath;
+    Filter, "filter", filter, false, Syn::Filter;
+    BackdropFilter, "backdrop-filter", backdrop_filter, false, Syn::Filter;
+    MixBlendMode, "mix-blend-mode", mix_blend_mode, false, Syn::Kw(|s| crate::paint::BlendMode::from_kw(s).is_some());
+    Isolation, "isolation", isolation, false, kw!(Isolation);
     Transform, "transform", transform, false, Syn::Transform;
     TransformOrigin, "transform-origin", transform_origin, false, Syn::Origin;
     Translate, "translate", translate, false, Syn::Translate;
@@ -323,6 +390,7 @@ properties! {
     AnimationDirection, "animation-direction", animation_direction, false, Syn::Items(ItemSyn::Kw(|s| AnimationDirection::from_kw(s).is_some()));
     AnimationFillMode, "animation-fill-mode", animation_fill_mode, false, Syn::Items(ItemSyn::Kw(|s| AnimationFillMode::from_kw(s).is_some()));
     AnimationPlayState, "animation-play-state", animation_play_state, false, Syn::Items(ItemSyn::Kw(|s| AnimationPlayState::from_kw(s).is_some()));
+    UnicodeBidi, "unicode-bidi", unicode_bidi, false, kw!(UnicodeBidi);
     Color, "color", color, true, Syn::Color;
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
@@ -330,6 +398,7 @@ properties! {
     FontStyle, "font-style", font_style, true, kw!(FontStyle);
     LineHeight, "line-height", line_height, true, Syn::LineHeight;
     TextAlign, "text-align", text_align, true, kw!(TextAlign);
+    Direction, "direction", direction, true, kw!(Direction);
     TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
     WhiteSpace, "white-space", white_space, true, kw!(WhiteSpace);
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;
@@ -769,6 +838,7 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Shadows(list))
         }
         Syn::ClipPath => parse_clip_path(input).map(Sv::ClipPath),
+        Syn::Filter => parse_filters(input).map(Sv::Filters),
         Syn::Transform => parse_transform(input).map(Sv::Transform),
         Syn::Origin => {
             let (x, y) = parse_position(input, 2)?;
@@ -1447,6 +1517,60 @@ fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
         color: color.unwrap_or(CssColor::Current),
         inset,
     })
+}
+
+/// Parses `none` or a list of filter functions (Filter Effects 1, section 5). `none` is an empty list.
+pub fn parse_filters(input: &mut Parser) -> PR<Vec<FilterFn<Len>>> {
+    if ident_in(input, |s| s == "none").is_ok() {
+        return Ok(Vec::new());
+    }
+    let mut list = Vec::new();
+    while !input.is_exhausted() {
+        if let Ok(url) = input.try_parse(|i| i.expect_url().map(|u| u.as_ref().to_string()).map_err(|_| ())) {
+            list.push(FilterFn::Url(Rc::from(url)));
+            continue;
+        }
+        let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
+        let f = input
+            .parse_nested_block(|i| {
+                let r: PR<FilterFn<Len>> = (|| {
+                    // An amount: a number or a percentage that is not negative. The default is 1.
+                    let amount = |i: &mut Parser| -> PR<f32> {
+                        if i.is_exhausted() {
+                            return Ok(1.0);
+                        }
+                        let a = parse_number_or_percent(i)?;
+                        if a >= 0.0 { Ok(a) } else { Err(()) }
+                    };
+                    Ok(match name.as_str() {
+                        "blur" => {
+                            if i.is_exhausted() { FilterFn::Blur(Len::ZERO) } else { FilterFn::Blur(parse_len_nonneg(i, false)?) }
+                        }
+                        "brightness" => FilterFn::Brightness(amount(i)?),
+                        "contrast" => FilterFn::Contrast(amount(i)?),
+                        "grayscale" => FilterFn::Grayscale(amount(i)?),
+                        "invert" => FilterFn::Invert(amount(i)?),
+                        "opacity" => FilterFn::Opacity(amount(i)?),
+                        "saturate" => FilterFn::Saturate(amount(i)?),
+                        "sepia" => FilterFn::Sepia(amount(i)?),
+                        "hue-rotate" => FilterFn::HueRotate(if i.is_exhausted() { 0.0 } else { parse_angle(i)? }),
+                        "drop-shadow" => {
+                            let s = parse_shadow(i, true)?;
+                            FilterFn::DropShadow(s.x, s.y, s.blur, s.color)
+                        }
+                        _ => return Err(()),
+                    })
+                })();
+                let r = r.and_then(|f| i.expect_exhausted().map(|_| f).map_err(|_| ()));
+                r.map_err(|_| i.new_custom_error::<(), ()>(()))
+            })
+            .map_err(|_: cssparser::ParseError<()>| ())?;
+        list.push(f);
+    }
+    if list.is_empty() {
+        return Err(());
+    }
+    Ok(list)
 }
 
 /// Parses a number or a percentage. 50% is 0.5.
@@ -2415,7 +2539,9 @@ pub fn parse_property(
         let v = match s.as_str() {
             "inherit" => PValue::Inherit,
             "initial" => PValue::Initial,
-            "unset" | "revert" | "revert-layer" => PValue::Unset,
+            "unset" => PValue::Unset,
+            "revert" => PValue::Revert,
+            "revert-layer" => PValue::RevertLayer,
             _ => return Err(()),
         };
         i.expect_exhausted().map_err(|_| ())?;
@@ -2456,6 +2582,8 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         _ => {}
     }
     decls.iter().all(|d| match &d.decl {
+        // The paint does not draw an SVG filter.
+        Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(_))),
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
         // The paint shows one mask layer, and only an image from a URL.

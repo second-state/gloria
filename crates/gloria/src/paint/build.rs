@@ -1,6 +1,6 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
-use super::{BorderStyle, DisplayItem, DisplayList, GradientShape};
+use super::{BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
@@ -190,6 +190,10 @@ fn item_bytes(item: &DisplayItem) -> usize {
             DisplayItem::Text { text, .. } => text.capacity(),
             DisplayItem::Gradient { gradient, .. } => std::mem::size_of_val(gradient.stops.as_slice()),
             DisplayItem::PushClipPolygon { points, .. } => std::mem::size_of_val(points.as_slice()),
+            DisplayItem::PushEffect { filters, backdrop, .. } => {
+                std::mem::size_of_val(filters.as_slice())
+                    + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + std::mem::size_of_val(b.filters.as_slice()))
+            }
             _ => 0,
         }
 }
@@ -222,6 +226,26 @@ fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
         Some(c) if !c.is_transparent() => c,
         _ => Color::WHITE,
     }
+}
+
+/// The `PushEffect` item of a stacking context, or `None` if the box needs no group with effects. `bounds` has
+/// the items of the box. The group has the opacity of the box, so the box needs no `PushOpacity`.
+///
+/// A stacking context is an isolated group (Compositing and Blending 1, section 3.2): a box with a blend mode
+/// blends only with the items of its stacking context. The builder makes a group for a stacking context only if
+/// a box of its `entries` has a blend mode; for the others the group changes no pixel.
+fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry]) -> Option<DisplayItem> {
+    // A list with `url()` shows the box without the filter.
+    let filters = paint_filters(&style.filter, style.color).unwrap_or_default();
+    let backdrop = paint_filters(&style.backdrop_filter, style.color)
+        .filter(|f| !f.is_empty())
+        .map(|filters| Box::new(super::Backdrop { rect, radii: border_radii(style, &rect), filters }));
+    let blend = style.mix_blend_mode;
+    let isolates = entries.iter().any(|e| e.real && e.frag.as_box().is_some_and(|b| b.style.mix_blend_mode != BlendMode::Normal));
+    if filters.is_empty() && backdrop.is_none() && blend == BlendMode::Normal && !isolates {
+        return None;
+    }
+    Some(DisplayItem::PushEffect { bounds, opacity: style.opacity, filters, blend, backdrop })
 }
 
 fn is_separate(b: &BoxFrag) -> bool {
@@ -431,7 +455,15 @@ impl<'a> Builder<'a> {
         }
         let group = real && b.role != "viewport";
         let has_transform = group && style.has_transform();
-        let has_opacity = group && style.opacity < 1.0 && self.hit.is_none();
+        let mut entries: Vec<Entry> = Vec::new();
+        if real {
+            let mut clips = Vec::new();
+            self.collect(f, pos, &mut clips, &mut entries);
+            // A stable sort keeps the tree order of boxes with the same `z-index`.
+            entries.sort_by_key(|e| e.z);
+        }
+        let effect = if group && self.hit.is_none() { effect_of(style, rect, b.overflow.translate(pos.x, pos.y).union(&rect), &entries) } else { None };
+        let has_opacity = group && style.opacity < 1.0 && self.hit.is_none() && effect.is_none();
         if has_transform {
             let matrix = transform_matrix(style, &rect);
             match &mut self.hit {
@@ -453,14 +485,11 @@ impl<'a> Builder<'a> {
             let o = b.overflow.translate(pos.x, pos.y);
             self.items.push(DisplayItem::PushOpacity { opacity: style.opacity, bounds: o.union(&rect) });
         }
-
-        let mut entries: Vec<Entry> = Vec::new();
-        if real {
-            let mut clips = Vec::new();
-            self.collect(f, pos, &mut clips, &mut entries);
-            // A stable sort keeps the tree order of boxes with the same `z-index`.
-            entries.sort_by_key(|e| e.z);
+        let has_effect = effect.is_some();
+        if let Some(item) = effect {
+            self.items.push(item);
         }
+
         self.decorations(f, pos);
         let split = entries.partition_point(|e| e.z < 0);
         let (negative, rest) = entries.split_at(split);
@@ -478,6 +507,9 @@ impl<'a> Builder<'a> {
         self.scrollbars(f, pos);
         if has_opacity {
             self.items.push(DisplayItem::PopOpacity);
+        }
+        if has_effect {
+            self.items.push(DisplayItem::PopEffect);
         }
         if has_clip_path {
             self.pop_clip();
@@ -785,6 +817,7 @@ impl<'a> Builder<'a> {
                 letter_spacing: style.letter_spacing,
                 word_spacing: style.word_spacing + t.justify,
                 width: f.rect.width,
+                rtl: t.rtl,
             });
         }
         let lines = style.decor_lines.0;

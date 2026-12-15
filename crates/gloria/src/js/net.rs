@@ -762,7 +762,7 @@ impl gloria_js::HostObject for BlobHold {
 }
 
 /// Asks the collector to run when the Blob objects of the page hold much memory (`crate::budget::much_memory`).
-fn collect_if_many_blobs(vm: &mut Vm, foreign: bool) {
+pub(crate) fn collect_if_many_blobs(vm: &mut Vm, foreign: bool) {
     let Some(c) = core(vm) else { return };
     let held = c.blob_held.clone();
     let mut much = much_memory(held.get(), held.limit(), &mut c.blob_collect_over.0);

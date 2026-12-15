@@ -583,21 +583,66 @@
   };
   const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, supports: 12 };
   // The text of a rule. A script can give a rule its own `cssText`.
-  let ruleText;
+  let ruleText, ruleSheet;
   class CSSRule {
-    #text; #sheet;
-    static { ruleText = (r) => r.#text; }
-    constructor(key, text, sheet) {
+    #text; #sheet; #parent;
+    static { ruleText = (r) => r.#text; ruleSheet = (r) => r.#sheet; }
+    constructor(key, text, sheet, parent) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       this.#text = text;
       this.#sheet = sheet;
+      this.#parent = parent;
     }
     get cssText() { return this.#text; }
     get parentStyleSheet() { return this.#sheet; }
-    get parentRule() { this.#text; return null; }
+    get parentRule() { return this.#parent; }
     get type() { const at = /^@([-\w]+)/.exec(this.#text); return at === null ? 1 : ruleTypes[at[1].toLowerCase()] ?? 0; }
     get selectorText() { return this.#text.startsWith('@') ? undefined : trimAscii(this.#text.slice(0, this.#text.indexOf('{'))); }
   }
+  // The rules of cascade layers (CSS Cascade 5, section 6.4.6). The text after `@layer` has the names.
+  const layerText = (text) => text.slice(6, text.endsWith('}') ? text.indexOf('{') : text.length - 1);
+  class CSSLayerBlockRule extends CSSRule {
+    #name; #rules = null;
+    constructor(key, text, sheet, parent) {
+      super(key, text, sheet, parent);
+      this.#name = trimAscii(layerText(text));
+    }
+    get name() { return this.#name; }
+    // The rules in the block. The list is made at the first read, so that a deep nest of blocks makes no deep
+    // recursion when a sheet is made.
+    get cssRules() {
+      if (this.#rules === null) {
+        const text = ruleText(this);
+        this.#rules = splitRules(text.slice(text.indexOf('{') + 1, text.length - 1)).map((t) => makeRule(t, ruleSheet(this), this));
+      }
+      return this.#rules;
+    }
+  }
+  class CSSLayerStatementRule extends CSSRule {
+    #names;
+    constructor(key, text, sheet, parent) {
+      super(key, text, sheet, parent);
+      this.#names = Object.freeze(layerText(text).split(',').map(trimAscii));
+    }
+    get nameList() { return this.#names; }
+  }
+  class CSSImportRule extends CSSRule {
+    #layer;
+    constructor(key, text, sheet, parent) {
+      super(key, text, sheet, parent);
+      // The layer after the URL: `layer(name)`, `layer` for an anonymous layer, or none.
+      const m = /^@import[\t\n\f\r ]*(?:url\((?:[^)"']|"[^"]*"|'[^']*')*\)|"[^"]*"|'[^']*')[\t\n\f\r ]*(?:layer\(([^)]*)\)|(layer)(?![-\w(]))?/i.exec(text);
+      this.#layer = m === null ? null : m[1] !== undefined ? trimAscii(m[1]) : m[2] !== undefined ? '' : null;
+    }
+    get layerName() { return this.#layer; }
+  }
+  // The object of the class of a rule.
+  const makeRule = (text, sheet, parent) => {
+    const at = /^@([-\w]+)/.exec(text);
+    const name = at === null ? '' : at[1].toLowerCase();
+    if (name === 'layer') return new (text.endsWith('}') ? CSSLayerBlockRule : CSSLayerStatementRule)(secret, text, sheet, parent);
+    return new (name === 'import' ? CSSImportRule : CSSRule)(secret, text, sheet, parent);
+  };
   const sheets = new WeakMap();
   // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).
   const adopted = new WeakMap();
@@ -613,7 +658,7 @@
     constructor(key, owner) {
       this.#owner = key === secret ? owner : null;
       this.#source = this.#owner === null ? '' : textOf(owner);
-      this.#rules = splitRules(this.#source).map((text) => new CSSRule(secret, text, this));
+      this.#rules = splitRules(this.#source).map((text) => makeRule(text, this, null));
       if (this.#owner === null) {
         // The members of `CSSStyleSheetInit` of a script, in the order of the standard. `baseURL` is not used.
         const baseURL = member(key, 'baseURL');
@@ -644,7 +689,7 @@
     replaceSync(text) {
       text = str(text);
       if (this.#owner !== null) fail('NotAllowedError', 'The sheet belongs to an element');
-      this.#rules = splitRules(text).filter((rule) => !/^@import\b/i.test(rule)).map((rule) => new CSSRule(secret, rule, this));
+      this.#rules = splitRules(text).filter((rule) => !/^@import\b/i.test(rule)).map((rule) => makeRule(rule, this, null));
       this.#changed();
     }
     replace(text) {
@@ -684,7 +729,7 @@
       if (i < 0 || i > this.#rules.length) fail('IndexSizeError', 'The index is not in the range of the rules');
       const parts = splitRules(text);
       if (parts.length !== 1 || !/[;}]$/.test(parts[0]) || /^[{};]/.test(parts[0])) fail('SyntaxError', 'The text is not one rule');
-      this.#rules.splice(i, 0, new CSSRule(secret, parts[0], this));
+      this.#rules.splice(i, 0, makeRule(parts[0], this, null));
       this.#changed();
       return i;
     }
@@ -747,7 +792,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, CSSRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule]) { tag(C, C.name); expose(C.name, C); }
   Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
   for (const name of ['Document', 'ShadowRoot']) {

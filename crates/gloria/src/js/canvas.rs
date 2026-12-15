@@ -600,17 +600,31 @@ fn set_stroke_style(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn get_filter(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    cx(vm, this)?;
-    Ok(vm.str("none"))
+    let text = cx(vm, this)?.state.filter_text.clone();
+    Ok(vm.str(&text))
 }
 
-/// `filter`: the engine has no filters for a canvas. The value stays `none`, as for a value that does not parse.
+/// `filter`: `none` or a list of the filter functions of CSS. A value that does not parse, or that has more than
+/// `MAX_FILTER_BYTES` bytes, changes nothing. A
+/// length in `em` uses the font of the `canvas` element, and `currentColor` is its color. A list with `url()`
+/// draws as `none`: a canvas draws no SVG filter.
 fn set_filter(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     cx(vm, this)?;
-    if string(vm, arg(args, 0))?.trim_ascii() != "none" {
-        cx(vm, this)?.warn(Warn::Filter);
-        done(vm, this)?;
+    let text = string(vm, arg(args, 0))?;
+    // Each saved state keeps the text: a longer text is not a filter.
+    if text.len() > crate::canvas::MAX_FILTER_BYTES || crate::css::nests_too_deep(&text) {
+        return Ok(Value::UNDEFINED);
     }
+    let mut input = cssparser::ParserInput::new(&text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let parsed = parser.parse_entirely(|p| crate::css::properties::parse_filters(p).map_err(|_| p.new_custom_error::<(), ()>(())));
+    let Ok(list) = parsed else { return Ok(Value::UNDEFINED) };
+    let (ctx, style) = length_context(vm, this);
+    let computed: Option<Rc<[crate::style::FilterFn<f32>]>> = crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx);
+    let filters = computed.and_then(|l| crate::style::paint_filters(&l, style.color)).unwrap_or_default();
+    let state = &mut cx(vm, this)?.state;
+    state.filter_text = Rc::from(text.as_str());
+    state.filter = Rc::from(filters);
     Ok(Value::UNDEFINED)
 }
 

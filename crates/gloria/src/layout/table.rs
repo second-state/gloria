@@ -477,7 +477,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         }
         let (rx, ry) = cx.relative_offset(&cell.b.style, cell_cb);
         // The position is relative to the row fragment.
-        f.rect.x = col_x[cell.col] - row_x + rx;
+        // The first column of a table from right to left is at the right (CSS 2.2 section 17.5).
+        let x = if style.direction == Direction::Rtl { grid_w - col_x[cell.col] - f.rect.width } else { col_x[cell.col] };
+        f.rect.x = x - row_x + rx;
         f.rect.y = ry;
         let row_rect = row_frags[d.row].rect;
         if first_baseline.is_none() {

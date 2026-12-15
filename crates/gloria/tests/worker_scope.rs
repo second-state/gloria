@@ -52,7 +52,7 @@ const FUNCTIONS: &str = "
     console.log console.error console.warn console.info console.debug
     Promise Map WeakRef Intl.DateTimeFormat
     ReadableStream WritableStream TransformStream CompressionStream DecompressionStream TextEncoderStream TextDecoderStream
-    ByteLengthQueuingStrategy CountQueuingStrategy
+    ByteLengthQueuingStrategy CountQueuingStrategy ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
 ";
 
 /// The globals of the scope of a worker that are objects.
@@ -67,8 +67,7 @@ const ABSENT: &str = "
     HTMLCanvasElement CanvasRenderingContext2D Path2D ImageData DOMMatrix DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
     StorageEvent PopStateEvent Navigator Location requestIdleCallback AbstractRange StaticRange
     MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
-    SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches
-    ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
+    SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches fonts FontFace FontFaceSet FontFaceSetLoadEvent
     createImageBitmap navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
     performance.timing performance.navigation SharedWorkerGlobalScope ServiceWorkerGlobalScope FileReaderSync
     ononline_missing

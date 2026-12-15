@@ -1,6 +1,7 @@
 #!/bin/sh
-# Fetch the files of the Unicode Character Database that scripts/gen-locale-data.py (part `segment`) and
-# scripts/gen-case-tables.py read, into vendor/ucd (git-ignored). The Unicode version is pinned here.
+# Fetch the files of the Unicode Character Database that scripts/gen-locale-data.py (part `segment`),
+# scripts/gen-case-tables.py, and scripts/gen-bidi-tables.py read, into vendor/ucd (git-ignored).
+# The test crates/gloria/tests/bidi_conformance.rs reads BidiTest.txt and BidiCharacterTest.txt from there. The Unicode version is pinned here.
 # To change it, edit this line. It must be the version of crates/gloria-js/src/regexp/tables.rs.
 # The files are data of the Unicode Consortium. Their license is the Unicode License V3 (https://www.unicode.org/license.txt).
 set -eu
@@ -19,6 +20,11 @@ FILES="
     UnicodeData.txt
     SpecialCasing.txt
     CaseFolding.txt
+    extracted/DerivedBidiClass.txt
+    BidiBrackets.txt
+    BidiMirroring.txt
+    BidiTest.txt
+    BidiCharacterTest.txt
 "
 if [ "$(cat "$DIR/.gloria-version" 2>/dev/null)" != "$VERSION" ]; then
     rm -rf "$DIR"

@@ -7,7 +7,7 @@
 
 use crate::css::cascade::{Origin, RuleSet, Scopes};
 use crate::css::invalidate;
-use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
+use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
@@ -285,14 +285,16 @@ pub(crate) enum Pending {
     /// The document of a navigation. `crate::navigate` keeps its bytes and handles its events.
     Document,
     /// A style sheet for a slot. `media` applies to all its rules. `depth` is the number of `@import` steps.
-    Sheet { slot: usize, media: Vec<Rc<MediaList>>, depth: u32 },
+    /// `layers` are the cascade layers that the `@import` rule gives to the sheet.
+    Sheet { slot: usize, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers },
     Image,
     /// The index of the script in `Page::scripts`.
     Script(usize),
     /// A file of a module that the engine asked for. The text is the URL that the engine asked for.
     Module(String),
-    /// The font file of an `@font-face` rule (`crate::font`).
-    Font(Rc<crate::css::font_face::FontFaceRule>),
+    /// The font file of a face of the document: of an `@font-face` rule, or of a `FontFace` of a script
+    /// (`crate::font`).
+    Font(crate::font::FaceId),
 }
 
 /// The files of the modules of all documents of a page. The module loader of the engine and the page share it.
@@ -760,6 +762,8 @@ frame_core! {
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
     sheet_done: Vec<(usize, bool)> = Vec::new(),
     image_done: Vec<(String, bool)> = Vec::new(),
+    fonts_changed: bool = false,
+    fonts_watched: bool = false,
     reselect: bool = false,
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
@@ -1059,13 +1063,20 @@ pub(crate) struct Core {
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
+    /// True after a change of the state of a face of the document, or of the state of the document: the page
+    /// tells the bindings at the next `pump` (`hooks.fontsUpdate`, `crate::js::fonts`).
+    pub(crate) fonts_changed: bool,
+    /// True after the first use of the CSS Font Loading API in the document. Before it, no binding needs to
+    /// know a change.
+    pub(crate) fonts_watched: bool,
     /// True after a change of the viewport: the `img` elements select their sources again.
     reselect: bool,
     /// The errors of scripts of this task that no code handled: the message and the URL.
     pub(crate) script_errors: Vec<ScriptErrorInfo>,
     /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
     pub(crate) observing: bool,
-    /// The `@font-face` rules of the document and the state of their fonts (`crate::font`).
+    /// The faces of the `@font-face` rules and of the `FontFace` objects of the document, and the state of their
+    /// fonts (`crate::font`).
     pub(crate) fonts: crate::font::FontSet,
     /// The origin whose `localStorage` a script changed in this task.
     pub(crate) storage_changed: Option<String>,
@@ -1149,7 +1160,7 @@ impl Core {
         !DocOrigin::of_url(url, 0).same(&self.origin)
     }
 
-    fn request(&mut self, url: &str, what: Pending) {
+    pub(crate) fn request(&mut self, url: &str, what: Pending) {
         let id = self.new_request_id();
         self.outbox.push((id, url.to_string(), what.kind()));
         let foreign = self.other_origin(url);
@@ -1172,21 +1183,26 @@ impl Core {
         slot
     }
 
-    fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32) {
+    fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
         if let Some(bytes) = data_url(target) {
             let css = String::from_utf8_lossy(&bytes).into_owned();
-            self.install_sheet(slot, &css, "", media, depth);
+            self.install_sheet(slot, &css, "", media, depth, &layers);
         } else {
-            self.request(target, Pending::Sheet { slot, media, depth });
+            self.request(target, Pending::Sheet { slot, media, depth, layers });
         }
     }
 
-    /// Parses a style sheet into a slot and starts the loads of its imports.
-    fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32) {
+    /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
+    /// the `@import` rule of the sheet gives to it.
+    fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
         let mut sheet = parse_stylesheet(css, self.quirks);
         sheet.resolve_urls(base);
+        sheet.enter_layers(layers);
         for rule in &mut sheet.rules {
             rule.media.extend(media.iter().cloned());
+        }
+        for decl in &mut sheet.layer_decls {
+            decl.media.extend(media.iter().cloned());
         }
         for face in &mut sheet.font_faces {
             if let Some(face) = Rc::get_mut(face) {
@@ -1194,12 +1210,13 @@ impl Core {
             }
         }
         if depth < MAX_IMPORT_DEPTH {
-            let imports: Vec<(String, Rc<MediaList>)> = sheet.imports.iter().map(|i| (i.url.clone(), i.media.clone())).collect();
-            for (target, import_media) in imports {
+            let imports: Vec<(String, Rc<MediaList>, ImportLayers)> =
+                sheet.imports.iter().enumerate().map(|(n, i)| (i.url.clone(), i.media.clone(), sheet.import_layers(n))).collect();
+            for (target, import_media, layers) in imports {
                 let mut all = media.clone();
                 all.push(import_media);
                 let child = self.new_slot(Some(slot));
-                self.load_sheet(child, &target, all, depth + 1);
+                self.load_sheet(child, &target, all, depth + 1, layers);
             }
         }
         self.slots[slot].sheet = Some(Rc::new(sheet));
@@ -1258,7 +1275,7 @@ impl Core {
     /// Finishes the load of a style sheet or of an image.
     fn finish(&mut self, load: Load, ok: bool) {
         match load.what {
-            Pending::Sheet { slot, media, depth } => {
+            Pending::Sheet { slot, media, depth, layers } => {
                 // A response with an error status has no style sheet.
                 let ok = ok && !(400..600).contains(&load.status);
                 if depth == 0 {
@@ -1266,7 +1283,7 @@ impl Core {
                 }
                 if ok {
                     let css = crate::navigate::decode_subresource(&load.data, self.encoding);
-                    self.install_sheet(slot, &css, &load.url, media, depth);
+                    self.install_sheet(slot, &css, &load.url, media, depth, &layers);
                 }
             }
             Pending::Image => {
@@ -1283,9 +1300,9 @@ impl Core {
                 let ready = matches!(self.image_urls.get(&load.url), Some(ImageState::Ready(_)));
                 self.image_done.push((load.url, ready));
             }
-            Pending::Font(rule) => {
+            Pending::Font(id) => {
                 let ok = ok && !(400..600).contains(&load.status);
-                self.install_font(&rule, ok.then_some(&load.data[..]), &load.url);
+                self.install_font(id, ok.then_some(&load.data[..]), &load.url);
             }
             Pending::Document | Pending::Script(_) | Pending::Module(_) => {}
         }
@@ -1315,28 +1332,43 @@ impl Core {
             return;
         }
         let Some(root) = &self.fragment else { return };
+        for id in self.fonts.scan(root) {
+            self.start_font(id);
+        }
+    }
+
+    /// Asks for the font file of a face that waits: the first entry of its `src` that the host reads. A face
+    /// that has no such entry fails.
+    pub(crate) fn start_font(&mut self, id: crate::font::FaceId) {
         let formats = crate::font::page_formats(self.hosts.text.font_formats());
-        for index in self.fonts.scan(root) {
-            let now = self.hosts.clock.now();
-            let Some((rule, source)) = self.fonts.begin(index, formats, now) else { continue };
-            match data_url(&source.url) {
-                Some(bytes) => self.install_font(&rule, Some(&bytes), "data:"),
-                None => self.request(&source.url, Pending::Font(rule)),
-            }
+        let now = self.hosts.clock.now();
+        let was = self.fonts.status(id);
+        let started = self.fonts.begin(id, formats, now);
+        if self.fonts.status(id) != was {
+            self.fonts_changed = true;
+        }
+        let Some((_, source)) = started else { return };
+        match data_url(&source.url) {
+            Some(bytes) => self.install_font(id, Some(&bytes), "data:"),
+            None => self.request(&source.url, Pending::Font(id)),
         }
     }
 
     /// Gives the bytes of a font file to the host. `None`: the file did not arrive.
-    fn install_font(&mut self, rule: &Rc<crate::css::font_face::FontFaceRule>, bytes: Option<&[u8]>, url: &str) {
+    fn install_font(&mut self, id: crate::font::FaceId, bytes: Option<&[u8]>, url: &str) {
         let now = self.hosts.clock.now();
-        match self.fonts.finish(rule, bytes, now, &mut self.hosts.text) {
+        self.fonts_changed = true;
+        match self.fonts.finish(id, bytes, now, &mut self.hosts.text) {
             // The text has another font now.
             Ok(true) => self.layout_dirty = true,
             Ok(false) => {}
             Err(reason) => {
-                self.log(LogLevel::Warn, format!("The font {url} of the family \"{}\" did not load: {reason}.", rule.family));
-                // The next entry of `src`, if the rule has one. The count of files of a document limits the depth.
-                self.load_used_fonts();
+                let family = self.fonts.family(id).unwrap_or_default();
+                self.log(LogLevel::Warn, format!("The font {url} of the family \"{family}\" did not load: {reason}."));
+                // The next entry of `src`, if the face has one. The count of files of a document limits the depth.
+                if self.fonts.status(id) == Some(crate::font::FaceStatus::Unloaded) {
+                    self.start_font(id);
+                }
             }
         }
     }
@@ -1457,10 +1489,10 @@ impl Core {
                         let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
                         let slot = self.new_slot(None);
                         match link {
-                            Some(target) => self.load_sheet(slot, &target, media, 0),
+                            Some(target) => self.load_sheet(slot, &target, media, 0, ImportLayers::default()),
                             None => {
                                 let base = self.base_url.clone();
-                                self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0);
+                                self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0, &ImportLayers::default());
                             }
                         }
                         slot
@@ -1495,7 +1527,7 @@ impl Core {
                     let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] };
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
-                    self.install_sheet(slot, text, &base, media, 0);
+                    self.install_sheet(slot, text, &base, media, 0, &ImportLayers::default());
                     slot
                 });
                 if scope.is_none() {
@@ -2263,6 +2295,8 @@ impl Page {
             resource_dispatch: Vec::new(),
             sheet_done: Vec::new(),
             image_done: Vec::new(),
+            fonts_changed: false,
+            fonts_watched: false,
             reselect: false,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
@@ -3197,6 +3231,8 @@ impl Page {
                         return;
                     }
                     self.c.phase = Phase::Complete;
+                    // `document.fonts` can be ready now.
+                    self.c.fonts_changed = true;
                     self.dom.document_data_mut().ready_state = ReadyState::Complete;
                     let document = self.dom.document();
                     self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
@@ -3436,9 +3472,19 @@ impl Page {
         // A load can end in the update (an image of a `data:` URL): the `load` event can be due now.
         self.resource_events();
         self.advance();
+        self.font_events();
         self.nav_after_update();
         // The events of the transitions and the animations that the update started.
         self.dispatch_effect_events();
+    }
+
+    /// Tells the bindings that the state of a face or of the document changed: the `FontFace` objects, their
+    /// promises, and `document.fonts` follow it (`hooks.fontsUpdate` of `js/fonts.js`). The layout of the update
+    /// before this call started the loads of the fonts that the text uses.
+    fn font_events(&mut self) {
+        if self.c.fonts_watched && std::mem::take(&mut self.c.fonts_changed) {
+            self.task(|vm| js::hook(vm, "fontsUpdate", &[]).map(|_| ()));
+        }
     }
 
     /// Dispatches `load` and `error` at the `link` and `img` elements whose resource is complete.

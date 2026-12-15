@@ -466,17 +466,8 @@ impl Page {
                     (false, true) => Color { r: 0, g: 0, b: 0, a: 0xff },
                     (false, false) => Color { r: 0x9a, g: 0x9a, b: 0x9a, a: 0xff },
                 };
-                let width = self.c.hosts.text.as_mut().measure(layout.font, layout.size, label);
-                out.push(DisplayItem::Text {
-                    origin: Point::new(inner.x + POPUP_PAD - 1.0, y + (layout.row - layout.ascent - layout.descent) / 2.0 + layout.ascent),
-                    text: label.clone(),
-                    font: layout.font,
-                    size: layout.size,
-                    color,
-                    letter_spacing: 0.0,
-                    word_spacing: 0.0,
-                    width,
-                });
+                let origin = Point::new(inner.x + POPUP_PAD - 1.0, y + (layout.row - layout.ascent - layout.descent) / 2.0 + layout.ascent);
+                super::text::push_line(out, self.c.hosts.text.as_mut(), layout.font, layout.size, label, origin, color);
             }
             out.push(DisplayItem::PopClip);
             out.push(DisplayItem::Border { rect, widths: Edges::new(1.0, 1.0, 1.0, 1.0), colors: [border; 4], styles: [BorderStyle::Solid; 4], radii: Radii::ZERO });
@@ -503,15 +494,7 @@ impl Page {
         // A bar in the color of a warning at the left side.
         out.push(DisplayItem::Rect { rect: Rect::new(x, y, 4.0, height), color: Color { r: 0xf2, g: 0x99, b: 0x00, a: 0xff }, radii: Radii([(4.0, 4.0), (0.0, 0.0), (0.0, 0.0), (4.0, 4.0)]) });
         out.push(DisplayItem::Border { rect, widths: Edges::new(1.0, 1.0, 1.0, 1.0), colors: [border; 4], styles: [BorderStyle::Solid; 4], radii });
-        out.push(DisplayItem::Text {
-            origin: Point::new(x + pad_x, y + pad_y + m.ascent),
-            text: message,
-            font,
-            size,
-            color: Color { r: 0x20, g: 0x21, b: 0x24, a: 0xff },
-            letter_spacing: 0.0,
-            word_spacing: 0.0,
-            width: text_width,
-        });
+        let color = Color { r: 0x20, g: 0x21, b: 0x24, a: 0xff };
+        super::text::push_line(out, self.c.hosts.text.as_mut(), font, size, &message, Point::new(x + pad_x, y + pad_y + m.ascent), color);
     }
 }
