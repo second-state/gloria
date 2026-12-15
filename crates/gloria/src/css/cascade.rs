@@ -33,6 +33,8 @@ struct Rule {
     layer: u32,
     origin: Origin,
     declarations: Rc<Vec<Declaration>>,
+    /// The rule is in an `@starting-style` rule.
+    starting: bool,
 }
 
 /// The style sheets of a page, in cascade order.
@@ -219,6 +221,23 @@ pub(crate) struct Scopes {
     pub(crate) features: Option<Rc<Features>>,
 }
 
+impl Scopes {
+    /// The `@counter-style` rule for a name in a style of an element. The name is in the scope of a tree
+    /// (CSS Scoping, section 3.5), with the order of the `@keyframes` rules: the rules of the tree of the element
+    /// come first, then the rules of its shadow tree (for a name in a rule with `:host`), then the rules of the
+    /// document (`doc`).
+    pub(crate) fn counter_style(&self, doc: &RuleSet, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<super::counter::CounterStyleRule>> {
+        if !self.sets.is_empty() {
+            for root in [dom.containing_shadow_root(node), dom.shadow_root(node)].into_iter().flatten() {
+                if let Some(rule) = self.sets.get(&root).and_then(|set| set.counter_style(name)) {
+                    return Some(rule);
+                }
+            }
+        }
+        doc.counter_style(name)
+    }
+}
+
 /// How the cascade matches the selectors of a rule set against an element.
 #[derive(Clone, Copy)]
 enum How {
@@ -315,9 +334,14 @@ pub(crate) struct RuleSet {
     part_rules: Vec<u32>,
     /// True for each pseudo-element that a selector has.
     has_pseudo: [bool; Pseudo::COUNT],
+    /// True if a rule is in an `@starting-style` rule.
+    has_starting: bool,
     /// The `@keyframes` rules whose media queries match, with the place of their layer. The rule of the last
     /// layer wins, and in one layer the last rule wins.
     keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
+    /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
+    /// The rule of the last layer wins, and in one layer the last rule wins.
+    counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
     pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
     sheets: Vec<(Origin, Rc<Stylesheet>)>,
@@ -357,7 +381,9 @@ impl RuleSet {
             slotted_rules: Vec::new(),
             part_rules: Vec::new(),
             has_pseudo: [false; Pseudo::COUNT],
+            has_starting: false,
             keyframes: HashMap::new(),
+            counter_styles: HashMap::new(),
             font_faces: Vec::new(),
             sheets: sheets.to_vec(),
             device,
@@ -441,7 +467,9 @@ impl RuleSet {
                         layer: layer_of(rule.layer),
                         origin: *origin,
                         declarations: rule.declarations.clone(),
+                        starting: rule.starting,
                     });
+                    set.has_starting |= rule.starting;
                 }
             }
             for k in &sheet.keyframes {
@@ -452,9 +480,22 @@ impl RuleSet {
                     }
                 }
             }
+            for c in &sheet.counter_styles {
+                if c.media.iter().all(|m| m.matches(&device)) {
+                    let layer = layer_of(c.layer);
+                    if set.counter_styles.get(&c.name).is_none_or(|(l, _)| *l <= layer) {
+                        set.counter_styles.insert(c.name.clone(), (layer, c.clone()));
+                    }
+                }
+            }
             set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
         }
         set
+    }
+
+    /// The `@counter-style` rule of the set for a name.
+    pub(crate) fn counter_style(&self, name: &str) -> Option<Rc<super::counter::CounterStyleRule>> {
+        self.counter_styles.get(name).map(|(_, rule)| rule.clone())
     }
 
     /// The list of the index for a selector.
@@ -512,12 +553,16 @@ impl RuleSet {
 
     fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, animator: Option<&'a mut Animator>, partial: Option<Partial>) -> Cx<'a> {
         let mut has_pseudo = self.has_pseudo;
+        let mut has_starting = self.has_starting;
         for set in scopes.sets.values() {
             for (to, from) in has_pseudo.iter_mut().zip(set.has_pseudo) {
                 *to |= from;
             }
+            has_starting |= set.has_starting;
         }
         Cx {
+            has_starting,
+            starting: false,
             animator,
             scopes: &scopes.sets,
             shadow: dom.has_shadow_trees(),
@@ -625,6 +670,10 @@ struct Cx<'a> {
     shadow: bool,
     /// True for each pseudo-element that a selector of a rule set has.
     has_pseudo: [bool; Pseudo::COUNT],
+    /// True if a rule set has a rule in an `@starting-style` rule.
+    has_starting: bool,
+    /// The cascade collects the declarations of the starting style now: the rules in `@starting-style` apply.
+    starting: bool,
     /// The shadow root of the tree of the element that the pass computes now, and the shadow root of the element.
     /// `@keyframes` rules of these trees come before the rules of the document.
     scope: Option<(Option<NodeId>, Option<NodeId>)>,
@@ -709,11 +758,22 @@ impl<'a> Cx<'a> {
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
             self.scope = self.shadow.then(|| (dom.containing_shadow_root(node), dom.shadow_root(node)));
-            // An element without a box has no effects.
-            if style.display == Display::None {
+            let slot = dom.style(node);
+            let had_box = slot.is_some_and(|s| s.display != Display::None);
+            if style.display == Display::None && !((had_box || animator.has(node)) && animator.keeps_box(node, &style)) {
+                // An element without a box has no effects.
                 animator.drop_effects(node);
             } else if style.has_effects() || animator.has(node) {
-                style = animator.restyle(node, style, dom.style(node), parent, &*self);
+                // An element that had no style, or no box, starts its transitions from its starting style.
+                let starting = (self.has_starting && !had_box && style.has_transitions() && !animator.has_base(node)).then(|| {
+                    self.starting = true;
+                    let decls = self.collect(dom, node, None);
+                    self.starting = false;
+                    let mut s = self.compute(&decls, parent, is_root);
+                    fix_display(&mut s, is_root, parent_display);
+                    s
+                });
+                style = animator.restyle(node, style, slot, starting, parent, &*self);
             }
             self.animator = Some(animator);
             if is_root {
@@ -880,7 +940,7 @@ impl<'a> Cx<'a> {
     ) {
         for &i in list {
             let rule = &set.rules[i as usize];
-            if rule.pseudo != pseudo || (!author && rule.origin == Origin::Author) {
+            if rule.pseudo != pseudo || (!author && rule.origin == Origin::Author) || (rule.starting && !self.starting) {
                 continue;
             }
             let hit = match how {

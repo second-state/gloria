@@ -1060,14 +1060,14 @@ impl<'a> Builder<'a> {
                 let color = style.color;
                 let r = rect.width / 2.0;
                 match ty {
-                    CounterStyle::Circle => self.items.push(DisplayItem::Border {
+                    Bullet::Circle => self.items.push(DisplayItem::Border {
                         rect,
                         widths: Edges::new(1.0, 1.0, 1.0, 1.0),
                         colors: [color; 4],
                         styles: [BorderStyle::Solid; 4],
                         radii: Radii([(r, r); 4]),
                     }),
-                    CounterStyle::Square => self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }),
+                    Bullet::Square => self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }),
                     _ => self.items.push(DisplayItem::Rect { rect, color, radii: Radii([(r, r); 4]) }),
                 }
             }

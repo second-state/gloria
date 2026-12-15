@@ -1149,9 +1149,16 @@ struct PageResources<'a> {
     base: &'a str,
     urls: &'a HashMap<String, ImageState>,
     device: Device,
+    /// The rule set of the document and the rule sets of its shadow trees: they have the `@counter-style` rules.
+    rules: &'a RuleSet,
+    scopes: &'a Scopes,
 }
 
 impl Resources for PageResources<'_> {
+    fn counter_style(&self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::css::counter::CounterStyleRule>> {
+        self.scopes.counter_style(self.rules, dom, node, name)
+    }
+
     fn image(&self, src: &str) -> Option<ImageInfo> {
         match self.urls.get(&resolve(self.base, src)) {
             Some(ImageState::Ready(info)) => Some(*info),
@@ -1962,7 +1969,7 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             crate::layout::meter::begin(self.layout_held.room(foreign));
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device() };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules: &rules, scopes: &self.scope_rules };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
             let fragment = root.as_ref().map(|root| crate::layout::layout_document(root, self.hosts.text.as_mut(), size));

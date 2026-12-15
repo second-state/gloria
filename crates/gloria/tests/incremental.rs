@@ -303,7 +303,24 @@ const CASES: &[(&str, &str)] = &[
          <div><p>one <span>s</span></p><p class=a>two</p></div><div class=on><p class=b>three <b>b</b></p></div><p>four <i>i <span>t</span></i></p>",
     ),
     (
+        "discrete transitions and starting styles",
+        "<style>p { transition: all 400ms allow-discrete; width: 100px } .a { float: right; opacity: 0.5 } .b { display: none } .on > p { text-align: right; display: none }
+         @starting-style { p { opacity: 0; width: 50px } .hl { margin-left: 40px } } .hl { transition: margin-left 300ms, display 300ms allow-discrete; @starting-style { color: red } }
+         div.a { display: none } span { transition: display 200ms allow-discrete 100ms } span.on { display: none }</style>
+         <div><p>one <span>s</span></p><p class=a>two</p></div><div class=on><p class=b>three <b>b</b></p></div><p>four <i>i <span>t</span></i></p><div class=a><p>five</p></div>",
+    ),
+    (
+        "counter styles",
+        "<style>@counter-style x { system: cyclic; symbols: '+' '-'; suffix: ' ' } @counter-style y { system: extends x; prefix: '<'; suffix: '>' }
+         @counter-style z { system: fixed; symbols: A B; fallback: x } ol { list-style-type: x } ol.a { list-style-type: y } .b > li { list-style-type: z }
+         li.on { list-style-type: symbols(numeric 'o' 'i') } li.hl { list-style-position: inside } body { counter-reset: c } p { counter-increment: c }
+         p::before { content: counter(c, z) ' ' } p.a::before { content: counters(c, '.', y) } .on > p::before { content: counter(c, no-such-style) }</style>
+         <ol><li>1</li><li class=a>2</li><li>3</li></ol><ol class=a start=3><li>4</li><li class=b>5</li></ol><ul class=b><li>6</li><li>7</li><li>8</li></ul>
+         <div><p>one</p><p class=a>two</p></div><div class=on><p>three</p></div><p>four</p>",
+    ),
+    (
         "tables and lists",
+
         "<style>td:hover { background: yellow } tr:nth-child(odd) td { color: red } table.a td { padding: 5px } .b { border-collapse: collapse } td.on { width: 80px } li.a { list-style: square } ul.b li { display: block }</style>
          <table border=1 cellpadding=2><caption>c</caption><tr><td>1</td><td colspan=2>2</td></tr><tr><td>3</td><td>4</td><td>5</td></tr></table>
          <ul><li>a</li><li>b <ol start=3><li>c</li><li>d</li></ol></li></ul>",

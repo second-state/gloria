@@ -1,5 +1,6 @@
 //! Style sheets: rules, at-rules, and media queries.
 
+use super::counter::{CounterStyleRule, Source};
 use super::font_face::FontFaceRule;
 use super::properties::{has_var, parse_property, Decl, Declaration};
 use super::select::{parse_selectors, Impl};
@@ -373,6 +374,9 @@ pub struct StyleRule {
     pub media: Vec<Rc<MediaList>>,
     /// The cascade layer of the rule: an index in `Stylesheet::layer_names`. `None`: the rule has no layer.
     pub layer: Option<u32>,
+    /// The rule is in an `@starting-style` rule: its declarations apply only to the starting style of an
+    /// element (CSS Transitions 2, section 3.3).
+    pub starting: bool,
 }
 
 pub struct Import {
@@ -444,6 +448,8 @@ pub struct Stylesheet {
     pub imports: Vec<Import>,
     /// The `@font-face` rules that are valid (`super::font_face`).
     pub font_faces: Vec<Rc<FontFaceRule>>,
+    /// The `@counter-style` rules that define a counter style (`super::counter`).
+    pub counter_styles: Vec<Rc<CounterStyleRule>>,
     /// The names of the cascade layers of the sheet, below `layer_prefix`. Each name is in the list one time.
     pub layer_names: Vec<LayerName>,
     /// The layer declarations of the sheet, in the order of the text.
@@ -506,6 +512,9 @@ impl Stylesheet {
 
 struct DeclParser {
     quirk: bool,
+    /// The declarations of the `@starting-style` rules in the block. `None`: such a rule is not valid in the
+    /// block (the `style` attribute, a keyframe).
+    starting: Option<Vec<Declaration>>,
 }
 
 impl<'i> DeclarationParser<'i> for DeclParser {
@@ -529,6 +538,23 @@ impl<'i> AtRuleParser<'i> for DeclParser {
     type Prelude = ();
     type AtRule = Vec<Declaration>;
     type Error = ();
+
+    fn parse_prelude<'t>(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i, 't>) -> Result<(), ParseError<'i, ()>> {
+        if self.starting.is_some() && name.eq_ignore_ascii_case("starting-style") {
+            input.expect_exhausted()?;
+            return Ok(());
+        }
+        Err(input.new_custom_error(()))
+    }
+
+    /// `@starting-style` in the block of a style rule: its declarations are for the elements of the style rule.
+    fn parse_block<'t>(&mut self, _prelude: (), _start: &ParserState, input: &mut Parser<'i, 't>) -> Result<Vec<Declaration>, ParseError<'i, ()>> {
+        let decls = parse_declaration_block(input, self.quirk);
+        if let Some(list) = &mut self.starting {
+            list.extend(decls);
+        }
+        Ok(Vec::new())
+    }
 }
 
 impl<'i> QualifiedRuleParser<'i> for DeclParser {
@@ -599,12 +625,22 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
 }
 
 fn parse_declaration_block(input: &mut Parser, quirk: bool) -> Vec<Declaration> {
-    let mut parser = DeclParser { quirk };
+    let mut parser = DeclParser { quirk, starting: None };
     let mut out = Vec::new();
     for decls in RuleBodyParser::new(input, &mut parser).flatten() {
         out.extend(decls);
     }
     out
+}
+
+/// Parses the block of a style rule: its declarations, and the declarations of the `@starting-style` rules in it.
+fn parse_style_block(input: &mut Parser, quirk: bool) -> (Vec<Declaration>, Vec<Declaration>) {
+    let mut parser = DeclParser { quirk, starting: Some(Vec::new()) };
+    let mut out = Vec::new();
+    for decls in RuleBodyParser::new(input, &mut parser).flatten() {
+        out.extend(decls);
+    }
+    (out, parser.starting.unwrap_or_default())
 }
 
 /// Parses the text of a `style` attribute.
@@ -622,6 +658,10 @@ enum AtPrelude {
     /// `@keyframes` with the name of the animation.
     Keyframes(String),
     Supports(bool),
+    /// `@starting-style`.
+    StartingStyle,
+    /// `@counter-style` with the name of the style.
+    CounterStyle(Rc<str>),
     /// `@layer` with its names. The block form has one name or none (an anonymous layer).
     Layer(Vec<Vec<Rc<str>>>),
     /// A rule with a block of rules that always applies (`@document`).
@@ -642,6 +682,10 @@ struct RuleParser<'a> {
     names: HashMap<Vec<Rc<str>>, u32>,
     /// The names with a declaration outside of `@media` rules: a second such declaration changes nothing.
     declared: HashSet<u32>,
+    /// The parser reads the rules of an `@starting-style` rule.
+    starting: bool,
+    /// Who wrote the `@counter-style` rules of the sheet.
+    source: super::counter::Source,
 }
 
 /// The CSS-wide keywords. They are not valid as a segment of a layer name.
@@ -827,6 +871,14 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 AtPrelude::Keyframes(name)
             }
             "supports" => AtPrelude::Supports(supports_condition(input)),
+            "starting-style" => {
+                input.expect_exhausted()?;
+                AtPrelude::StartingStyle
+            }
+            "counter-style" => match super::counter::parse_rule_name(input, self.source == super::counter::Source::Predefined) {
+                Ok(name) => AtPrelude::CounterStyle(name),
+                Err(()) => return Err(input.new_custom_error(())),
+            },
             "layer" => {
                 if input.is_exhausted() {
                     AtPrelude::Layer(Vec::new())
@@ -888,6 +940,11 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 self.media.pop();
             }
             AtPrelude::Supports(true) | AtPrelude::Group => self.nested(input),
+            AtPrelude::StartingStyle => {
+                let outer = std::mem::replace(&mut self.starting, true);
+                self.nested(input);
+                self.starting = outer;
+            }
             // The block form has one name or none.
             AtPrelude::Layer(mut names) if names.len() <= 1 => {
                 let name = names.pop().unwrap_or_else(|| vec![anonymous_segment()]);
@@ -903,6 +960,16 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 // A sheet with more rules than the limit keeps the first ones (`crate::font::MAX_FONT_FACE_RULES`).
                 if self.sheet.font_faces.len() < crate::font::MAX_FONT_FACE_RULES {
                     self.sheet.font_faces.extend(FontFaceRule::from_descriptors(&descriptors, self.media.clone()).map(Rc::new));
+                }
+            }
+            AtPrelude::CounterStyle(name) => {
+                // The descriptors have the syntax of the descriptors of `@font-face`: a name and a value.
+                let mut parser = FontFaceParser;
+                let descriptors: Vec<(String, String)> = RuleBodyParser::new(input, &mut parser).flatten().collect();
+                // A sheet with more rules than the limit keeps the first ones.
+                if self.sheet.counter_styles.len() < super::counter::MAX_COUNTER_STYLE_RULES {
+                    let rule = CounterStyleRule::from_descriptors(name, &descriptors, self.media.clone(), self.layer_index, self.source);
+                    self.sheet.counter_styles.extend(rule.map(Rc::new));
                 }
             }
             AtPrelude::Keyframes(name) => {
@@ -1047,20 +1114,46 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
         _start: &ParserState,
         input: &mut Parser<'i, 't>,
     ) -> Result<(), ParseError<'i, ()>> {
-        let declarations = parse_declaration_block(input, self.quirk);
+        let (declarations, starting) = parse_style_block(input, self.quirk);
+        // The declarations of a style rule in an `@starting-style` rule are all for the starting style.
+        let nested = (!starting.is_empty()).then(|| StyleRule {
+            selectors: selectors.clone(),
+            declarations: Rc::new(starting),
+            media: self.media.clone(),
+            layer: self.layer_index,
+            starting: true,
+        });
         self.sheet.rules.push(StyleRule {
             selectors,
             declarations: Rc::new(declarations),
             media: self.media.clone(),
             layer: self.layer_index,
+            starting: self.starting,
         });
+        self.sheet.rules.extend(nested);
         Ok(())
     }
+}
+
+/// Parses the text of the predefined counter styles (`super::counter`).
+pub(crate) fn parse_predefined_counter_styles(css: &str) -> Vec<Rc<CounterStyleRule>> {
+    parse_sheet(css, false, Source::Predefined).counter_styles
+}
+
+/// Parses the text of one `@counter-style` rule for `CSSCounterStyleRule`. `None`: the text is not such a rule.
+/// A rule that defines no counter style is a rule here.
+pub(crate) fn parse_counter_style_rule(css: &str) -> Option<Rc<CounterStyleRule>> {
+    let mut rules = parse_sheet(css, false, Source::Cssom).counter_styles;
+    (rules.len() == 1).then(|| rules.pop()).flatten()
 }
 
 /// Parses a style sheet. Rules and declarations that are not valid are dropped.
 /// `quirk` permits lengths without a unit (quirks mode).
 pub fn parse_stylesheet(css: &str, quirk: bool) -> Stylesheet {
+    parse_sheet(css, quirk, Source::Page)
+}
+
+fn parse_sheet(css: &str, quirk: bool, source: Source) -> Stylesheet {
     let mut sheet = Stylesheet::default();
     let mut input = ParserInput::new(css);
     let mut parser = Parser::new(&mut input);
@@ -1072,6 +1165,8 @@ pub fn parse_stylesheet(css: &str, quirk: bool) -> Stylesheet {
         layer_index: None,
         names: HashMap::new(),
         declared: HashSet::new(),
+        starting: false,
+        source,
     };
     rules.nested(&mut parser);
     sheet

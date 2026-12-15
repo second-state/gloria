@@ -378,6 +378,21 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "Transitions and animations"). The cascade gives each element with an effect to `Animator::restyle`, and `Page::pump`
   calls `Animator::tick` for each frame. The tests are `crates/gloria/tests/animation.rs`.
   `crates/gloria-ref/pages/spinner.html` is a page with a spinner; `--do "wait 250; shot a.png"` shows a frame of it.
+- Discrete transitions and `@starting-style` are done (CSS Transitions 2; `docs/browser-design.md`, section 5,
+  "Transitions and animations", "Discrete transitions" and "The starting style"; tests:
+  `crates/gloria/tests/starting_style.rs`). With `transition-behavior: allow-discrete`, a property without values
+  between its two values has a transition that changes at the middle (`animate::Value::Discrete`, `Prop::same`).
+  `display` keeps the box for the full time: the cascade gives an element with `display: none` to the animator
+  only if `Animator::keeps_box` is true. A rule in `@starting-style` is a `StyleRule` with `starting: true`; the
+  cascade reads it only for the starting style of an element that had no box (`Cx::starting`). A new property
+  that must not have a transition goes into `animate::transitionable`.
+- Counter styles are done (CSS Counter Styles 3; `crates/gloria/src/css/counter.rs`; `docs/browser-design.md`,
+  section 5, "Counter styles", has the rules, the scope of a name in a shadow tree, and the limits; tests:
+  `crates/gloria/tests/counter_style.rs`, `tests/pages/counter-styles.html`, `crates/gloria-ref/pages/counters.html`).
+  `@counter-style`, `symbols()`, and `CSSCounterStyleRule` are there. A predefined style is a rule in the text
+  `PREDEFINED` of the module: add a new one there. The box tree asks `Resources::counter_style` for the rule of a
+  name, so code that makes the text of a counter outside of the box tree must give `counter_text` a function
+  that finds the rules. A new descriptor with a list or a string needs a limit.
 - The Web Animations API is done (`js/animations.js`, `js/animations.rs`, `animate/timing.rs`; `docs/browser-design.md`,
   section 5, "Transitions and animations", "The Web Animations API"; tests: `crates/gloria/tests/web_animations.rs`,
   `crates/gloria-ref/pages/animate.html`). A transition, an animation of CSS, and an animation of a script are one

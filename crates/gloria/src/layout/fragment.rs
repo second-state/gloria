@@ -5,7 +5,7 @@ use crate::geom::{Edges, Point, Rect};
 use std::cell::Cell;
 use crate::host::FontId;
 use crate::paint::ImageId;
-use crate::style::{ComputedStyle, CounterStyle};
+use crate::style::{Bullet, ComputedStyle};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -82,7 +82,7 @@ pub enum BoxContent {
     /// The arrow of a `select`.
     SelectArrow,
     /// A bullet of a list item.
-    Bullet(CounterStyle),
+    Bullet(Bullet),
 }
 
 #[derive(Clone, Debug)]

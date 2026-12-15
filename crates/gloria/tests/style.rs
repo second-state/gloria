@@ -466,10 +466,10 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("-webkit-mask-image", "linear-gradient(red, blue)"),
         ("writing-mode", "vertical-rl"),
         ("filter", "blur(-2px)"),
-        ("content", "counter(n, nope)"),
+        ("content", "counter(n, none)"),
         ("content", "attr()"),
         ("list-style-image", "linear-gradient(red, blue)"),
-        ("list-style-type", "ethiopic-numeric"),
+        ("list-style-type", "symbols(cyclic url(a.png))"),
         ("aspect-ratio", "-1"),
         ("quotes", "\"<\""),
         ("counter-increment", "1"),
@@ -506,8 +506,8 @@ fn generated_content_properties_parse_to_computed_values() {
             text("x"),
             ContentItem::Attr(name("title"), name("")),
             ContentItem::Attr(name("t2"), name("f")),
-            ContentItem::Counter(name("c"), CounterStyle::Decimal),
-            ContentItem::Counters(name("d"), name("."), CounterStyle::UpperRoman),
+            ContentItem::Counter(name("c"), CounterStyle::named("decimal")),
+            ContentItem::Counters(name("d"), name("."), CounterStyle::named("upper-roman")),
             ContentItem::OpenQuote,
             ContentItem::CloseQuote,
             ContentItem::NoOpenQuote,
@@ -525,7 +525,7 @@ fn generated_content_properties_parse_to_computed_values() {
     assert_eq!(a.quotes.mark(5, true), "(");
     let b = style(&dom, "b");
     assert_eq!(b.quotes.mark(0, true), "");
-    assert_eq!(b.list_style_type, ListStyleType::Style(CounterStyle::Square));
+    assert_eq!(b.list_style_type, ListStyleType::Style(CounterStyle::named("square")));
     assert_eq!(b.list_style_position, ListStylePosition::Inside);
     assert_eq!(b.list_style_image, BgImage::Url(name("m.png")));
     assert!(b.counter_reset.is_empty());

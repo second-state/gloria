@@ -58,20 +58,40 @@ keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "l
 keywords!(WhiteSpace {
     Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
 });
-keywords!(CounterStyle {
-    Disc = "disc", Circle = "circle", Square = "square", Decimal = "decimal",
-    DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha" | "lower-latin",
-    UpperAlpha = "upper-alpha" | "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
-    LowerGreek = "lower-greek", ArabicIndic = "arabic-indic", Persian = "persian", Devanagari = "devanagari",
-    Bengali = "bengali", Thai = "thai", CjkDecimal = "cjk-decimal",
-    SimpChineseInformal = "simp-chinese-informal", SimpChineseFormal = "simp-chinese-formal",
-    TradChineseInformal = "trad-chinese-informal" | "cjk-ideographic", TradChineseFormal = "trad-chinese-formal",
-    Hiragana = "hiragana", Katakana = "katakana", HiraganaIroha = "hiragana-iroha", KatakanaIroha = "katakana-iroha",
-    DisclosureOpen = "disclosure-open", DisclosureClosed = "disclosure-closed",
-});
+// The marker of a list item that the paint draws as a shape. An `@counter-style` rule cannot define these names.
+keywords!(Bullet { Disc = "disc", Circle = "circle", Square = "square" });
+
+/// A counter style in a value: the name of a style (a predefined one, or one of an `@counter-style` rule), or
+/// the style of `symbols()`. `crate::css::counter` makes the text of a counter value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CounterStyle {
+    Name(Rc<str>),
+    Symbols(Rc<crate::css::counter::Descriptors>),
+}
+
+impl CounterStyle {
+    /// The style with a name. The names of the initial values are made one time for each thread.
+    pub fn named(name: &'static str) -> CounterStyle {
+        thread_local! {
+            static NAMES: [Rc<str>; 2] = [Rc::from("disc"), Rc::from("decimal")];
+        }
+        NAMES.with(|names| match names.iter().find(|n| &***n == name) {
+            Some(n) => CounterStyle::Name(n.clone()),
+            None => CounterStyle::Name(Rc::from(name)),
+        })
+    }
+
+    /// The bytes that the value holds.
+    fn bytes(&self) -> usize {
+        match self {
+            CounterStyle::Name(name) => part(name, name.len()),
+            CounterStyle::Symbols(d) => part(d, d.bytes()),
+        }
+    }
+}
 
 /// The value of `list-style-type`: a counter style, a string, or `none`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ListStyleType {
     None,
     Style(CounterStyle),
@@ -79,19 +99,11 @@ pub enum ListStyleType {
     Str(Rc<str>),
 }
 
-impl ListStyleType {
-    pub fn from_kw(s: &str) -> Option<ListStyleType> {
-        if s == "none" {
-            return Some(ListStyleType::None);
-        }
-        CounterStyle::from_kw(s).map(ListStyleType::Style)
-    }
-}
-
 impl FromSv for ListStyleType {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<ListStyleType> {
         match sv {
-            Sv::Kw(s) => ListStyleType::from_kw(s),
+            Sv::Kw(s) if s == "none" => Some(ListStyleType::None),
+            Sv::CounterStyle(style) => Some(ListStyleType::Style(style.clone())),
             Sv::Str(s) => Some(ListStyleType::Str(Rc::from(s.as_str()))),
             _ => None,
         }
@@ -168,6 +180,7 @@ keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
 keywords!(AnimationPlayState { Running = "running", Paused = "paused" });
+keywords!(TransitionBehavior { Normal = "normal", AllowDiscrete = "allow-discrete" });
 
 /// Where a `steps()` timing function changes its value in each step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1166,6 +1179,7 @@ pub struct ComputedStyle {
     pub transition_duration: Layers<f32>,
     pub transition_delay: Layers<f32>,
     pub transition_timing_function: Layers<Easing>,
+    pub transition_behavior: Layers<TransitionBehavior>,
     /// The lists of the animation properties. A list that is shorter than `animation_name` repeats (`get`).
     pub animation_name: Layers<Option<Rc<str>>>,
     pub animation_duration: Layers<f32>,
@@ -1296,8 +1310,10 @@ impl ComputedStyle {
                 let text: usize = items
                     .iter()
                     .map(|i| match i {
-                        ContentItem::Text(a) | ContentItem::Image(a) | ContentItem::Counter(a, _) => a.capacity(),
-                        ContentItem::Attr(a, b) | ContentItem::Counters(a, b, _) => a.capacity() + b.capacity(),
+                        ContentItem::Text(a) | ContentItem::Image(a) => a.capacity(),
+                        ContentItem::Counter(a, style) => a.capacity() + style.bytes(),
+                        ContentItem::Attr(a, b) => a.capacity() + b.capacity(),
+                        ContentItem::Counters(a, b, style) => a.capacity() + b.capacity() + style.bytes(),
                         _ => 0,
                     })
                     .sum();
@@ -1314,7 +1330,13 @@ impl ComputedStyle {
             _ => 0,
         };
         let areas = &self.grid_template_areas;
-        images_bytes(&self.background_image)
+        let list_type = match &self.list_style_type {
+            ListStyleType::None => 0,
+            ListStyleType::Style(style) => style.bytes(),
+            ListStyleType::Str(s) => part(s, s.len()),
+        };
+        list_type
+            + images_bytes(&self.background_image)
             + layers_bytes(&self.background_position)
             + layers_bytes(&self.background_size)
             + layers_bytes(&self.background_repeat)
@@ -1348,6 +1370,7 @@ impl ComputedStyle {
             + layers_bytes(&self.transition_duration)
             + layers_bytes(&self.transition_delay)
             + layers_bytes(&self.transition_timing_function)
+            + layers_bytes(&self.transition_behavior)
             + layers_bytes(&self.animation_name)
             + layers_bytes(&self.animation_duration)
             + layers_bytes(&self.animation_delay)
@@ -1500,6 +1523,7 @@ impl ComputedStyle {
             transition_duration: Layers::one(0.0),
             transition_delay: Layers::one(0.0),
             transition_timing_function: Layers::one(Easing::EASE),
+            transition_behavior: Layers::one(TransitionBehavior::Normal),
             animation_name: Layers::one(None),
             animation_duration: Layers::one(0.0),
             animation_delay: Layers::one(0.0),
@@ -1523,7 +1547,7 @@ impl ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_indent: LP::ZERO,
-            list_style_type: ListStyleType::Style(CounterStyle::Disc),
+            list_style_type: ListStyleType::Style(CounterStyle::named("disc")),
             list_style_position: ListStylePosition::Outside,
             list_style_image: BgImage::None,
             quotes: Quotes::Auto,
@@ -1630,7 +1654,7 @@ impl ComputedStyle {
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation transform transform_origin translate rotate scale object_position image_rendering
-            transition_property transition_duration transition_delay transition_timing_function
+            transition_property transition_duration transition_delay transition_timing_function transition_behavior
             animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
             animation_direction animation_fill_mode animation_play_state
             fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
@@ -1748,6 +1772,11 @@ impl ComputedStyle {
         self.animation_name.0.iter().any(|n| n.is_some())
             || self.transition_duration.0.iter().any(|d| *d > 0.0)
             || self.transition_delay.0.iter().any(|d| *d > 0.0)
+    }
+
+    /// True if the style asks for a transition with a time.
+    pub fn has_transitions(&self) -> bool {
+        self.transition_duration.0.iter().any(|d| *d > 0.0) || self.transition_delay.0.iter().any(|d| *d > 0.0)
     }
 
     /// True if the box makes a stacking context.

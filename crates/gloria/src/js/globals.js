@@ -577,12 +577,33 @@
     }
     return rules;
   };
-  const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, supports: 12 };
+  const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, 'counter-style': 11, supports: 12 };
   // The text of a rule. A script can give a rule its own `cssText`.
-  let ruleText, ruleSheet;
+  let ruleText, ruleSheet, childRules, setRuleText, sheetChanged;
   class CSSRule {
-    #text; #sheet; #parent;
-    static { ruleText = (r) => r.#text; ruleSheet = (r) => r.#sheet; }
+    #text; #sheet; #parent; #rules = null;
+    static {
+      ruleText = (r) => r.#text;
+      ruleSheet = (r) => r.#sheet;
+      // The rules in the block of a rule. The list is made at the first read, so that a deep nest of blocks
+      // makes no deep recursion when a sheet is made.
+      childRules = (r) => {
+        if (r.#rules === null) {
+          const text = r.#text;
+          r.#rules = splitRules(text.slice(text.indexOf('{') + 1, text.length - 1)).map((t) => makeRule(t, r.#sheet, r));
+        }
+        return r.#rules;
+      };
+      // Gives a rule a new text. Each rule around it gets the text of its rules, and the sheet goes to the page.
+      setRuleText = (r, text) => {
+        r.#text = text;
+        for (let p = r.#parent; p !== null; p = p.#parent) {
+          const head = p.#text.slice(0, p.#text.indexOf('{') + 1);
+          p.#text = `${head} ${childRules(p).map(ruleText).join(' ')} }`;
+        }
+        sheetChanged(r.#sheet);
+      };
+    }
     constructor(key, text, sheet, parent) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       this.#text = text;
@@ -598,21 +619,51 @@
   // The rules of cascade layers (CSS Cascade 5, section 6.4.6). The text after `@layer` has the names.
   const layerText = (text) => text.slice(6, text.endsWith('}') ? text.indexOf('{') : text.length - 1);
   class CSSLayerBlockRule extends CSSRule {
-    #name; #rules = null;
+    #name;
     constructor(key, text, sheet, parent) {
       super(key, text, sheet, parent);
       this.#name = trimAscii(layerText(text));
     }
     get name() { return this.#name; }
-    // The rules in the block. The list is made at the first read, so that a deep nest of blocks makes no deep
-    // recursion when a sheet is made.
-    get cssRules() {
-      if (this.#rules === null) {
-        const text = ruleText(this);
-        this.#rules = splitRules(text.slice(text.indexOf('{') + 1, text.length - 1)).map((t) => makeRule(t, ruleSheet(this), this));
-      }
-      return this.#rules;
+    get cssRules() { this.#name; return childRules(this); }
+  }
+  // `@starting-style` with a block of rules (CSS Transitions 2, section 3.3.1).
+  class CSSStartingStyleRule extends CSSRule {
+    #block = true;
+    get cssRules() { this.#block; return childRules(this); }
+  }
+  // `@counter-style` (CSS Counter Styles 3, section 8). The rule keeps its text; Rust reads a descriptor from the
+  // text, and it makes the text with a new value. A value that is not valid changes nothing.
+  class CSSCounterStyleRule extends CSSRule {
+    #counter = true;
+    static #get(r, key) { r.#counter; return $.counterRuleGet(ruleText(r), key); }
+    static #set(r, key, value) {
+      r.#counter;
+      const text = $.counterRuleSet(ruleText(r), key, str(value));
+      if (text !== null) setRuleText(r, text);
     }
+    get name() { return CSSCounterStyleRule.#get(this, 'name'); }
+    set name(v) { CSSCounterStyleRule.#set(this, 'name', v); }
+    get system() { return CSSCounterStyleRule.#get(this, 'system'); }
+    set system(v) { CSSCounterStyleRule.#set(this, 'system', v); }
+    get symbols() { return CSSCounterStyleRule.#get(this, 'symbols'); }
+    set symbols(v) { CSSCounterStyleRule.#set(this, 'symbols', v); }
+    get additiveSymbols() { return CSSCounterStyleRule.#get(this, 'additive-symbols'); }
+    set additiveSymbols(v) { CSSCounterStyleRule.#set(this, 'additive-symbols', v); }
+    get negative() { return CSSCounterStyleRule.#get(this, 'negative'); }
+    set negative(v) { CSSCounterStyleRule.#set(this, 'negative', v); }
+    get prefix() { return CSSCounterStyleRule.#get(this, 'prefix'); }
+    set prefix(v) { CSSCounterStyleRule.#set(this, 'prefix', v); }
+    get suffix() { return CSSCounterStyleRule.#get(this, 'suffix'); }
+    set suffix(v) { CSSCounterStyleRule.#set(this, 'suffix', v); }
+    get range() { return CSSCounterStyleRule.#get(this, 'range'); }
+    set range(v) { CSSCounterStyleRule.#set(this, 'range', v); }
+    get pad() { return CSSCounterStyleRule.#get(this, 'pad'); }
+    set pad(v) { CSSCounterStyleRule.#set(this, 'pad', v); }
+    get speakAs() { return CSSCounterStyleRule.#get(this, 'speak-as'); }
+    set speakAs(v) { CSSCounterStyleRule.#set(this, 'speak-as', v); }
+    get fallback() { return CSSCounterStyleRule.#get(this, 'fallback'); }
+    set fallback(v) { CSSCounterStyleRule.#set(this, 'fallback', v); }
   }
   class CSSLayerStatementRule extends CSSRule {
     #names;
@@ -637,6 +688,12 @@
     const at = /^@([-\w]+)/.exec(text);
     const name = at === null ? '' : at[1].toLowerCase();
     if (name === 'layer') return new (text.endsWith('}') ? CSSLayerBlockRule : CSSLayerStatementRule)(secret, text, sheet, parent);
+    if (name === 'starting-style' && text.endsWith('}')) return new CSSStartingStyleRule(secret, text, sheet, parent);
+    if (name === 'counter-style') {
+      // The rule has the text of its valid descriptors. A text that is not such a rule is a rule without a class.
+      const counter = $.counterRule(text);
+      if (counter !== null) return new CSSCounterStyleRule(secret, counter, sheet, parent);
+    }
     return new (name === 'import' ? CSSImportRule : CSSRule)(secret, text, sheet, parent);
   };
   const sheets = new WeakMap();
@@ -667,6 +724,7 @@
     static {
       syncAdopted = (root, before) => CSSStyleSheet.#sync(root, before);
       // True for a sheet that a script made.
+      sheetChanged = (s) => s.#changed();
       isSheet = (v) => v !== null && typeof v === 'object' && #owner in v;
       isConstructed = (v) => isSheet(v) && v.#owner === null;
     }
@@ -788,7 +846,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, CSSRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule]) { tag(C, C.name); expose(C.name, C); }
   Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
   for (const name of ['Document', 'ShadowRoot']) {
