@@ -8,7 +8,7 @@
 use super::commands::{block_of, fill_empty, has_declaration, isolate, lift, range_of, separator, split_text, split_tree, style_with_css, unwrap_from, wrap};
 use super::{element_of, is_atom, is_block};
 use crate::dom::{Dom, DomTree, NodeId, Pos};
-use crate::js::node::{insert, remove_attribute, remove_node, set_attribute};
+use crate::js::node::{insert, remove_attribute, remove_node};
 use gloria_js::{JsResult, Vm};
 
 /// A format with a value.
@@ -70,16 +70,22 @@ pub(crate) fn font_size_number(px: f32) -> u8 {
     [10.0, 13.0, 16.0, 18.0, 24.0, 32.0].iter().filter(|limit| px > **limit + 0.5).count() as u8 + 1
 }
 
+/// Gives a new element of a command its style. The policies of the document have no word about it.
+pub(super) fn style_new(vm: &mut Vm, element: NodeId, css: &str) {
+    vm.set_attr(element, "style", css);
+    crate::policy::trust_style(vm, element);
+}
+
 /// The element that gives text a value.
 fn value_element(vm: &mut Vm, host: NodeId, what: Valued, value: &str) -> NodeId {
     let css = style_with_css(vm, host) || what == Valued::BackColor;
     let size = value.parse::<usize>().unwrap_or(3).clamp(1, 7);
     let element = vm.create_html_element(if css { "span" } else { "font" });
     match (what, css) {
-        (Valued::ForeColor, true) => vm.set_attr(element, "style", &format!("color: {value};")),
-        (Valued::BackColor, _) => vm.set_attr(element, "style", &format!("background-color: {value};")),
-        (Valued::FontName, true) => vm.set_attr(element, "style", &format!("font-family: {value};")),
-        (Valued::FontSize, true) => vm.set_attr(element, "style", &format!("font-size: {};", FONT_SIZES[size - 1])),
+        (Valued::ForeColor, true) => style_new(vm, element, &format!("color: {value};")),
+        (Valued::BackColor, _) => style_new(vm, element, &format!("background-color: {value};")),
+        (Valued::FontName, true) => style_new(vm, element, &format!("font-family: {value};")),
+        (Valued::FontSize, true) => style_new(vm, element, &format!("font-size: {};", FONT_SIZES[size - 1])),
         (Valued::ForeColor, false) => vm.set_attr(element, "color", value),
         (Valued::FontName, false) => vm.set_attr(element, "face", value),
         (Valued::FontSize, false) => vm.set_attr(element, "size", &size.to_string()),
@@ -228,7 +234,7 @@ fn into_group(vm: &mut Vm, node: NodeId, name: &str, made: &mut Vec<NodeId>) -> 
 
 /// Sets one declaration of the `style` attribute of an element. An empty value removes the declaration.
 fn set_declaration(vm: &mut Vm, n: NodeId, property: &str, value: &str) -> JsResult<()> {
-    let old = vm.attr(n, "style").unwrap_or("").to_string();
+    let old = crate::js::collections::style_of(vm, n);
     let mut kept: Vec<String> = old
         .split(';')
         .map(str::trim_ascii)
@@ -241,7 +247,7 @@ fn set_declaration(vm: &mut Vm, n: NodeId, property: &str, value: &str) -> JsRes
     if kept.is_empty() {
         return remove_attribute(vm, n, "style");
     }
-    set_attribute(vm, n, "style", &format!("{};", kept.join("; ")))
+    crate::js::collections::set_style(vm, n, &format!("{};", kept.join("; ")))
 }
 
 /// Makes a list item a block of the editing host: the item leaves its list, and the list splits.
@@ -464,7 +470,7 @@ fn change(vm: &mut Vm, host: NodeId, start: Pos, end: Pos, command: &Command, ma
                         let before = made.len();
                         let group = into_group(vm, *block, if css { "div" } else { "blockquote" }, &mut made)?;
                         if css && made.len() > before {
-                            vm.set_attr(group, "style", "margin-left: 40px;");
+                            style_new(vm, group, "margin-left: 40px;");
                         }
                     }
                 }

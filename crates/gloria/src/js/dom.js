@@ -149,7 +149,7 @@
 
   const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
-    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel',
+    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
   const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
     'pagehide', 'message', 'online', 'offline', 'storage'];
@@ -168,7 +168,8 @@
     try {
       // The Function constructor makes sure that the text is a function body. Then the text is compiled as a
       // script of the document at the line of the element, so that an error of the handler has that line.
-      new Function(params, source);
+      // `$.functionBody` calls it without the hook for strings that become code: the policy permitted the attribute.
+      $.functionBody(Function, params, source);
       const make = $.compileAt(`(function($d,$f,$e){with($d){with($f){with($e){return function on${kind}(${params}){${source}\n}}}}})`, el);
       return make(doc, $.control(el, 'form') || {}, el);
     } catch (e) {
@@ -650,7 +651,7 @@
   const inputTypes = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number',
     'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
-  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', accessKey: 'str', draggable: 'bool', translate: 'str', nonce: 'str' });
+  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', accessKey: 'str', draggable: 'bool', translate: 'str' });
   const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
   reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
   reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });

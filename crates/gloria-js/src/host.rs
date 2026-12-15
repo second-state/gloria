@@ -61,6 +61,10 @@ impl Handles {
 /// (`Vm::set_import_meta_hook`).
 pub type ImportMetaHook = fn(&mut Vm, ObjId, &str) -> JsResult<()>;
 
+/// The function of a host that permits or forbids the use of a string as code: the VM and the text
+/// (`Vm::set_compile_strings_hook`).
+pub type CompileStringsHook = fn(&mut Vm, &str) -> JsResult<()>;
+
 impl Vm {
     // ---- Handles ----
 
@@ -173,6 +177,27 @@ impl Vm {
     /// of the code that reads `import.meta`. Without a hook, the object stays empty.
     pub fn set_import_meta_hook(&mut self, hook: ImportMetaHook) {
         self.import_meta_hook = Some(hook);
+    }
+
+    // ---- Strings that become code ----
+
+    /// Sets the function that permits or forbids the use of a string as code (`HostEnsureCanCompileStrings` of
+    /// ECMAScript). The engine calls it before it parses the text of a direct or indirect `eval`, of the
+    /// constructor `Function` and the constructors of the other kinds of functions, and of
+    /// `ShadowRealm.prototype.evaluate`. The text of a constructor is the source text of the new function. The
+    /// current realm is the realm of the function that gets the string. If the hook throws, the string does not
+    /// become code, and the caller gets the exception. Text that the host gives to the engine does not go
+    /// through the hook. Without a hook, each string can become code.
+    pub fn set_compile_strings_hook(&mut self, hook: CompileStringsHook) {
+        self.compile_strings_hook = Some(hook);
+    }
+
+    /// Asks the hook of the host before a string becomes code.
+    pub(crate) fn ensure_can_compile(&mut self, text: &str) -> JsResult<()> {
+        match self.compile_strings_hook {
+            Some(hook) => hook(self, text),
+            None => Ok(()),
+        }
     }
 
     // ---- Promises ----

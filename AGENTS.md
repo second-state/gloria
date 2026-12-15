@@ -311,8 +311,18 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`). The host gives a network
   stream (`Network::open_stream`, `write_stream`; the default refuses it), and the page does the WebSocket protocol. An
   `EventSource` is a request of `fetching` in `net.js` with `stream: true`: it does not count for `Page::is_loading`
-  (`js::net::fetching`). The two share the limit of 64 connections (`Sockets::connect`), and only they have the check of mixed content
-  (`Core::is_mixed_content`). A new path that ends a global scope must call `Core::close_sockets`.
+  (`js::net::fetching`). The two share the limit of 64 connections (`Sockets::connect`). A new path that ends a global scope must call `Core::close_sockets`.
+- The security policies are done: `Content-Security-Policy` (headers and `meta`), mixed content, the blocked ports,
+  `X-Content-Type-Options: nosniff`, and `Cross-Origin-Resource-Policy` (`crates/gloria/src/csp.rs`, `policy.rs`;
+  `docs/browser-design.md`, section 9, "The security policies"; tests: `tests/csp.rs`, `tests/csp_security.rs`,
+  `tests/mixed_content.rs`). Rust decides with the facts of `page::Core`. A new kind of request asks `Core::admit`
+  before the request and before the request of each redirect (a load of the page: `Core::request_with`), and it has a `csp::Kind`. A new place that runs
+  text of a page as code asks `policy::inline_ok`. The engine asks the page before a string becomes code
+  (`Vm::set_compile_strings_hook`; the engine does not know the policies). Code that reads the `style` attribute for a style uses
+  `policy::style_text`, and code that writes it for the CSSOM or for a command calls `policy::trust_style`. A document
+  without a response gets the policies of the document that asked (`page::Creator`): a new path that installs a document
+  must give it its list. Never give the value of a nonce to a selector or to a serializer. A new place needs a case in
+  `tests/csp.rs` and an attack test in `tests/csp_security.rs`. The page sends no report over the network.
 - A page has four budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies

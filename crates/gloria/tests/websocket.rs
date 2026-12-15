@@ -78,7 +78,7 @@ fn the_handshake_has_the_headers_of_the_standard() {
     assert_eq!(h.log(), "open 1");
     assert_eq!(h.eval("return [w.protocol, document.cookie.includes('from=socket')]"), r#"["two",true]"#);
     // The target of TLS, of an IPv6 address, and of a default port. Each connection has a new key.
-    h.eval("sock('wss://s.test/'); sock('ws://[::1]:9/')");
+    h.eval("sock('wss://s.test/'); sock('ws://[::1]:90/')");
     let requests = [1, 2].map(|i| String::from_utf8(h.take(i)).unwrap());
     // The Fetch Metadata headers go only to a URL that is potentially trustworthy.
     for (name, value) in [("Sec-Fetch-Mode", "websocket"), ("Sec-Fetch-Dest", "empty"), ("Sec-Fetch-Site", "cross-site")] {
@@ -88,7 +88,7 @@ fn the_handshake_has_the_headers_of_the_standard() {
     assert_ne!(keys[0], keys[1]);
     let state = h.net.state.borrow();
     let targets: Vec<_> = state.streams[1..].iter().map(|s| (s.target.host.as_str(), s.target.port, s.target.tls)).collect();
-    assert_eq!(targets, [("s.test", 443, true), ("::1", 9, false)]);
+    assert_eq!(targets, [("s.test", 443, true), ("::1", 90, false)]);
 }
 
 #[test]

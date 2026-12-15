@@ -165,6 +165,34 @@ pub struct ElementData {
     /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
     /// parser of the document did not make.
     source_line: u32,
+    /// The facts for the security policies of the document.
+    pub(crate) policy: ElementPolicy,
+}
+
+/// What the security policies of the document must know about an element (`crate::policy`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ElementPolicy {
+    /// The cryptographic nonce (HTML Standard, "nonce attributes"). The `nonce` attribute sets it. The attribute is
+    /// empty after the element came into a document with the policy of a header, so that a selector cannot read it.
+    pub(crate) nonce: Option<Box<str>>,
+    /// The tag of the parser had an attribute two times: the element is not nonceable.
+    pub(crate) duplicate_attrs: bool,
+    /// The answer of the policies for the value of the `style` attribute. `None`: nothing asked them yet.
+    pub(crate) style: Cell<Option<bool>>,
+    /// True if the event handler attributes were there before the document got its first policy.
+    pub(crate) handlers: Cell<bool>,
+}
+
+impl ElementPolicy {
+    /// An attribute without a namespace got a new value.
+    fn attr_changed(&mut self, name: &str, value: Option<&str>) {
+        match name {
+            "nonce" => self.nonce = value.map(Into::into),
+            "style" => self.style.set(None),
+            _ if name.starts_with("on") => self.handlers.set(false),
+            _ => {}
+        }
+    }
 }
 
 impl ElementData {
@@ -424,6 +452,9 @@ pub struct DocumentData {
     pub(crate) touch_scroller: Option<NodeId>,
     /// The nodes that the page holds while it dispatches the events of one input event. They are roots.
     pub(crate) held: Vec<NodeId>,
+    /// The Content Security Policies of the document: the same object as `page::Core::csp` of its frame. A document
+    /// that no frame shows has none.
+    pub(crate) csp: Rc<crate::csp::Policies>,
 }
 
 /// The element that a pointer is over, and the elements that got the enter event: the element and its ancestors
@@ -727,6 +758,7 @@ impl Node {
                     + text(&e.custom_validity)
                     + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
                     + e.is_value.as_ref().map_or(0, |v| BLOCK + v.len())
+                    + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.sheet_rules.as_ref().map_or(0, |(a, b)| text(a) + text(b))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
             }
@@ -916,6 +948,7 @@ impl DocumentData {
             mouse_over: Over::default(),
             touch_scroller: None,
             held: Vec::new(),
+            csp: Rc::default(),
         }
     }
 }
@@ -975,7 +1008,7 @@ fn sync_core(frames: &mut std::collections::HashMap<u16, FrameEntry>, current: u
     }
     core.realm = current;
     // The module loader gives a script the files of its own document.
-    core.module_files.borrow_mut().current = core.doc_id;
+    core.enter_modules();
 }
 
 /// Makes the state of the page the state of the frame of the current realm. The realm can change while the VM
@@ -1200,13 +1233,24 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
         }
     }
     let checked = state(vm).has_checked;
+    // The `meta` elements that came into the document, and the elements with a nonce.
+    let (mut metas, mut nonces) = (Vec::new(), Vec::new());
     // The ids that came into a document or went out of it (`radios_after_id`).
     let mut ids = Vec::new();
     let mut stack = vec![(n, in_doc)];
     while let Some((x, in_doc)) = stack.pop() {
         let node = node_mut(vm, x);
         let was = std::mem::replace(&mut node.in_doc, in_doc);
+        let comes = connected && !node.connected;
         node.connected = connected;
+        if let NodeData::Element(e) = &node.data {
+            if comes && &*e.name.local == "meta" {
+                metas.push(x);
+            }
+            if comes && e.policy.nonce.is_some() {
+                nonces.push(x);
+            }
+        }
         let mut cur = node.first_child;
         let document = node.document;
         let (values, shadow) = match &node.data {
@@ -1233,6 +1277,62 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
     }
     for (document, id) in ids {
         radios_after_id(vm, document, &id);
+    }
+    for meta in metas {
+        meta_policy(vm, meta);
+    }
+    for n in nonces {
+        hide_nonce(vm, n);
+    }
+}
+
+/// The policies of the owner document of a node.
+fn policies_of(vm: &Vm, n: NodeId) -> Option<Rc<crate::csp::Policies>> {
+    match &node(vm, node(vm, n).document?).data {
+        NodeData::Document(d) => Some(d.csp.clone()),
+        _ => None,
+    }
+}
+
+/// An element with a nonce came into the document. If a header gave the document a policy, the `nonce` attribute
+/// gets the empty value (HTML Standard, "nonce attributes"). The element keeps its nonce.
+fn hide_nonce(vm: &mut Vm, n: NodeId) {
+    if !policies_of(vm, n).is_some_and(|p| p.hides_nonces()) {
+        return;
+    }
+    if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+        if let Some(a) = e.attrs.iter_mut().find(|a| a.name.ns.is_empty() && &*a.name.local == "nonce") {
+            a.value.clear();
+        }
+    }
+}
+
+/// A `meta` element came into the document, or its attributes changed. If it has a Content Security Policy and it
+/// is a child of a `head` element, the document gets the policy. The policy stays when the element goes away.
+fn meta_policy(vm: &mut Vm, n: NodeId) {
+    if !node(vm, n).connected || !vm.is_html(n, "meta") || !vm.parent(n).is_some_and(|p| vm.is_html(p, "head")) {
+        return;
+    }
+    let Some(equiv) = vm.attr(n, "http-equiv") else { return };
+    let report_only = equiv.eq_ignore_ascii_case("content-security-policy-report-only");
+    if !report_only && !equiv.eq_ignore_ascii_case("content-security-policy") {
+        return;
+    }
+    let Some(policies) = policies_of(vm, n) else { return };
+    if report_only {
+        return policies.note("The page ignores a report-only Content Security Policy in a 'meta' element.".to_string());
+    }
+    let first = policies.is_empty();
+    let added = vm.attr(n, "content").is_some_and(|text| policies.add_meta(text));
+    if added && first {
+        // The attributes that are in the document now were there before the policy: they stay permitted.
+        let Some(document) = node(vm, n).document else { return };
+        for x in vm.composed_descendants(document) {
+            if let NodeData::Element(e) = &node(vm, x).data {
+                e.policy.style.set(Some(e.policy.style.get().unwrap_or(true)));
+                e.policy.handlers.set(true);
+            }
+        }
     }
 }
 
@@ -2369,6 +2469,20 @@ pub trait DomTree {
         }
     }
 
+    /// Sets the nonce of an element, and not its `nonce` attribute (`ElementPolicy`).
+    fn set_nonce(&mut self, n: NodeId, nonce: &str) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.policy.nonce = Some(nonce.into());
+        }
+    }
+
+    /// The tag of an element has an attribute two times (`ElementPolicy`).
+    fn set_duplicate_attributes(&mut self, n: NodeId) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.policy.duplicate_attrs = true;
+        }
+    }
+
     /// Sets the scroll offset. This is not a change of the tree: the version stays.
     fn set_scroll_offset(&mut self, n: NodeId, to: Point) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
@@ -2594,7 +2708,9 @@ pub trait DomTree {
             sheet_rules: None,
             scroll: Point::default(),
             source_line: 0,
+            policy: ElementPolicy::default(),
         };
+        e.policy.nonce = e.attr("nonce").map(Into::into);
         e.refresh();
         if e.refresh_checked() {
             state_mut(self.vm_mut()).has_checked = true;
@@ -2719,9 +2835,9 @@ pub trait DomTree {
         };
         match source {
             Source::Element => {
-                let (name, attrs, value, dirty, selected, state, is_value) = {
+                let (name, attrs, value, dirty, selected, state, is_value, policy) = {
                     let e = self.element(n).expect("an element");
-                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone())
+                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone())
                 };
                 let copy = self.create_element_in(doc, name, attrs);
                 if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
@@ -2730,6 +2846,8 @@ pub trait DomTree {
                     c.selected = selected;
                     // The copy has the "is value" of the node, not the value of the `is` attribute now.
                     c.is_value = is_value;
+                    // The copy has the nonce, and a style that a script set stays permitted.
+                    c.policy = policy;
                     c.state.0 = (c.state.0 & !ElementState::CHECKED.0) | (state.0 & ElementState::CHECKED.0);
                 }
                 copy
@@ -2884,6 +3002,8 @@ pub trait DomTree {
                 }
             };
             e.refresh();
+            e.policy.attr_changed(key, Some(value));
+            let meta = matches!(key, "http-equiv" | "content") && &*e.name.local == "meta";
             let checked = key == "checked" && e.refresh_checked();
             let details = matches!(key, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
             let was_open = old.is_some();
@@ -2916,6 +3036,7 @@ pub trait DomTree {
                     radio_changed(self.vm_mut(), n);
                 }
                 "name" | "form" => radio_changed(self.vm_mut(), n),
+                _ if meta => meta_policy(self.vm_mut(), n),
                 _ => {}
             }
         }
@@ -2938,6 +3059,7 @@ pub trait DomTree {
                 let key = if ns.is_empty() { local } else { "" };
                 let old_id = if key == "id" { e.id.take() } else { None };
                 e.refresh();
+                e.policy.attr_changed(key, None);
                 if key == "checked" {
                     e.refresh_checked();
                 }
@@ -2984,6 +3106,9 @@ pub trait DomTree {
             let old = [Table::Name, Table::Form].map(|t| e.indexed(t).map(str::to_string));
             for a in attrs {
                 if !e.attrs.iter().any(|x| x.name == a.name) {
+                    if a.name.ns.is_empty() {
+                        e.policy.attr_changed(&a.name.local, Some(&a.value));
+                    }
                     e.attrs.push(a);
                 }
             }

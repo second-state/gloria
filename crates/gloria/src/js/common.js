@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, describe, setTimer, dispatch, str, usv, num, member, seq, eventType, eventInit, objectItem } = S;
+  const { secret, expose, fail, report, describe, setTimer, dispatch, str, usv, num, member, seq, eventType, eventInit, objectItem, exposeEvents } = S;
   const Event = win.Event;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -44,6 +44,44 @@
       $.scriptError('Uncaught (in promise) ' + describe(reason), url, lineno, colno, stack);
     }
   };
+
+  // ---- SecurityPolicyViolationEvent ----
+
+  // The names of the attributes, and the conversion of each member (`SecurityPolicyViolationEventInit`).
+  const violationFields = {
+    __proto__: null, documentURI: usv, referrer: usv, blockedURI: usv, violatedDirective: str, effectiveDirective: str, originalPolicy: str,
+    sourceFile: usv, sample: str, disposition: str, statusCode: (v) => num(v) & 0xFFFF, lineNumber: (v) => num(v) >>> 0, columnNumber: (v) => num(v) >>> 0,
+  };
+  class SecurityPolicyViolationEvent extends Event {
+    #f;
+    constructor(type, init) {
+      const t = eventType(arguments.length, type);
+      const base = eventInit(init);
+      const f = { __proto__: null, disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 };
+      // The members of the dictionary, in the order of their names.
+      for (const name of Object.keys(violationFields).sort()) {
+        const value = member(init, name);
+        if (value !== undefined) f[name] = violationFields[name](value);
+        else if (f[name] === undefined) f[name] = '';
+      }
+      if (f.disposition !== 'enforce' && f.disposition !== 'report') throw new TypeError(`'${f.disposition}' is not a disposition`);
+      super(t, base);
+      this.#f = f;
+    }
+    get documentURI() { return this.#f.documentURI; }
+    get referrer() { return this.#f.referrer; }
+    get blockedURI() { return this.#f.blockedURI; }
+    get effectiveDirective() { return this.#f.effectiveDirective; }
+    get violatedDirective() { return this.#f.violatedDirective; }
+    get originalPolicy() { return this.#f.originalPolicy; }
+    get sourceFile() { return this.#f.sourceFile; }
+    get sample() { return this.#f.sample; }
+    get disposition() { return this.#f.disposition; }
+    get statusCode() { return this.#f.statusCode; }
+    get lineNumber() { return this.#f.lineNumber; }
+    get columnNumber() { return this.#f.columnNumber; }
+  }
+  exposeEvents({ SecurityPolicyViolationEvent });
 
   // ---- MessageEvent ----
 

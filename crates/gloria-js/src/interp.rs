@@ -297,6 +297,8 @@ pub struct Vm {
     pub(crate) track_rejections: bool,
     /// The function of the host that fills `import.meta` (`set_import_meta_hook`).
     pub(crate) import_meta_hook: Option<crate::host::ImportMetaHook>,
+    /// The function of the host that permits a string as code (`set_compile_strings_hook`).
+    pub(crate) compile_strings_hook: Option<crate::host::CompileStringsHook>,
     pub steps: u64,
     /// The step limit. 0 means no limit. Change it only with `set_step_limit`.
     pub(crate) step_limit: u64,
@@ -420,6 +422,7 @@ impl Vm {
             rejections: Vec::new(),
             track_rejections: false,
             import_meta_hook: None,
+            compile_strings_hook: None,
             steps: 0,
             step_limit: 0,
             step_stop: u64::MAX,

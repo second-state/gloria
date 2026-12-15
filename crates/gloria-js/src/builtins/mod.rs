@@ -175,6 +175,7 @@ impl Vm {
         use crate::parser::{parse_eval, EvalOuter, ParseError};
         let (src, lone_surrogates) = crate::lexer::source_from_utf16(src);
         let src = src.as_str();
+        self.ensure_can_compile(src)?;
         let outer = EvalOuter {
             strict: site.strict,
             new_target: site.flags & EVAL_NEW_TARGET != 0,
@@ -406,6 +407,7 @@ fn global_eval(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let x = arg(args, 0);
     let Some(s) = x.as_str() else { return Ok(x) };
     let (src, lone) = crate::lexer::source_from_utf16(&vm.heap.str_data(s).clone());
+    vm.ensure_can_compile(&src)?;
     vm.eval_source_with(&src, lone, true)
 }
 
@@ -862,6 +864,10 @@ fn function_ctor<const K: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> J
     }
     src.extend("\n})".encode_utf16());
     let (src, lone) = crate::lexer::source_from_utf16(&src);
+    if vm.compile_strings_hook.is_some() {
+        // The host gets the source text of the function, without the parentheses that make it an expression.
+        vm.ensure_can_compile(&src[1..src.len() - 1])?;
+    }
     let f = vm.eval_source_with(&src, lone, false)?;
     // The prototype comes from `new.target`. The function itself is in the current realm.
     if let (Some(fo), true) = (f.as_obj(), nt.is_object()) {

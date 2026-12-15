@@ -59,6 +59,16 @@ fn compile_at(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     vm.eval_script_at(&text, &url, line.saturating_sub(1), 0)
 }
 
+/// `$.functionBody(Function, parameters, text)`: throws a SyntaxError if the text is not the body of a function.
+/// The text is an event handler attribute that the policies permitted (`events::handler`), so the constructor
+/// runs without the hook of the policies. It gets two strings: no script runs in the call.
+fn function_body(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    vm.set_compile_strings_hook(|_, _| Ok(()));
+    let made = vm.construct(arg(args, 0), &[arg(args, 1), arg(args, 2)], arg(args, 0));
+    vm.set_compile_strings_hook(crate::policy::compile_strings);
+    made.map(|_| Value::UNDEFINED)
+}
+
 /// `$.sourceLine(element)`: the line of the start tag of the element in the text of the document, or 0.
 fn source_line(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let line = crate::dom::NodeId::from_value(vm, arg(args, 0)).map_or(0, |n| vm.source_line(n));
@@ -218,7 +228,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 1, selector_valid), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 1, selector_valid), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

@@ -44,7 +44,7 @@ const FUNCTIONS: &str = "
     postMessage close importScripts addEventListener removeEventListener dispatchEvent
     setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone reportError atob btoa
     fetch XMLHttpRequest Headers Request Response FormData Blob File FileReader URL URLSearchParams URL.createObjectURL
-    TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent
+    TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent SecurityPolicyViolationEvent
     DOMException MessageChannel MessagePort BroadcastChannel Worker WebSocket EventSource CloseEvent
     WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator
     crypto.getRandomValues crypto.randomUUID crypto.subtle.digest

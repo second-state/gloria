@@ -70,7 +70,7 @@
       const loaded = () => { this.#stop = null; };
       let status = 0, final = u[HREF], contentType = '';
       // A classic worker sends the credentials to its own origin. A module worker has the mode of the options.
-      this.#stop = fetching({ method: 'GET', url: u[HREF], headers: [], bytes: null, mode: 'same-origin', credentials: type === 'module' ? credentials : 'same-origin', redirect: 'follow', referrer: 'client', dest: 'worker' }, null, {
+      this.#stop = fetching({ method: 'GET', url: u[HREF], headers: [], bytes: null, mode: 'same-origin', credentials: type === 'module' ? credentials : 'same-origin', redirect: 'follow', referrer: 'client', dest: 'worker', worker: id }, null, {
         response(info, raw) {
           status = raw.status;
           // The URL of the response keeps the fragment of the request if no redirect changed the URL.

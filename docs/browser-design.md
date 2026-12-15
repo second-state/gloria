@@ -3623,6 +3623,8 @@ pub enum PageEvent {
   default policy. Not implemented: the `Referrer-Policy` header of a redirect and of the script of a worker, the
   policy of an `about:` document from the document that made it, and `referrerpolicy` of an image whose URL
   another element loaded first.
+- Content Security Policy, mixed content, the blocked ports, `X-Content-Type-Options`, and
+  `Cross-Origin-Resource-Policy` ("The security policies", below).
 - Fetch Metadata (`navigate::add_fetch_metadata`; tests: `tests/net_fetch_metadata.rs`). Each request to a URL
   that is potentially trustworthy (HTTPS, or HTTP to this device) has `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, and
   `Sec-Fetch-Site`; a navigation of the top frame that the user started has `Sec-Fetch-User: ?1` (a navigation
@@ -4321,6 +4323,8 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
 | `the frame-ancestors directive of the response forbids the frame` | `Content-Security-Policy`: one of the documents around the frame is not in the source list |
+| `the Content Security Policy of the document around the frame does not permit it` | `frame-src`, `child-src`, or `default-src` of the document around the frame |
+| `a document that came with HTTPS does not load content with HTTP (mixed content)` | the URL of the frame, or the URL of a redirect, has no TLS ("The security policies") |
 | `the sandbox attribute of the frame does not allow a new view` | `window.open` in a document without `allow-popups` (`Page::hand_to_host`). The frame keeps its document; `url` is the URL of the new view |
 | `a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host` | `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` (`Page::hand_to_host`). The frame keeps its document; `url` is the URL of the new view |
 | `the sandbox attribute of the frame does not allow a URL for another program` | a navigation of a frame to a scheme that the page does not load (`tel:`, the scheme of an application), from a sandboxed document without the tokens of the custom protocols (`Page::hand_to_host`). The frame keeps its document |
@@ -4384,8 +4388,8 @@ More rules:
   the same warning.
 - `X-Frame-Options` and `frame-ancestors` of `Content-Security-Policy` (`navigate::frame_forbidden`) look at each
   document around the frame (`Page::ancestor_origin_urls`). `frame-ancestors` is used in place of
-  `X-Frame-Options`. A source with a scheme, a host (also `*.host`), and a port matches; a source that the page
-  does not know refuses the document.
+  `X-Frame-Options`. "The security policies" has the sources and the other directives; `frame-src` of the document
+  around the frame decides about each URL of the frame.
 - A frame whose URL is the URL of one of its ancestors does not load.
 - `Page::frame_stats` counts the frames, the realms, the nodes, and the timers. The time to make frames grows
   in proportion to their number: 14 ms for each frame, 0.45 s for the default of 32 frames and 3.5 s for 256 frames (a release build on the machine of
@@ -4569,7 +4573,8 @@ log of the page.
   For a script of another origin that did not load, the `NetworkError` has no status, no MIME type, and no
   network error of the response: the worker cannot read that response.
   A relative URL has the URL of the script of the worker as its base.
-- The page has no Content Security Policy for scripts, so `worker-src` is not checked.
+- `worker-src` of the owner decides about the script, and the worker has the policies of the response ("The
+  security policies").
 
 **Messages.** `postMessage` makes the records of the structured clone (`serialize` in `prelude.js`) and sends
 them as JSON text, with the bytes of each `ArrayBuffer` beside the text (`pack`, `unpack`). No value of one heap
@@ -4840,6 +4845,104 @@ fonts of a worker when the worker goes away.
 of the script, and the events `online`, `offline`, and `languagechange` in a worker (the handler attributes exist,
 and the page does not dispatch the events there).
 
+### The security policies
+
+The pure code is in `crates/gloria/src/csp.rs` (the parser and the match of Content Security Policy Level 3) and in
+`crates/gloria/src/policy.rs` (the decisions with the facts of `page::Core`, the reports, mixed content, the ports, and the checks of
+a response). The tests are `tests/csp.rs` (each place), `tests/csp_security.rs` (the attack tests),
+`tests/mixed_content.rs`, and `tests/sockets_security.rs`.
+
+**One decision for each request.** `policy::check` has the order of the Fetch Standard ("main fetch"): the
+report-only policies, `upgrade-insecure-requests`, mixed content, and the policies. It can change `http` to
+`https`, or it refuses the request. These functions call it:
+
+| Request | Function |
+|---|---|
+| Script, module, style sheet, `@import`, image, poster, font | `Core::request_with`; `Core::admit_load` for each URL of a redirect |
+| A `data:` URL of these resources | `Core::admit_data`, and the module loader |
+| `fetch`, `XMLHttpRequest`, `sendBeacon`, `EventSource`, the script of a worker, `importScripts` | `$.netCheck` for each URL, also of a redirect. `$.netStart` makes the decision again without a report: the bindings do not decide |
+| A `keepalive` request whose document went away | `Core::kept_step`, with the policies of the document |
+| `WebSocket` | `Core::start_socket`, with the `http` or `https` form of the URL |
+| The document of a navigation, of a frame, and of a form | `Page::permitted` (`Core::admit_document`) |
+
+A request that the policies refuse fails as a request without a response does: the element gets `error`, and `fetch`
+rejects with a TypeError. The console log has the reason; the script does not get it.
+
+**The ports.** `page::SharedNetwork` is the one way to the Network interface. It refuses each request and each
+network stream to a port of the list of the Fetch Standard ("port blocking", for example 25 and 6667).
+
+**Mixed content** (Mixed Content Level 2). The rule is for a document or a worker that came with HTTPS, for a
+document in such a document, and for a worker of such a document (`Core::is_secure`). A document that came with HTTP has no such rule.
+
+- The page blocks a request with `http:` or `ws:`.
+- The page gives an image the scheme `https`: `img src`, `input type=image`, a `poster`, and the images of styles. It does
+  not try `http` when that fails. These images are blocked: the source comes from `srcset` or from a `picture`
+  element, the host of the URL is an IP address, or the document has `block-all-mixed-content`.
+- A URL of the device itself is permitted: `localhost`, `*.localhost`, `127.0.0.0/8`, and `[::1]`
+  (`policy::potentially_trustworthy`).
+- The navigation of the page and a form submission are not mixed content. The document of a frame is.
+
+**Content Security Policy.** A document has a list of policies (`csp::Policies`): the ones of the headers
+`Content-Security-Policy` and `Content-Security-Policy-Report-Only` (each header and each item of its list is a
+policy), and the ones of the `meta` elements in `head`. Each policy must permit a thing. No function removes a policy, so
+a change of a `meta` element has no effect. `page::Core` and the document in the heap share the list.
+
+| Directive | What it controls | If the policy does not have it |
+|---|---|---|
+| `default-src` | The directives below whose third column names it | No limit |
+| `script-src-elem` | `script` elements, modules, `import()`, `importScripts`, and `javascript:` URLs | `script-src`, `default-src` |
+| `script-src-attr` | Event handler attributes | `script-src`, `default-src` |
+| `script-src` | `eval`, the Function constructors, and a string for `setTimeout` and `setInterval` (`'unsafe-eval'`) | `default-src` |
+| `style-src-elem` | `style` elements, `link rel=stylesheet`, `@import` | `style-src`, `default-src` |
+| `style-src-attr` | `style` attributes | `style-src`, `default-src` |
+| `img-src` | Images of elements and of styles, posters | `default-src` |
+| `font-src` | `@font-face` and `FontFace` | `default-src` |
+| `connect-src` | `fetch`, `XMLHttpRequest`, `sendBeacon`, `WebSocket`, `EventSource` | `default-src` |
+| `frame-src` | Each URL of a frame, also when the frame navigates itself | `child-src`, `default-src` |
+| `worker-src` | The script of a worker | `child-src`, `script-src`, `default-src` |
+| `base-uri` | The `base` element | No limit |
+| `form-action` | The URL of a form submission and its redirects | No limit |
+| `frame-ancestors` | The documents around a frame (header only; "Frames") | No limit |
+| `sandbox` | The flags of the `sandbox` attribute, also for the page (header only) | No flag |
+| `upgrade-insecure-requests` | `http` becomes `https` for each request of the document and of the documents in it. A link: only to the host of the document | |
+| `block-all-mixed-content` | Mixed content: the page does not upgrade images | |
+| `media-src`, `object-src`, `manifest-src` | Nothing: the page does not load media, plug-ins, or a manifest. The page parses them | |
+| `report-uri`, `report-to` | Nothing: the page sends no report over the network | |
+
+- The sources: `'none'`, `'self'`, `*`, schemes, hosts with `*.`, ports, and paths, nonces, hashes,
+  `'unsafe-inline'`, `'unsafe-eval'`, `'strict-dynamic'`, `'unsafe-hashes'`, and `'report-sample'`. `'wasm-unsafe-eval'` parses and has no
+  effect: the page has no WebAssembly. The path of a source does not count after a redirect.
+- A source that is not valid matches nothing, so the policy does not permit more. A directive that the page does not know has no effect, as
+  the standard says. Each of the two gives a warning in the console log. More policies than the limit (`MAX_POLICIES`,
+  `MAX_POLICY_BYTES`) become one policy that permits nothing.
+- Inline code: `policy::inline_ok` gives the decision before a script, an event handler attribute, or a `javascript:` URL runs.
+  The cascade reads the `style` attribute with `policy::style_text`. A script can set a style with the CSSOM
+  (`element.style`, `insertRule`, `adoptedStyleSheets`); `setAttribute('style', …)` needs the permission.
+- Strings as code: the page sets the hook `Vm::set_compile_strings_hook` of the engine. The engine throws the `EvalError` of the hook.
+  The text of the host (`Page::eval`) does not go through a policy.
+- The nonce (`dom::ElementPolicy`): if a policy came with a header, the `nonce` attribute of an element becomes empty when the
+  element comes into the document. The IDL attribute gives the value. Thus no selector and no `outerHTML` has it. An element with
+  two attributes of one name, or a `script` element with `<script` or `<style` in an attribute, has no nonce for a policy.
+- A document without a response (`about:blank`, `about:srcdoc`) has a copy of the policies of the document that
+  asked for it. The session history keeps the copy. A worker with a `data:` or `blob:` URL has a copy of the policies of
+  its owner, and each other worker has the policies of its response.
+- A document that the page makes around a response (an image, a text, an error) keeps only `sandbox`: the server wrote no HTML.
+- A violation gives a line in the console log and a `securitypolicyviolation` event in a task of its own: at the
+  element of inline code, or at the document or the worker. The blocked URL is the URL before the redirects, so a
+  script does not learn the target. At most 200 events wait (`MAX_VIOLATIONS`).
+
+**The checks of a response.** `X-Content-Type-Options: nosniff` refuses a script without a JavaScript MIME type and
+a style sheet without `text/css`. A worker always needs the JavaScript MIME type. `Cross-Origin-Resource-Policy` refuses a
+response of a request in the mode `no-cors` (also a redirect). Without a public suffix list, `same-site` uses the rule of the cookies.
+
+**Not implemented.**
+
+- Reports over the network, Trusted Types, and `Cross-Origin-Opener-Policy` (with `Cross-Origin-Embedder-Policy`).
+- The directive `sandbox` of the response of a worker.
+- The modules that a script imports count as requests that the parser did not insert, so `'strict-dynamic'` permits them.
+- The page checks an event handler attribute when it uses the handler for the first time, not when the attribute
+  changes. The event of the violation comes then.
+
 ### BroadcastChannel
 
 `BroadcastChannel` (HTML Standard, section 9.5) is done for the documents of the page, the documents of its frames,
@@ -4936,13 +5039,13 @@ another global scope has no effect.
 checks, the redirects, the referrer policy, and the Fetch Metadata headers are the ones of each request. Its cache mode is
 `no-store`, and Rust gives it no partition of the HTTP cache. The differences:
 
-- `$.netStart` gets the flag `stream`. Rust then checks mixed content for each URL of a redirect, and takes a place of the
+- `$.netStart` gets the flag `stream`. Rust then takes a place of the
   connections of the page.
 - The header `Last-Event-ID` starts no CORS preflight, as in Chromium. A script cannot set it: it comes from the stream.
 - The request does not make `Page::is_loading` true. A host that waits for the end of the load would wait for all time.
 - An end of the stream and an error of the network start the reconnection after the reconnection time (3 s, or the
   value of `retry`, and at least 100 ms). After more than one failure the time doubles, up to 60 s. A status that is not 200, another MIME type, a
-  CORS error, and mixed content end the source (`readyState` 2).
+  CORS error, and a request that the policies of the page refuse end the source (`readyState` 2).
 - The last event ID stays when a new connection starts, also for an event without a field `id`.
 
 **The limits.**
@@ -4959,12 +5062,12 @@ checks, the redirects, the referrer policy, and the Fetch Metadata headers are t
 
 - A document that came with HTTPS opens no connection without TLS, except to the device itself (`localhost`,
   `127.0.0.1`, `[::1]`). The rule reads also the documents around a frame and the owner of a worker
-  (`Core::is_mixed_content`).
+  (`Core::is_mixed_content`). `connect-src` and the list of the blocked ports are for both interfaces ("The security
+  policies").
 - The connections close when their global scope goes away (`Core::release`), when a worker calls `close()`, and when
   the page navigates. The server of a `WebSocket` gets a Close frame with the code 1001. No later event reaches a script.
 
-**Not implemented.** The check of mixed content for `fetch`, images, and the other requests; the list of blocked ports of
-the Fetch Standard (no request of the page has it); `Content-Security-Policy`; the extension `permessage-deflate`; `WebSocketStream`; the delay
+**Not implemented.** The extension `permessage-deflate`; `WebSocketStream`; the delay
 between two handshakes with one server (RFC 6455, section 4.1).
 
 ### The HTTP cache
@@ -5666,7 +5769,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |

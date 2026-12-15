@@ -315,9 +315,12 @@ pub(crate) struct LinkSheet {
 struct LinkSource {
     key: String,
     target: String,
-    cors: Option<bool>,
-    integrity: String,
-    policy: Option<crate::navigate::ReferrerPolicy>,
+    options: LoadOptions,
+}
+
+/// The key of the sheet of a `style` element. With a policy, two elements with one text can have different answers.
+fn style_key(dom: &Dom, n: NodeId, media: &str) -> String {
+    format!("s{media}\0{}\0{}", crate::policy::element_nonce(dom, n), dom.sheet_text(n))
 }
 
 /// A `style` element or a `link` element with its sheet. The key says if the source changed.
@@ -356,6 +359,8 @@ pub(crate) enum Pending {
 #[derive(Default)]
 pub(crate) struct AllModuleFiles {
     pub(crate) current: u64,
+    /// The policies of the document `current`: they decide if a module with a `data:` URL can load.
+    pub(crate) csp: Rc<crate::csp::Policies>,
     scopes: HashMap<u64, ModuleFiles>,
 }
 
@@ -374,8 +379,11 @@ pub(crate) struct ModuleFiles {
     /// The key is the URL that the engine asked for. The value has the URL after redirects and the bytes, or the
     /// reason of the failure.
     files: HashMap<String, Result<(String, Vec<u8>), String>>,
-    /// The URLs that the engine asked for and that the page did not request yet.
-    wanted: Vec<String>,
+    /// The URLs that the engine asked for and that the page did not request yet, with the nonce of the request.
+    wanted: Vec<(String, String)>,
+    /// The nonce of the scripts with a nonce, by URL: the requests for the modules that they import have it too
+    /// (HTML Standard, "descendant script fetch options").
+    nonces: HashMap<String, String>,
     /// The URLs that the engine asked for.
     asked: std::collections::HashSet<String>,
     /// The `imports` of the import maps of the document.
@@ -496,6 +504,24 @@ pub(crate) struct Load {
     pub(crate) policy: Option<crate::navigate::ReferrerPolicy>,
     /// The value of `Sec-Fetch-Site` of the requests before a redirect (`crate::navigate::Relation`).
     pub(crate) site: crate::navigate::Relation,
+    /// The facts for the policies of the document (`LoadOptions`).
+    pub(crate) nonce: String,
+    pub(crate) parser_inserted: bool,
+    pub(crate) image_set: bool,
+}
+
+/// What an element says about the request for its resource. `cors`, `integrity`, and `policy`: see `Load`.
+#[derive(Clone, Default)]
+pub(crate) struct LoadOptions {
+    pub(crate) cors: Option<bool>,
+    pub(crate) integrity: String,
+    pub(crate) policy: Option<crate::navigate::ReferrerPolicy>,
+    /// The nonce of the element (`crate::policy::element_nonce`).
+    pub(crate) nonce: String,
+    /// True if the HTML parser made the script element.
+    pub(crate) parser_inserted: bool,
+    /// True if the image comes from `srcset` or from a `picture` element.
+    pub(crate) image_set: bool,
 }
 
 /// What `drawImage` and `createPattern` of a canvas get for an `img` element.
@@ -686,6 +712,23 @@ pub(crate) struct Asker {
     pub(crate) url: String,
     /// The referrer policy of the request: the policy of the document, or of the element that asked.
     pub(crate) policy: crate::navigate::ReferrerPolicy,
+    /// The Content Security Policies of the document. A document without a response gets a copy of them.
+    pub(crate) csp: Rc<crate::csp::Policies>,
+}
+
+/// What a document without a response (`about:blank`, `about:srcdoc`, a `data:` URL) gets from the document that
+/// asked for it: the origin, the URL that gives the origin, and the Content Security Policies.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Creator {
+    pub(crate) origin: DocOrigin,
+    pub(crate) origin_url: String,
+    pub(crate) csp: Rc<crate::csp::Policies>,
+}
+
+impl Asker {
+    pub(crate) fn creator(&self) -> Creator {
+        Creator { origin: self.origin.clone(), origin_url: self.origin_url.clone(), csp: self.csp.clone() }
+    }
 }
 
 pub(crate) struct FrameRec {
@@ -720,6 +763,9 @@ pub(crate) struct FrameRec {
     pub(crate) parent_origin_url: String,
     /// True if the document of the parent is in a third-party context (see `FrameCore::third_party`).
     pub(crate) parent_third_party: bool,
+    /// The policies and the identity of the document of the parent: `frame-src` decides about each URL of the frame.
+    pub(crate) parent_csp: Rc<crate::csp::Policies>,
+    pub(crate) parent_home: crate::worker::Home,
 }
 
 /// The largest number of frames around a frame.
@@ -825,6 +871,9 @@ frame_core! {
     referrer: String = String::new(),
     referrer_policy: crate::navigate::ReferrerPolicy = crate::navigate::ReferrerPolicy::StrictOriginWhenCrossOrigin,
     next_policy: Option<crate::navigate::ReferrerPolicy> = None,
+    csp: Rc<crate::csp::Policies> = Rc::default(),
+    next_csp: Option<crate::csp::Policies> = None,
+    base_checked: Option<(String, bool)> = None,
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
@@ -901,8 +950,10 @@ impl SharedNetwork {
     /// does not go through it.
     pub(crate) fn start(&mut self, id: RequestId, mut request: Request, how: CacheUse) {
         if request.url.len() > MAX_URL_LEN {
-            self.ready.borrow_mut().push_back((id, NetworkEvent::Error("the URL is longer than 2 MiB".to_string())));
-            return;
+            return self.refuse(id, "the URL is longer than 2 MiB".to_string());
+        }
+        if let Some(reason) = crate::policy::blocked_port(&request.url) {
+            return self.refuse(id, reason);
         }
         let now = self.clock.unix_time();
         let started = self.layer.borrow_mut().start(id, &mut request, how, now, &mut self.ready.borrow_mut());
@@ -917,6 +968,15 @@ impl SharedNetwork {
             }
         }
     }
+    /// Ends a request that the network does not get.
+    pub(crate) fn refuse(&mut self, id: RequestId, reason: String) {
+        self.ready.borrow_mut().push_back((id, NetworkEvent::Error(reason)));
+    }
+    /// Gives a request the bytes that the page has already.
+    pub(crate) fn serve(&mut self, id: RequestId, url: &str, bytes: Vec<u8>) {
+        let response = NetworkEvent::Response { status: 200, url: url.to_string(), headers: Vec::new() };
+        self.ready.borrow_mut().extend([(id, response), (id, NetworkEvent::Data(bytes)), (id, NetworkEvent::Done)]);
+    }
     pub(crate) fn cancel(&mut self, id: RequestId) {
         self.backlog.borrow_mut().retain(|(i, _)| *i != id);
         let before = self.ready.borrow().len();
@@ -927,9 +987,10 @@ impl SharedNetwork {
             self.network.borrow_mut().cancel(id);
         }
     }
-    /// Opens a network stream. It does not go through the HTTP cache.
+    /// Opens a network stream. It does not go through the HTTP cache. False: the port is blocked, or the host has
+    /// no streams.
     pub(crate) fn open_stream(&mut self, id: RequestId, target: &crate::host::StreamTarget) -> bool {
-        self.network.borrow_mut().open_stream(id, target)
+        !crate::policy::port_is_blocked(target.port) && self.network.borrow_mut().open_stream(id, target)
     }
     /// The number of bytes that the host took. It is at most the length of `bytes`.
     pub(crate) fn write_stream(&mut self, id: RequestId, bytes: &[u8]) -> usize {
@@ -1185,6 +1246,15 @@ pub(crate) struct Core {
     pub(crate) referrer_policy: crate::navigate::ReferrerPolicy,
     /// The policy of the header of the document that the next commit shows.
     pub(crate) next_policy: Option<crate::navigate::ReferrerPolicy>,
+    /// The Content Security Policies of the document or of the worker (`crate::policy`). The document in the
+    /// heap has the same list (`dom::DocumentData::csp`). A document that the page unloaded keeps it.
+    pub(crate) csp: Rc<crate::csp::Policies>,
+    /// The policies of the headers of the document that the next commit shows.
+    pub(crate) next_csp: Option<crate::csp::Policies>,
+    /// The last URL of a `base` element, and the answer of the policies (`Core::base_permitted`).
+    pub(crate) base_checked: Option<(String, bool)>,
+    /// The violations of the documents and of the workers of the page that wait for their events.
+    pub(crate) violations: Vec<crate::policy::Violation>,
     /// The name of the encoding of the document (`document.characterSet`). A form submits its entries in it.
     pub(crate) encoding: &'static str,
     /// The encoding of the document that the next commit shows.
@@ -1271,6 +1341,11 @@ fn media_list(media: &str) -> Vec<Rc<MediaList>> {
 /// the mode `no-cors`), `Some(true)` for `use-credentials`, and `Some(false)` for each other value (`anonymous`).
 fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
     dom.attr(node, "crossorigin").map(|v| v.eq_ignore_ascii_case("use-credentials"))
+}
+
+/// True if the source of an `img` element comes from `srcset` or from a `picture` element.
+fn image_set(dom: &Dom, node: NodeId) -> bool {
+    dom.has_attr(node, "srcset") || dom.parent(node).is_some_and(|p| dom.is_html(p, "picture"))
 }
 
 /// The referrer policy of a `<meta name=referrer>` element of the current document (see `Core::policy`).
@@ -1373,7 +1448,7 @@ impl Core {
     }
 
     pub(crate) fn request(&mut self, url: &str, what: Pending) {
-        self.request_with(url, what, None, String::new(), None);
+        self.request_with(url, what, LoadOptions::default());
     }
 
     /// The referrer policy of the document: the policy of a `<meta name=referrer>` element of the document, or
@@ -1386,12 +1461,54 @@ impl Core {
         meta_policy(dom).unwrap_or(self.referrer_policy)
     }
 
-    /// A request for an element with the `crossorigin` attribute (`cors`, see `Load`) or with integrity metadata.
-    fn request_with(&mut self, url: &str, what: Pending, cors: Option<bool>, integrity: String, policy: Option<crate::navigate::ReferrerPolicy>) {
-        let id = self.new_request_id();
-        self.outbox.push((id, url.to_string(), what.kind()));
+    /// A request with what its element says about it. If the policies of the document do not permit the request,
+    /// it fails as a request without a response does: the load is there, and the network gives its error.
+    pub(crate) fn request_with(&mut self, url: &str, what: Pending, options: LoadOptions) {
+        let LoadOptions { cors, integrity, policy, nonce, parser_inserted, image_set } = options;
         let foreign = self.other_origin(url);
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy, site: Default::default() });
+        let mut load = Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy, site: Default::default(), nonce, parser_inserted, image_set };
+        let id = self.new_request_id();
+        match self.admit_load(&load) {
+            Ok(changed) => {
+                if let Some(changed) = changed {
+                    load.foreign = self.other_origin(&changed);
+                    load.fetch_url = changed;
+                }
+                match data_url(&load.fetch_url) {
+                    // Only a module with a `data:` URL comes here.
+                    Some(bytes) => self.hosts.network.serve(id, &load.fetch_url, bytes),
+                    None => self.outbox.push((id, load.fetch_url.clone(), load.what.kind())),
+                }
+            }
+            Err(reason) => self.hosts.network.refuse(id, reason),
+        }
+        self.loads.insert(id, load);
+    }
+
+    /// The decision of the policies about a load before its request, and before the request of a redirect
+    /// (`crate::policy::Core::admit`).
+    pub(crate) fn admit_load(&mut self, load: &Load) -> Result<Option<String>, String> {
+        use crate::csp::Kind;
+        let kind = match load.what {
+            Pending::Sheet { .. } => Kind::Style,
+            Pending::Image => Kind::Image,
+            Pending::Font(_) => Kind::Font,
+            Pending::Script(_) | Pending::Module(_) => Kind::Script,
+            Pending::Document => return Ok(None),
+        };
+        self.admit(&crate::policy::Ask { kind, url: &load.fetch_url, first: &load.url, redirects: load.redirects, nonce: &load.nonce, integrity: &load.integrity, parser_inserted: load.parser_inserted, image_set: load.image_set }, None)
+    }
+
+    /// True if the document can use a resource with a `data:` URL.
+    fn admit_data(&mut self, kind: crate::csp::Kind, url: &str, options: &LoadOptions) -> bool {
+        self.admit(&crate::policy::Ask { nonce: &options.nonce, integrity: &options.integrity, parser_inserted: options.parser_inserted, ..crate::policy::Ask::new(kind, url) }, None).is_ok()
+    }
+
+    /// The module loader gives a script the files of the document of this state.
+    pub(crate) fn enter_modules(&self) {
+        let mut all = self.module_files.borrow_mut();
+        all.current = self.doc_id;
+        all.csp = self.csp.clone();
     }
 
     /// The check of Subresource Integrity for the bytes of a resource. A resource of another origin without a
@@ -1430,14 +1547,19 @@ impl Core {
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
-        self.load_sheet_with(slot, target, media, depth, layers, (None, String::new(), None));
+        self.load_sheet_with(slot, target, media, depth, layers, LoadOptions::default());
     }
 
-    /// Loads the style sheet of a `link` element with its CORS mode and its integrity metadata (see `Load`).
-    /// `link`: the CORS mode, the integrity metadata, and the referrer policy of the element.
-    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers, link: (Option<bool>, String, Option<crate::navigate::ReferrerPolicy>)) {
-        let (cors, integrity, policy) = link;
+    /// Loads the style sheet of a `link` element. `link`: what the element says about the request.
+    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers, link: LoadOptions) {
         if let Some(bytes) = data_url(target) {
+            if !self.admit_data(crate::csp::Kind::Style, target, &link) {
+                if depth == 0 {
+                    self.sheet_done.push((slot, false));
+                }
+                return;
+            }
+            let integrity = link.integrity;
             if !crate::net::integrity::matches(&integrity, &bytes) {
                 self.log(LogLevel::Error, format!("The bytes of a style sheet do not have a digest of the integrity metadata '{integrity}'."));
                 self.sheet_done.push((slot, false));
@@ -1449,7 +1571,7 @@ impl Core {
                 self.slots[slot].file = Some(SheetFile { base: String::new(), text: Some(css) });
             }
         } else {
-            self.request_with(target, Pending::Sheet { slot, media, depth, layers }, cors, integrity, policy);
+            self.request_with(target, Pending::Sheet { slot, media, depth, layers }, link);
         }
     }
 
@@ -1485,19 +1607,25 @@ impl Core {
     }
 
     fn load_image(&mut self, target: &str) {
-        self.load_image_with(target, None);
+        self.load_image_with(target, None, false);
     }
 
     /// Loads an image for an element with the referrer policy of its `referrerpolicy` attribute.
-    fn load_image_with(&mut self, target: &str, policy: Option<crate::navigate::ReferrerPolicy>) {
+    /// `set`: the URL comes from `srcset` or from a `picture` element (`LoadOptions::image_set`).
+    fn load_image_with(&mut self, target: &str, policy: Option<crate::navigate::ReferrerPolicy>, set: bool) {
         if self.image_urls.contains_key(target) {
             return;
         }
         if let Some(bytes) = data_url(target) {
-            self.install_image(target, &bytes);
+            if self.admit_data(crate::csp::Kind::Image, target, &LoadOptions::default()) {
+                self.install_image(target, &bytes);
+            } else {
+                self.image_urls.insert(target.to_string(), ImageState::Failed);
+                self.image_done.push((target.to_string(), false));
+            }
         } else {
             self.image_urls.insert(target.to_string(), ImageState::Loading);
-            self.request_with(target, Pending::Image, None, String::new(), policy);
+            self.request_with(target, Pending::Image, LoadOptions { policy, image_set: set, ..Default::default() });
         }
     }
 
@@ -1620,7 +1748,10 @@ impl Core {
         }
         let Some((_, source)) = started else { return };
         match data_url(&source.url) {
-            Some(bytes) => self.install_font(id, Some(&bytes), "data:"),
+            Some(bytes) => {
+                let ok = self.admit_data(crate::csp::Kind::Font, &source.url, &LoadOptions::default());
+                self.install_font(id, ok.then_some(&bytes[..]), "data:");
+            }
             None => self.request(&source.url, Pending::Font(id)),
         }
     }
@@ -1668,7 +1799,10 @@ impl Core {
         // The first `base` element with an `href` gives the base URL.
         let nodes = dom.descendants(dom.document());
         if let Some(href) = nodes.iter().find(|n| dom.is_html(**n, "base") && dom.has_attr(**n, "href")).and_then(|n| dom.attr(*n, "href")) {
-            self.base_url = resolve(&self.url, href);
+            let base = resolve(&self.url, href);
+            if self.base_permitted(&base) {
+                self.base_url = base;
+            }
         }
     }
 
@@ -1688,7 +1822,7 @@ impl Core {
     pub(crate) fn script_image(&mut self, dom: &Dom, node: NodeId) {
         self.image_waiters.retain(|(n, _)| *n != node);
         let Some((target, _)) = self.element_source(dom, node) else { return };
-        self.load_image_with(&target, element_policy(dom, node));
+        self.load_image_with(&target, element_policy(dom, node), image_set(dom, node));
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(_)) => self.resource_events.push((node, true)),
             Some(ImageState::Failed) => self.resource_events.push((node, false)),
@@ -1752,7 +1886,9 @@ impl Core {
         let target = resolve(&self.base_url, href);
         let cors = cors_mode(dom, n);
         let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
-        Some(LinkSource { key: format!("l{media}\0{target}\0{cors:?}\0{integrity}"), target, cors, integrity, policy: element_policy(dom, n) })
+        let nonce = if self.csp.is_empty() { String::new() } else { crate::policy::element_nonce(dom, n) };
+        let key = format!("l{media}\0{target}\0{cors:?}\0{integrity}");
+        Some(LinkSource { key, target, options: LoadOptions { cors, integrity, policy: element_policy(dom, n), nonce, ..Default::default() } })
     }
 
     /// The sheet of a `link` element whose file is complete. The bindings call it (`link.sheet`).
@@ -1817,7 +1953,7 @@ impl Core {
                     None
                 };
                 let is_link = link.is_some();
-                let key = link.as_ref().map_or_else(|| format!("s{media}\0{}", dom.sheet_text(n)), |l| l.key.clone());
+                let key = link.as_ref().map_or_else(|| style_key(dom, n, &media), |l| l.key.clone());
                 // A `style` element in a shadow tree with the text of another one has the sheet of that one:
                 // each instance of a component has the same text.
                 let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && !is_link));
@@ -1828,7 +1964,9 @@ impl Core {
                         let media = media_list(&media);
                         let slot = self.new_slot(None);
                         match link {
-                            Some(l) => self.load_sheet_with(slot, &l.target, media, 0, ImportLayers::default(), (l.cors, l.integrity, l.policy)),
+                            Some(l) => self.load_sheet_with(slot, &l.target, media, 0, ImportLayers::default(), l.options),
+                            // A sheet that the policies do not permit keeps its empty slot.
+                            None if !self.csp.is_empty() && !self.csp.style_element_ok(dom, n) => {}
                             None => {
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0, &ImportLayers::default());
@@ -1846,7 +1984,7 @@ impl Core {
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
-                    self.load_image_with(&target, element_policy(dom, n));
+                    self.load_image_with(&target, element_policy(dom, n), image_set(dom, n));
                 }
             } else if dom.is_html(n, "video") {
                 if let Some(poster) = dom.attr(n, "poster").filter(|s| !s.is_empty()) {
@@ -2064,6 +2202,7 @@ impl Core {
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
             self.collect(dom);
+            crate::policy::report_styles(dom, self);
         }
         // The elements in an `svg` element have no boxes: the paint reads them from the tree.
         if changes.as_ref().is_some_and(|c| c.iter().any(|change| change.nodes().into_iter().flatten().any(|n| crate::svg::inline::in_svg(dom, n)))) {
@@ -2113,6 +2252,7 @@ impl Core {
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
             rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
+            crate::policy::report_styles(dom, self);
             if self.styles_refused(dom, foreign) {
                 return;
             }
@@ -2122,6 +2262,7 @@ impl Core {
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
             let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
+            crate::policy::report_styles(dom, self);
             if self.styles_refused(dom, foreign) {
                 return;
             }
@@ -2425,7 +2566,7 @@ pub const LOG_LINES: usize = 100_000;
 const SCRIPT_ERRORS: usize = 256;
 
 /// Cuts a text at `max` bytes, at the start of a character, and says how much is gone.
-fn cut_text(text: &mut String, max: usize) {
+pub(crate) fn cut_text(text: &mut String, max: usize) {
     if text.len() > max {
         let gone = text.len() - max;
         let mut at = max;
@@ -2558,7 +2699,7 @@ pub struct Page {
     /// The document that asked for the navigation to an `about:` URL that runs now in a frame: its origin and
     /// the URL that gives the origin. The new document gets this origin (`frames::doc_identity`). `None`: the
     /// attributes of the `iframe` element asked, and the document gets the origin of the document around it.
-    pub(crate) about_asker: Option<(DocOrigin, String)>,
+    pub(crate) about_asker: Option<Creator>,
     /// The URL of the document that asked for the navigation that starts now (`Asker::url`). `None`: the
     /// current document asked. With the URL: the referrer policy of the request, and true if the document has an
     /// opaque origin.
@@ -2724,6 +2865,10 @@ impl Page {
             referrer: String::new(),
             referrer_policy: Default::default(),
             next_policy: None,
+            csp: Rc::default(),
+            next_csp: None,
+            base_checked: None,
+            violations: Vec::new(),
             encoding: "UTF-8",
             next_encoding: None,
             nav_state: None,
@@ -2906,7 +3051,7 @@ impl Page {
         self.pin_held_nodes();
         self.c.history_length = self.nav.entries.len();
         self.c.history_old = self.nav.old_states();
-        self.c.module_files.borrow_mut().current = self.c.doc_id;
+        self.c.enter_modules();
         let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
         dom::state_mut(&mut self.dom).page = Some(core);
     }
@@ -3103,7 +3248,7 @@ impl Page {
                     if hash && crate::navigate::fragment_of(&url).unwrap_or("") == crate::navigate::fragment_of(&self.c.url).unwrap_or("") {
                         continue;
                     }
-                    self.navigate_with(NavRequest::get(&url), if replace { NavKind::Replace } else { NavKind::New });
+                    self.navigate_with(self.nav_request(&url), if replace { NavKind::Replace } else { NavKind::New });
                 }
                 Action::Reload => self.reload(),
                 Action::Traverse(delta) => self.traverse_by(delta),
@@ -3176,10 +3321,11 @@ impl Page {
     /// Gives the network the requests that the document asked for.
     pub(crate) fn flush_requests(&mut self) {
         // The files of modules that the engine asked for in the last task.
-        self.c.module_files.borrow_mut().current = self.c.doc_id;
+        self.c.enter_modules();
         let wanted = std::mem::take(&mut self.c.module_files.borrow_mut().scope().wanted);
-        for url in wanted {
-            self.c.request(&url, Pending::Module(url.clone()));
+        for (url, nonce) in wanted {
+            // The policy permitted the script that imports the module, so the parser did not insert the request.
+            self.c.request_with(&url, Pending::Module(url.clone()), LoadOptions { nonce, ..Default::default() });
         }
         for (id, url, kind) in std::mem::take(&mut self.c.outbox) {
             if self.c.loads.contains_key(&id) {
@@ -3271,6 +3417,7 @@ impl Page {
     /// Parses a document now. The parser stops at a script that must load. The style sheets, the images, and the
     /// scripts load in `pump`. The document becomes a new entry of the session history.
     pub fn load_html(&mut self, html: &str, base_url: &str) {
+        self.c.next_csp = None;
         self.commit(html, base_url, NavKind::New, 200);
     }
 
@@ -3281,7 +3428,7 @@ impl Page {
         }
         // The document around the frame asked (`Page::load_frame`), or the document of the frame.
         let (asker, own) = match (self.about_asker.clone(), self.nav_initiator.clone()) {
-            (Some((origin, origin_url)), Some((url, policy, _))) => (Asker { doc: 0, origin, origin_url, url, policy }, false),
+            (Some(Creator { origin, origin_url, csp }), Some((url, policy, _))) => (Asker { doc: 0, origin, origin_url, url, policy, csp }, false),
             _ => (self.asker(), true),
         };
         self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
@@ -3293,7 +3440,7 @@ impl Page {
         // The base URL of a document is not its identity: a `base` element sets it to each URL.
         let url = if self.c.url.starts_with("about:") { self.c.origin_url().to_string() } else { self.c.url.clone() };
         let policy = self.nav_policy.unwrap_or_else(|| self.c.policy(&self.dom));
-        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy }
+        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone() }
     }
 
     fn run_later(&mut self) {
@@ -3312,7 +3459,7 @@ impl Page {
                 }
                 // The document of an `about:` URL gets the origin of the document that asked.
                 let opaque = matches!(asker.origin, DocOrigin::Opaque(_));
-                self.about_asker = Some((asker.origin, asker.origin_url));
+                self.about_asker = Some(asker.creator());
                 // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
                 self.nav_initiator = Some((asker.url, asker.policy, opaque));
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
@@ -3325,6 +3472,9 @@ impl Page {
     /// Runs the script of a `javascript:` URL in the document.
     pub(crate) fn run_javascript_url(&mut self, url: &str) {
         if self.c.sandbox.scripts {
+            return;
+        }
+        if !self.inline_permitted(crate::csp::Inline::Navigation, url, None) {
             return;
         }
         let code = url.get("javascript:".len()..).unwrap_or("");
@@ -3375,6 +3525,17 @@ impl Page {
         core.origin_source = None;
         core.third_party = false;
         core.revalidate = std::mem::take(&mut self.nav.reload_commit);
+        // The `sandbox` directive of a policy works as the attribute of an `iframe` element does.
+        let mut csp = core.next_csp.take().unwrap_or_default();
+        core.sandbox = csp.sandbox(Sandbox::default());
+        if core.sandbox.origin {
+            core.origin = DocOrigin::Opaque(core.doc_id);
+            core.origin_source = Some("about:blank".to_string());
+        }
+        csp.set_own(&core.origin, base_url);
+        core.csp = Rc::new(csp);
+        core.base_checked = None;
+        core.violations.clear();
         core.activated = f64::NEG_INFINITY;
         core.clipboard_writes = 0;
         core.realm = 0;
@@ -3424,6 +3585,7 @@ impl Page {
 
         let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.heap_limit);
         self.dom = Doc(Some(engine));
+        self.dom.document_data_mut().csp = self.c.csp.clone();
         let mut parser = DocumentParser::new(&self.dom, spare.unwrap_or_else(|| Box::new(Vm::new())));
         parser.push(html);
         self.c.parser = Some(parser);
@@ -3522,6 +3684,12 @@ impl Page {
             (None, true) if module => ScriptMode::Defer,
             (None, _) => ScriptMode::Blocking,
         };
+        if src.is_none() && !self.c.csp.is_empty() {
+            let text = self.dom.text_content(node);
+            if !self.inline_permitted(crate::csp::Inline::Script, &text, Some(node)) {
+                return None;
+            }
+        }
         let index = self.c.scripts.len();
         match src {
             None => {
@@ -3535,7 +3703,11 @@ impl Page {
                 let url = resolve(&self.c.base_url, &src);
                 let cors = cors_mode(&self.dom, node);
                 let integrity = self.dom.attr(node, "integrity").unwrap_or("").to_string();
+                let nonce = crate::policy::element_nonce(&self.dom, node);
+                let options = LoadOptions { cors, integrity, policy: element_policy(&self.dom, node), nonce, parser_inserted: parser, image_set: false };
+                let integrity = options.integrity.clone();
                 let state = match data_url(&url) {
+                    Some(_) if !self.c.admit_data(crate::csp::Kind::Script, &url, &options) => ScriptState::Failed,
                     Some(bytes) if !crate::net::integrity::matches(&integrity, &bytes) => {
                         self.c.log(LogLevel::Error, format!("The bytes of a script do not have a digest of the integrity metadata '{integrity}'."));
                         ScriptState::Failed
@@ -3543,8 +3715,7 @@ impl Page {
                     Some(bytes) => ScriptState::Ready(String::from_utf8_lossy(&bytes).into_owned()),
                     None if src.is_empty() => ScriptState::Failed,
                     None => {
-                        let policy = element_policy(&self.dom, node);
-                        self.c.request_with(&url, Pending::Script(index), cors, integrity, policy);
+                        self.c.request_with(&url, Pending::Script(index), options);
                         ScriptState::Loading
                     }
                 };
@@ -3572,7 +3743,6 @@ impl Page {
         }
     }
 
-    /// Runs a script whose text is ready. A script that did not load gets an `error` event.
     /// Upgrades the custom elements that the parser made. The parser does not run a script, so the page does this
     /// before each script and at the end of the parse.
     fn upgrade_custom_elements(&mut self) {
@@ -3581,6 +3751,16 @@ impl Page {
         }
     }
 
+    /// The modules that a script imports have the nonce of the script.
+    fn note_nonce(&mut self, node: NodeId, url: &str) {
+        let nonce = crate::policy::element_nonce(&self.dom, node);
+        if !self.c.csp.is_empty() && !nonce.is_empty() {
+            self.c.enter_modules();
+            self.c.module_files.borrow_mut().scope().nonces.insert(url.to_string(), nonce);
+        }
+    }
+
+    /// Runs a script whose text is ready. A script that did not load gets an `error` event.
     fn run_script(&mut self, index: usize, parser: bool) {
         let script = &mut self.c.scripts[index];
         let (node, module, url, line) = (script.node, script.module, script.url.clone(), script.line);
@@ -3615,6 +3795,7 @@ impl Page {
                 self.c.refresh_base(&self.dom);
                 self.c.base_url.clone()
             };
+            self.note_nonce(node, &url);
             let record = self.task(move |vm| match vm.start_module(&text, &url, line, 0) {
                 Ok(start) => {
                     let on_rejected = vm.make_native_closure("", 1, module_failed, Vec::new());
@@ -3630,6 +3811,7 @@ impl Page {
                 self.c.module_wait = record.flatten();
             }
         } else {
+            self.note_nonce(node, &url);
             self.task(move |vm| {
                 if let Err(e) = vm.eval_script_at(&text, &url, line, 0) {
                     js::events::report(vm, e)?;
@@ -3746,11 +3928,16 @@ impl Page {
                 }
             }
             Pending::Module(asked) => {
+                let final_url = ok.then(|| load.url.clone());
                 let result = if ok { Ok((load.url, load.data)) } else { Err("the file did not load".to_string()) };
                 {
                     let mut all = self.c.module_files.borrow_mut();
                     all.current = self.c.doc_id;
-                    all.scope().files.insert(asked, result);
+                    let files = all.scope();
+                    if let Some(url) = final_url.filter(|_| !load.nonce.is_empty()) {
+                        files.nonces.insert(url, load.nonce);
+                    }
+                    files.files.insert(asked, result);
                 }
                 // The engine asks again for each module that waits. It links and evaluates a graph that is complete.
                 self.task(|vm| vm.continue_module_loads());
@@ -3829,6 +4016,7 @@ impl Page {
         self.give_broadcasts();
         // The events of `WebSocket` objects of the documents and of the workers.
         self.give_socket_events();
+        self.give_violations();
         self.run_later();
         self.each_frame(false, |page| {
             page.nav_before_update();
@@ -3873,8 +4061,9 @@ impl Page {
             let effect_timer = page.c.animator.next_wake().map(|t| page.c.time.wake_for(t));
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
         });
-        // A message to a window of another origin or to a `BroadcastChannel` waits for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() { next_timer } else { Some(self.c.clock_now()) };
+        // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
+        // policy, wait for the next call.
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -3910,6 +4099,9 @@ impl Page {
                         403
                     } else if is_font && !self.module_cors_ok(&from, &headers) {
                         self.c.log(LogLevel::Error, format!("The font {from} is from another origin, and its response does not allow this origin."));
+                        403
+                    } else if self.c.loads.get(&id).is_some_and(|load| crate::policy::nosniff_blocks_load(&headers, load)) {
+                        self.c.log(LogLevel::Error, format!("The page does not use {from}: its Content-Type is not the type of the resource, and the response has X-Content-Type-Options: nosniff."));
                         403
                     } else {
                         status
@@ -4918,6 +5110,7 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
     let files = core.module_files.clone();
     engine.set_module_loader(Box::new(move |specifier, referrer| {
         let mut all = files.borrow_mut();
+        let free = all.csp.is_empty();
         let files = all.scope();
         let url = files.resolve(referrer, specifier)?;
         match files.files.get(&url) {
@@ -4925,13 +5118,15 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
             Some(Err(reason)) => return Err(reason.clone()),
             None => {}
         }
-        if let Some(bytes) = data_url(&url) {
+        // The policies of the document can forbid a `data:` URL: the page checks the request then.
+        if let Some(bytes) = data_url(&url).filter(|_| free) {
             files.files.insert(url.clone(), Ok((url.clone(), bytes.clone())));
             return Ok((url, gloria_js::ModuleData::Bytes(bytes)));
         }
         // The engine asks again while the request is open. The page requests a file one time.
         if files.asked.insert(url.clone()) {
-            files.wanted.push(url.clone());
+            let nonce = files.nonces.get(referrer).cloned().unwrap_or_default();
+            files.wanted.push((url.clone(), nonce));
         }
         Ok((url, gloria_js::ModuleData::Pending))
     }));

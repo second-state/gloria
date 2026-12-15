@@ -40,7 +40,8 @@ fn socket_open(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         return Ok(vm.str(&format!("The URL '{input}' has a fragment")));
     }
     let foreign = super::worker::foreign(vm);
-    let id = core(vm).map_or(0, |c| c.open_socket(&url, protocols, foreign));
+    let pos = vm.current_pos();
+    let id = core(vm).map_or(0, |c| c.open_socket(&url, protocols, foreign, pos));
     let values = vec![Value::num(id as f64), vm.str(&url.href()), vm.str(&url.origin().serialize())];
     Ok(Value::obj(vm.new_array(values)))
 }

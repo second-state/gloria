@@ -1293,7 +1293,21 @@ fn style(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 fn set_style(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    set_attribute(vm, el, "style", &text)?;
+    collections::set_style(vm, el, &text)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// The nonce of an element. The `nonce` attribute can be empty (`dom::ElementPolicy`).
+fn nonce(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let text = vm.element(el).and_then(|e| e.policy.nonce.as_deref()).unwrap_or("").to_string();
+    Ok(vm.str(&text))
+}
+
+fn set_nonce(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let text = string(vm, arg(args, 0))?;
+    vm.set_nonce(el, &text);
     Ok(Value::UNDEFINED)
 }
 
@@ -1925,8 +1939,8 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("attributes", attributes, None),
         ],
     );
-    define(vm, protos["HTMLElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style))]);
-    define(vm, protos["SVGElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style))]);
+    define(vm, protos["HTMLElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style)), ("nonce", nonce, Some(set_nonce))]);
+    define(vm, protos["SVGElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style)), ("nonce", nonce, Some(set_nonce))]);
     define(vm, protos["CharacterData"], &[], &[("data", data, Some(set_data_native))]);
     define(vm, protos["DocumentFragment"], &[("getElementById", 1, get_element_by_id)], &[]);
     define(vm, protos["ShadowRoot"], &[], &[("innerHTML", inner_html, Some(set_inner_html))]);

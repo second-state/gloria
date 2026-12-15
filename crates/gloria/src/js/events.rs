@@ -479,6 +479,12 @@ fn handler(vm: &mut Vm, target: Value, kind: &str) -> JsResult<Value> {
         return Ok(l.callback);
     }
     let Some((el, source)) = handler_source(vm, target, kind) else { return Ok(Value::NULL) };
+    // The attribute of an element that was there before the first policy stays permitted.
+    let before = vm.element(el).is_some_and(|e| e.policy.handlers.get());
+    if !before && !crate::policy::inline_ok(vm, crate::csp::Inline::ScriptAttribute, &source, Some(el)) {
+        set_handler(vm, target, kind, Value::NULL, true);
+        return Ok(Value::NULL);
+    }
     let (name, source) = (vm.str(kind), vm.str(&source));
     // A source text with a syntax error gives `null`. The prelude reports the error.
     let f = hook(vm, "compileHandler", &[el.value(), name, source])?;

@@ -19,6 +19,7 @@
 //! each heap knows only the number of its end, and the page carries the messages between the two ends.
 
 use crate::budget::{Budget, Charge, DEFAULT_MESSAGE_BYTES};
+use crate::csp::Policies;
 use crate::dom;
 use crate::host::RequestId;
 use crate::js;
@@ -82,7 +83,7 @@ pub(crate) struct Claims {
 }
 
 /// The global scope that has the port object of an end.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Home {
     /// The identity of the document, or of the global scope of the worker.
     pub doc: u64,
@@ -208,6 +209,10 @@ pub(crate) struct Rec {
     pub owner_origin_has_source: bool,
     pub third_party: bool,
     pub sandbox: Sandbox,
+    /// The policies of the owner. A worker without a response (`data:`, `blob:`) has a copy of them.
+    pub csp: Rc<Policies>,
+    /// The policies of the headers of the script, when its response came.
+    pub header_csp: Option<Policies>,
     /// True if the worker is foreign: the document at the start of its chain of owners is a document of a frame
     /// whose origin is not the origin of the document of the page (`frames::foreign_document`). The foreign
     /// global scopes together get at most one half of the workers and of the pipes of the page, so a frame of
@@ -274,6 +279,7 @@ pub(crate) struct Creator {
     pub origin_has_source: bool,
     pub third_party: bool,
     pub sandbox: Sandbox,
+    pub csp: Rc<Policies>,
     pub foreign: bool,
 }
 
@@ -283,7 +289,7 @@ impl Hub {
     }
 
     /// The record of a worker of this owner. A script of another document does not reach the worker.
-    fn owned(&mut self, id: u32, owner_doc: u64) -> Option<&mut Rec> {
+    pub(crate) fn owned(&mut self, id: u32, owner_doc: u64) -> Option<&mut Rec> {
         self.rec(id).filter(|r| r.owner_doc == owner_doc)
     }
 
@@ -327,6 +333,8 @@ impl Hub {
             owner_origin_has_source: by.origin_has_source,
             third_party: by.third_party,
             sandbox: by.sandbox,
+            csp: by.csp,
+            header_csp: None,
             foreign: by.foreign,
             script: None,
             inbox: Queue::default(),
@@ -933,6 +941,12 @@ impl Page {
         } else {
             (r.owner_origin.clone(), Some(r.owner_origin_url.clone()))
         };
+        // HTML Standard, "run a worker": the policies of the response, or the policies of the owner if the script
+        // came without a response. The directive `sandbox` has no effect for a worker.
+        let inherited = if crate::policy::is_local(&url) { None } else { r.header_csp.take() };
+        let mut csp = inherited.unwrap_or_else(|| r.csp.inherit());
+        csp.inherit_flags(&r.csp);
+        csp.set_own(&origin, origin_source.as_deref().unwrap_or(&url));
         let mut engine = crate::page::new_worker_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.worker_heap_limit);
         engine.set_script_origin(&url, 0, 0);
         let trampoline = js::js(engine.vm()).trampoline;
@@ -944,6 +958,7 @@ impl Page {
             origin_source,
             third_party,
             sandbox,
+            csp: Rc::new(csp),
             trampoline,
             url: url.clone(),
             base_url: url.clone(),
@@ -1115,7 +1130,7 @@ impl Page {
     }
 
     /// Runs a function in the context of the owner of a worker, if the owner is there.
-    fn in_owner(&mut self, owner_doc: u64, frame: u32, parent: Option<u32>, f: impl FnOnce(&mut Page)) {
+    pub(crate) fn in_owner(&mut self, owner_doc: u64, frame: u32, parent: Option<u32>, f: impl FnOnce(&mut Page)) {
         let run = move |page: &mut Page| {
             if page.c.doc_id == owner_doc && !page.c.dead {
                 f(page);
