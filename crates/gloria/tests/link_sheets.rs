@@ -128,6 +128,12 @@ fn the_sheets_of_a_shadow_tree_have_the_links_of_the_tree() {
 }
 
 #[test]
+fn the_style_of_a_rule_changes_the_sheet_of_a_link() {
+    let mut h = open("<link id=l rel=stylesheet href=/a.css><p id=p>x", &[(&format!("{ORIGIN}/a.css"), css("p { color: rgb(1, 2, 3) }"))]);
+    assert_eq!(js(&mut h, "const r = $('l').sheet.cssRules[0]; r.style.color = 'rgb(4, 5, 6)'; return [r.selectorText, color()].join(' ')"), "p rgb(4, 5, 6)");
+}
+
+#[test]
 fn attack_a_sandboxed_frame_reads_a_sheet_of_the_site() {
     // The document has an opaque origin: each file is of another origin.
     let mut h = open(
