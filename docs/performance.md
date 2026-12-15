@@ -231,6 +231,29 @@ The update of a page (`update_time`, the next section) did not change with the s
 numbers changed by less than 2.5 %, `login.html` `full` was 3.8 % faster, and `spinner.html` `class` was 3.9 %
 slower (76 and 79 microseconds).
 
+## The cost of the Unicode Line Breaking Algorithm
+
+The inline layout gives its text to the algorithm of UAX 14 (docs/browser-design.md, section 6, "Inline layout").
+Before is commit `71d955b`, and after is the work on the line breaker. `update_time` ran 6 times for each side, the
+two binaries in turns; the table shows the best run of each side in microseconds. The machine had other work at
+the time (a load average of 16), so a difference below 3 % is not a result. Measured on 2026-12-15:
+
+| Page | `full` before | `full` after | Change | `class` before | `class` after | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| `article.html` | 457 | 461 | +0.9 % | 282 | 291 | +3.2 % |
+| `chinese.html` | 354 | 382 | +7.9 % | 226 | 238 | +5.3 % |
+| `login.html` | 424 | 432 | +1.9 % | 233 | 243 | +4.3 % |
+| `grid.html` | 429 | 431 | +0.5 % | 248 | 253 | +2.0 % |
+| `features.html` | 404 | 421 | +4.2 % | 235 | 241 | +2.6 % |
+| `paint.html` | 328 | 337 | +2.7 % | 139 | 139 | +0.0 % |
+| `spinner.html` | 194 | 191 | -1.5 % | 94 | 93 | -1.1 % |
+| The generated page | 37179 | 36862 | -0.9 % | 2934 | 2976 | +1.4 % |
+
+A letter or a digit after a letter, a digit, or a space does not go through the rules (`find_breaks` has a short
+path for them), and the lists of the line breaker stay from one inline formatting context to the next. Chinese text
+is slower: each ideograph was one word before too, but each punctuation mark and each kana now goes through the
+table and the rules.
+
 ## The cost of the count of the heap bytes and of the heap limit
 
 The heap counts its bytes at each allocation and at each growth of a block, and a host can set a heap limit

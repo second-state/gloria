@@ -92,6 +92,9 @@ const EAST: u8 = 0x80;
 /// The bit of an entry for a character of a word of `word-break: keep-all`.
 const KEEP: u8 = 0x40;
 
+/// The entry of an East Asian ideograph.
+const IDEOGRAPH: u8 = ID as u8 | EAST;
+
 /// The class of a character and the other data that the rules read, in one byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry(u8);
@@ -123,11 +126,20 @@ impl Entry {
 }
 
 /// The entry of a character.
+#[inline]
 pub fn entry(c: char) -> Entry {
     let cp = c as u32;
     if cp < 0x80 {
         return tables::ASCII[cp as usize];
     }
+    // CJK Unified Ideographs.
+    if (0x4E00..=0x9FFF).contains(&cp) {
+        return Entry(IDEOGRAPH);
+    }
+    entry_from_table(cp)
+}
+
+fn entry_from_table(cp: u32) -> Entry {
     let table = tables::ENTRIES;
     match table.binary_search_by(|&(first, last, _)| {
         if last < cp {
@@ -227,6 +239,12 @@ pub fn find_breaks(entries: &[Entry], out: &mut Vec<Break>) {
     let mut number = 0u8;
     // Rule LB30a: the number of RI at the end of the text before the position.
     let mut indicators = 0usize;
+    // The character before the position is a letter or a digit without a combining mark.
+    let mut plain_letter = false;
+    // The two characters before the position are such a letter and a space.
+    let mut plain_space = false;
+    // The character before the position is an East Asian ideograph without a combining mark.
+    let mut plain_ideograph = false;
 
     for (i, &e) in entries.iter().enumerate() {
         let raw = e.class();
@@ -249,6 +267,41 @@ pub fn find_breaks(entries: &[Entry], out: &mut Vec<Break>) {
             prev = Some(s);
             continue;
         };
+        // The usual cases: a letter or a digit after a letter or a digit (rules LB23, LB25, and LB28), a space
+        // after one (rule LB7), and a letter or a digit after that space (rule LB18). No rule before them
+        // applies, and the context is simple.
+        let plain = e.0 == AL as u8 || e.0 == NU as u8;
+        if plain && (plain_letter || plain_space) {
+            out.push(if plain_letter { Break::No } else { Break::Allowed });
+            let cur = Seen { class: raw, raw, east: false };
+            prev2 = prev;
+            prev = Some(cur);
+            last = Some(cur);
+            before = Some(raw);
+            number = u8::from(raw == NU);
+            plain_letter = true;
+            plain_space = false;
+            continue;
+        }
+        if plain_letter && e.0 == SP as u8 {
+            out.push(Break::No);
+            prev2 = prev;
+            prev = Some(Seen { class: SP, raw: SP, east: false });
+            before = Some(SP);
+            number = 0;
+            plain_letter = false;
+            plain_space = true;
+            continue;
+        }
+        if plain_ideograph && e.0 == IDEOGRAPH {
+            // An ideograph after an ideograph (rule LB31).
+            out.push(Break::Allowed);
+            prev2 = prev;
+            continue;
+        }
+        plain_space = false;
+        plain_letter = false;
+        plain_ideograph = false;
         before = Some(raw);
         // Rules LB4 and LB5.
         let mandatory = matches!(b, BK | LF | NL) || (b == CR && raw != LF);
@@ -307,6 +360,8 @@ pub fn find_breaks(entries: &[Entry], out: &mut Vec<Break>) {
         }
         prev2 = prev;
         prev = Some(cur);
+        plain_letter = plain;
+        plain_ideograph = e.0 == IDEOGRAPH;
     }
 }
 
@@ -533,6 +588,9 @@ mod tests {
         assert_eq!(entry('\u{25CC}').class(), DC);
         assert_eq!(entry('\u{3041}').class(), CJ);
         assert_eq!(entry('中'), Entry::new(ID, true));
+        for c in ['\u{4E00}', '中', '\u{9FFF}'] {
+            assert_eq!(entry(c), entry_from_table(c as u32));
+        }
         // Rule LB1: Thai letters are AL and Thai marks are CM; an unassigned code point is AL.
         assert_eq!(entry('\u{0E01}').class(), AL);
         assert_eq!(entry('\u{0E31}').class(), CM);

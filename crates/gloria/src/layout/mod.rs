@@ -89,6 +89,8 @@ pub struct LayoutCx<'a> {
     /// More than zero while a layout finds the min-content or the max-content width of a box. Then the inline
     /// content does not place its floats: a float adds its width to the width of the content.
     sizing: u32,
+    /// The lists of the line breaker, for the next inline formatting context (`inline::layout_inline`).
+    finder: linebreak::Finder,
     /// The list is there while the layout is in the block formatting context of the content of a multi-column
     /// container: each box with `column-span: all` and its position in that content goes into the list, and the
     /// container lays it out (`multicol`). `layout_box` takes the list away for the box that it lays out.
@@ -127,6 +129,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         abs: Vec::new(),
         measuring: 0,
         sizing: 0,
+        finder: linebreak::Finder::new(),
         spanners: None,
         plain: None,
         root: root as *const LayoutBox,

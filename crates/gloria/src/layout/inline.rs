@@ -256,56 +256,72 @@ impl<'a> Collector<'a, '_> {
 /// Makes words of the text of the collector: a word ends at each break opportunity of the Unicode Line Breaking
 /// Algorithm (`Finder`). An atomic inline learns if a line can break before it. Returns the bytes of the new
 /// units (`super::meter`).
-fn split_words<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, runs: &[Run], finder: Finder) -> usize {
-    let (breaks, atoms) = finder.finish();
+fn split_words<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, runs: &[Run], finder: &mut Finder) -> usize {
+    use crate::linebreak::Break;
+    finder.finish();
+    let (breaks, atoms) = (finder.breaks(), finder.atoms());
+    let allowed = |k: usize| breaks.get(k).is_some_and(|b| *b != Break::No);
     let mut atom = 0;
+    // The usual word has no break opportunity inside it and no soft hyphen: it stays in its place in the list.
+    let mut parts = false;
+    for u in units.iter_mut() {
+        match u {
+            Unit::Raw { text, run, break_before, src, first } => {
+                let r = &runs[*run];
+                let from = *first as usize;
+                let ascii = text.is_ascii();
+                let count = if ascii { text.len() } else { text.chars().count() };
+                let inside = r.wrap && breaks.get(from + 1..from + count).is_none_or(|b| b.iter().any(|b| *b != Break::No));
+                if inside || (!ascii && text.contains('\u{00AD}')) {
+                    parts = true;
+                    continue;
+                }
+                let width = cx.measure(&r.style, text);
+                let text = std::mem::take(text);
+                *u = Unit::Word { text, width, run: *run, break_before: *break_before && allowed(from), level: 0, src: *src, shy: false };
+            }
+            Unit::Atomic { break_before, .. } => {
+                *break_before = *break_before && atoms.get(atom).copied().unwrap_or(true);
+                atom += 1;
+            }
+            _ => {}
+        }
+    }
+    if !parts {
+        return 0;
+    }
     let mut bytes = 0;
     let mut out: Vec<Unit<'a>> = Vec::with_capacity(units.len());
     for u in std::mem::take(units) {
-        match u {
-            Unit::Raw { text, run, break_before, src, first } => {
-                // The pass is above its limit: the page does not use the result.
-                if super::meter::over() {
-                    continue;
-                }
-                let r = &runs[run];
-                let from = first as usize;
-                let allowed = |k: usize| breaks.get(k).is_some_and(|b| *b != crate::linebreak::Break::No);
-                let break_before = break_before && allowed(from);
-                // The usual word has no break opportunity inside it and no soft hyphen.
-                let count = if text.is_ascii() { text.len() } else { text.chars().count() };
-                if (!r.wrap || !(from + 1..from + count).any(allowed)) && !text.contains('\u{00AD}') {
-                    let width = cx.measure(&r.style, &text);
-                    out.push(Unit::Word { text, width, run, break_before, level: 0, src, shy: false });
-                    continue;
-                }
-                let mut is_first = true;
-                pieces(&text, &breaks, first, r.wrap, |p| {
-                    let width = cx.measure(&r.style, &p.text);
-                    if !is_first {
-                        let size = 2 * std::mem::size_of::<Unit>() + p.text.capacity().max(super::meter::BLOCK);
-                        super::meter::add(size);
-                        bytes += size;
-                    }
-                    out.push(Unit::Word {
-                        text: p.text,
-                        width,
-                        run,
-                        break_before: if is_first { break_before } else { true },
-                        level: 0,
-                        src: (src.0 + p.at.0 as u32, src.0 + p.at.1 as u32),
-                        shy: p.soft_hyphen && r.hyphens,
-                    });
-                    is_first = false;
-                });
-            }
-            Unit::Atomic { b, frag, dims, break_before, abs, level } => {
-                let break_before = break_before && atoms.get(atom).copied().unwrap_or(true);
-                atom += 1;
-                out.push(Unit::Atomic { b, frag, dims, break_before, abs, level });
-            }
-            other => out.push(other),
+        let Unit::Raw { text, run, break_before, src, first } = u else {
+            out.push(u);
+            continue;
+        };
+        // The pass is above its limit: the page does not use the result.
+        if super::meter::over() {
+            continue;
         }
+        let r = &runs[run];
+        let break_before = break_before && allowed(first as usize);
+        let mut is_first = true;
+        pieces(&text, breaks, first, r.wrap, |p| {
+            let width = cx.measure(&r.style, &p.text);
+            if !is_first {
+                let size = 2 * std::mem::size_of::<Unit>() + p.text.capacity().max(super::meter::BLOCK);
+                super::meter::add(size);
+                bytes += size;
+            }
+            out.push(Unit::Word {
+                text: p.text,
+                width,
+                run,
+                break_before: if is_first { break_before } else { true },
+                level: 0,
+                src: (src.0 + p.at.0 as u32, src.0 + p.at.1 as u32),
+                shy: p.soft_hyphen && r.hyphens,
+            });
+            is_first = false;
+        });
     }
     *units = out;
     bytes
@@ -594,14 +610,17 @@ pub fn layout_inline<'a>(
 ) -> Flow {
     let cb = Cb { width: if width.is_finite() { width } else { 0.0 }, height: cb_height };
     let parent_wraps = space_mode(b.style.white_space).wrap;
-    let (mut units, runs, boxes, unit_bytes, finder) = {
+    // The finder of the layout pass keeps its lists from one inline formatting context to the next. A context
+    // in an atomic inline of this one makes its own.
+    let finder = std::mem::take(&mut cx.finder);
+    let (mut units, runs, boxes, unit_bytes, mut finder) = {
         let mut col = Collector {
             cx,
             units: Vec::new(),
             runs: Vec::new(),
             boxes: Vec::new(),
             state: SegState { after_space: true, in_word: false, space_wraps: None },
-            finder: Finder::new(),
+            finder,
             cb,
             available: width,
             parent_wraps,
@@ -610,7 +629,9 @@ pub fn layout_inline<'a>(
         col.collect(&b.children);
         (col.units, col.runs, col.boxes, col.bytes, col.finder)
     };
-    let word_bytes = split_words(cx, &mut units, &runs, finder);
+    let word_bytes = split_words(cx, &mut units, &runs, &mut finder);
+    finder.clear();
+    cx.finder = finder;
     let (para_levels, bidi_bytes) = resolve_bidi(cx, &mut units, &runs, &boxes, &b.style);
     let unit_bytes = unit_bytes + word_bytes + bidi_bytes;
     // The paragraph of the line in work: a forced line break ends a paragraph.

@@ -131,6 +131,7 @@ impl Tailor {
     }
 
     /// The entry of a character for the algorithm. `before` is the context of the characters before it.
+    #[inline]
     fn entry(&self, c: char, before: &mut Before) -> Entry {
         use Class::*;
         let e = linebreak::entry(c);
@@ -276,10 +277,34 @@ impl Finder {
         self.after_atom = true;
     }
 
-    /// The break before each character, and for each atomic inline if a line can break before it.
-    pub fn finish(mut self) -> (Vec<Break>, Vec<bool>) {
+    /// Ends the content. Then `breaks` and `atoms` have their values.
+    pub fn finish(&mut self) {
         self.boundary();
-        (self.breaks, self.atoms)
+    }
+
+    /// The break before each character.
+    pub fn breaks(&self) -> &[Break] {
+        &self.breaks
+    }
+
+    /// For each atomic inline: true if a line can break before it.
+    pub fn atoms(&self) -> &[bool] {
+        &self.atoms
+    }
+
+    /// Makes the finder empty for the next inline formatting context. It keeps its lists, if they are small.
+    pub fn clear(&mut self) {
+        const KEEP: usize = 16 * 1024;
+        if self.entries.capacity() > KEEP || self.breaks.capacity() > KEEP || self.atoms.capacity() > KEEP {
+            *self = Finder::new();
+            return;
+        }
+        self.entries.clear();
+        self.breaks.clear();
+        self.atoms.clear();
+        self.before = Before::default();
+        self.after_atom = false;
+        self.glue = false;
     }
 }
 
@@ -381,27 +406,28 @@ pub struct Piece {
 /// The parts of a word of `segments`. `breaks` is the list of the finder, and `first` is the index of the
 /// first character of the word there. `wrap` is false for text whose lines do not wrap.
 pub fn pieces(word: &str, breaks: &[Break], first: u32, wrap: bool, mut add: impl FnMut(Piece)) {
+    const SOFT_HYPHEN: char = '\u{00AD}';
     let mut start = 0;
-    let mut text = String::new();
-    let mut soft_hyphen = false;
     let mut break_before = breaks.get(first as usize).is_some_and(|b| *b != Break::No);
-    for (k, (index, c)) in word.char_indices().enumerate() {
+    let mut part = |start: usize, end: usize, break_before: bool| -> bool {
+        let piece = &word[start..end];
+        // A soft hyphen is not drawn.
+        let text = if piece.contains(SOFT_HYPHEN) { piece.replace(SOFT_HYPHEN, "") } else { piece.to_string() };
+        if text.is_empty() {
+            return false;
+        }
+        add(Piece { at: (start, end), text, soft_hyphen: piece.ends_with(SOFT_HYPHEN), break_before });
+        true
+    };
+    for (k, (index, _)) in word.char_indices().enumerate() {
         if k > 0 && wrap && breaks.get(first as usize + k).is_some_and(|b| *b != Break::No) {
-            if !text.is_empty() {
-                add(Piece { at: (start, index), text: std::mem::take(&mut text), soft_hyphen, break_before });
+            if part(start, index, break_before) {
                 break_before = true;
             }
             start = index;
         }
-        // A soft hyphen is not drawn.
-        soft_hyphen = c == '\u{00AD}';
-        if !soft_hyphen {
-            text.push(c);
-        }
     }
-    if !text.is_empty() {
-        add(Piece { at: (start, word.len()), text, soft_hyphen, break_before });
-    }
+    part(start, word.len(), break_before);
 }
 
 #[cfg(test)]
@@ -424,11 +450,12 @@ mod tests {
             let tailor = Tailor::new(style, false);
             segs.extend(segments(text, *mode, &tailor, &mut state, &mut finder).into_iter().map(|s| (s, mode.wrap, style.hyphens)));
         }
-        let (breaks, _) = finder.finish();
+        finder.finish();
+        let breaks = finder.breaks();
         let mut out = Vec::new();
         for (s, wrap, hyphens) in segs {
             match s.kind {
-                SegKind::Word => pieces(&s.text, &breaks, s.first, wrap, |p| {
+                SegKind::Word => pieces(&s.text, breaks, s.first, wrap, |p| {
                     let shy = if p.soft_hyphen && hyphens != Hyphens::None { "~" } else { "" };
                     out.push(format!("{}{}{}", if p.break_before && s.break_before { "|" } else { "" }, p.text, shy));
                 }),
@@ -537,9 +564,9 @@ mod tests {
         let run = |style: &ComputedStyle, cjk: bool, text: &str| {
             let mut finder = Finder::new();
             let segs = segments(text, NORMAL, &Tailor::new(style, cjk), &mut start(), &mut finder);
-            let (breaks, _) = finder.finish();
+            finder.finish();
             let mut out = Vec::new();
-            pieces(&segs[0].text, &breaks, segs[0].first, true, |p| out.push(p.text));
+            pieces(&segs[0].text, finder.breaks(), segs[0].first, true, |p| out.push(p.text));
             out
         };
         assert_eq!(run(&style, false, "あ〜い"), ["あ〜", "い"]);
@@ -569,8 +596,9 @@ mod tests {
             segments(text, NORMAL, &tailor, &mut state, &mut finder);
             finder.atom();
         }
-        let (breaks, atoms) = finder.finish();
-        let allowed: Vec<bool> = breaks.iter().map(|b| *b != Break::No).collect();
+        finder.finish();
+        let atoms = finder.atoms();
+        let allowed: Vec<bool> = finder.breaks().iter().map(|b| *b != Break::No).collect();
         // A break is before and after an atomic inline, but not at a word joiner.
         assert_eq!(atoms, [true, true, false, true]);
         assert_eq!(allowed, [false, false, true, false, false, false, false, true]);

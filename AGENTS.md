@@ -101,7 +101,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   version is the version of the compiler. Use `gloria_js::unicode` (`lowercase`, `uppercase`, `lowercase_text`,
   `simple_fold`, `is_alphabetic`, `is_alphanumeric`, `is_white_space`). `clippy.toml` of `gloria-js` and `gloria`
   forbids the functions of the standard library. `scripts/gen-case-tables.py` writes `case_tables.rs` from the files
-  of `scripts/get-ucd.sh` (`docs/js-engine-design.md`, section 5).
+  of `scripts/get-ucd.sh` (`docs/js-engine-design.md`, section 5). The tables of the browser come from the same
+  files: `scripts/gen-bidi-tables.py` (UAX 9) and `scripts/gen-linebreak-tables.py` (UAX 14). To change the Unicode
+  version, change it in `scripts/get-ucd.sh` and run each generator.
 - The browser removes only the white space that the standard names, never the Unicode White_Space
   (`crates/gloria/src/ascii.rs`; tests: `crates/gloria/tests/ascii_whitespace.rs`). HTML and CSS: ASCII white space
   (`str::trim_ascii`, `split_ascii_whitespace`). Fetch: `ascii::trim_http`, `trim_http_tab_space`. URL:
@@ -401,6 +403,19 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   order; the host draws it from right to left (`docs/embedding.md`). A new per-run structure of the inline layout adds
   its bytes to the meter (`BIDI_BYTES_PER_CHAR`). The caret of a text control moves in logical order. The tests are
   `tests/bidi_style.rs`, `tests/bidi_layout.rs`, and `crates/gloria-ref/pages/bidi.html`.
+- Line breaking is done (`crates/gloria/src/linebreak/`, `layout/linebreak.rs`, `layout/inline.rs`;
+  `docs/browser-design.md`, section 6, "Inline layout", has the rules and what is not done). `linebreak` is UAX 14
+  of Unicode 17.0.0 with the default behavior of the tailorable rules; `scripts/gen-linebreak-tables.py` writes
+  `linebreak/tables.rs`, and `tests/linebreak_conformance.rs` runs `LineBreakTest.txt` of the UCD (19338 of 19338
+  tests pass; it skips the file when `scripts/get-ucd.sh` did not run). There is no dictionary: Thai, Lao, Khmer,
+  and Myanmar text breaks only at spaces, and `hyphens: auto` is `manual`. The inline layout gives the text of an
+  inline formatting context to `layout::linebreak::Finder` in one piece, so a break opportunity follows the text
+  across the boundaries of inline boxes; `split_words` of `inline.rs` then makes the words. `word-break`,
+  `line-break`, and `hyphens` change the class of a character before the algorithm runs (`Tailor`): a new
+  tailoring goes there, not into the rules of `linebreak`. A new kind of item of the inline content that is not
+  text must tell the finder what it is (`Finder::boundary`, `Finder::atom`). The finder adds its bytes to the meter
+  (`FINDER_BYTES_PER_CHAR`). A text control still breaks its lines with its own rules (`input/text.rs`). The tests
+  are `tests/linebreak_layout.rs`, the unit tests of the two modules, and `crates/gloria-ref/pages/linebreak.html`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
