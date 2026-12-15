@@ -106,8 +106,9 @@ fn event_stream(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::obj(vm.new_host_object(proto, Box::new(state))))
 }
 
-/// `$.eventStreamPush(state, buffer)`: reads the next bytes. The result is `[lastId, retry, events]`: `retry` is the
-/// reconnection time that the bytes set, or `null`, and each event is `[type, data, lastEventId]`. `null`: the
+/// `$.eventStreamPush(state, buffer)`: reads the next bytes. The result is `[lastId, retry, events]`: `lastId` is the
+/// new last event ID, or `null` if the bytes did not change it, `retry` is the reconnection time that the bytes set,
+/// or `null`, and each event is `[type, data, lastEventId]`. `null` in the place of the result: the
 /// page has no memory for the event that is not complete. With `null` in the place of the buffer, the stream is at its
 /// end, and the bytes of the event that is not complete go back to the page.
 fn event_stream_push(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -115,6 +116,7 @@ fn event_stream_push(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let bytes = super::net::buffer_bytes(vm, arg(args, 1));
     vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
     let Some(state) = vm.host_data_mut::<StreamState>(arg(args, 0)) else { return vm.type_err("Illegal invocation") };
+    let before = state.parser.last_id().clone();
     let events = state.parser.push(&bytes);
     drop(bytes);
     state.held = None;
@@ -127,13 +129,24 @@ fn event_stream_push(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         state.parser = EventStream::new("");
         return Ok(Value::NULL);
     }
-    let (last_id, retry) = (state.parser.last_id().to_string(), state.parser.take_retry());
+    let (last_id, retry) = (state.parser.last_id().clone(), state.parser.take_retry());
+    // The events with one ID share one string.
+    let mut id: Option<(Rc<str>, Value)> = None;
+    let mut id_value = |vm: &mut Vm, text: Rc<str>| match &id {
+        Some((last, value)) if Rc::ptr_eq(last, &text) => *value,
+        _ => {
+            let value = vm.str(&text);
+            id = Some((text, value));
+            value
+        }
+    };
     let mut list = Vec::with_capacity(events.len());
     for e in events {
-        let values = vec![vm.str(&e.kind), vm.str(&e.data), vm.str(&e.last_id)];
+        let values = vec![vm.str(&e.kind), vm.str(&e.data), id_value(vm, e.last_id)];
         list.push(Value::obj(vm.new_array(values)));
     }
-    let values = vec![vm.str(&last_id), retry.map_or(Value::NULL, |ms| Value::num(ms as f64)), Value::obj(vm.new_array(list))];
+    let last_id = if Rc::ptr_eq(&before, &last_id) { Value::NULL } else { id_value(vm, last_id) };
+    let values = vec![last_id, retry.map_or(Value::NULL, |ms| Value::num(ms as f64)), Value::obj(vm.new_array(list))];
     Ok(Value::obj(vm.new_array(values)))
 }
 

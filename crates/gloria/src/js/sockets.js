@@ -178,7 +178,7 @@
       if (s.over || parser === null) return;
       const got = $.eventStreamPush(parser, exact(bytes));
       if (got === null) return failed(s, 'the page has no memory for the event');
-      s.lastId = got[0];
+      if (got[0] !== null) s.lastId = got[0];
       if (got[1] !== null) s.retry = got[1];
       for (const [type, data, lastEventId] of got[2]) {
         later(s, () => dispatch.call(s.target, messageEvent(type, { __proto__: null, data, origin, lastEventId })));

@@ -5057,6 +5057,7 @@ checks, the redirects, the referrer policy, and the Fetch Metadata headers are t
 | One message, and the messages that wait for one socket in each direction | 64 MiB (`worker::MAX_QUEUE_BYTES`) | The same |
 | The response of the handshake | 64 KiB | The same |
 | The line and the event of an `EventSource` that are not complete | The budget of the messages | The source ends |
+| The last event ID of an `EventSource` | The events of a stream share one text of the ID (`Rc<str>`, and one string of the engine) | A short event does not copy a long ID |
 
 **The rules of security.**
 

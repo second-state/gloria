@@ -3,6 +3,11 @@
 //!
 //! The parser has no limit of its own for a line and for an event: `EventStream::held` gives the bytes that it
 //! holds, and the caller counts them in a budget of the page (`crate::js::sockets`).
+//!
+//! The events of a stream share the text of the last event ID: an event has as few as six bytes, and an ID has no
+//! limit. A copy for each event would let a server fill the memory with a few bytes.
+
+use std::rc::Rc;
 
 /// An event that the stream dispatches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,7 +16,7 @@ pub struct StreamEvent {
     pub kind: String,
     pub data: String,
     /// The last event ID at the time of the dispatch.
-    pub last_id: String,
+    pub last_id: Rc<str>,
 }
 
 /// The state of the parser between two parts of a stream.
@@ -25,8 +30,8 @@ pub struct EventStream {
     data: String,
     kind: String,
     /// The last event ID buffer.
-    id: String,
-    last_id: String,
+    id: Rc<str>,
+    last_id: Rc<str>,
     /// The value of the last field `retry` that the caller did not take.
     retry: Option<u32>,
 }
@@ -35,14 +40,15 @@ impl EventStream {
     /// A parser for a new stream. `last_id` is the last event ID of the `EventSource`: an event without a field
     /// `id` after a new connection keeps it, as the browsers do.
     pub fn new(last_id: &str) -> EventStream {
+        let id: Rc<str> = Rc::from(last_id);
         EventStream {
             line: Vec::new(),
             after_cr: false,
             first: true,
             data: String::new(),
             kind: String::new(),
-            id: last_id.to_string(),
-            last_id: last_id.to_string(),
+            id: id.clone(),
+            last_id: id,
             retry: None,
         }
     }
@@ -53,7 +59,7 @@ impl EventStream {
     }
 
     /// The last event ID string: the value of the `Last-Event-ID` header of the next connection.
-    pub fn last_id(&self) -> &str {
+    pub fn last_id(&self) -> &Rc<str> {
         &self.last_id
     }
 
@@ -108,7 +114,7 @@ impl EventStream {
                 self.data.push_str(value);
                 self.data.push('\n');
             }
-            "id" if !value.contains('\0') => self.id = value.to_string(),
+            "id" if !value.contains('\0') => self.id = Rc::from(value),
             "retry" if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 // A number that does not fit is the largest time of a timer.
                 self.retry = Some(value.parse::<u32>().unwrap_or(u32::MAX).min(i32::MAX as u32));
@@ -118,9 +124,7 @@ impl EventStream {
     }
 
     fn dispatch(&mut self, out: &mut Vec<StreamEvent>) {
-        if self.last_id != self.id {
-            self.last_id.clone_from(&self.id);
-        }
+        self.last_id = self.id.clone();
         let mut data = std::mem::take(&mut self.data);
         let kind = std::mem::take(&mut self.kind);
         if data.is_empty() {
@@ -136,7 +140,7 @@ mod tests {
     use super::*;
 
     fn events(text: &[u8]) -> Vec<(String, String, String)> {
-        EventStream::new("").push(text).into_iter().map(|e| (e.kind, e.data, e.last_id)).collect()
+        EventStream::new("").push(text).into_iter().map(|e| (e.kind, e.data, e.last_id.to_string())).collect()
     }
 
     fn e(kind: &str, data: &str, id: &str) -> (String, String, String) {
@@ -162,7 +166,7 @@ mod tests {
             let mut p = EventStream::new("");
             let mut out = p.push(&text[..cut]);
             out.extend(p.push(&text[cut..]));
-            let out: Vec<_> = out.into_iter().map(|e| (e.kind, e.data, e.last_id)).collect();
+            let out: Vec<_> = out.into_iter().map(|e| (e.kind, e.data, e.last_id.to_string())).collect();
             assert_eq!(out, whole, "cut at {cut}");
         }
     }
@@ -197,11 +201,11 @@ mod tests {
     #[test]
     fn the_last_id_goes_to_the_next_connection() {
         let mut p = EventStream::new("5");
-        assert_eq!(p.push(b"data: x\n\n")[0].last_id, "5");
+        assert_eq!(p.push(b"data: x\n\n")[0].last_id.as_ref(), "5");
         p.push(b"id: 6\n");
-        assert_eq!(p.last_id(), "5", "an event that is not complete does not change the ID");
+        assert_eq!(p.last_id().as_ref(), "5", "an event that is not complete does not change the ID");
         p.push(b"\n");
-        assert_eq!(p.last_id(), "6");
+        assert_eq!(p.last_id().as_ref(), "6");
     }
 
     #[test]
