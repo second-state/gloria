@@ -753,6 +753,12 @@ active calls.
   (`Vm::set_import_meta_hook`, the `HostGetImportMetaProperties` of ECMAScript): the engine calls the hook one time
   for each module, with the object and the name of the module. The engine has no URL code, thus `url` and
   `resolve` come from the host.
+- Strings that become code: the host can give a hook (`Vm::set_compile_strings_hook`, the
+  `HostEnsureCanCompileStrings` of ECMAScript). The engine calls it before it parses the text of a direct or
+  indirect `eval`, of the constructors of functions, and of `ShadowRealm.prototype.evaluate`. If the hook throws,
+  the caller gets the exception. The engine knows no policy: the hook reads the state of the host for the
+  current realm. The text of the host (`eval_source`, `eval_script_at`, `compile_script_at`) does not go through
+  the hook. A new built-in function that compiles a string must call `Vm::ensure_can_compile`.
   `import defer` gives a second namespace object of the module. Its internal methods evaluate the module at the first use
   of the export list. A module of the deferred graph that has a top-level `await` is evaluated with the importer.
   `import source` gives the module source object of a module. A JavaScript module has none, thus the link step throws
