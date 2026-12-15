@@ -1787,7 +1787,8 @@ impl ComputedStyle {
             fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
             stroke_linejoin stroke_miterlimit stroke_dasharray stroke_dashoffset fill_rule clip_rule stop_color stop_opacity
         );
-        // A filter is a paint property, but `none` and a list give different containing blocks.
+        // A filter is a paint property, but `none` and a list give different containing blocks. The same is true for
+        // a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for the boxes.
         if self.filter.is_empty() == new.filter.is_empty() {
             s.filter = new.filter.clone();
         }
@@ -1913,14 +1914,26 @@ impl ComputedStyle {
 
     /// True if the box makes a stacking context.
     pub fn is_stacking_context(&self) -> bool {
+        self.stacks(false)
+    }
+
+    /// `is_stacking_context` for a box. `inline` is true for an inline box: a transform has no effect on it.
+    pub(crate) fn stacks(&self, inline: bool) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
             || self.clip_path != ClipPath::None
-            || self.has_transform()
+            || (self.has_transform() && !inline)
             || self.position == Position::Fixed
             || self.has_filter()
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
             || self.isolation == Isolation::Isolate
+    }
+
+    /// True if a box with this style is the containing block of its descendants with `position: absolute` and
+    /// `fixed` that no box between them contains. `root` is true for the box of the root element: a filter of the
+    /// root element does not make a containing block, and a transform does (CSS Transforms 1, section 2).
+    pub(crate) fn contains_fixed(&self, root: bool) -> bool {
+        self.has_transform() || (self.has_filter() && !root)
     }
 
     /// True if `filter` or `backdrop-filter` is not `none`. Such a box is the containing block of its

@@ -443,7 +443,7 @@
         inner = null;
         let r = null;
         if ($.kind(n) === 3) r = $.textRect(n);
-        else if ($.kind(n) === 1 && compare(parentOf(n), index(n) + 1, this.#e, this.#eo) !== 1) { r = $.rect(n); inner = n; }
+        else if ($.kind(n) === 1 && compare(parentOf(n), index(n) + 1, this.#e, this.#eo) !== 1) { const b = $.rect(n); r = [b[7], b[8], b[9], b[10]]; inner = n; }
         if (r !== null && (r[2] !== 0 || r[3] !== 0)) out.push(new win.DOMRect(r[0], r[1], r[2], r[3]));
       }
       return out;

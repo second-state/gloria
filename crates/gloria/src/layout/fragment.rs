@@ -231,18 +231,10 @@ impl Fragment {
 /// The scrollable overflow of a box has the place that paint gives to its children (CSS Overflow 3, section 2.2).
 fn transformed(f: &Fragment, r: Rect) -> Rect {
     let Some(b) = f.as_box() else { return r };
-    if !b.style.has_transform() || b.role == "inline" {
+    if !b.style.has_transform() || b.inline {
         return r;
     }
-    let m = crate::paint::build::transform_matrix(&b.style, &f.rect);
-    let corner = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-    let points = [corner(r.x, r.y), corner(r.right(), r.y), corner(r.x, r.bottom()), corner(r.right(), r.bottom())];
-    if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
-        return r;
-    }
-    let (x0, x1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
-    let (y0, y1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
-    Rect::new(x0, y0, x1 - x0, y1 - y0)
+    crate::paint::build::bounds(&crate::paint::build::transform_matrix(&b.style, &f.rect), r)
 }
 
 fn num(v: f32) -> String {

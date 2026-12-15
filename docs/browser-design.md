@@ -1591,11 +1591,13 @@ The tests are `crates/gloria/tests/vertical.rs`, the unit tests of `writing/mod.
   The static position of a block-level box after the content of a line is below that line; the static position
   of an inline-level box is after the content, on the line.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
-- A box with `filter` or `backdrop-filter` (not `none`) is the containing block of its `absolute` and `fixed`
-  descendants, as a positioned box is (Filter Effects 1, section 6). The root element is not
-  (`LayoutCx::abs_container`). A `fixed` box in such a box scrolls with it, and `getBoundingClientRect` follows
-  the scroll. A list with `url()` makes a containing block too: the value is not `none`. In a grid container with
-  a filter, a child with grid lines has its grid area as its containing block.
+- A box with a transform (`transform`, `translate`, `rotate`, or `scale`) or with `filter` or `backdrop-filter`
+  (not `none`) is the containing block of its `absolute` and `fixed` descendants, as a positioned box is (CSS
+  Transforms 1, section 2; Filter Effects 1, section 6). For the root element, only a transform does this
+  (`LayoutCx::abs_container`, `ComputedStyle::contains_fixed`). A `fixed` box in such a box
+  scrolls with it, and `getBoundingClientRect` follows the scroll. A transform that starts or ends needs a layout
+  only if the element has such descendants (`layout::transform_moves_boxes`). A list with `url()` makes a containing block too: the value is not `none`. In a grid container with
+  a transform or a filter, a child with grid lines has its grid area as its containing block.
   The fragment of a fixed box in a positioned box that the viewport contains is a child of that box, so that it
   paints in the stacking context of that box.
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
@@ -4778,7 +4780,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
-  They do not parse (section 5). A fixed box in a box with a transform has the viewport as its containing block.
+  They do not parse (section 5).
 - `border-image`, `background-clip: text`, `background-blend-mode`. They do not parse.
 - A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
@@ -4865,6 +4867,11 @@ Implemented:
   `matches`, `closest`, `getElementById`, `getElementsBy*`, the reflected attributes, `style` (inline declarations),
   `getComputedStyle`, `classList`, the form control properties (`value`, `checked`, `selected`, `selectedIndex`, `form`,
   `elements`, `validity`).
+- The rectangles of `getBoundingClientRect`, `getClientRects`, `Range`, `IntersectionObserver`, `offsetX`, and `offsetY`
+  have the transforms: the bounds of the transformed box (`js::window::place`). The walk follows the containing
+  blocks, so a box out of flow moves only with the scroll containers that contain it. `offsetLeft`, `offsetWidth`,
+  and `ResizeObserver` have the values of the layout. The place of a text control for the input is the transformed
+  top left corner with the size of the layout: the caret is not correct in a box with a rotation or a scale.
 - Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
   `scrollIntoView`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
   An element that is not connected, or that is in a document that the page does not show, has no box: its

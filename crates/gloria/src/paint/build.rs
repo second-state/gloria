@@ -258,6 +258,30 @@ fn rounded_contains(rect: &Rect, radii: &Radii, p: Point) -> bool {
     true
 }
 
+/// The product of two matrices: the result does `b` first, and then `a`.
+pub(crate) fn mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+/// The bounds of a rectangle after a transform. A result that is not finite gives the rectangle without a change.
+pub(crate) fn bounds(m: &[f32; 6], r: Rect) -> Rect {
+    let corner = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    let points = [corner(r.x, r.y), corner(r.right(), r.y), corner(r.x, r.bottom()), corner(r.right(), r.bottom())];
+    if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return r;
+    }
+    let (x0, x1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+    let (y0, y1) = points.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
 /// The inverse of a matrix `[a, b, c, d, e, f]`, or `None` if the matrix has no inverse.
 pub fn invert(m: [f32; 6]) -> Option<[f32; 6]> {
     let det = m[0] * m[3] - m[1] * m[2];
@@ -352,7 +376,7 @@ fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry])
 }
 
 fn is_separate(b: &BoxFrag) -> bool {
-    b.style.is_positioned() || b.style.is_stacking_context()
+    b.style.is_positioned() || b.style.stacks(b.inline)
 }
 
 /// The radii of the border box. A percentage is a fraction of the size of the box. Radii that overlap get smaller.
@@ -386,16 +410,6 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
 
 /// The matrix of a `transform` list for a box at `rect` (page coordinates).
 pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
-    fn mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
-        [
-            a[0] * b[0] + a[2] * b[1],
-            a[1] * b[0] + a[3] * b[1],
-            a[0] * b[2] + a[2] * b[3],
-            a[1] * b[2] + a[3] * b[3],
-            a[0] * b[4] + a[2] * b[5] + a[4],
-            a[1] * b[4] + a[3] * b[5] + a[5],
-        ]
-    }
     let ox = rect.x + style.transform_origin[0].resolve(rect.width);
     let oy = rect.y + style.transform_origin[1].resolve(rect.height);
     // The properties `translate`, `rotate`, and `scale` come before the list of `transform`, in this order.
@@ -557,7 +571,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let group = real && b.role != "viewport";
-        let has_transform = group && style.has_transform();
+        let has_transform = group && style.has_transform() && !b.inline;
         let mut entries: Vec<Entry> = Vec::new();
         if real {
             let mut clips = Vec::new();
@@ -656,7 +670,7 @@ impl<'a> Builder<'a> {
                     // A fixed box does not scroll with the viewport.
                     let fixed = viewport && b.style.position == Position::Fixed;
                     let off = if fixed { pos } else { child_off };
-                    let real = b.style.is_stacking_context();
+                    let real = b.style.stacks(b.inline);
                     out.push(Entry { frag: c, off, clips: clips.clone(), z: b.style.z_index.unwrap_or(0), real });
                     if !real {
                         // The positioned boxes inside a positioned box without `z-index` belong to this context.

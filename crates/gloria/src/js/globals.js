@@ -329,14 +329,15 @@
         for (const [target, last] of o.#targets) {
           let border = [0, 0], content = [0, 0], origin = [0, 0], vertical = false;
           if (connected(target) && tree.clientRects(target).length > 0) {
-            const box = tree.boundingRect(target);
+            // The sizes are the sizes of the layout: a transform does not change them.
+            const box = $.rect(target);
             const style = getComputedStyle(target);
             vertical = style.writingMode !== 'horizontal-tb';
             const left = px(style.paddingLeft), top = px(style.paddingTop);
             const edgeX = left + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth);
             const edgeY = top + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
-            border = [box.width, box.height];
-            content = [Math.max(0, box.width - edgeX), Math.max(0, box.height - edgeY)];
+            border = [box[2], box[3]];
+            content = [Math.max(0, box[2] - edgeX), Math.max(0, box[3] - edgeY)];
             origin = [left, top];
           }
           const now = `${content[0]},${content[1]},${border[0]},${border[1]}`;

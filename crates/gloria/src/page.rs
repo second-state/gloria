@@ -1984,10 +1984,15 @@ impl Core {
             }
             styled = changed.iter().map(|c| c.node).collect();
             // Layout runs only if a new style can give a different box tree or a different fragment tree.
+            let mut room = crate::layout::TRANSFORM_WALK;
             let pairs: Option<Vec<Vec<_>>> = changed
                 .into_iter()
                 .map(|mut c| match (c.old, c.new) {
-                    (Some(old), Some(new)) if !c.pseudo && old.same_layout(&new) => {
+                    (Some(old), Some(new))
+                        if !c.pseudo
+                            && old.same_layout(&new)
+                            && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
+                    {
                         c.pseudo_paint.push((old, new));
                         Some(c.pseudo_paint)
                     }
