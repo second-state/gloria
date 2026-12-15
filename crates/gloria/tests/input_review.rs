@@ -5,7 +5,7 @@ mod common;
 
 use common::{empty, Harness, PLAIN};
 use gloria::host::ScriptedResponse;
-use gloria::page::{InputEvent, PointerButton, TouchPhase};
+use gloria::page::{InputEvent, Key, Modifiers, PointerButton, TouchPhase};
 
 const A: &str = "https://a.test";
 const B: &str = "https://b.test";
@@ -91,6 +91,26 @@ fn a_script_makes_no_action_of_the_user() {
     let mut h = open("<a href=/next style='display:block;height:100px'>x</a>", &[(&format!("{A}/next"), "<script>var out = []; navigator.clipboard.readText().then(() => out.push('read'), (e) => out.push(e.name))</script>")]);
     click(&mut h, 5.0, 5.0);
     assert_eq!(js(&mut h, "location.pathname + out.join()"), format!("/next{refused}"));
+}
+
+/// HTML Standard, "activation triggering input event": the press of the mouse, not the release, and not Escape.
+#[test]
+fn the_release_of_the_mouse_and_the_escape_key_are_no_action_of_the_user() {
+    let page = "<body style='margin:0'><p style='height:100px;margin:0'>x</p><iframe srcdoc='x' style='width:100px;height:100px;border:0'></iframe><script>var out = [];
+        var read = (w) => w.navigator.clipboard.readText().then(() => out.push('read'), (e) => out.push(e.name));</script>";
+    let button = PointerButton::Primary;
+    let mut h = open(page, &[]);
+    h.page.handle_event(InputEvent::PointerDown { x: 5.0, y: 5.0, button });
+    h.clock.advance(60_000.0);
+    h.page.handle_event(InputEvent::PointerUp { x: 5.0, y: 150.0, button });
+    js(&mut h, "read(window); read(frames[0]); 0");
+    assert_eq!(js(&mut h, "out.splice(0).join()"), "NotAllowedError,NotAllowedError");
+    h.page.handle_event(InputEvent::KeyDown { key: Key::Escape, modifiers: Modifiers::default() });
+    js(&mut h, "read(window); 0");
+    assert_eq!(js(&mut h, "out.splice(0).join()"), "NotAllowedError");
+    click(&mut h, 5.0, 5.0);
+    js(&mut h, "read(window); 0");
+    assert_eq!(js(&mut h, "out.splice(0).join()"), "read");
 }
 
 #[test]

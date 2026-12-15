@@ -1270,7 +1270,9 @@ impl Page {
         // The hit test needs the layout of the current tree.
         self.update_layout();
         // An action of the user in a frame is also an action in each frame around it (`Page::may_navigate`).
-        if matches!(event, InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } | InputEvent::KeyDown { .. }) {
+        // The release of the mouse is none: the press can be in another document (HTML Standard, "activation
+        // triggering input event"). A finger has its own rule (`Page::activate_frames`).
+        if matches!(&event, InputEvent::PointerDown { .. }) || matches!(&event, InputEvent::KeyDown { key, .. } if *key != crate::page::Key::Escape) {
             self.c.activated = self.c.hosts.clock.now();
         }
         match event {
