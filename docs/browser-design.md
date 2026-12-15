@@ -1400,7 +1400,16 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 The algorithm of CSS Flexible Box Layout Level 1 section 9, in full: `order`, flex base sizes, hypothetical main sizes,
 line collection, the resolution of flexible lengths with the freeze loop, cross sizes, `align-content`, `justify-content`,
 `align-items` and `align-self` (also `baseline`, as `flex-start` for column containers), `auto` margins, `gap`, the reverse directions,
-and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the content size suggestion, clamped by the specified size.
+and `wrap-reverse`. The tests are `tests/flex_sizes.rs`; their expected values are the values of Chrome.
+
+- **The automatic minimum size** (`min-width: auto`, section 4.5) is the content size suggestion, clamped by the specified size.
+- **An item with a ratio** (a replaced element, or a box with `aspect-ratio`; `LayoutCx::ratio`). If its cross size is
+  definite (`flex::definite_cross`: a size of the style, or the stretch in the one line of a container with a definite
+  cross size), the ratio gives its flex base size and its automatic minimum size (`flex::transferred`). Thus an image of
+  100 by 50 pixels in a row with the height 30 is 60 pixels wide.
+- **A container that shrinks to fit** (`flex::intrinsic`, section 9.9). An item gives its min-content and max-content
+  contributions. A flex basis that is a length limits them, as in Chrome: an item that cannot grow has not more than its
+  hypothetical size, and an item that cannot shrink has not less.
 
 ### Grid layout
 

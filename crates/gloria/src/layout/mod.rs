@@ -58,6 +58,36 @@ impl Dims {
     }
 }
 
+/// The preferred aspect ratio of a box (CSS Sizing 4, section 5.1). The functions change content-box sizes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Ratio {
+    /// The width divided by the height.
+    value: f32,
+    /// The box whose sizes have the ratio.
+    sizing: BoxSizing,
+}
+
+impl Ratio {
+    /// The ratio that `aspect-ratio` gives. With `auto`, the content box has the ratio, also with
+    /// `box-sizing: border-box`.
+    fn of_style(style: &ComputedStyle) -> Option<Ratio> {
+        let AspectRatio { auto, ratio } = style.aspect_ratio;
+        Some(Ratio { value: ratio?, sizing: if auto { BoxSizing::ContentBox } else { style.box_sizing } })
+    }
+    pub(super) fn width(&self, height: f32, dims: &Dims) -> f32 {
+        match self.sizing {
+            BoxSizing::ContentBox => height * self.value,
+            BoxSizing::BorderBox => ((height + dims.bp_v()) * self.value - dims.bp_h()).max(0.0),
+        }
+    }
+    pub(super) fn height(&self, width: f32, dims: &Dims) -> f32 {
+        match self.sizing {
+            BoxSizing::ContentBox => width / self.value,
+            BoxSizing::BorderBox => ((width + dims.bp_h()) / self.value - dims.bp_v()).max(0.0),
+        }
+    }
+}
+
 /// A box with `position: absolute` or `fixed` that waits for the layout of its containing block.
 #[derive(Clone)]
 pub struct AbsPending<'a> {
@@ -373,28 +403,21 @@ impl<'a> LayoutCx<'a> {
     /// The content-box height that `aspect-ratio` gives to a box with a known content-box width and without a
     /// definite height. The ratio is the ratio of the box that `box-sizing` names.
     pub fn ratio_height(&self, style: &ComputedStyle, content_w: f32, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
-        let r = style.aspect_ratio.ratio?;
+        let ratio = Ratio::of_style(style)?;
         if self.definite_height(style, cb_height, dims).is_some() {
             return None;
         }
-        Some(match style.box_sizing {
-            BoxSizing::ContentBox => content_w / r,
-            BoxSizing::BorderBox => ((content_w + dims.bp_h()) / r - dims.bp_v()).max(0.0),
-        })
+        Some(ratio.height(content_w, dims))
     }
 
     /// The content-box width that `aspect-ratio` gives to a box with a definite height and with `width: auto`, or with
     /// `width: stretch` for which no containing block is known.
     pub fn ratio_width(&self, style: &ComputedStyle, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
-        let r = style.aspect_ratio.ratio?;
+        let ratio = Ratio::of_style(style)?;
         if !matches!(style.width, Size::Auto | Size::Stretch) {
             return None;
         }
-        let h = self.definite_height(style, cb_height, dims)?;
-        Some(match style.box_sizing {
-            BoxSizing::ContentBox => h * r,
-            BoxSizing::BorderBox => ((h + dims.bp_v()) * r - dims.bp_h()).max(0.0),
-        })
+        Some(ratio.width(self.definite_height(style, cb_height, dims)?, dims))
     }
 
     /// The content-box width that a content keyword gives to a box (CSS Sizing 3, section 3.2). `available` is the
@@ -501,14 +524,16 @@ impl<'a> LayoutCx<'a> {
         }
     }
 
-    /// The width of a replaced element whose height is `height`, from its ratio and its limits.
-    pub(super) fn replaced_width_of(&self, b: &LayoutBox, r: &Replaced, height: f32, cb: Cb, dims: &Dims) -> f32 {
-        let width = height * self.replaced_ratio(b, r).unwrap_or(0.0);
-        self.replaced_size_in(b, r, cb, dims, width).width
+    /// The preferred aspect ratio of a box.
+    pub(super) fn ratio(&self, b: &LayoutBox) -> Option<Ratio> {
+        match &b.kind {
+            BoxKind::Replaced(r) => self.replaced_ratio(b, r),
+            _ => Ratio::of_style(&b.style),
+        }
     }
 
-    /// The ratio of the width to the height of a replaced element.
-    fn replaced_ratio(&self, b: &LayoutBox, r: &Replaced) -> Option<f32> {
+    /// The preferred aspect ratio of a replaced element.
+    fn replaced_ratio(&self, b: &LayoutBox, r: &Replaced) -> Option<Ratio> {
         let style = &b.style;
         let (iw, ih) = self.replaced_intrinsic(b, r);
         // The box of an image that is not loaded has a default size, but no ratio.
@@ -520,10 +545,11 @@ impl<'a> LayoutCx<'a> {
             _ => ratio,
         };
         // `aspect-ratio` replaces the ratio of the content, unless it has `auto` and the content has a ratio.
+        let natural = ratio.map(|value| Ratio { value, sizing: BoxSizing::ContentBox });
         match style.aspect_ratio {
-            AspectRatio { auto: true, .. } if ratio.is_some() => ratio,
-            AspectRatio { ratio: Some(r), .. } => Some(r),
-            _ => ratio,
+            AspectRatio { auto: true, .. } if natural.is_some() => natural,
+            AspectRatio { ratio: Some(_), .. } => Ratio::of_style(style),
+            _ => natural,
         }
     }
 
@@ -543,34 +569,34 @@ impl<'a> LayoutCx<'a> {
             (Some(w), Some(h), _) => return GSize::new(w.clamp(min_w, max_w), h.clamp(min_h, max_h)),
             (Some(w), None, Some(r)) => {
                 let w = w.clamp(min_w, max_w);
-                return GSize::new(w, (w / r).clamp(min_h, max_h));
+                return GSize::new(w, r.height(w, dims).clamp(min_h, max_h));
             }
             (None, Some(h), Some(r)) => {
                 let h = h.clamp(min_h, max_h);
-                return GSize::new((h * r).clamp(min_w, max_w), h);
+                return GSize::new(r.width(h, dims).clamp(min_w, max_w), h);
             }
             (Some(w), None, None) => (w, ih),
             (None, Some(h), None) => (iw, h),
-            (None, None, Some(r)) if Self::ratio_only(content) => (fill, fill / r),
+            (None, None, Some(r)) if Self::ratio_only(content) => (fill, r.height(fill, dims)),
             (None, None, _) => (iw, ih),
         };
         // Both sizes are `auto`: the limits keep the ratio where they can.
         if let Some(r) = ratio {
             if w > max_w {
                 w = max_w;
-                h = w / r;
+                h = r.height(w, dims);
             }
             if h > max_h {
                 h = max_h;
-                w = h * r;
+                w = r.width(h, dims);
             }
             if w < min_w {
                 w = min_w;
-                h = w / r;
+                h = r.height(w, dims);
             }
             if h < min_h {
                 h = min_h;
-                w = h * r;
+                w = r.width(h, dims);
             }
         }
         GSize::new(w.clamp(min_w, max_w), h.clamp(min_h, max_h))
@@ -629,9 +655,10 @@ impl<'a> LayoutCx<'a> {
             }
             // With a definite height, a percentage in `width` is `auto` for the max-content width.
             BoxKind::Replaced(r) if Self::ratio_only(r) && b.style.width.needs_base() => {
-                let height = self.definite_height(&b.style, None, &self.dims(&b.style, 0.0));
-                let ratio = self.replaced_ratio(b, r).unwrap_or(0.0);
-                (0.0, height.map_or(self.replaced_intrinsic(b, r).0, |h| h * ratio))
+                let dims = self.dims(&b.style, 0.0);
+                let height = self.definite_height(&b.style, None, &dims);
+                let ratio = self.replaced_ratio(b, r);
+                (0.0, height.map_or(self.replaced_intrinsic(b, r).0, |h| ratio.map_or(0.0, |r| r.width(h, &dims))))
             }
             BoxKind::Replaced(r) => {
                 // A replaced element with a percentage width or with `stretch` can shrink to zero.
@@ -869,9 +896,9 @@ impl<'a> LayoutCx<'a> {
                 let size = self.replaced_size(b, r, cb, &dims);
                 let h = forced_height.unwrap_or(if (size.width - content_w).abs() > 0.01 && size.width > 0.0 {
                     // The caller changed the width: the height keeps the ratio, unless the style gives it.
-                    match self.definite_height(&b.style, cb.height, &dims) {
-                        Some(h) => h,
-                        None => size.height * content_w / size.width,
+                    match (self.definite_height(&b.style, cb.height, &dims), self.replaced_ratio(b, r)) {
+                        (None, Some(ratio)) => self.clamp_height(&b.style, ratio.height(content_w, &dims), cb.height, &dims),
+                        _ => size.height,
                     }
                 } else {
                     size.height
