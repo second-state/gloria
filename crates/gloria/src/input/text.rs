@@ -10,7 +10,7 @@ use crate::geom::{Color, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery, TextHost};
 use crate::layout::linebreak::is_wide;
 use crate::paint::{BorderStyle, DisplayItem};
-use crate::style::{ComputedStyle, FontStyle};
+use crate::style::{ComputedStyle, FontStyle, TextAlign};
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
@@ -37,6 +37,9 @@ pub struct Line {
     pub end: usize,
     /// The top of the line, relative to the top of the content box without the scroll offset.
     pub y: f32,
+    /// The left edge of the line, relative to the left edge of the content box without the scroll offset.
+    /// It is not zero if `text-align` moves a line that is narrower than the box.
+    pub x: f32,
 }
 
 /// The lines of the text of one control.
@@ -103,7 +106,20 @@ impl TextLayout {
                 line.y = i as f32 * line_height;
             }
         } else {
-            lines.push(Line { start: 0, end: display.len(), y: ((height - line_height) / 2.0).max(0.0) });
+            lines.push(Line { start: 0, end: display.len(), y: ((height - line_height) / 2.0).max(0.0), x: 0.0 });
+        }
+        // A line that is narrower than the box moves to the center or to the right edge. One pixel at the right
+        // edge stays free for the caret. A line that is wider starts at the left edge, so the control can scroll.
+        let part = match style.text_align {
+            TextAlign::Center | TextAlign::WebkitCenter => 0.5,
+            TextAlign::Right | TextAlign::End => 1.0,
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify => 0.0,
+        };
+        if part > 0.0 {
+            for line in &mut lines {
+                let free = width - host.measure(font, size, &display[line.start..line.end]);
+                line.x = if part == 1.0 { (free - 1.0).max(0.0) } else { (free * part).max(0.0).floor() };
+            }
         }
         TextLayout { display, bounds, lines, font, size, ascent: m.ascent, descent: m.descent, line_height, preedit, multiline: source.multiline }
     }
@@ -137,7 +153,7 @@ impl TextLayout {
     pub fn place(&self, host: &mut dyn TextHost, display: usize) -> (usize, f32) {
         let i = self.line_of(display);
         let line = self.lines[i];
-        (i, self.measure(host, line.start, display.min(line.end)))
+        (i, line.x + self.measure(host, line.start, display.min(line.end)))
     }
 
     /// The offset in the shown text at a point. The point is relative to the content box without the scroll offset.
@@ -161,6 +177,7 @@ impl TextLayout {
     /// The offset in the shown text of the place in one line that is nearest to `x`.
     pub fn display_in_line(&self, host: &mut dyn TextHost, index: usize, x: f32) -> usize {
         let line = self.lines[index];
+        let x = x - line.x;
         let stops = edit::boundaries(&self.display[line.start..self.line_end(index)]);
         // The width of a prefix grows with its length: a binary search finds the last stop that is not after `x`.
         let (mut low, mut high) = (0, stops.len() - 1);
@@ -214,7 +231,7 @@ impl TextLayout {
 
     /// The width of the longest line.
     pub fn width(&self, host: &mut dyn TextHost) -> f32 {
-        self.lines.iter().map(|l| self.measure(host, l.start, l.end)).fold(0.0, f32::max)
+        self.lines.iter().map(|l| l.x + self.measure(host, l.start, l.end)).fold(0.0, f32::max)
     }
 }
 
@@ -243,7 +260,7 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
         }
         let word = measure(pos, word_end);
         if x > 0.0 && x + word > width {
-            lines.push(Line { start: base + line_start, end: base + pos, y: 0.0 });
+            lines.push(Line { start: base + line_start, end: base + pos, y: 0.0, x: 0.0 });
             line_start = pos;
             x = 0.0;
         }
@@ -253,7 +270,7 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
                 let next = edit::next_boundary(text, at);
                 let w = measure(at, next);
                 if x > 0.0 && x + w > width {
-                    lines.push(Line { start: base + line_start, end: base + at, y: 0.0 });
+                    lines.push(Line { start: base + line_start, end: base + at, y: 0.0, x: 0.0 });
                     line_start = at;
                     x = 0.0;
                 }
@@ -266,7 +283,7 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
         }
         pos = end;
     }
-    lines.push(Line { start: base + line_start, end: base + text.len(), y: 0.0 });
+    lines.push(Line { start: base + line_start, end: base + text.len(), y: 0.0, x: 0.0 });
 }
 
 /// What the paint of one text control needs.
@@ -295,8 +312,8 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             if end < line.start || start > line.end || !visible(line) {
                 continue;
             }
-            let x0 = layout.measure(host, line.start, start.max(line.start));
-            let mut x1 = layout.measure(host, line.start, end.min(line.end));
+            let x0 = line.x + layout.measure(host, line.start, start.max(line.start));
+            let mut x1 = line.x + layout.measure(host, line.start, end.min(line.end));
             // A selection that goes on after the end of the line shows the line break as a short box.
             if end > line.end && i + 1 < layout.lines.len() {
                 x1 += layout.size * 0.3;
@@ -328,7 +345,7 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             if layout.display[start..end].chars().all(unicode::is_white_space) {
                 continue;
             }
-            let x = layout.measure(host, line.start, start);
+            let x = line.x + layout.measure(host, line.start, start);
             out.push(DisplayItem::Text {
                 origin: Point::new(x - p.scroll.x, line.y - p.scroll.y + half_leading + layout.ascent),
                 text: layout.display[start..end].to_string(),
@@ -348,8 +365,8 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             if s >= e {
                 continue;
             }
-            let x0 = layout.measure(host, line.start, s) - p.scroll.x;
-            let x1 = layout.measure(host, line.start, e) - p.scroll.x;
+            let x0 = line.x + layout.measure(host, line.start, s) - p.scroll.x;
+            let x1 = line.x + layout.measure(host, line.start, e) - p.scroll.x;
             let y = (line.y - p.scroll.y + half_leading + layout.ascent + layout.size * 0.12).round() + 0.5;
             out.push(DisplayItem::Line { from: Point::new(x0, y), to: Point::new(x1, y), width: 1.0, color: p.color, style: BorderStyle::Solid });
         }
