@@ -4295,12 +4295,20 @@ response of the partition of A. What the partition does not protect:
 | `Age`, `Date` | The age at the arrival is the larger of `Age` plus the time of the request, and the arrival time minus `Date`. The time in the cache adds to it |
 | `no-store` (response or request) | Not stored |
 | `no-cache` (response) | Stored. Each use needs a validation |
-| `must-revalidate` | A stale response is not used in its `stale-while-revalidate` time |
+| `must-revalidate` | A stale response is not used: not in its `stale-while-revalidate` time, not in its `stale-if-error` time, and not for `max-stale` |
 | `private`, `public` | The cache is private: it stores the two. They permit the storage of the response to a request with `Authorization` |
 | `immutable` | A reload does not validate the response while it is fresh |
 | `stale-while-revalidate=N` | For N seconds after the lifetime, the page gets the stale response at once, and the layer sends one request for the next response. The page gets no event of that request |
+| `stale-if-error=N` (response) | For N seconds after the lifetime: if the request for the next response ends with a network error or with the status 500, 502, 503, or 504, the page gets the stale response (RFC 5861, section 4). The page gets no header of the error. Only in the mode `default`, and not with `no-cache` in the response |
+| `max-stale=N` (request of a script) | The cache answers with a response that is stale for less than N seconds. Without a number: with each stale response. Not with `no-cache` or `must-revalidate` in the response |
+| `min-fresh=N` (request of a script) | The cache answers only with a response that stays fresh for N seconds more |
 
 A response of the cache has an `Age` header with its current age.
+
+A `HEAD` request without a stored response of its own gets the headers of the stored response of `GET`, without
+a body, when the cache can answer without the server (RFC 9111, section 4). A stale response of `GET` does not
+start a validation with `HEAD`: the request goes to the server as a usual request, and its response is the
+stored response of `HEAD`. A response of `HEAD` is never the answer to `GET`.
 
 **The clock.** The times are the time of day of the Clock interface (`Clock::unix_time`, in seconds). The cache
 does not use the time of the scripts, which has a reduced precision and a secret offset. The monotonic time of
@@ -4406,8 +4414,9 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - A conditional request with the `ETag` values of all stored responses of a key, when none matches the request.
 - The storage of a 206 response and the combination of parts ("Ranges" has the decision). The answer to a
   request with more than one range.
-- `stale-if-error`, and the request directives `max-stale`, `min-fresh`, and `only-if-cached` of `Cache-Control`.
-- The use of a stored `GET` response for a `HEAD` request.
+- The request directives `only-if-cached` and `stale-if-error` of `Cache-Control` (the cache mode
+  `only-if-cached` of `fetch` is there). `stale-if-error` for the request that `stale-while-revalidate` sends.
+- The update of a stored `GET` response from the headers of a `HEAD` response.
 - The frame origin in the key.
 - The Cache API of service workers (`caches`) is another thing. It is not defined.
 

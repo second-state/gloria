@@ -626,6 +626,102 @@ fn stale_while_revalidate_gives_the_stale_response_and_asks_the_server() {
 }
 
 #[test]
+fn stale_if_error_gives_the_stale_response_when_the_server_fails() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/a");
+    h.net.respond("GET", &url, text("one").header("Cache-Control", "max-age=10, stale-if-error=30").header("ETag", "\"v1\""));
+    get(&mut h, "/a", "");
+    seconds(&h, 20.0);
+    for status in [500, 502, 503, 504] {
+        h.net.respond("GET", &url, ScriptedResponse::new(status, "text/plain", b"broken").header("Set-Cookie", "bad=1"));
+        assert_eq!(get(&mut h, "/a", ""), "200 one", "{status}");
+    }
+    h.net.respond("GET", &url, ScriptedResponse::error("no route"));
+    assert_eq!(get(&mut h, "/a", ""), "200 one");
+    assert_eq!(count(&h, &url), 6);
+    assert_eq!(eval(&mut h, "document.cookie"), "", "the page does not get the headers of the error");
+    assert!(h.page.take_events().contains(&PageEvent::FromCache { url: url.clone(), validated: false }));
+    // Each other status of the server is the answer.
+    h.net.respond("GET", &url, ScriptedResponse::new(501, "text/plain", b"no"));
+    assert_eq!(get(&mut h, "/a", "cache: 'no-store'"), "501 no");
+    // A script that asks for the server gets the error.
+    h.net.respond("GET", &url, ScriptedResponse::new(503, "text/plain", b"broken"));
+    assert_eq!(get(&mut h, "/a", "cache: 'no-cache'"), "503 broken");
+    assert_eq!(get(&mut h, "/a", "cache: 'reload'"), "503 broken");
+    // After the time of `stale-if-error`, the page gets the error.
+    assert_eq!(get(&mut h, "/a", ""), "200 one");
+    seconds(&h, 21.0);
+    assert_eq!(get(&mut h, "/a", ""), "503 broken");
+    h.net.respond("GET", &url, ScriptedResponse::error("no route"));
+    assert_eq!(get(&mut h, "/a", ""), "error TypeError");
+    // `must-revalidate` and `no-cache` forbid the use of a stale response.
+    for (path, control) in [("/m", "max-age=10, stale-if-error=30, must-revalidate"), ("/n", "max-age=10, stale-if-error=30, no-cache")] {
+        let url = format!("{ORIGIN}{path}");
+        h.net.respond("GET", &url, text("one").header("Cache-Control", control));
+        get(&mut h, path, "");
+        seconds(&h, 20.0);
+        h.net.respond("GET", &url, ScriptedResponse::new(503, "text/plain", b"broken"));
+        assert_eq!(get(&mut h, path, ""), "503 broken", "{control}");
+    }
+}
+
+#[test]
+fn max_stale_and_min_fresh_of_a_request() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/a");
+    h.net.respond("GET", &url, text("one").header("Cache-Control", "max-age=100"));
+    get(&mut h, "/a", "");
+    h.net.respond("GET", &url, text("two").header("Cache-Control", "max-age=100"));
+    seconds(&h, 50.0);
+    // The response is fresh for 50 seconds more.
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'min-fresh=40' }"), "200 one");
+    assert_eq!(count(&h, &url), 1);
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'min-fresh=60' }"), "200 two");
+    assert_eq!(count(&h, &url), 1);
+    seconds(&h, 120.0);
+    h.net.respond("GET", &url, text("three").header("Cache-Control", "max-age=100"));
+    // The response is stale for 20 seconds.
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'max-stale=30' }"), "200 two");
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'max-stale' }"), "200 two");
+    assert_eq!(count(&h, &url), 0);
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'max-stale=10' }"), "200 three");
+    // The response says that a cache must not use it when it is stale.
+    for (path, control) in [("/m", "max-age=10, must-revalidate"), ("/n", "max-age=10, no-cache")] {
+        let url = format!("{ORIGIN}{path}");
+        h.net.respond("GET", &url, text("one").header("Cache-Control", control));
+        get(&mut h, path, "");
+        seconds(&h, 20.0);
+        h.net.respond("GET", &url, text("two").header("Cache-Control", control));
+        assert_eq!(get(&mut h, path, "headers: { 'Cache-Control': 'max-stale' }"), "200 two", "{control}");
+    }
+}
+
+#[test]
+fn a_head_request_gets_the_headers_of_a_stored_get_response() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/a");
+    let head = "const r = await fetch('/a', { method: 'HEAD' }); return [r.status, r.headers.get('x-mark'), r.headers.get('content-length'), (await r.text()).length];";
+    h.net.respond("GET", &url, text("one").header("Cache-Control", "max-age=10").header("X-Mark", "get").header("Content-Length", "3").header("ETag", "\"v1\""));
+    h.net.respond("HEAD", &url, ScriptedResponse::new(200, "text/plain", b"").header("Cache-Control", "max-age=600").header("X-Mark", "head"));
+    get(&mut h, "/a", "");
+    assert_eq!(run(&mut h, head), "200,get,3,0");
+    assert_eq!(count(&h, &url), 1);
+    // A stale response of `GET` is not the start of a validation with `HEAD`.
+    seconds(&h, 11.0);
+    assert_eq!(run(&mut h, head), "200,head,,0");
+    let (n, headers) = sent(&h, &url);
+    assert_eq!((n, value(&headers, "if-none-match")), (1, None));
+    // The stored response of `HEAD` is the first choice, and it is never the answer to `GET`.
+    h.net.respond("GET", &url, text("two").header("Cache-Control", "max-age=600").header("X-Mark", "get2"));
+    assert_eq!(get(&mut h, "/a", ""), "200 two");
+    assert_eq!(run(&mut h, head), "200,head,,0");
+    assert_eq!(count(&h, &url), 1);
+}
+
+#[test]
 fn xml_http_request_uses_the_cache() {
     let cache = HttpCache::new();
     let mut h = page(&cache);

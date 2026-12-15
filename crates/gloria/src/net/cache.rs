@@ -292,6 +292,10 @@ struct Directives {
     public: bool,
     immutable: bool,
     stale_while_revalidate: Option<i64>,
+    stale_if_error: Option<i64>,
+    /// Of a request. `max-stale` without a number is the largest number.
+    max_stale: Option<i64>,
+    min_fresh: Option<i64>,
 }
 
 fn directives(headers: &[(String, String)]) -> Directives {
@@ -313,6 +317,9 @@ fn directives(headers: &[(String, String)]) -> Directives {
                 "public" => d.public = true,
                 "immutable" => d.immutable = true,
                 "stale-while-revalidate" => d.stale_while_revalidate = seconds,
+                "stale-if-error" => d.stale_if_error = seconds,
+                "max-stale" => d.max_stale = Some(if argument.is_some() { seconds.unwrap_or(0) } else { i64::MAX }),
+                "min-fresh" => d.min_fresh = seconds,
                 // `s-maxage` and `proxy-revalidate` are for a shared cache.
                 _ => {}
             }
@@ -507,6 +514,8 @@ struct Sent {
     foreign: bool,
     /// The stored response that the request validates.
     old: Option<Rc<CacheRecord>>,
+    /// The stale stored response that is the answer if the server fails (`stale-if-error`).
+    spare: Option<Rc<CacheRecord>>,
 }
 
 enum State {
@@ -558,9 +567,12 @@ impl Layer {
     pub(crate) fn start(&mut self, id: RequestId, request: &mut Request, how: CacheUse, now: i64, out: &mut Events) -> Start {
         let mut mode = how.mode;
         let get = matches!(request.method.as_str(), "GET" | "HEAD");
+        // The times of `max-stale` and `min-fresh` of the request.
+        let mut wanted = (None, 0);
         // A script that sends a conditional request, or a `Cache-Control` header, handles the response itself.
         if mode == CacheMode::Default && get {
             let own = directives(&request.headers);
+            wanted = (own.max_stale, own.min_fresh.unwrap_or(0));
             let conditional = ["if-modified-since", "if-none-match", "if-unmodified-since", "if-match", "if-range"].iter().any(|n| has(&request.headers, n));
             if conditional || own.no_store {
                 mode = CacheMode::NoStore;
@@ -609,41 +621,56 @@ impl Layer {
             }
             return self.without_cache(id, mode, out);
         }
-        let stored = cache.lookup(&key, &request.headers);
-        let sent = |old: Option<Rc<CacheRecord>>| Sent { key: key.clone(), request_headers: request.headers.clone(), request_time: now, foreign: how.foreign, old };
-        let Some(record) = stored.filter(|_| mode != CacheMode::Reload) else {
+        let mut stored = cache.lookup(&key, &request.headers);
+        // A `HEAD` request without a stored response of its own gets the headers of the stored response of
+        // `GET` (RFC 9111, section 4), but only when the cache answers without the server.
+        let borrowed = stored.is_none() && key.1;
+        if borrowed {
+            stored = cache.lookup(&(key.0.clone(), false, key.2.clone()), &request.headers);
+        }
+        let sent = |old: Option<Rc<CacheRecord>>, spare: Option<Rc<CacheRecord>>| Sent { key: key.clone(), request_headers: request.headers.clone(), request_time: now, foreign: how.foreign, old, spare };
+        let (record, serve) = match stored.filter(|_| mode != CacheMode::Reload) {
+            Some(record) => {
+                let d = directives(&record.headers);
+                let stale_for = current_age(&record, now) - lifetime(&record);
+                let fresh = stale_for < 0 && !d.no_cache;
+                let serve = match mode {
+                    CacheMode::ForceCache | CacheMode::OnlyIfCached => true,
+                    CacheMode::Revalidate => fresh && d.immutable,
+                    // The request can ask for more time (`min-fresh`), and it can accept a stale response
+                    // (`max-stale`) if the response does not forbid that.
+                    CacheMode::Default => !d.no_cache && (stale_for < -wanted.1 || (!d.must_revalidate && wanted.0.is_some_and(|most| stale_for >= 0 && stale_for < most))),
+                    _ => false,
+                };
+                (Some((record, d, stale_for)), serve)
+            }
+            None => (None, false),
+        };
+        let Some((record, d, stale_for)) = record.filter(|_| serve || !borrowed) else {
             if mode == CacheMode::OnlyIfCached {
                 return self.without_cache(id, mode, out);
             }
-            self.active.insert(id, Active { state: State::Wait(sent(None)), silent: false });
+            self.active.insert(id, Active { state: State::Wait(sent(None, None)), silent: false });
             return Start::Send;
         };
-        let d = directives(&record.headers);
-        let stale_for = current_age(&record, now) - lifetime(&record);
-        let fresh = stale_for < 0 && !d.no_cache;
-        let serve = match mode {
-            CacheMode::ForceCache | CacheMode::OnlyIfCached => true,
-            CacheMode::Revalidate => fresh && d.immutable,
-            CacheMode::Default => fresh,
-            _ => false,
-        };
         if serve {
-            self.serve(id, &record, &[], now, false, out);
+            self.serve(id, &record, &[], now, false, !borrowed, out);
             return Start::Served;
         }
         let conditional = validators(&record);
         let old = (!conditional.is_empty()).then(|| record.clone());
-        let window = d.stale_while_revalidate.filter(|_| mode == CacheMode::Default && !d.no_cache && !d.must_revalidate);
-        if window.is_some_and(|w| stale_for < w) {
+        let usable = mode == CacheMode::Default && !d.no_cache && !d.must_revalidate;
+        let spare = d.stale_if_error.filter(|w| usable && stale_for < *w).map(|_| record.clone());
+        if d.stale_while_revalidate.is_some_and(|w| usable && stale_for < w) {
             // A stale response in its `stale-while-revalidate` time: the page uses it, and a request without
             // an event for the page brings the next response.
-            self.serve(id, &record, &[], now, false, out);
-            self.refresh = Some(sent(old));
+            self.serve(id, &record, &[], now, false, true, out);
+            self.refresh = Some(sent(old, None));
             let mut again = request.clone();
             again.headers.extend(conditional);
             return Start::ServedStale(Box::new(again));
         }
-        self.active.insert(id, Active { state: State::Wait(sent(old)), silent: false });
+        self.active.insert(id, Active { state: State::Wait(sent(old, spare)), silent: false });
         request.headers.extend(conditional);
         Start::Send
     }
@@ -663,13 +690,15 @@ impl Layer {
         }
     }
 
-    /// Puts the events of a stored response into the queue. `more`: headers of this answer only.
-    fn serve(&mut self, id: RequestId, record: &CacheRecord, more: &[(String, String)], now: i64, validated: bool, out: &mut Events) {
+    /// Puts the events of a stored response into the queue. `more`: headers of this answer only. `body`: false
+    /// for the answer to a `HEAD` request from a response of `GET`.
+    #[allow(clippy::too_many_arguments)]
+    fn serve(&mut self, id: RequestId, record: &CacheRecord, more: &[(String, String)], now: i64, validated: bool, body: bool, out: &mut Events) {
         let mut headers: Vec<(String, String)> = record.headers.iter().filter(|(n, _)| !n.eq_ignore_ascii_case("age")).cloned().collect();
         headers.push(("Age".to_string(), current_age(record, now).to_string()));
         headers.extend(more.iter().cloned());
         out.push_back((id, NetworkEvent::Response { status: record.status, headers, url: record.url.clone() }));
-        if !record.body.is_empty() {
+        if body && !record.body.is_empty() {
             out.push_back((id, NetworkEvent::Data(record.body.clone())));
         }
         out.push_back((id, NetworkEvent::Done));
@@ -699,6 +728,18 @@ impl Layer {
         let Some(cache) = self.cache.clone() else { return Some(event) };
         let Some(Active { state, silent }) = self.active.remove(&id) else { return Some(event) };
         let show = |event: NetworkEvent| (!silent).then_some(event);
+        // `stale-if-error` (RFC 5861, section 4): the server failed, and the page gets the stale response.
+        let failed = matches!(&event, NetworkEvent::Error(_) | NetworkEvent::Response { status: 500 | 502 | 503 | 504, .. });
+        let state = match state {
+            State::Wait(Sent { spare: Some(record), .. }) if failed && !silent => {
+                self.serve(id, &record, &[], now, false, true, out);
+                if !matches!(event, NetworkEvent::Error(_)) {
+                    self.active.insert(id, Active { state: State::Hide, silent });
+                }
+                return None;
+            }
+            other => other,
+        };
         match (state, event) {
             (_, event @ NetworkEvent::Error(_)) => show(event),
             (State::Invalidate(partition, url), event) => {
@@ -723,7 +764,9 @@ impl Layer {
                 None
             }
             (State::Wait(sent), NetworkEvent::Response { status: 304, headers, .. }) if sent.old.is_some() => {
-                let Sent { key, request_time, old, .. } = sent;
+                let Sent { key, request_time, old, spare, .. } = sent;
+                // The record has one reference again.
+                drop(spare);
                 // The slot of the cache gives its reference away, so the body has no copy if no other request
                 // validates the same response.
                 let old = old?;
@@ -742,7 +785,7 @@ impl Layer {
                 if !silent {
                     // The cookies of the 304 response are for this answer. The cache does not store them.
                     let cookies: Vec<(String, String)> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("set-cookie")).cloned().collect();
-                    self.serve(id, &record, &cookies, now, true, out);
+                    self.serve(id, &record, &cookies, now, true, true, out);
                 }
                 self.active.insert(id, Active { state: State::Hide, silent });
                 None
