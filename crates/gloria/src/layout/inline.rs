@@ -265,6 +265,28 @@ fn needs_bidi(units: &[Unit], boxes: &[IBox], style: &ComputedStyle) -> bool {
     })
 }
 
+/// The runs of the text of a list marker in visual order, from left to right: the text of each run and true
+/// if the run is from right to left. The text is one paragraph with the direction of the marker.
+pub(super) fn marker_runs(text: &str, rtl: bool) -> Vec<(String, bool)> {
+    if !rtl && !text.chars().any(|c| c as u32 >= 0x0590) {
+        return vec![(text.to_string(), false)];
+    }
+    let classes: Vec<Class> = text.chars().map(bidi::class).collect();
+    let resolved = bidi::resolve(&classes, &[], Some(u8::from(rtl)));
+    let mut levels = resolved.levels;
+    bidi::line_levels(&classes, &mut levels, resolved.level);
+    // The byte ranges of the runs of one level, in logical order.
+    let mut runs: Vec<(usize, usize, u8)> = Vec::new();
+    for ((at, c), level) in text.char_indices().zip(levels) {
+        match runs.last_mut() {
+            Some(run) if run.2 == level => run.1 = at + c.len_utf8(),
+            _ => runs.push((at, at + c.len_utf8(), level)),
+        }
+    }
+    bidi::reorder(&mut runs, |r| r.2);
+    runs.into_iter().map(|(s, e, level)| (text[s..e].to_string(), level % 2 == 1)).collect()
+}
+
 /// The bytes that the algorithm uses for each character: the classes, the brackets, the levels, and the lists
 /// of `bidi::resolve`.
 const BIDI_BYTES_PER_CHAR: usize = 48;
@@ -1132,7 +1154,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         }
         let top = baseline - frame.shift - ib.metrics.ascent - d.padding.top - d.border.top;
         let height = ib.metrics.ascent + ib.metrics.descent + d.bp_v();
-        let (rx, ry) = cx.relative_offset(&ib.b.style, cb);
+        let (rx, ry) = cx.relative_offset(&ib.b.style, cb, style.direction == Direction::Rtl);
         let rect = Rect::new(frame.x, top, *x - frame.x, height);
         let mut border = d.border;
         let mut padding = d.padding;
@@ -1257,7 +1279,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     None if v.align == VerticalAlign::Bottom => line_height - v.height,
                     None => 0.0,
                 };
-                let (rx, ry) = cx.relative_offset(&ab.style, cb);
+                let (rx, ry) = cx.relative_offset(&ab.style, cb, style.direction == Direction::Rtl);
                 frag.rect.x = x + dims.margin.left + rx;
                 frag.rect.y = top + dims.margin.top + ry;
                 x += frag.rect.width + dims.margin.horizontal();

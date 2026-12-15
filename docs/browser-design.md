@@ -996,7 +996,14 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - The initial containing block has the principal direction of the document ("Overflow and scrolling"): a root
   element that is narrower than the viewport is at the right, and the rules above apply to the boxes whose
   containing block is the viewport.
-- This is not done for `rtl`: the visual order of the text of a list marker.
+- The text of a list marker outside of the list item is one paragraph with the direction of the marker
+  (`inline::marker_runs`): each run of one level is a text fragment, and the fragments are in visual order. The
+  marker `1.` of a list from right to left shows as `.1`. A marker in the line is text of the line.
+- A box with `position: relative` and with `left` and `right`: `right` wins if the containing block is from
+  right to left (CSS 2.2, section 9.4.3). A float and a spanner of a multi-column container use `left`.
+- Not done for `rtl`: the caret of a text control and of the selection moves in logical order, not in visual
+  order (`Selection.modify` with `left` and `right` is visual, section 7); a float has no logical values
+  (`inline-start`, `inline-end`).
   The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
   `crates/gloria-ref/pages/bidi.html`.
 
@@ -1099,7 +1106,8 @@ end is outside of the column; the next content starts the next column. `break-be
   has no second layout.
 - A container with a `height` or a `max-height` has columns that are not higher. The content that does not fit makes
   more columns in the inline direction, outside of the content box. For `direction: rtl` these columns are at the
-  left of the content box, and the container does not scroll to them ("Inline layout": the scroll origin).
+  left of the content box, and a container that scrolls reaches them with a negative scroll offset ("Overflow and
+  scrolling").
 - `column-fill: auto` with a height fills each column to the height. Without a height, the content is in the first column.
 - A container makes at most 1000 columns. The content after the last break stays in the last column.
 

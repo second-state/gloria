@@ -1,6 +1,6 @@
-viewport <anon> 0,0 400x630
-  block <html> 0,0 400x620
-    block <body> 0,0 400x620
+viewport <anon> 0,0 400x770
+  block <html> 0,0 400x760
+    block <body> 0,0 400x760
       block <div> 0,0 300x60
         block <div#block> 243,0 50x20
       block <div> 0,70 300x60
@@ -25,3 +25,7 @@ viewport <anon> 0,0 400x630
         block <div#area> 0,560 200x20
         block <div#area-static> 50,560 50x20
         block <div#grid> 250,560 50x20
+      block <div> 0,630 300x60
+        block <div#rel> 220,630 50x20
+      block <div> 0,700 300x60
+        block <div#rel-ltr> 10,700 50x20

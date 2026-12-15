@@ -605,7 +605,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for item in items {
         let Some(mut f) = item.frag else { continue };
         let (x, y) = if row { (item.main_pos, item.cross_pos) } else { (item.cross_pos, item.main_pos) };
-        let (rx, ry) = cx.relative_offset(&item.b.style, item_cb);
+        let (rx, ry) = cx.relative_offset(&item.b.style, item_cb, rtl);
         f.rect.x = ox + x + rx;
         f.rect.y = oy + y + ry;
         if first_baseline.is_none() {

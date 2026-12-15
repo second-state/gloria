@@ -918,12 +918,14 @@ impl<'a> LayoutCx<'a> {
         frag
     }
 
-    /// The offset of a box with `position: relative`.
-    pub fn relative_offset(&self, style: &ComputedStyle, cb: Cb) -> (f32, f32) {
+    /// The offset of a box with `position: relative`. `rtl` is true if the containing block is from right to
+    /// left: then `right` wins over `left` (CSS 2.2, section 9.4.3).
+    pub fn relative_offset(&self, style: &ComputedStyle, cb: Cb, rtl: bool) -> (f32, f32) {
         if style.position != Position::Relative {
             return (0.0, 0.0);
         }
         let dx = match (style.left.resolve(Some(cb.width)), style.right.resolve(Some(cb.width))) {
+            (Some(_), Some(r)) if rtl => -r,
             (Some(l), _) => l,
             (None, Some(r)) => -r,
             _ => 0.0,

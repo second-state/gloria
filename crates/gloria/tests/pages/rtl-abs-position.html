@@ -26,4 +26,7 @@ body { margin: 0; font-size: 20px; line-height: 20px; }
   <div class="a" id="area" style="grid-column: 2; width: auto; left: 0; right: 0"></div>
   <div class="a" id="area-static" style="grid-column: 3"></div>
 </div>
+<!-- A box with `position: relative`: `right` wins over `left` in a containing block from right to left. -->
+<div class="cb" dir="rtl"><div id="rel" style="position: relative; left: 10px; right: 30px; width: 50px; height: 20px"></div></div>
+<div class="cb"><div id="rel-ltr" style="position: relative; left: 10px; right: 30px; width: 50px; height: 20px"></div></div>
 <!-- The initial containing block of a document from right to left is in rtl-root.html. -->

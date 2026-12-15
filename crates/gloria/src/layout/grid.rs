@@ -1533,7 +1533,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 m.top,
                 align_of(style, item.b),
             );
-        let (rx, ry) = cx.relative_offset(cs, Cb { width: aw, height: Some(ah) });
+        let (rx, ry) = cx.relative_offset(cs, Cb { width: aw, height: Some(ah) }, rtl);
         f.rect.x = ox + ax + x + rx;
         f.rect.y = oy + ay + y + ry;
         // The baseline of the container is the baseline of the first item of the first row.

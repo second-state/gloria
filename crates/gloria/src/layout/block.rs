@@ -233,7 +233,7 @@ impl<'a> LayoutCx<'a> {
                 }
             }
             // The relative offset moves the fragment. It does not move the flow.
-            let (_, ry) = self.relative_offset(&c.style, cb);
+            let (_, ry) = self.relative_offset(&c.style, cb, false);
             y = frag.rect.y - ry + frag.rect.height;
             pending = placed.bottom_margin;
             flow.fragments.push(frag);
@@ -263,7 +263,7 @@ impl<'a> LayoutCx<'a> {
         let mw = frag.rect.width + dims.margin.horizontal();
         let mh = frag.rect.height + dims.margin.vertical();
         let p = floats.place(c.style.float, mw, mh.max(0.0), origin.y + fy, origin.x, origin.x + cb.width);
-        let (rx, ry) = self.relative_offset(&c.style, cb);
+        let (rx, ry) = self.relative_offset(&c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;
         frag.rect.y = p.y - origin.y + dims.margin.top + ry;
         self.shift_abs(mark, frag.rect.x, frag.rect.y);
@@ -371,7 +371,7 @@ impl<'a> LayoutCx<'a> {
             }
             frag
         };
-        let (rx, ry) = self.relative_offset(style, cb);
+        let (rx, ry) = self.relative_offset(style, cb, parent.is_some_and(|p| p.direction == Direction::Rtl));
         frag.rect.x = x + rx;
         frag.rect.y = cy + ry;
         self.shift_abs(mark, frag.rect.x, frag.rect.y);
@@ -421,24 +421,43 @@ impl<'a> LayoutCx<'a> {
             // to left.
             let rtl = b.style.direction == Direction::Rtl;
             let side = |w: f32, gap: f32| if rtl { ox + content.width + gap } else { ox - w - gap };
+            // The number of the fragments of the marker that are in the box already.
+            let mut marker_count = 0;
             let marker_frag = match marker {
                 Marker::Text(text) => {
                     let w = self.measure(style, text);
                     let gap = style.font_size * 0.3;
-                    Fragment::new(
-                        Rect::new(side(w, gap), baseline - m.ascent, w, m.ascent + m.descent),
-                        FragKind::Text(Box::new(TextFrag {
-                            text: text.clone(),
-                            style: style.clone(),
-                            node: None,
-                            font: self.font(style),
-                            ascent: m.ascent,
-                            justify: 0.0,
-                            rtl: false,
-                            src: (0, 0),
-                        })),
-                        Vec::new(),
-                    )
+                    // The text is one paragraph with the direction of the marker. Each run of one level is a
+                    // fragment, and the fragments are in visual order: "1." shows as ".1" from right to left.
+                    let mut runs = inline::marker_runs(text, style.direction == Direction::Rtl);
+                    let font = self.font(style);
+                    let mut x = side(w, gap);
+                    let last = runs.pop();
+                    let mut run_frag = |cx: &mut Self, (run, run_rtl): (String, bool)| {
+                        let rw = cx.measure(style, &run);
+                        let f = Fragment::new(
+                            Rect::new(x, baseline - m.ascent, rw, m.ascent + m.descent),
+                            FragKind::Text(Box::new(TextFrag {
+                                text: run,
+                                style: style.clone(),
+                                node: None,
+                                font,
+                                ascent: m.ascent,
+                                justify: 0.0,
+                                rtl: run_rtl,
+                                src: (0, 0),
+                            })),
+                            Vec::new(),
+                        );
+                        x += rw;
+                        f
+                    };
+                    for (i, run) in runs.into_iter().enumerate() {
+                        let f = run_frag(self, run);
+                        frag.children.insert(i, f);
+                        marker_count += 1;
+                    }
+                    run_frag(self, last.unwrap_or_default())
                 }
                 Marker::Image(info) => {
                     let (w, h) = (info.width as f32, info.height as f32);
@@ -484,7 +503,7 @@ impl<'a> LayoutCx<'a> {
                     )
                 }
             };
-            frag.children.insert(0, marker_frag);
+            frag.children.insert(marker_count, marker_frag);
         }
         frag
     }

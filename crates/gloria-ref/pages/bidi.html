@@ -12,6 +12,10 @@
   .row div { background: #2463eb; color: white; padding: 4px 10px; }
   table { border-collapse: collapse; }
   td { border: 1px solid #9aa5b1; padding: 2px 8px; }
+  .scroll { width: 260px; overflow: auto; white-space: nowrap; }
+  .dots { width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .rel { position: relative; height: 40px; }
+  .note { position: absolute; background: #c2410c; color: white; padding: 0 6px; }
 </style>
 </head>
 <body>
@@ -31,6 +35,12 @@
 <div class="row" dir="rtl"><div>א</div><div>ב</div><div>ג</div></div>
 <table dir="rtl"><tr><td>ראשון</td><td>שני</td><td>3</td></tr></table>
 <ol dir="rtl"><li>פריט ראשון</li><li>פריט שני</li></ol>
+
+<h2>A scroll container, an ellipsis, and a positioned box from right to left</h2>
+<p class="box scroll" dir="rtl" id="scroller">התוכן של התיבה הזאת ארוך מן התיבה, והוא גולש לצד שמאל שלה ולא לצד ימין.</p>
+<p class="box dots" dir="rtl">שורה ארוכה מאוד שאינה נכנסת בתיבה הצרה הזאת</p>
+<div class="box rel" dir="rtl"><span class="note">הערה</span></div>
+<ol dir="rtl" style="list-style-position: inside"><li>סימן בתוך השורה</li></ol>
 
 <h2>A text field</h2>
 <input dir="rtl" value="שם משתמש user" style="width: 220px">
