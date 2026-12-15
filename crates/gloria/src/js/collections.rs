@@ -815,7 +815,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         }
     };
     let boxes = match (el, dom::state(vm).page.as_deref()) {
-        (Some(el), Some(core)) if USED.contains(&name) => core.boxes(vm, el),
+        (Some(el), Some(core)) if USED.contains(&name) => core.boxes(vm).map_or(&[][..], |b| b.of(el)),
         _ => &[],
     };
     let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };

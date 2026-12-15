@@ -2184,16 +2184,16 @@ impl Core {
         self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
     }
 
-    /// The fragments of the box of an element, for the current layout.
-    pub(crate) fn boxes(&self, dom: &Dom, n: NodeId) -> &[crate::layout::boxes::ElementBox] {
-        let Some(root) = self.current_fragment(dom) else { return &[] };
+    /// The fragments of the elements and of the text nodes, for the current layout.
+    pub(crate) fn boxes(&self, dom: &Dom) -> Option<&crate::layout::boxes::Boxes> {
+        let root = self.current_fragment(dom)?;
         let (boxes, _) = self.boxes.get_or_init(|| {
-            let boxes = crate::layout::boxes::Boxes::new(root);
+            let boxes = crate::layout::boxes::Boxes::new(dom, root);
             let foreign = crate::frames::foreign_core(dom, self);
             let charge = crate::budget::Charge::force(&self.layout_held, boxes.bytes(), foreign);
             (boxes, charge)
         });
-        boxes.of(n)
+        Some(boxes)
     }
 
     /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.

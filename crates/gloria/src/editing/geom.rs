@@ -927,6 +927,34 @@ impl Map {
         out
     }
 
+    /// The rectangles of a part of a text node in the viewport, one for each fragment. `part` has byte offsets of
+    /// the text. A part without characters has one rectangle without a width.
+    pub(crate) fn text_parts(&self, dom: &Dom, host: &mut dyn TextHost, n: NodeId, part: (usize, usize)) -> Vec<Rect> {
+        let empty = part.0 == part.1;
+        let mut out = Vec::new();
+        for at in self.leaves_of(n) {
+            let Some(t) = self.text_leaf(at) else { continue };
+            let (from, to) = (part.0.max(t.src.0), part.1.min(t.src.1));
+            if from > to || (from == to && !empty) {
+                continue;
+            }
+            let (da, db) = (t.to_display(dom, from), t.to_display(dom, to));
+            if da == db && !empty {
+                // White space that collapsed.
+                continue;
+            }
+            let mode = self.lines[at.0].mode;
+            let r = mode.plane_in(self.leaf(at).rect);
+            let (a, b) = (t.x_of(host, da, r.width), t.x_of(host, db, r.width));
+            if empty {
+                // The place at a soft line break is on the later line.
+                out.clear();
+            }
+            out.push(mode.plane_out(Rect::new(r.x + a.min(b), r.y, (b - a).abs(), r.height)));
+        }
+        out
+    }
+
     /// The key of the fragment of a text leaf for the paint.
     pub(crate) fn leaf_key(&self, at: (usize, usize)) -> Option<((NodeId, u32, u32), Rect)> {
         let t = self.text_leaf(at)?;

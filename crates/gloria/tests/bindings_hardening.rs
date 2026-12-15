@@ -827,6 +827,10 @@ try {
   document.adoptedStyleSheets = L(sh);
   say('own sheet ' + sh.cssRules.length + ' ' + document.adoptedStyleSheets.length + ' ' + sh.cssRules[0].cssText);
   document.adoptedStyleSheets = L();
+  const partRange = own(document.createRange());
+  partRange.setStart(op.firstChild, 0);
+  partRange.setEnd(op.firstChild, 1);
+  say('own rects ' + [...op.getClientRects(), ...partRange.getClientRects(), partRange.getBoundingClientRect()].map(P((r) => own(r).height)).join(' '));
   const ruleSheet = own(new CSSStyleSheet());
   ruleSheet.replaceSync('b, i { color: red; margin: 1px 2px; @starting-style { color: blue } }');
   const styleRule = own(ruleSheet.cssRules[0]), blockStyle = own(styleRule.style);
@@ -1280,12 +1284,12 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "numbers 7 2024-02-27 2024-W09 false true true datalist true true", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
         "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed,6,9,0 IndexSizeError IndexSizeError",
-        "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
+        "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 5 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
-        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue } } 8 color 8 margin-right important true",
+        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue } } 8 color 8 margin-right important true",
         "own style rule2 border: 1px solid red; 1px solid red ", "own computed true align-content align-items 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",

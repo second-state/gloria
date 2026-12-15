@@ -254,28 +254,88 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
     Ok(Place { scroll, map })
 }
 
-/// `$.rect(el)`: the first box of an element. The result is `[x, y, width, height, pageX, pageY, box, left, top, boundsWidth,
-/// boundsHeight]`: the border box in viewport coordinates without the transforms, its offset from the page, 1 if the
-/// element has a box, and the bounds of the border box with the transforms. An element without a box gives zeros.
-fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
-    let (scroll, sticky) = with_core(vm, |vm, c| {
+/// The rectangles of the fragments of an element, with the place of the element and its sticky offset.
+struct ClientRects {
+    /// The border boxes in the coordinates of the page: no scroll offset and no transform is in them.
+    page: Vec<Rect>,
+    inline: bool,
+    place: Place,
+    shift: Point,
+}
+
+impl ClientRects {
+    /// The rectangle of a fragment in the viewport, without the transforms.
+    fn scrolled(&self, r: &Rect) -> Rect {
+        r.translate(self.shift.x - self.place.scroll.x, self.shift.y - self.place.scroll.y)
+    }
+}
+
+/// `None` for an element without a box. The function makes the layout current.
+fn client_rects(vm: &mut Vm, el: NodeId) -> JsResult<Option<ClientRects>> {
+    let (page, steps, inline, scroll, sticky) = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        (c.scroll, c.update_sticky(vm))
+        let sticky = c.update_sticky(vm);
+        let boxes = c.boxes(vm);
+        let (page, steps) = boxes.map(|b| b.rects(vm, el)).unwrap_or_default();
+        // An inline element that has only blocks has no fragment of its own.
+        let inline = boxes.is_some_and(|b| b.of(el).first().is_none_or(|b| b.inline));
+        (page, steps, inline, c.scroll, sticky)
     })
     .unwrap_or_default();
-    let v = match vm.layout_rect(el) {
-        Some(page) => {
-            let place = place(vm, el, scroll, &sticky)?;
-            // A box with `position: sticky`, or a box in one, moves with the scroll offsets.
-            let shift = sticky.get(&el).copied().unwrap_or_default();
-            let r = page.translate(shift.x - place.scroll.x, shift.y - place.scroll.y);
-            let b = place.bounds(r);
-            [r.x, r.y, r.width, r.height, page.x, page.y, 1.0, b.x, b.y, b.width, b.height]
+    vm.tick(steps)?;
+    if page.is_empty() {
+        return Ok(None);
+    }
+    let place = place(vm, el, scroll, &sticky)?;
+    // A box with `position: sticky`, or a box in one, moves with the scroll offsets.
+    let shift = sticky.get(&el).copied().unwrap_or_default();
+    Ok(Some(ClientRects { page, inline, place, shift }))
+}
+
+/// The smallest rectangle around the rectangles that have an area (CSSOM View, `getBoundingClientRect`). It is
+/// the first one if none has an area.
+fn around(rects: impl Iterator<Item = Rect>) -> Rect {
+    let mut first = None;
+    let mut sum: Option<Rect> = None;
+    for r in rects {
+        first = first.or(Some(r));
+        if r.width != 0.0 || r.height != 0.0 {
+            sum = Some(sum.map_or(r, |s| s.union(&r)));
+        }
+    }
+    sum.or(first).unwrap_or_default()
+}
+
+/// A list of rectangles for the bindings: four numbers for each one.
+pub(super) fn rect_list(vm: &mut Vm, list: Vec<Rect>) -> R {
+    let numbers: Vec<f32> = list.iter().flat_map(|r| [r.x, r.y, r.width, r.height]).collect();
+    Ok(self::numbers(vm, &numbers))
+}
+
+/// `$.rect(el)`: the box of an element. The result is `[x, y, width, height, pageX, pageY, box, left, top, boundsWidth,
+/// boundsHeight]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
+/// transforms, the offset of the first fragment from the page, the kind of the box (0: no box, 1: a box, 2: an
+/// inline box), and the bounds with the transforms. An element without a box gives zeros.
+fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let v = match client_rects(vm, el)? {
+        Some(c) => {
+            let r = around(c.page.iter().map(|r| c.scrolled(r)));
+            let b = around(c.page.iter().map(|r| c.place.bounds(c.scrolled(r))));
+            let kind = if c.inline { 2.0 } else { 1.0 };
+            [r.x, r.y, r.width, r.height, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height]
         }
         None => [0.0; 11],
     };
     Ok(numbers(vm, &v))
+}
+
+/// `$.rects(el)`: the bounds of the border box of each fragment of an element in viewport coordinates, with the
+/// transforms. The list has four numbers for each fragment: x, y, width, and height.
+fn rects(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let list = client_rects(vm, el)?.map(|c| c.page.iter().map(|r| c.place.bounds(c.scrolled(r))).collect());
+    rect_list(vm, list.unwrap_or_default())
 }
 
 /// `$.containsFixed(el)`: true if the box of the element is the containing block of the fixed boxes in it: it has a
@@ -603,7 +663,7 @@ fn to_utf16(text: &str, byte: usize) -> usize {
 }
 
 /// The byte offset of an offset in UTF-16 code units.
-fn from_utf16(text: &str, units: usize) -> usize {
+pub(super) fn from_utf16(text: &str, units: usize) -> usize {
     let mut seen = 0;
     for (i, c) in text.char_indices() {
         if seen >= units {
@@ -744,6 +804,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("viewportSize", 0, viewport_size),
         ("scrollTo", 2, scroll_to),
         ("rect", 1, rect),
+        ("rects", 1, rects),
         ("containsFixed", 1, contains_fixed),
         ("scroll", 1, scroll),
         ("setScroll", 3, set_scroll),

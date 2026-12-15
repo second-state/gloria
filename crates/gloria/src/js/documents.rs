@@ -6,7 +6,7 @@ use super::node::{remove_node, set_slot, SLOT_STARTED};
 use super::{arg, dom_err, node_arg, string, with_core, R};
 use crate::dom::{DomTree, NodeId, NodeKind};
 use crate::geom::Rect;
-use crate::layout::fragment::{FragKind, Fragment};
+
 use gloria_js::heap::WEC;
 use gloria_js::{JsResult, ObjId, Value, Vm};
 
@@ -163,50 +163,34 @@ fn pi_target(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(vm.str(&target))
 }
 
-/// `$.textRect(text)`: the box around the fragments of a text node in viewport coordinates, `[x, y, width, height]`,
-/// or `null` for a text node without a box.
-fn text_rect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+/// `$.textRects(text, from, to)`: the rectangles of the fragments of a part of a text node, as `$.rects` gives
+/// them. A part without characters has one rectangle without a width.
+fn text_rects(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let n = node_arg(vm, arg(args, 0))?;
-    if !vm.is_connected(n) {
-        return Ok(Value::NULL);
-    }
-    fn walk(f: &Fragment, n: NodeId, x: f32, y: f32, out: &mut Option<Rect>) {
-        if crate::guard::stack_low() {
-            return;
-        }
-        let (x, y) = (x + f.rect.x, y + f.rect.y);
-        if let FragKind::Text(t) = &f.kind {
-            if t.node == Some(n) {
-                let r = Rect::new(x, y, f.rect.width, f.rect.height);
-                *out = Some(match *out {
-                    Some(o) => {
-                        let (left, top) = (o.x.min(r.x), o.y.min(r.y));
-                        Rect::new(left, top, o.right().max(r.right()) - left, o.bottom().max(r.bottom()) - top)
-                    }
-                    None => r,
-                });
-            }
-        }
-        for c in &f.children {
-            walk(c, n, x, y, out);
-        }
-    }
-    let found = with_core(vm, |vm, c| {
+    let (from, to) = (vm.to_number(arg(args, 1))? as usize, vm.to_number(arg(args, 2))? as usize);
+    let Some(text) = vm.text(n).filter(|_| vm.is_connected(n)) else { return super::window::rect_list(vm, Vec::new()) };
+    let part = (super::window::from_utf16(text, from), super::window::from_utf16(text, to));
+    let full = part == (0, text.len()) && part.1 != 0;
+    let (list, scroll, sticky) = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        let mut out = None;
-        if let Some(f) = c.current_fragment(vm) {
-            walk(f, n, 0.0, 0.0, &mut out);
-        }
-        out.map(|r| (r, c.scroll, c.update_sticky(vm)))
+        let sticky = c.update_sticky(vm);
+        let list: Vec<Rect> = if full {
+            c.boxes(vm).map(|b| b.text(n).collect()).unwrap_or_default()
+        } else if let Some(root) = c.current_fragment(vm) {
+            let map = crate::editing::geom::Map::build(vm, root, c.scroll);
+            map.text_parts(vm, c.hosts.text.as_mut(), n, part)
+        } else {
+            Vec::new()
+        };
+        (list, c.scroll, sticky)
     })
-    .flatten();
-    let Some((r, scroll, sticky)) = found else { return Ok(Value::NULL) };
-    // The scroll offsets and the transforms of the boxes around the text, as for the box of an element.
+    .unwrap_or_default();
+    // The scroll offsets and the transforms of the boxes around the text, as for the box of an element. The
+    // rectangles of the map have the scroll offsets already.
     let place = super::window::place(vm, n, scroll, &sticky)?;
     let shift = vm.flat_parent_element(n).and_then(|p| sticky.get(&p)).copied().unwrap_or_default();
-    let r = place.bounds(r.translate(shift.x - place.scroll.x, shift.y - place.scroll.y));
-    let values = [r.x, r.y, r.width, r.height].iter().map(|v| Value::num(*v as f64)).collect();
-    Ok(Value::obj(vm.new_array(values)))
+    let offset = if full { (shift.x - place.scroll.x, shift.y - place.scroll.y) } else { (0.0, 0.0) };
+    super::window::rect_list(vm, list.into_iter().map(|r| place.bounds(r.translate(offset.0, offset.1))).collect())
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
@@ -225,7 +209,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("setIsValue", 2, set_is_value),
         ("htmlInterface", 1, html_interface),
         ("piTarget", 1, pi_target),
-        ("textRect", 1, text_rect),
+        ("textRects", 3, text_rects),
     ];
     for (name, length, func) in list {
         let f = Value::obj(vm.make_native(name, *length, *func, false));

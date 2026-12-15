@@ -5054,6 +5054,16 @@ Implemented:
   `matches`, `closest`, `getElementById`, `getElementsBy*`, the reflected attributes, `style` (section 5, "The style objects of the CSSOM"),
   `getComputedStyle`, `classList`, the form control properties (`value`, `checked`, `selected`, `selectedIndex`, `form`,
   `elements`, `validity`).
+- `getClientRects` gives one rectangle for each fragment of the box, in the order of the content: one for each line
+  of an inline element, and one for each column of a block that breaks. A block in an inline element splits the
+  box of that element, and the border box of the block is one of the rectangles (`layout::boxes::Boxes::rects`).
+  `getBoundingClientRect` is the smallest rectangle around the ones that have an area. `offsetLeft` and `offsetTop`
+  are the offsets of the first rectangle, and `offsetWidth` and `offsetHeight` are the size of the bounds of all. The
+  client sizes of an inline box are zero. `elementFromPoint` reads the fragments, so a point next to the text of a
+  line is not in the element. A `Range` gives the rectangles of each element that it has in full (not of an element in
+  such an element) and, for each text node, one rectangle for the part of each fragment that is in the range
+  (`editing::geom::Map::text_parts`). A collapsed range in a text gives one rectangle without a width. The tests are
+  `crates/gloria/tests/inline_rects.rs`.
 - The rectangles of `getBoundingClientRect`, `getClientRects`, `Range`, `IntersectionObserver`, `offsetX`, and `offsetY`
   have the transforms: the bounds of the transformed box (`js::window::place`). The walk follows the containing
   blocks, so a box out of flow moves only with the scroll containers that contain it. `offsetLeft`, `offsetWidth`,
