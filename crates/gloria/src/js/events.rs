@@ -345,10 +345,10 @@ fn ev_init(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.setTrusted(event)`: the page made the event.
-fn internal_set_trusted(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    ev(vm, arg(args, 0))?.trusted = true;
-    Ok(Value::UNDEFINED)
+/// `$.dispatch.call(target, event)`: `dispatchEvent` for an event that the bindings made. The event is trusted
+/// (DOM Standard, "fire an event").
+fn internal_dispatch(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    dispatch_as(vm, this, args, true)
 }
 
 // ---- Listeners ----
@@ -1013,6 +1013,10 @@ pub(crate) fn fire_made(vm: &mut Vm, target: Value, event: Value, checkpoint: bo
 }
 
 fn dispatch_event(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    dispatch_as(vm, this, args, false)
+}
+
+fn dispatch_as(vm: &mut Vm, this: Value, args: &[Value], trusted: bool) -> R {
     let target = target_of(vm, this)?;
     let event = arg(args, 0);
     if vm.host_data::<EventData>(event).is_none() {
@@ -1021,7 +1025,7 @@ fn dispatch_event(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if with_event(vm, event, |e| e.dispatching) {
         return dom_err(vm, "InvalidStateError", "The event is already being dispatched");
     }
-    with_event(vm, event, |e| e.trusted = false);
+    with_event(vm, event, |e| e.trusted = trusted);
     Ok(Value::bool(dispatch(vm, target, event, false)?))
 }
 
@@ -1150,7 +1154,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "handler", 2, internal_handler);
     vm.method(internal, "setHandler", 3, internal_set_handler);
-    vm.method(internal, "setTrusted", 1, internal_set_trusted);
+    vm.method(internal, "dispatch", 1, internal_dispatch);
     vm.method(internal, "related", 1, internal_related);
     vm.method(internal, "setRelated", 2, internal_set_related);
     vm.method(internal, "focus", 1, internal_focus);

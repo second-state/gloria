@@ -341,7 +341,7 @@ fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
-fn fragment_of(url: &str) -> Option<&str> {
+pub(crate) fn fragment_of(url: &str) -> Option<&str> {
     url.split_once('#').map(|(_, f)| f)
 }
 
@@ -1061,8 +1061,10 @@ impl Page {
             self.nav.scroll_to_target = true;
             self.nav.restore_scroll = None;
             self.c.nav_state = None;
+            // The new entry has no state. A navigation to a fragment gives `popstate` too (HTML Standard, "update
+            // document for history step application").
+            self.state_event(&["popstate", ""]);
             if old_url != url {
-                self.state_event(&["fragment"]);
                 self.state_event(&["hashchange", &old_url, &url]);
             }
             return;

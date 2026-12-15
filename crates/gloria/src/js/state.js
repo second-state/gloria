@@ -150,11 +150,6 @@
         loaded = true;
         dispatch.call(win, new PopStateEvent('popstate', { __proto__: null, state: current }));
         return false;
-      case 'fragment':
-        // A navigation to a fragment makes an entry without a state.
-        current = null;
-        loaded = true;
-        return false;
       case 'hashchange':
         dispatch.call(win, new HashChangeEvent('hashchange', { __proto__: null, oldURL: a, newURL: b }));
         return false;

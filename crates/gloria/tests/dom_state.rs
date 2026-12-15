@@ -164,7 +164,7 @@ fn a_fragment_change_dispatches_hashchange() {
     h.settle();
     h.page.eval("location.replace('#c'); 0").unwrap();
     h.settle();
-    assert_eq!(eval(&mut h, "return [log.splice(0), location.hash, history.length];"), r##"[["hashchange doc > doc#a","hashchange doc#a > doc#b","hashchange doc#b > doc#c"],"#c",3]"##);
+    assert_eq!(eval(&mut h, "return [log.splice(0), location.hash, history.length];"), r##"[["popstate null /doc#a","hashchange doc > doc#a","popstate null /doc#b","hashchange doc#a > doc#b","popstate null /doc#c","hashchange doc#b > doc#c"],"#c",3]"##);
     assert_eq!(history(&h), (vec![format!("{ORIGIN}/doc"), format!("{ORIGIN}/doc#a"), format!("{ORIGIN}/doc#c")], 2));
     h.page.go_back();
     assert_eq!(eval(&mut h, "return log.splice(0);"), r##"["popstate null /doc#a","hashchange doc#c > doc#a"]"##);

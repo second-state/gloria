@@ -67,7 +67,7 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[
 /// The internal functions that the bindings of a worker get. The functions for a document, for its cookies, and for
 /// the page are not in the list.
 const WORKER_INTERNAL: &[&str] = &[
-    "handler", "setHandler", "setTrusted", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netStart", "netCancel", "netPull", "netWait",
+    "handler", "setHandler", "dispatch", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netStart", "netCancel", "netPull", "netWait",
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",

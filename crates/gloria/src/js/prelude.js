@@ -97,7 +97,8 @@
     return new win.Uint8Array(buffer, offset, length).slice().buffer;
   };
   const addListener = P('EventTarget').addEventListener, removeListener = P('EventTarget').removeEventListener;
-  const dispatch = P('EventTarget').dispatchEvent;
+  // The events that the bindings dispatch are trusted. `dispatchEvent` is for the events of a script.
+  const dispatch = $.dispatch;
   const hooks = {};
 
   // ---- The conversions of a value of a script (`convert.rs`) ----

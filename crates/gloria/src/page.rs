@@ -487,8 +487,9 @@ pub(crate) enum Action {
     Activate(NodeId),
     /// `form.submit()` (`request` is false) and `form.requestSubmit()`.
     Submit { form: NodeId, submitter: Option<NodeId>, request: bool },
-    /// `location.href = url`, `location.assign(url)`, and `location.replace(url)`.
-    Navigate { url: String, replace: bool },
+    /// `location.href = url`, `location.assign(url)`, and `location.replace(url)`. `hash`: `location.hash = text`,
+    /// which does nothing if the document has the fragment already.
+    Navigate { url: String, replace: bool, hash: bool },
     Reload,
     /// `history.go(delta)`.
     Traverse(i32),
@@ -2967,8 +2968,11 @@ impl Page {
                 Action::Activate(n) => self.activate(n),
                 Action::Submit { form, submitter, request: true } => self.submit_form(form, submitter),
                 Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
-                Action::Navigate { url, replace } => {
+                Action::Navigate { url, replace, hash } => {
                     let url = resolve(&self.c.base_url, &url);
+                    if hash && crate::navigate::fragment_of(&url).unwrap_or("") == crate::navigate::fragment_of(&self.c.url).unwrap_or("") {
+                        continue;
+                    }
                     self.navigate_with(NavRequest::get(&url), if replace { NavKind::Replace } else { NavKind::New });
                 }
                 Action::Reload => self.reload(),

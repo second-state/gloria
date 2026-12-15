@@ -5383,6 +5383,10 @@ Implemented:
   the user only if the document has the sticky activation: an input event of the user came into it), `pagehide`,
   `unload`, `pageshow`, `visibilitychange`, `document.referrer`, the `pattern` attribute in the validation of a
   submission, and the `inputType` of deletions, of a paste, and of a cut.
+- `isTrusted` is true for each event that the page makes, also when a function of the bindings dispatches it: such a
+  function uses `S.dispatch`, never `dispatchEvent`. The event of `element.click()` is not trusted. A navigation to a
+  fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
+  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`).
 
 Not implemented:
 

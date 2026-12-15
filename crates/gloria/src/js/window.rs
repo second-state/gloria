@@ -777,7 +777,7 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             vm.document_data_mut().pinned.push(el);
             Action::ReportValidity(el, string(vm, arg(args, 2))?)
         }
-        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)) },
+        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)) },
         "reload" => Action::Reload,
         "go" => {
             let delta = vm.to_number(arg(args, 1))?;

@@ -765,7 +765,8 @@
     blur() { $.blur(this); },
     click() {
       if ($.attr(this, 'disabled') !== null && ['button', 'input', 'select', 'textarea'].includes(localNameOf(this))) return;
-      dispatch.call(this, new PointerEvent('click', { __proto__: null, bubbles: true, cancelable: true, composed: true, view: win }));
+      // The one event of the bindings that is not trusted.
+      P('EventTarget').dispatchEvent.call(this, new PointerEvent('click', { __proto__: null, bubbles: true, cancelable: true, composed: true, view: win }));
     },
   });
 
@@ -1389,10 +1390,10 @@
   // The page navigates after the current task (`Page::navigate_with`). A URL that does not parse is a
   // SyntaxError (HTML Standard, `Location`). A document whose base URL is not a URL (the path of a local file)
   // gives the text to the page.
-  const go = (url, replace = false) => {
+  const go = (url, replace = false, hash = false) => {
     const text = usv(url);
     if ($.url(text) === null && $.url('') !== null) fail('SyntaxError', 'The URL is not valid');
-    $.page('navigate', text, replace);
+    $.page('navigate', text, replace, hash);
   };
   class Location {
     constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
@@ -1406,7 +1407,7 @@
     set(v) {
       v = usv(v);
       if (part === 'href') return go(v);
-      if (part === 'hash') return go(this.href.split('#')[0] + '#' + v.replace(/^#/, ''));
+      if (part === 'hash') return go(this.href.split('#')[0] + '#' + v.replace(/^#/, ''), false, true);
       try { const u = new win.URL(this.href); u[part] = v; go(u.href); } catch { $.log('warn', `A script set location.${part}. The page cannot change this part of the URL.`); }
     },
     enumerable: true,
