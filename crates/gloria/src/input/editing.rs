@@ -21,6 +21,43 @@ fn shown_preedit(c: &Composition, mask: bool) -> (String, usize) {
     }
 }
 
+/// The clipboard of the page: the clipboard of the host, or the text and the HTML that the page keeps itself.
+#[derive(Default)]
+pub(crate) struct PageClipboard {
+    pub host: Option<Box<dyn crate::host::Clipboard>>,
+    own: (String, String),
+}
+
+impl PageClipboard {
+    pub fn write_text(&mut self, text: &str) {
+        match &mut self.host {
+            Some(c) => c.write_text(text),
+            None => self.own = (text.to_string(), String::new()),
+        }
+    }
+
+    pub fn write_html(&mut self, html: &str) {
+        match &mut self.host {
+            Some(c) => c.write_html(html),
+            None => self.own.1 = html.to_string(),
+        }
+    }
+
+    pub fn read_text(&mut self) -> Option<String> {
+        match &mut self.host {
+            Some(c) => c.read_text(),
+            None => Some(self.own.0.clone()).filter(|t| !t.is_empty()),
+        }
+    }
+
+    pub fn read_html(&mut self) -> Option<String> {
+        match &mut self.host {
+            Some(c) => c.read_html(),
+            None => Some(self.own.1.clone()).filter(|t| !t.is_empty()),
+        }
+    }
+}
+
 impl Page {
     /// The lines of the text of a text control, and the offset of the caret in the shown text.
     pub(crate) fn text_layout(&mut self, n: NodeId, geom: &BoxGeom) -> Option<(TextLayout, usize)> {
@@ -324,32 +361,20 @@ impl Page {
     }
 
     pub(crate) fn write_clipboard(&mut self, text: &str) {
-        match &mut self.input.clipboard {
-            Some(c) => c.write_text(text),
-            None => self.input.own_clipboard = (text.to_string(), String::new()),
-        }
+        self.c.clipboard.write_text(text);
     }
 
     pub(crate) fn read_clipboard(&mut self) -> Option<String> {
-        match &mut self.input.clipboard {
-            Some(c) => c.read_text(),
-            None => Some(self.input.own_clipboard.0.clone()).filter(|t| !t.is_empty()),
-        }
+        self.c.clipboard.read_text()
     }
 
     /// Gives the HTML of a copy to the clipboard. `write_clipboard` comes first.
     pub(crate) fn write_clipboard_html(&mut self, html: &str) {
-        match &mut self.input.clipboard {
-            Some(c) => c.write_html(html),
-            None => self.input.own_clipboard.1 = html.to_string(),
-        }
+        self.c.clipboard.write_html(html);
     }
 
     pub(crate) fn read_clipboard_html(&mut self) -> Option<String> {
-        match &mut self.input.clipboard {
-            Some(c) => c.read_html(),
-            None => Some(self.input.own_clipboard.1.clone()).filter(|t| !t.is_empty()),
-        }
+        self.c.clipboard.read_html()
     }
 
     /// Copies the selection of the text control with the focus. A password field does not give its text.

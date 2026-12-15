@@ -874,6 +874,9 @@ pub struct DomState {
     node_proto: ObjId,
     /// The number of `Page::set_touch_points`. The bindings read it before the page gives the VM its state.
     pub(crate) touch_points: u32,
+    /// True if the document whose bindings the page makes now is a secure context. A native function asks
+    /// `frames::secure_context`.
+    pub(crate) secure: bool,
     /// The bindings: the prototypes of the interfaces. `None` in a VM that runs no scripts.
     pub(crate) js: Option<Box<crate::js::Js>>,
     /// The state of the page that the native functions of the bindings use.
@@ -922,7 +925,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, node_proto, touch_points: 0, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;

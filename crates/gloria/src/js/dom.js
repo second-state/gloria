@@ -1616,6 +1616,8 @@
   expose('close', () => {});
   expose('stop', () => {});
   expose('getSelection', () => null);
+  // The state of a document does not change: its URL keeps its origin.
+  const secureContext = $.secureContext();
   const readOnly = {
     innerWidth: () => $.viewportSize()[0],
     innerHeight: () => $.viewportSize()[1],
@@ -1631,7 +1633,7 @@
     length: () => $.frameCount(),
     closed: () => false,
     origin: () => $.ownOrigin(),
-    isSecureContext: () => location.protocol === 'https:',
+    isSecureContext: () => secureContext,
   };
   for (const name of Object.keys(readOnly)) {
     // A script can replace these properties (`[Replaceable]` in WebIDL).

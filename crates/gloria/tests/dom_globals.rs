@@ -120,7 +120,7 @@ const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket WebSocketStream EventSource Notification indexedDB caches
     document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
     location.ancestorOrigins
-    navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
+    navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext
     CanvasRenderingContext2D.prototype.drawFocusIfNeeded
     document.createElement('canvas').captureStream
@@ -190,6 +190,15 @@ fn the_feature_tests_of_pages_get_true_answers() {
         out,
         r#"[false,true,true,false,true,true,false,true,true,true,true,true,"undefined",true,null,true,true,true,true,true,"CSS1Compat","UTF-8",true,false,true,false,"\\31 a\\.b\\ c",false,false]"#
     );
+}
+
+/// The names that a document has only in a secure context.
+#[test]
+fn a_secure_context_gives_the_names_of_the_clipboard() {
+    let mut h = common::empty();
+    h.page.load_html("<!doctype html><body>", "https://secure.test/");
+    let out = eval(&mut h, "return [typeof navigator.clipboard, typeof Clipboard, typeof ClipboardItem, isSecureContext];");
+    assert_eq!(out, r#"["object","function","function",true]"#);
 }
 
 /// The names that a document has only on a device with a touch screen (`Page::set_touch_points`).

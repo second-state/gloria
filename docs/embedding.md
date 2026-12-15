@@ -549,6 +549,7 @@ pub trait Clipboard {
     fn write_text(&mut self, text: &str);
     fn read_html(&mut self) -> Option<String> { None }
     fn write_html(&mut self, _html: &str) {}
+    fn allow_script_read(&mut self, _url: &str) -> bool { true }
 }
 impl Page { pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>); }
 ```
@@ -561,6 +562,11 @@ one page. A password field does not copy.
   gives an empty string. A host that keeps only text does not implement the two HTML functions.
 - Call `Page::copy`, `cut`, and `paste` only when the user asked for the action. Each call dispatches a `copy`,
   `cut`, or `paste` event to the scripts of the document, and a `paste` event shows them the data of the clipboard.
+- **Scripts use it too.** A document with an `https` URL has `navigator.clipboard`. A script reads and writes the
+  clipboard only in the five seconds after an action of the user in its document, and only in a document with the
+  origin of the page. The page calls `allow_script_read` before each read with the URL of the document. The default
+  permits the read. A host whose clipboard can have a secret of another program asks the user there, or gives `false`.
+  The script waits for the function, as for a dialog, and the function must not call the page.
 - A host with its own clipboard code reads the selection with `Page::selected_text()` and `Page::selected_html()`.
   These two functions dispatch no event. `Page::clear_selection()` removes the selection.
 
@@ -1244,6 +1250,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `Clock` | Expected to stay. |
 | `Entropy` | Expected to stay. |
 | `Clipboard`, `Dialogs` | Expected to stay. `Dialogs` can get an asynchronous form. |
+| `Clipboard::allow_script_read` | New. It can get an asynchronous form. |
 | `set_engine_setup`, `gloria_js::LocaleData`, `TimeZoneData`, `Clock` | Expected to change: the data traits follow the engine. |
 | `DisplayItem`, `DisplayList` | The variants stay. New variants will come (glyph runs). `#[non_exhaustive]`. |
 | Coordinates of the display list in the viewport | Expected to change if scroll layers come (browser-design.md, section 13). |

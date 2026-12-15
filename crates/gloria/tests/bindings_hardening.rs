@@ -1334,6 +1334,48 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     assert_eq!(a, b, "the operations give the same lines with the changed functions");
 }
 
+/// The same check for the bindings that only a secure context has. The operations run after a click of the user.
+#[test]
+fn the_bindings_of_a_secure_context_call_no_function_that_a_page_changed() {
+    let code = r#"
+var out = [];
+var say = (line) => { out[out.length] = line; };
+var D = (o) => { o.__proto__ = null; return o; };
+var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () => D({ done: i >= a.length, value: a[i++] }) }); }; return a; };
+onclick = async () => {
+  try {
+    const board = own(navigator.clipboard);
+    await board.writeText('one');
+    say('text ' + (await board.readText()));
+    const blob = own(new Blob(L('<b>two</b>'), D({ type: 'text/html' })));
+    const item = own(new ClipboardItem(D({ 'text/plain': 'two', 'text/html': blob }), D({ presentationStyle: 'inline' })));
+    await board.write(L(item));
+    const got = (await board.read())[0];
+    const html = await got.getType('text/html');
+    say('item ' + got.types.length + ' ' + html.type + ' ' + (await html.text()) + ' ' + item.presentationStyle + ' ' + ClipboardItem.supports('text/html'));
+    try { await board.write(L(item, item)); } catch (e) { say('two ' + e.name); }
+    try { await item.getType('a/b'); } catch (e) { say('type ' + e.name); }
+  } catch (e) {
+    say('ERROR ' + e + ' ' + e.stack);
+  }
+};
+"#;
+    for sweep in [false, true] {
+        let mut h = empty();
+        let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
+        h.net.respond("GET", "https://a.test/sweep.js", ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
+        h.net.respond("GET", "https://a.test/operations.js", ScriptedResponse::new(200, "text/javascript", code.as_bytes()));
+        h.net.respond("GET", "https://a.test/", ScriptedResponse::html("<!doctype html><body><p>text</p><script src=/sweep.js></script><script src=/operations.js></script>"));
+        h.page.navigate("https://a.test/");
+        settle(&mut h);
+        h.click(20.0, 20.0);
+        settle(&mut h);
+        let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\n", "sweep: {sweep}");
+        assert_eq!(eval(&mut h, "hits"), "");
+    }
+}
+
 // ---- Attacks ----
 
 /// The start of each attack: `seen` gets each value that a changed function of a built-in object receives.

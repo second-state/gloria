@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, mix, fail, str, member, eventType, eventInit, exposeEvents } = S;
+  const { expose, mix, fail, str, member, record, seq, secret, eventType, eventInit, exposeEvents } = S;
   const Event = win.Event;
 
   // ---- DataTransfer ----
@@ -95,6 +95,101 @@
   };
   hooks.clipboardData = (event, type) => readTransfer(transferOf(event), type);
   hooks.closeClipboardEvent = (event) => { protectTransfer(transferOf(event)); };
+
+  // ---- The clipboard for scripts ----
+  //
+  // `navigator.clipboard` and `ClipboardItem` (Clipboard API). Only a secure context has the names. Rust decides
+  // each read and each write (`clipboard_allowed` in `editing.rs`).
+
+  if ($.secureContext()) {
+    const TYPES = ['text/plain', 'text/html'];
+    const refuse = () => fail('NotAllowedError', 'The document cannot use the clipboard now');
+    const styles = ['unspecified', 'inline', 'attachment'];
+    let isItem, itemTypes, itemValue;
+    class ClipboardItem {
+      #types; #values; #style = 'unspecified';
+      static {
+        isItem = (v) => v !== null && typeof v === 'object' && #types in v;
+        itemTypes = (item) => item.#types;
+        // The value of a type (a string, a Blob, or a promise of one), or `undefined`.
+        itemValue = (item, type) => { const i = item.#types.indexOf(type); return i < 0 ? undefined : item.#values[i]; };
+      }
+      constructor(items, options) {
+        const entries = record(items);
+        if (entries.length === 0) throw new TypeError('The item has no data');
+        const style = member(options, 'presentationStyle');
+        if (style !== undefined) {
+          this.#style = str(style);
+          if (!styles.includes(this.#style)) throw new TypeError('The value is not a presentation style');
+        }
+        this.#types = Object.freeze(entries.map(([type]) => {
+          if ($.mime(type) === null) throw new TypeError(`'${type}' is not a MIME type`);
+          return type;
+        }));
+        this.#values = entries.map(([, value]) => value);
+      }
+      get types() { return this.#types; }
+      get presentationStyle() { return this.#style; }
+      async getType(type) {
+        type = str(type);
+        if (!this.#types.includes(type)) fail('NotFoundError', 'The item does not have the type');
+        const value = await itemValue(this, type);
+        return S.blobs.parts(value) === null ? S.blobs.ofText(str(value), type) : value;
+      }
+      static supports(type) { return TYPES.includes(str(type)); }
+    }
+
+    class Clipboard extends win.EventTarget {
+      #own = true;
+      constructor(key) {
+        if (key !== secret) throw new TypeError('Illegal constructor');
+        super();
+      }
+      async readText() {
+        this.#own;
+        const data = $.clipboardRead(false);
+        if (data === null) refuse();
+        return data[0] ?? '';
+      }
+      async read() {
+        this.#own;
+        const data = $.clipboardRead(true);
+        if (data === null) refuse();
+        const items = { __proto__: null };
+        for (let i = 0; i < TYPES.length; i++) if (data[i] !== null) items[TYPES[i]] = S.blobs.ofText(data[i], TYPES[i]);
+        return Object.keys(items).length === 0 ? [] : [new ClipboardItem(items)];
+      }
+      async writeText(text) {
+        this.#own;
+        if (!$.clipboardWrite(str(text), null, false)) refuse();
+      }
+      async write(data) {
+        this.#own;
+        const items = seq(data, (v) => { if (!isItem(v)) throw new TypeError('A value is not a ClipboardItem'); return v; });
+        if (items.length === 0) return;
+        const item = items[0], types = itemTypes(item);
+        if (items.length > 1 || !types.every((t) => TYPES.includes(t))) fail('NotAllowedError', 'The clipboard takes one item with text/plain and text/html');
+        if (!$.clipboardStart()) refuse();
+        const parts = [null, null];
+        try {
+          for (let i = 0; i < TYPES.length; i++) {
+            const value = await itemValue(item, TYPES[i]);
+            if (types.includes(TYPES[i])) parts[i] = S.blobs.read(value) ?? str(value);
+          }
+        } catch (e) {
+          $.clipboardWrite(null, null, true);
+          throw e;
+        }
+        if (!$.clipboardWrite(parts[0], parts[1], true)) refuse();
+      }
+    }
+    for (const C of [Clipboard, ClipboardItem]) {
+      Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true });
+      expose(C.name, C);
+    }
+    const clipboard = new Clipboard(secret);
+    Object.defineProperty(win.navigator, 'clipboard', { get: () => clipboard, enumerable: true, configurable: true });
+  }
 
   // ---- The input events of an editing host ----
 

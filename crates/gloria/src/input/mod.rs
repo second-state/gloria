@@ -19,7 +19,7 @@ pub mod edit;
 pub mod text;
 
 mod controls;
-mod editing;
+pub(crate) mod editing;
 pub(crate) mod focus;
 mod history;
 mod picker;
@@ -154,10 +154,6 @@ pub(crate) struct InputState {
     pub popup: Option<Popup>,
     /// The control that failed the validation of a form submission, and the message for the user.
     pub validation: Option<(NodeId, String)>,
-    pub clipboard: Option<Box<dyn Clipboard>>,
-    /// The text of cut and copy when the host gives no clipboard.
-    /// The text and the HTML of cut and copy when the host gives no clipboard.
-    pub own_clipboard: (String, String),
     /// The state that the host saw last.
     pub text_input: Option<TextInputState>,
     /// The document asks for the focus of its first `autofocus` element after the first layout.
@@ -191,8 +187,6 @@ impl InputState {
             column: None,
             popup: None,
             validation: None,
-            clipboard: None,
-            own_clipboard: Default::default(),
             text_input: None,
             autofocus: false,
             focus_seen: None,
@@ -253,16 +247,12 @@ impl InputState {
         }
     }
 
-    /// Clears the state that belongs to one document. The clipboard stays.
+    /// Clears the state that belongs to one document.
     pub fn reset(&mut self) {
-        let clipboard = self.clipboard.take();
-        let own = std::mem::take(&mut self.own_clipboard);
         let text_input = self.text_input.take();
         let modifiers = self.modifiers;
         *self = InputState::new();
         self.modifiers = modifiers;
-        self.clipboard = clipboard;
-        self.own_clipboard = own;
         // The host learns that the text control went away from the difference to this state.
         self.text_input = text_input;
     }
@@ -402,7 +392,7 @@ impl Page {
 
     /// Gives the page a clipboard. Without one, cut, copy, and paste work only inside the page.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
-        self.input.clipboard = Some(clipboard);
+        self.c.clipboard.host = Some(clipboard);
     }
 
     /// The nearest ancestor of two elements that contains both, or one of them if it contains the other.

@@ -2770,10 +2770,31 @@ Each dispatches a `ClipboardEvent` (`copy`, `cut`, `paste`) at the element with 
 the text and the HTML of the selection go to the clipboard; if a listener cancels it, the data that the listener
 put into the `DataTransfer` goes to the clipboard. The `DataTransfer` of a `paste` event is read-only. After the
 dispatch the object gives no data. A script cannot start one of these events with data of the clipboard: the
-events come only from the functions of `Page` that the host calls for the user, and `navigator.clipboard` is not
-defined. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
+events come only from the functions of `Page` that the host calls for the user. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
+
+### The clipboard for scripts
+
+`navigator.clipboard` has `readText`, `writeText`, `read`, and `write`, and `ClipboardItem` has the types `text/plain`
+and `text/html` (`js/editing.js`, `js/editing.rs`; tests: `crates/gloria/tests/clipboard_api.rs`). Only a secure context
+has these names. Each function gives a promise. Rust makes each decision (`clipboard_allowed`), and it reads the facts
+from `Core`, not from the bindings. A call without permission gives a `NotAllowedError`:
+
+- **The secure context.** The URL of the document and of each document around it has the scheme `https`
+  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent.
+  `http://localhost` is not a secure context here.
+- **The origin.** The document has the origin of the page. A frame of another origin and a sandboxed frame without
+  `allow-same-origin` get no access, also after a click of the user in the frame. The `allow` attribute that gives a
+  frame this permission in other browsers is not implemented.
+- **The action of the user.** The user acted in the document less than five seconds ago, as for a picker.
+- **The host.** `Clipboard::allow_script_read` can refuse a read. There is no permission prompt of the page.
+
+`write` takes one item. The values of an item can be promises, for example the body of a request. The permission is
+the permission at the call, so Rust counts the calls that it permitted: at most 8 calls wait in one document, and each
+gives one write. A write has at most 16 MiB, and it replaces the text and the HTML. `read` gives the HTML as the
+`paste` event gives it: the page does not remove the elements that run code. The `clipboardchange` event, images, and
+the custom formats are not implemented.
 
 ### Editing hosts
 
@@ -3088,7 +3109,8 @@ The page puts that clock on the grid of 0.1 ms of the page after the setup (sect
 ### What the interaction adds to the host interfaces
 
 - `Clock::unix_time` gives the wall time in seconds. Cookies use it. It has a default implementation.
-- `Clipboard` is an interface that a host can give with `Page::set_clipboard`: `read_text` and `write_text`.
+- `Clipboard` is an interface that a host can give with `Page::set_clipboard`: `read_text` and `write_text`, the same
+  for HTML, and `allow_script_read` for `navigator.clipboard`.
   Without it, the page keeps the text of a copy in the page, so copy and paste work in one page.
   `read_html` and `write_html` have default implementations (no HTML): a host that keeps formats implements them.
   The page calls `write_text` and then `write_html` for one copy.
@@ -5221,7 +5243,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |

@@ -766,6 +766,7 @@ frame_core! {
     third_party: bool = false,
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
+    clipboard_writes: u32 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
     frames_version: Option<u64> = None,
@@ -1011,6 +1012,8 @@ pub(crate) struct Core {
     pub(crate) revalidate: bool,
     /// The time of the Clock of the last input event of the user in this document or in a frame in it.
     pub(crate) activated: f64,
+    /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
+    pub(crate) clipboard_writes: u32,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
     pub(crate) fallback_base: Option<String>,
     pub(crate) sandbox: Sandbox,
@@ -1106,6 +1109,7 @@ pub(crate) struct Core {
     pub(crate) animator: crate::animate::Animator,
     /// True if the user asked for less motion (`Page::set_reduced_motion`).
     pub(crate) reduced_motion: bool,
+    pub(crate) clipboard: crate::input::editing::PageClipboard,
     /// The number of `Page::set_touch_points`. `DomState::touch_points` is the copy for the bindings.
     pub(crate) touch_points: u32,
     /// True if the display list has the scroll bars.
@@ -2586,6 +2590,7 @@ impl Page {
             third_party: false,
             revalidate: false,
             activated: f64::NEG_INFINITY,
+            clipboard_writes: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
             frames_version: None,
@@ -2644,6 +2649,7 @@ impl Page {
             control_items: HashMap::new(),
             animator: Default::default(),
             reduced_motion: false,
+            clipboard: Default::default(),
             touch_points: 0,
             scrollbars: true,
             log: Vec::new(),
@@ -3322,6 +3328,7 @@ impl Page {
         core.third_party = false;
         core.revalidate = std::mem::take(&mut self.nav.reload_commit);
         core.activated = f64::NEG_INFINITY;
+        core.clipboard_writes = 0;
         core.realm = 0;
         core.free_images.clear();
         core.cancel_loads();
@@ -4898,6 +4905,7 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     let vm = engine.vm();
     dom::install(vm);
     dom::state_mut(vm).touch_points = core.touch_points;
+    dom::state_mut(vm).secure = crate::frames::secure_url(&core.url, None);
     if let Err(error) = js::install(vm) {
         panic!("the bindings failed: {error}");
     }
