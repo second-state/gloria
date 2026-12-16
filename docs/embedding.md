@@ -1601,6 +1601,15 @@ of the network. A problem arrives as data:
 | Input that nests deeper than the stack permits | A JavaScript error, or a part of the page that is not rendered ("The stack", above) |
 | A feature that is not implemented | The script gets a JavaScript error, or the declaration of CSS is ignored (browser-design.md, section 12) |
 
+A debug build of a host needs one setting, so that the page does not panic. Cargo reads the profiles only from the
+workspace of the host, so put it into that `Cargo.toml`. Without it, a check in the crate `selectors` can panic for a
+page with very large style sheets:
+
+```toml
+[profile.dev.package.selectors]
+debug-assertions = false
+```
+
 `Page::eval(source) -> Result<String, String>` runs a script of the host in the document, for tests and tools.
 
 ## 10. The example program

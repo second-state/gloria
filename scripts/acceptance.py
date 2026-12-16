@@ -124,6 +124,10 @@ def run(arguments):
                 name, kind, width, state_of(facts), facts["loaded"][0][0] if facts["loaded"] else "", heap, layout, images,
                 len(facts["script-error"]), errors, len(unsupported(facts)), len(facts["missing"]), short(first)))
     print("the results are in %s" % results)
+    # A crash or a hang is always a defect, or the command is not there.
+    bad = sum(1 for row in rows if state_of(row[3]) in ("crash", "hang"))
+    if bad:
+        sys.exit("%d loads had a crash or a hang" % bad)
 
 
 def save(arguments):
