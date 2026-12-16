@@ -163,12 +163,6 @@ impl TextLeaf {
             match t[j..].chars().next() {
                 Some(tc) if sc == tc || (is_space(sc) && tc == ' ') => {
                     j += tc.len_utf8();
-                    // A tab that the style keeps is eight spaces.
-                    if sc == '\t' {
-                        while t[j..].starts_with(' ') && !all[start + i + 1..end].starts_with(' ') {
-                            j += 1;
-                        }
-                    }
                 }
                 // White space that collapsed, and a soft hyphen: the fragment has no character for it.
                 _ if is_space(sc) || sc == '\u{00AD}' => {}
@@ -223,6 +217,10 @@ impl TextLeaf {
     /// The advance of the first `display` bytes of the text in a fragment with the width `width`. `full` is the
     /// advance of the full text. Spaces that hang at the end of a line and do not fit stay at the end of it.
     fn scaled(&self, host: &mut dyn TextHost, display: usize, full: f32, width: f32) -> f32 {
+        // A tab has a fragment of its own, and the layout gives it its width.
+        if self.text == "\t" {
+            return if display > 0 { width } else { 0.0 };
+        }
         let x = self.advance(host, display);
         if width < full && self.text.bytes().all(|b| b == b' ') {
             x.min(width)
@@ -304,7 +302,7 @@ impl Walk<'_> {
                         text: t.text.clone(),
                         font: t.font,
                         size: t.style.font_size,
-                        letter_spacing: t.style.letter_spacing,
+                        letter_spacing: t.style.letter_spacing + t.spread,
                         word_spacing: t.style.word_spacing + t.justify,
                         rtl: t.rtl,
                         flow: t.flow,

@@ -182,6 +182,22 @@ trait Animate: Sized {
     fn from_value(v: &Value) -> Option<Self>;
 }
 
+impl Animate for DecorThickness {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Size(match self {
+            DecorThickness::Lp(l) => Size::Lp(*l),
+            _ => Size::Auto,
+        })
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        match v {
+            Value::Size(Size::Lp(l)) => Some(DecorThickness::Lp(*l)),
+            Value::Size(_) => Some(DecorThickness::Auto),
+            _ => None,
+        }
+    }
+}
+
 macro_rules! animate_plain {
     ($t:ty, $var:ident) => {
         impl Animate for $t {
@@ -353,7 +369,9 @@ animatable! {
     LineHeight => line_height,
     LetterSpacing => letter_spacing,
     WordSpacing => word_spacing,
-    TextIndent => text_indent,
+    TextIndent => text_indent.length,
+    TextDecorationThickness => text_decoration_thickness,
+    TextUnderlineOffset => inherited.text.underline_offset,
     BorderSpacing => border_spacing,
     Visibility => visibility,
 }
@@ -833,9 +851,9 @@ pub(crate) enum Damage {
 
 fn damage_of(p: Prop) -> Damage {
     use Prop as P;
-    // `text-decoration-color` gives `decor_color`, which the descendants inherit. The descendants of a box
-    // without `display` have no styles, so a change of `display` asks for their styles too.
-    if p.inherited() || p == P::TextDecorationColor || p == P::Display {
+    // The descendants inherit the decorations of a box. The descendants of a box without `display` have no
+    // styles, so a change of `display` asks for their styles too.
+    if p.inherited() || matches!(p, P::TextDecorationColor | P::TextDecorationThickness | P::Display) {
         return Damage::Inherit;
     }
     match p {
@@ -1774,9 +1792,7 @@ impl Animator {
         }
         // The values that depend on other properties, as the cascade computes them.
         s.opacity = s.opacity.clamp(0.0, 1.0);
-        if s.text_decoration_line.0 != 0 {
-            s.decor_color = s.text_decoration_color.resolve(s.color);
-        }
+        s.decorate_again();
         Some(s)
     }
 

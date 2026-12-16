@@ -612,7 +612,7 @@ the effects of an element only when the element has no box or is not in the docu
 
 **Layout or not.** `ComputedStyle::same_layout` compares the old and the new style. The styles have the same layout
 if they are different only in: `color`, the border colors, the radii, the background properties, `opacity`,
-`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, `text-decoration-line`, `text-decoration-color`,
+`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, the text decorations,
 `clip-path`, the transform properties, `object-position`, `cursor`, `pointer-events`, and the transition and
 animation properties. Each other property counts as a layout property. If all new styles of a pass have the same
 layout, the fragment tree stays. `tree::patch_styles` gives each fragment of an element its new style, and makes
@@ -724,7 +724,9 @@ Round 1 (this round):
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
-`font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
+`font-weight`, `font-style`, `line-height`, `text-align`, `text-align-last`, `text-justify`, `text-decoration-line`, `text-decoration-style`,
+`text-decoration-color`, `text-decoration-thickness`, `text-decoration-skip-ink`, `text-underline-offset`, `text-transform`, `tab-size`, `hyphenate-character`,
+`line-clamp`, `-webkit-line-clamp`, `-webkit-box-orient`,
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
@@ -855,10 +857,8 @@ The tests are `crates/gloria/tests/cssom_style.rs`.
 `css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
-`supports` is false for them. The list now: `display: -webkit-box`,
-`hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
-a gradient in `list-style-image`, the style of a line in
-`text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
+`supports` is false for them. The list now: `hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
+a gradient in `list-style-image`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
 regions).
 `text-combine-upright: digits` does not parse.
@@ -957,7 +957,7 @@ is a transition or an animation.
 `steps()`, `step-start`, `step-end`, or `linear()` with stops (CSS Easing 2; at most 4096 stops). The properties with values that the
 engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
-`letter-spacing`, `word-spacing`, `text-indent`, the gaps, `column-count` (an integer), `column-width`, the width
+`letter-spacing`, `word-spacing`, `text-indent`, `text-decoration-thickness`, `text-underline-offset`, the gaps, `column-count` (an integer), `column-width`, the width
 and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
 `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, `filter`,
 `backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
@@ -1362,13 +1362,12 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   - The content language is the nearest `lang` attribute in the flat tree. It is Chinese or Japanese if the value
     starts with `zh` or `ja`. The box tree reads it only for a text with a character that depends on it.
 - `hyphens: manual` (and `auto`): U+00AD is a break opportunity (class BA). It is never drawn. If a line ends after
-  it, the word shows U+002D at its end, and the hyphen must fit on the line if the line has another place to end.
+  it, the word shows the text of `hyphenate-character` at its end (`auto` is U+002D), and the hyphen must fit on the line if the line has another place to end.
   The min-content width has the hyphen. `hyphens: none`: U+00AD is not an opportunity.
 - `overflow-wrap: anywhere` and `break-word` permit a break between two typographic character units when a word is
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
-- Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
-  `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
+- Not done: `white-space-trim`, `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
 - A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
   each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
   `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line and hang.
@@ -1376,6 +1375,33 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   than the box breaks between two clusters. A line of a text control is a byte range of the value, so the
   caret, the selection, and the hit test read the same lines. The place after the last character of a line
   that ends at an opportunity is the start of the next line: the End key stops before that character.
+
+**Tabs, alignment, and the indent.**
+
+- A preserved tab is a unit and a text fragment of its own (`linebreak::TAB`). The line that it is on gives it its
+  width (`inline::tab_width`): it ends at the next tab stop. The stops start at the start edge of the content of the
+  block container, and their distance is `tab-size`: a length, or a number of spaces with their `letter-spacing` and
+  `word-spacing`. A tab that would be narrower than one half of a `0` goes to the stop after that. No text item
+  has a tab. A tab has the level of its paragraph (UAX 9, rule L1).
+- `text-align-last` aligns the last line and each line before a forced line break.
+- `text-justify`: `auto` gives space to the spaces and to each ideograph, kana, and hangul character, `inter-word`
+  only to the spaces, and `inter-character` to each character. The space after a character is `TextFrag::spread`,
+  and the display list has it in `letter_spacing`. The content before a tab keeps its width.
+- `text-indent` has `hanging` (the indent is on all other lines) and `each-line` (also after a forced line break).
+- `text-transform` has `full-width` and `full-size-kana` (`layout/kana.rs`).
+- Not done: the tab stops of a text control (a tab has the width that the font gives it), `hanging-punctuation`,
+  `text-box-trim`, and `text-align: justify-all`. They do not parse.
+
+**`line-clamp`** (`layout/clamp.rs`; CSS Overflow 4, section 5). `display: -webkit-box` with
+`-webkit-box-orient: vertical` and a `-webkit-line-clamp` is a block container that makes a formatting context (the
+cascade gives it `flow-root`, as Chrome does). The standard `line-clamp` does the same for each block container.
+After the layout of the content, `clamp::apply` finds the line with the number, also in the blocks that share the
+formatting context. If content with a height is after the line, the boxes end after the line, and the line gets an
+ellipsis (`inline::put_ellipsis`). The margins after the line go away, and a float does not make the box higher.
+The lines after the clamp stay for `-webkit-line-clamp`: they overflow the box, and `overflow: hidden` hides them.
+`line-clamp` removes them. Without a clamp, `-webkit-box` is a flex container with one axis.
+A line in a float, a flex container, a table, or another formatting context does not count.
+`line-clamp` with a string or with `no-ellipsis` does not parse. The tests are `crates/gloria/tests/text_props.rs`.
   A text control does not read `white-space`: its lines wrap always, and a soft hyphen shows no hyphen.
   The tests are in `crates/gloria/tests/interaction_edit.rs`.
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
@@ -1409,7 +1435,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   order. An inline box gets one fragment for each sequence of its leaves that are next to each other in visual order.
   The start edge (margin, border, padding) of a box is on the fragment with its first content in logical order, and
   the end edge on the fragment with its last. The start edge of a box with `direction: rtl` is its right edge.
-- `text-align: start` and `end`, the last line of `justify`, and `text-indent` follow the direction of the paragraph.
+- `text-align: start` and `end`, `text-align-last: auto` with `justify`, and `text-indent` follow the direction of the paragraph.
 - A text fragment and a text item have one level. `rtl` is true for an odd level: the text is in logical order, and the
   host draws it from right to left (section 7, "The display list").
 - A text control lays out its value with the same algorithm (`input::text::visual_runs`), and its alignment
@@ -1838,7 +1864,7 @@ The limits:
   line does not break between the bases that it spans.
 - `writing-mode` of a `ruby` or `rb` element has no effect. An `rt` element with another writing mode is an
   orthogonal flow.
-- `text-underline-position: from-font` and `text-decoration-skip-ink` are not done.
+- `text-underline-position: from-font` is not done.
 - A string of `text-emphasis-style` draws its first typographic character unit only.
 
 The tests are `crates/gloria/tests/ruby.rs`, the pages `tests/pages/ruby-*.html` and `emphasis.html`, the cases
@@ -2984,6 +3010,26 @@ text. The tests are `crates/gloria/tests/text_clip.rs`, and `a_text_clip_has_the
 `-webkit-text-fill-color` is the color of the glyphs, also in a text control. `currentcolor` is the initial value. The
 decoration lines, the shadows, the emphasis marks, and the caret use `color`. A `webkit`-cased name of a style object
 (`webkitTextFillColor`) is the name with `-webkit-`.
+
+### Text decorations
+
+`ComputedStyle::decorations` has one `Decoration` for each box with a decoration around the text (at most 8): the
+lines, the style, the color, the thickness, the offset, and the font size of that box. Thus the line of a box has one
+place and one thickness across its children. `paint/decoration.rs` makes the items:
+
+- The thickness is a whole number of pixels: `auto` and `from-font` are one tenth of the font size. A percentage is a
+  part of the font size.
+- The underline starts one half of its thickness below the baseline, or at `text-underline-offset`. The overline ends
+  at the top of the text. The middle of the line through the text is one third of the ascent above the baseline.
+- The underline and the overline are below the text in the paint order, and the line through the text is above it.
+- `solid`, `double`, `dotted`, and `dashed` are `Line` items (`double` is two of them). `wavy` is a `Rect` item in a
+  `PushClipPolygon` with the shape of the wave. A wave with more than 4096 steps is a straight line.
+- `text-decoration-skip-ink`: the underline has gaps where a glyph crosses it. The page reads the glyphs from
+  `TextHost::outline`, so a host without outlines gets a line without gaps. `auto` has no gaps below text with
+  ideographs, kana, or hangul. `Core::ink` keeps the gaps of 1024 texts. Upright text and an overline have no gaps.
+- The shape of a wave is not in the clip of `background-clip: text`.
+
+The sizes are the ones of Chrome. The tests are in `crates/gloria/tests/text_props.rs`.
 
 ### Border images
 
@@ -5472,8 +5518,6 @@ Not implemented. The style system ignores the declaration, or the stage does the
   "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
-- `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
-- Tab characters in `white-space: pre` are spaces.
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
   grid, and a table do not break between columns; `orphans` and `widows`).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".

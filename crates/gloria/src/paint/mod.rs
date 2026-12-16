@@ -4,6 +4,7 @@
 
 mod border_image;
 pub mod build;
+pub(crate) mod decoration;
 pub(crate) mod text_clip;
 
 use crate::geom::{Color, Edges, Point, Radii, Rect};

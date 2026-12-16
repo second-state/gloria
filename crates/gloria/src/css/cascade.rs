@@ -1284,7 +1284,10 @@ impl<'a> Cx<'a> {
         self.apply_declarations(&mut style, decls, parent, is_root, None);
 
         // Step 5: the values that depend on other properties.
-        let own = style.text_decoration_line;
+        match style.display {
+            Display::WebkitBox | Display::WebkitInlineBox => old_flexible_box(&mut style),
+            _ => {}
+        }
         let propagates = !(style.is_floating()
             || style.is_out_of_flow()
             || matches!(
@@ -1300,13 +1303,7 @@ impl<'a> Cx<'a> {
                 other => other,
             };
         }
-        if own.0 != 0 {
-            style.decor_color = style.text_decoration_color.resolve(style.color);
-            style.decor_lines =
-                DecorLines(own.0 | if propagates { parent.decor_lines.0 } else { 0 });
-        } else if !propagates {
-            style.decor_lines = DecorLines(0);
-        }
+        style.decorate(propagates);
         if style.is_out_of_flow() {
             style.float = Float::None;
         }
@@ -1617,6 +1614,21 @@ fn font_size(sv: &Sv, parent: f32, ctx: &Ctx) -> f32 {
         },
         Sv::Len(l) => l.to_px(ctx, parent).max(0.0),
         _ => parent,
+    }
+}
+
+/// Replaces `display: -webkit-box` and `-webkit-inline-box`. With a vertical axis and `-webkit-line-clamp`, the box is
+/// a block container that ends after the lines. Else it is a flex container with the axis of the box.
+fn old_flexible_box(style: &mut ComputedStyle) {
+    let inline = style.display == Display::WebkitInlineBox;
+    let vertical = style.webkit_box_orient == BoxOrient::Vertical;
+    if vertical && style.webkit_line_clamp.0 > 0 {
+        style.display = if inline { Display::InlineBlock } else { Display::FlowRoot };
+        style.legacy_clamp = true;
+    } else {
+        style.display = if inline { Display::InlineFlex } else { Display::Flex };
+        style.legacy_box = true;
+        style.flex_direction = if vertical { FlexDirection::Column } else { FlexDirection::Row };
     }
 }
 

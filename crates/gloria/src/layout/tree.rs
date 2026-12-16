@@ -334,7 +334,7 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             cell.text_align = TextAlign::Center;
             cell.text_wrap_mode = crate::style::TextWrapMode::Nowrap;
             cell.letter_spacing = 0.0;
-            cell.text_indent = LP::ZERO;
+            cell.text_indent = TextIndent::ZERO;
             cell.writing_mode = WritingMode::HorizontalTb;
             // The cell gets one mark from the line (`layout::inline::emphasis`).
             if cell.inherited.text_emphasis_style != TextEmphasisStyle::None {
@@ -471,11 +471,19 @@ struct Builder<'a> {
 }
 
 fn transform_text(text: &str, transform: TextTransform) -> String {
-    match transform {
-        TextTransform::None => text.to_string(),
-        TextTransform::Uppercase => unicode::uppercase_text(text),
-        TextTransform::Lowercase => unicode::lowercase_text(text),
-        TextTransform::Capitalize => {
+    if transform.full_width || transform.full_size_kana {
+        let cased = transform_text(text, TextTransform { case: transform.case, ..TextTransform::NONE });
+        return cased
+            .chars()
+            .map(|c| if transform.full_size_kana { super::kana::full_size_kana(c) } else { c })
+            .map(|c| if transform.full_width { super::kana::full_width(c) } else { c })
+            .collect();
+    }
+    match transform.case {
+        TextCase::None => text.to_string(),
+        TextCase::Uppercase => unicode::uppercase_text(text),
+        TextCase::Lowercase => unicode::lowercase_text(text),
+        TextCase::Capitalize => {
             let mut out = String::with_capacity(text.len());
             let mut start = true;
             for c in text.chars() {

@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod boxes;
+mod clamp;
 mod fieldset;
 pub mod flex;
 pub mod flip;
@@ -9,6 +10,7 @@ pub mod float;
 pub mod fragment;
 pub mod grid;
 pub mod inline;
+mod kana;
 pub mod linebreak;
 pub(crate) mod meter;
 pub mod multicol;

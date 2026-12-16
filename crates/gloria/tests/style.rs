@@ -84,7 +84,7 @@ fn ua_sheet_and_inheritance() {
     assert_eq!(style(&dom, "b").font_weight, 700);
     assert_eq!(style(&dom, "b").display, Display::Inline);
     assert_eq!(style(&dom, "l").color, Color::rgb(0, 0, 238));
-    assert_eq!(style(&dom, "l").decor_lines.0, DecorLines::UNDERLINE);
+    assert_eq!(style(&dom, "l").decoration_lines().0, DecorLines::UNDERLINE);
     assert_eq!(style(&dom, "s").display, Display::None);
 }
 
@@ -196,7 +196,7 @@ fn selectors_and_pseudo_classes() {
     assert_eq!(style(&dom, "p").z_index, Some(3));
     assert_eq!(style(&dom, "e").display, Display::None);
     assert_eq!(style(&dom, "d").opacity, 0.75);
-    assert_eq!(style(&dom, "q").text_indent, LP::px(5.0));
+    assert_eq!(style(&dom, "q").text_indent.length, LP::px(5.0));
     let before = dom
         .pseudo_style(by_id(&dom, "p"), gloria::dom::Pseudo::Before)
         .expect("p has ::before");
@@ -225,11 +225,11 @@ fn the_rule_index_finds_each_rule() {
         <b id=t title=x>t</b><section><i id=m class=m>m</i><i id=n>n</i></section>";
     let dom = styled(&format!("<!doctype html>{sheet}"), 800.0);
     assert_eq!(style(&dom, "Top").opacity, 0.5);
-    assert_eq!(style(&dom, "Top").text_indent, LP::px(3.0));
+    assert_eq!(style(&dom, "Top").text_indent.length, LP::px(3.0));
     // Without quirks mode, a class matches only with the same case.
     assert_eq!(style(&dom, "Top").z_index, None);
     assert_eq!(style(&dom, "p").font_size, 11.0);
-    assert_eq!(style(&dom, "p").text_indent, LP::px(7.0));
+    assert_eq!(style(&dom, "p").text_indent.length, LP::px(7.0));
     assert_eq!(style(&dom, "g").opacity, 0.25);
     assert_eq!(style(&dom, "t").color, Color::rgb(0, 255, 0));
     assert_eq!(style(&dom, "m").color, Color::rgb(0, 0, 255));
@@ -426,14 +426,12 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("grid-template-columns", "subgrid repeat(2, 1fr)"),
         ("grid-template-columns", "subgrid repeat(auto-fit, [a])"),
         ("grid-auto-columns", "subgrid"),
-        ("display", "-webkit-box"),
         ("text-wrap", "pretty"),
         ("hyphens", "auto"),
         ("line-break", "tight"),
         ("flex-basis", "content"),
         ("width", "none"),
         ("max-width", "auto"),
-        ("text-decoration", "underline wavy"),
         ("background-image", "radial-gradient(red)"),
         ("background-image", "radial-gradient(circle 50%, red, blue)"),
         ("background-image", "radial-gradient(ellipse 10px, red, blue)"),

@@ -858,6 +858,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
     let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };
     Some(match name {
         "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
+        "display" if s.legacy_box => if s.display == crate::style::Display::Flex { "-webkit-box" } else { "-webkit-inline-box" }.to_string(),
         "display" => return kw(&s.display),
         "transition-behavior" => s.transition_behavior.0.iter().map(|b| kebab(&format!("{b:?}"))).collect::<Vec<_>>().join(", "),
         "position" => return kw(&s.position),
@@ -874,7 +875,6 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "text-orientation" => return kw(&s.text_orientation),
         "text-combine-upright" => return kw(&s.text_combine_upright),
         "unicode-bidi" => return kw(&s.unicode_bidi),
-        "text-transform" => return kw(&s.text_transform),
         "white-space-collapse" => return kw(&s.white_space_collapse),
         "text-wrap-mode" => return kw(&s.text_wrap_mode),
         "text-wrap-style" => return kw(&s.text_wrap_style),
@@ -1015,7 +1015,6 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         }
         "text-underline-position" => return kw(&s.text_underline_position).map(|v| v.replace('-', " ")),
         "text-decoration-color" => color(&s.text_decoration_color, s),
-        "text-indent" => lp_text(s.text_indent),
         "row-gap" if s.row_gap.is_normal() => "normal".to_string(),
         "row-gap" => lp_text(s.row_gap),
         "flex-basis" => size(s.flex_basis),

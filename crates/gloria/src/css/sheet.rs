@@ -807,7 +807,7 @@ impl RuleParser<'_> {
 
 /// True if the engine implements the declaration: the parser accepts it, and layout or paint reads the value.
 pub fn supports_declaration(name: &str, value: &str) -> bool {
-    parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(name, value, &d))
+    parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(&d))
 }
 
 /// Evaluates the text of a condition of `@supports` (`CSS.supports`).

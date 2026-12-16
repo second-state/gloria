@@ -76,6 +76,9 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::VAlign
         | Syn::Gap
         | Syn::ColumnWidth
+        | Syn::Indent
+        | Syn::AutoLp
+        | Syn::DecorThickness
         | Syn::Tracks
         | Syn::AutoTracks => Zero::Px,
         Syn::Rotate => Zero::Deg,
@@ -378,6 +381,7 @@ pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
                         Some(text) => border_image_text(&normal(text, syntax_rules(prop.syntax()))),
                         None => BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == prop.name()).map_or(String::new(), |(_, text)| text.to_string()),
                     },
+                    PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::Indent) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(" "),
                     PValue::Value(Sv::List(list)) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(", "),
                     PValue::Value(v) if source(v).is_some() => one(prop, v),
                     // The shorthand `border-radius` gives each corner one length of each axis.
@@ -532,7 +536,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             }
         }
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
-        "text-decoration" => join(&[(v[0], "none"), (v[1], current.unwrap_or("currentcolor"))], "none"),
+        "text-decoration" => join(&[(v[0], "none"), (v[1], "auto"), (v[2], "solid"), (v[3], current.unwrap_or("currentcolor"))], "none"),
         "text-emphasis" if current.is_some() => v.join(" "),
         "text-emphasis" => join(&[(v[0], "none"), (v[1], "currentcolor")], "none"),
         "transition" => return transition(v),
@@ -1136,6 +1140,31 @@ impl Computed<'_> {
                 Quotes::Pairs(pairs) => quotes_text(pairs),
             },
             P::CaptionSide => kw(&s.caption_side),
+            P::TextDecorationStyle => kw(&s.text_decoration_style),
+            P::TextDecorationThickness => match s.text_decoration_thickness {
+                DecorThickness::Auto => "auto".to_string(),
+                DecorThickness::FromFont => "from-font".to_string(),
+                DecorThickness::Lp(l) => lp(l),
+            },
+            P::TextDecorationSkipInk => kw(&s.inherited.text.skip_ink),
+            P::TextUnderlineOffset => self.size(&BgSize::Explicit(s.inherited.text.underline_offset, Size::Auto)),
+            P::TabSize => match s.inherited.text.tab_size {
+                TabSize::Number(n) => number(n),
+                TabSize::Px(v) => format!("{}px", number(v)),
+            },
+            P::TextAlignLast => kw(&s.inherited.text.text_align_last),
+            P::TextJustify => kw(&s.inherited.text.text_justify),
+            P::HyphenateCharacter => s.inherited.text.hyphenate_character.0.as_ref().map_or("auto".to_string(), |t| quoted(t)),
+            P::TextTransform => s.text_transform.text(),
+            P::TextIndent => {
+                let i = s.text_indent;
+                format!("{}{}{}", lp(i.length), if i.hanging { " hanging" } else { "" }, if i.each_line { " each-line" } else { "" })
+            }
+            P::LineClamp | P::WebkitLineClamp => match if prop == P::LineClamp { s.line_clamp } else { s.webkit_line_clamp } {
+                LineClamp(0) => "none".to_string(),
+                LineClamp(n) => n.to_string(),
+            },
+            P::WebkitBoxOrient => kw(&s.webkit_box_orient),
             P::ColorScheme => s.inherited.color_scheme.text(),
             P::Fill => self.svg(prop, &s.inherited.fill),
             P::Stroke => self.svg(prop, &s.inherited.stroke),

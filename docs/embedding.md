@@ -296,7 +296,7 @@ draws only `Horizontal` shows a page without vertical writing modes correctly.
 **The text of a canvas.** `outline` is optional. A script draws text on a `canvas` with `fillText` and
 `strokeText`, and the page draws it into the bitmap of the canvas itself, so it needs the shapes of the glyphs.
 The page also uses `outline` for `background-clip: text`: the display list then has a `PushClipPolygon` item with the
-outlines of the text, and no new kind of item.
+outlines of the text, and no new kind of item. An underline has gaps where an outline crosses it.
 
 
 - `outline` gives the outline of a text on one line as a list of `OutlineCommand`. The coordinates are CSS pixels,

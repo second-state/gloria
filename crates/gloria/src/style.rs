@@ -8,6 +8,10 @@ pub use crate::paint::BorderStyle;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod text;
+
+pub use text::*;
+
 /// Changes a specified value to the computed value of one property type.
 pub trait FromSv: Sized {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Self>;
@@ -29,10 +33,11 @@ macro_rules! keywords {
         }
     };
 }
+use keywords;
 
 keywords!(Display {
     None = "none", Block = "block", Inline = "inline", InlineBlock = "inline-block",
-    Flex = "flex" | "-webkit-box" | "-webkit-flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
+    Flex = "flex" | "-webkit-flex", InlineFlex = "inline-flex" | "-webkit-inline-flex", Grid = "grid", InlineGrid = "inline-grid",
     ListItem = "list-item", FlowRoot = "flow-root", Contents = "contents",
     Table = "table", InlineTable = "inline-table", TableRowGroup = "table-row-group",
     TableHeaderGroup = "table-header-group", TableFooterGroup = "table-footer-group", TableRow = "table-row",
@@ -41,6 +46,8 @@ keywords!(Display {
     RubyBaseContainer = "ruby-base-container", RubyTextContainer = "ruby-text-container",
     // The block container of a `ruby` box that is a float, an item of a flex container, and so on.
     BlockRuby = "block ruby",
+    // The old flexible boxes. They are specified values only: the cascade replaces them (`Cx::compute`).
+    WebkitBox = "-webkit-box", WebkitInlineBox = "-webkit-inline-box",
 });
 
 impl Display {
@@ -129,7 +136,6 @@ keywords!(UnicodeBidi {
     Normal = "normal", Embed = "embed", Isolate = "isolate" | "-webkit-isolate", BidiOverride = "bidi-override",
     IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
 });
-keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
 // The two longhands of `white-space` (CSS Text 4, section 3), and `text-wrap-style`.
 keywords!(WhiteSpaceCollapse {
     Collapse = "collapse", Preserve = "preserve", PreserveBreaks = "preserve-breaks", PreserveSpaces = "preserve-spaces",
@@ -1575,7 +1581,7 @@ pub struct ComputedStyle {
     pub text_wrap_style: TextWrapStyle,
     pub letter_spacing: f32,
     pub word_spacing: f32,
-    pub text_indent: LP,
+    pub text_indent: TextIndent,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     pub list_style_image: BgImage,
@@ -1596,10 +1602,8 @@ pub struct ComputedStyle {
 
     /// The custom properties (`--name`), inherited.
     pub custom: Rc<HashMap<String, String>>,
-    /// The text decoration lines that apply to the text of this box: its own lines and the lines of its ancestors.
-    pub decor_lines: DecorLines,
-    /// The color of the lines in `decor_lines`.
-    pub decor_color: Color,
+    /// The text decorations of the text of this box: the ones of its ancestors, then its own.
+    pub decorations: Rc<[Decoration]>,
     /// The space of the physical properties of this style. A style of the cascade has `Htb`: its properties
     /// are physical. The layout of a vertical formatting context reads a copy of the style in which the
     /// physical properties have the values of the logical sides (`crate::writing::logical_style`).
@@ -1642,6 +1646,7 @@ pub struct InheritedStyle {
     /// True if the used color scheme of the element is dark. The cascade calculates it from `color_scheme`, from
     /// the color schemes of the document, and from the preference of the user (`ColorSchemes::is_dark`).
     pub dark: bool,
+    pub text: Shared<TextStyle>,
     // The presentation properties of SVG elements (`crate::svg::inline`).
     pub fill: SvgValue,
     pub stroke: SvgValue,
@@ -1779,6 +1784,15 @@ pub struct RarerStyle {
     pub animation_play_state: Layers<AnimationPlayState>,
     pub stop_color: SvgValue,
     pub stop_opacity: SvgValue,
+    pub text_decoration_style: DecorStyle,
+    pub text_decoration_thickness: DecorThickness,
+    pub line_clamp: LineClamp,
+    pub webkit_line_clamp: LineClamp,
+    pub webkit_box_orient: BoxOrient,
+    /// The specified `display` was `-webkit-box` or `-webkit-inline-box`, and `display` is `flex` or `inline-flex`.
+    pub legacy_box: bool,
+    /// The same, but `-webkit-line-clamp` made `display` `flow-root` or `inline-block`.
+    pub legacy_clamp: bool,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -1835,7 +1849,9 @@ impl InheritedStyle {
             TextEmphasisStyle::Str(s) => part(s, s.len()),
             _ => 0,
         };
-        emphasis + svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray)
+        // The group with the initial values counts nothing (`group_bytes`).
+        let text = INITIAL.with(|initial| self.text.bytes(&initial.inherited.text, TextStyle::list_bytes));
+        emphasis + svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text
     }
 }
 
@@ -1940,6 +1956,7 @@ impl ComputedStyle {
         };
         list_type
             + quotes
+            + part(&self.decorations, std::mem::size_of_val(&*self.decorations))
             + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
@@ -2009,6 +2026,13 @@ impl ComputedStyle {
             animation_play_state: Layers::one(AnimationPlayState::Running),
             stop_color: SvgValue::default(),
             stop_opacity: SvgValue::default(),
+            text_decoration_style: DecorStyle::Solid,
+            text_decoration_thickness: DecorThickness::Auto,
+            line_clamp: LineClamp(0),
+            webkit_line_clamp: LineClamp(0),
+            webkit_box_orient: BoxOrient::Horizontal,
+            legacy_box: false,
+            legacy_clamp: false,
         };
         let rare = RareStyle {
             border_top_left_radius: [LP::ZERO; 2],
@@ -2063,6 +2087,7 @@ impl ComputedStyle {
             accent_color: None,
             color_scheme: ColorSchemes::default(),
             dark: false,
+            text: Shared::new(TextStyle::new_initial()),
             fill: SvgValue::default(),
             stroke: SvgValue::default(),
             fill_opacity: SvgValue::default(),
@@ -2149,13 +2174,13 @@ impl ComputedStyle {
             appearance: Appearance::None,
             text_emphasis_position: TextEmphasisPosition::OverRight,
             text_underline_position: TextUnderlinePosition::Auto,
-            text_transform: TextTransform::None,
+            text_transform: TextTransform::NONE,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,
             letter_spacing: 0.0,
             word_spacing: 0.0,
-            text_indent: LP::ZERO,
+            text_indent: TextIndent::ZERO,
             list_style_type: ListStyleType::Style(CounterStyle::named("disc")),
             list_style_position: ListStylePosition::Outside,
             list_style_image: BgImage::None,
@@ -2173,8 +2198,7 @@ impl ComputedStyle {
             user_select: UserSelect::Auto,
             touch_action: TouchAction::AUTO,
             custom: Rc::new(HashMap::new()),
-            decor_lines: DecorLines(0),
-            decor_color: Color::BLACK,
+            decorations: Rc::from([]),
             space: crate::writing::Mode::Htb,
             physical: None,
             inherited: Shared::new(inherited),
@@ -2228,8 +2252,7 @@ impl ComputedStyle {
             user_select: UserSelect::Auto,
             touch_action: TouchAction::AUTO,
             custom: parent.custom.clone(),
-            decor_lines: parent.decor_lines,
-            decor_color: parent.decor_color,
+            decorations: parent.decorations.clone(),
             inherited: parent.inherited.clone(),
             ..ComputedStyle::initial()
         }
@@ -2255,11 +2278,14 @@ impl ComputedStyle {
         copy!(s new
             color visibility cursor pointer_events user_select touch_action opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color background_color
-            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position
+            text_decoration_line text_decoration_color decorations text_underline_position
             appearance text_shadow interpolate_size image_rendering
         );
-        // The layout reads one property of this group. The others are properties of paint.
+        // The layout reads one property of this group, and the group `text`. The others are properties of paint.
         if s.inherited.text_emphasis_style != new.inherited.text_emphasis_style {
+            return false;
+        }
+        if s.inherited.text != new.inherited.text && !s.inherited.text.same_layout(&new.inherited.text) {
             return false;
         }
         s.inherited = new.inherited.clone();
@@ -2295,6 +2321,7 @@ impl ComputedStyle {
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
+                text_decoration_style text_decoration_thickness
             );
             if same_image {
                 to.border_image_source = from.border_image_source.clone();

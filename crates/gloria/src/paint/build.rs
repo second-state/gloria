@@ -1,7 +1,7 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
 use super::text_clip::Contours;
-use super::{BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
+use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
@@ -24,6 +24,8 @@ pub struct PaintInput<'a> {
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
     pub outline: &'a dyn Fn(&DisplayItem, &mut usize) -> Option<Contours>,
+    /// The gaps of a text item for a decoration line between two distances from its baseline (`decoration::gaps`).
+    pub ink: &'a dyn Fn(&DisplayItem, (f32, f32)) -> super::decoration::Gaps,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
@@ -1109,71 +1111,33 @@ impl<'a> Builder<'a> {
             TextFlow::SidewaysLeft => (Point::new(pos.x + t.ascent, pos.y + h), pos.x + t.ascent),
             TextFlow::Upright => (Point::new(pos.x + w / 2.0, pos.y), pos.x + w / 2.0),
         };
-        if !t.text.chars().all(|c| c == ' ') {
-            self.items.push(DisplayItem::Text {
-                origin,
-                text: t.text.clone(),
-                font: t.font,
-                size: style.font_size,
-                color: shadow.unwrap_or_else(|| style.glyph_color()),
-                letter_spacing: style.letter_spacing,
-                word_spacing: style.word_spacing + t.justify,
-                width: if t.flow.is_vertical() { h } else { w },
-                rtl: t.rtl,
-                flow: t.flow,
-            });
+        let blank = t.text.chars().all(|c| matches!(c, ' ' | '\t'));
+        if blank && style.decorations.is_empty() {
+            return;
         }
-        let lines = style.decor_lines.0;
-        if lines != 0 {
-            let thickness = (style.font_size / 16.0).max(1.0).round();
-            let vertical = t.flow.is_vertical();
-            // `at` is the place of the line on the axis across the line of text.
-            let mut line = |at: f32| {
-                let (from, to) = if vertical { (Point::new(at, pos.y), Point::new(at, pos.y + h)) } else { (Point::new(pos.x, at), Point::new(pos.x + w, at)) };
-                self.items.push(DisplayItem::Line { from, to, width: thickness, color: shadow.unwrap_or(style.decor_color), style: BorderStyle::Solid });
-            };
-            // The places of the lines under the text, above the text, and through the text. The side under
-            // vertical text is the left side; the side under text that goes up is the right side.
-            let size = style.font_size;
-            let (under, over, through) = match t.flow {
-                TextFlow::Horizontal => ((baseline + size * 0.12).round() + thickness / 2.0, pos.y + thickness / 2.0, (baseline - size * 0.28).round() + thickness / 2.0),
-                TextFlow::Sideways => ((baseline - size * 0.12).round() - thickness / 2.0, pos.x + w - thickness / 2.0, (baseline + size * 0.28).round() - thickness / 2.0),
-                TextFlow::SidewaysLeft => ((baseline + size * 0.12).round() + thickness / 2.0, pos.x + thickness / 2.0, (baseline - size * 0.28).round() + thickness / 2.0),
-                TextFlow::Upright => ((baseline - size * 0.5).round() + thickness / 2.0, (baseline + size * 0.5).round() - thickness / 2.0, baseline.round()),
-            };
-            use TextUnderlinePosition as U;
-            let position = style.text_underline_position;
-            let (under, over) = if matches!(style.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr) && vertical {
-                // The two sides of the characters of vertical text. A line under the text at the right side moves
-                // the line above the text to the left side.
-                let middle = pos.x + w / 2.0;
-                let (left, right) = ((middle - size * 0.5).round() + thickness / 2.0, (middle + size * 0.5).round() - thickness / 2.0);
-                match position {
-                    U::Auto => (under, over),
-                    U::Right | U::UnderRight => (right, left),
-                    _ => (left, right),
-                }
-            } else if matches!(position, U::Under | U::UnderLeft | U::UnderRight) {
-                // The line is below the descenders.
-                let under = match t.flow {
-                    TextFlow::Horizontal => (pos.y + h).round() + thickness / 2.0,
-                    TextFlow::SidewaysLeft => (pos.x + w).round() + thickness / 2.0,
-                    _ => pos.x.round() - thickness / 2.0,
-                };
-                (under, over)
-            } else {
-                (under, over)
-            };
-            if lines & DecorLines::UNDERLINE != 0 {
-                line(under);
-            }
-            if lines & DecorLines::OVERLINE != 0 {
-                line(over);
-            }
-            if lines & DecorLines::LINE_THROUGH != 0 {
-                line(through);
-            }
+        let item = DisplayItem::Text {
+            origin,
+            text: t.text.clone(),
+            font: t.font,
+            size: style.font_size,
+            color: shadow.unwrap_or_else(|| style.glyph_color()),
+            letter_spacing: style.letter_spacing + t.spread,
+            word_spacing: style.word_spacing + t.justify,
+            width: if t.flow.is_vertical() { h } else { w },
+            rtl: t.rtl,
+            flow: t.flow,
+        };
+        // The lines under and above the text are below it, and the line through the text is above it.
+        let mut lines = decoration::Items::default();
+        if !style.decorations.is_empty() {
+            let gaps = |band: (f32, f32)| (self.input.ink)(&item, band);
+            lines = decoration::items(t, Rect::new(pos.x, pos.y, w, h), baseline, shadow, &gaps);
         }
+        self.items.append(&mut lines.below);
+        if !blank {
+            self.items.push(item);
+        }
+        self.items.append(&mut lines.above);
     }
 
     fn outline(&mut self, f: &Fragment, pos: Point) {

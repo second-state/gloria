@@ -44,6 +44,8 @@ pub struct Flow {
     pub last_baseline: Option<f32>,
     /// The width of the widest line (inline content only).
     pub max_line_width: f32,
+    /// `line-clamp` gave the height (`super::clamp`): the floats do not make the box higher.
+    pub clamped: bool,
 }
 
 /// A block-level box after layout, at its position in the content box of its container.
@@ -66,6 +68,7 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
         || s.is_out_of_flow()
         || s.is_multicol()
         || s.column_span == ColumnSpan::All
+        || s.clamp().is_some()
 }
 
 impl<'a> LayoutCx<'a> {
@@ -471,6 +474,7 @@ impl<'a> LayoutCx<'a> {
                                 font,
                                 ascent: m.ascent,
                                 justify: 0.0,
+                                spread: 0.0,
                                 rtl: run_rtl,
                                 flow: crate::writing::text_flow(style, 'A'),
                                 src: (0, 0),
@@ -558,7 +562,10 @@ impl<'a> LayoutCx<'a> {
         };
         let inner_h = self.known_height(style, height, cb.height, &dims).or(ratio_h);
         let mut floats = FloatCtx::new();
-        let flow = self.layout_contents(b, content_w, height.base(inner_h), &mut floats, Point::default(), false, false);
+        let mut flow = self.layout_contents(b, content_w, height.base(inner_h), &mut floats, Point::default(), false, false);
+        if let Some((lines, hides)) = style.clamp() {
+            super::clamp::apply(self, b, &mut flow, lines, hides);
+        }
         let content_h = match inner_h {
             Some(h) if height.value().is_some() => h,
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
@@ -567,7 +574,7 @@ impl<'a> LayoutCx<'a> {
             }
             Some(h) => self.clamp_height(style, h, cb.height, &dims),
             None => {
-                let mut h = flow.height.max(floats.bottom());
+                let mut h = if flow.clamped { flow.height } else { flow.height.max(floats.bottom()) };
                 // A form control has the height of its rows. Content that is higher scrolls in the control.
                 if let (_, Some(ch)) = self.control_size(b) {
                     h = ch;

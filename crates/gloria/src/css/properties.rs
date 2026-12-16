@@ -208,6 +208,21 @@ pub enum Syn {
     Content,
     VAlign,
     DecorLine,
+    /// `text-decoration-thickness`: `auto`, `from-font`, or a length.
+    DecorThickness,
+    /// `auto` or a length.
+    AutoLp,
+    /// `tab-size`: a number or a length that is not negative.
+    TabSize,
+    /// `text-indent`: a length, `hanging`, and `each-line`.
+    Indent,
+    /// `auto` or a string.
+    AutoString,
+    /// `none` or an integer that is 1 or more.
+    LineClamp,
+    /// One word of the first list alone, or words of the groups in each order, at most one of each group. The value
+    /// has the words in the order of the groups.
+    Words(&'static [&'static str], &'static [&'static [&'static str]]),
     TouchAction,
     /// `ruby-position`: `alternate || [over | under]`.
     RubyPosition,
@@ -382,6 +397,13 @@ properties! {
     MaskRepeat, "mask-repeat", mask_repeat, false, Syn::Layers(LayerSyn::Repeat);
     TextDecorationLine, "text-decoration-line", text_decoration_line, false, Syn::DecorLine;
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
+    TextDecorationStyle, "text-decoration-style", text_decoration_style, false, kw!(DecorStyle);
+    TextDecorationThickness, "text-decoration-thickness", text_decoration_thickness, false, Syn::DecorThickness;
+    TextDecorationSkipInk, "text-decoration-skip-ink", inherited.text.skip_ink, true, kw!(SkipInk);
+    TextUnderlineOffset, "text-underline-offset", inherited.text.underline_offset, true, Syn::AutoLp;
+    LineClamp, "line-clamp", line_clamp, false, Syn::LineClamp;
+    WebkitLineClamp, "-webkit-line-clamp", webkit_line_clamp, false, Syn::LineClamp;
+    WebkitBoxOrient, "-webkit-box-orient", webkit_box_orient, false, kw!(BoxOrient);
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
     TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
     ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
@@ -478,13 +500,17 @@ properties! {
     TextEmphasisColor, "text-emphasis-color", inherited.text_emphasis_color, true, Syn::Color;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
-    TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
+    TextTransform, "text-transform", text_transform, true, Syn::Words(&["none"], &[&["capitalize", "uppercase", "lowercase"], &["full-width"], &["full-size-kana"]]);
     WhiteSpaceCollapse, "white-space-collapse", white_space_collapse, true, kw!(WhiteSpaceCollapse);
     TextWrapMode, "text-wrap-mode", text_wrap_mode, true, kw!(TextWrapMode);
     TextWrapStyle, "text-wrap-style", text_wrap_style, true, kw!(TextWrapStyle);
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;
     WordSpacing, "word-spacing", word_spacing, true, Syn::Spacing;
-    TextIndent, "text-indent", text_indent, true, Syn::Lp;
+    TextIndent, "text-indent", text_indent, true, Syn::Indent;
+    TabSize, "tab-size", inherited.text.tab_size, true, Syn::TabSize;
+    TextAlignLast, "text-align-last", inherited.text.text_align_last, true, kw!(TextAlignLast);
+    TextJustify, "text-justify", inherited.text.text_justify, true, kw!(TextJustify);
+    HyphenateCharacter, "hyphenate-character", inherited.text.hyphenate_character, true, Syn::AutoString;
     ListStyleType, "list-style-type", list_style_type, true, Syn::ListType;
     ListStylePosition, "list-style-position", list_style_position, true, kw!(ListStylePosition);
     ListStyleImage, "list-style-image", list_style_image, true, Syn::Image;
@@ -653,7 +679,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
-        "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
+        "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
         "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
@@ -774,6 +800,8 @@ pub fn parse_with_sources(name: &str, text: &str) -> Option<(Vec<(Prop, PValue)>
 pub fn canonical_name(name: &str) -> &str {
     let name = match name {
         "word-wrap" => "overflow-wrap",
+        // Not `line-clamp`: the two have different rules (`ComputedStyle::clamp`).
+        "-webkit-line-clamp" => return name,
         "-webkit-hyphens" | "-moz-hyphens" | "-ms-hyphens" => "hyphens",
         "-webkit-line-break" => "line-break",
         "-webkit-text-emphasis" => "text-emphasis",
@@ -1227,6 +1255,45 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             Ok(Sv::DecorLines(bits))
         }
+        Syn::DecorThickness => kw(input, &["auto", "from-font"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::AutoLp => kw(input, &["auto"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::TabSize => input
+            .try_parse(|i| parse_number(i).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) }))
+            .or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
+        Syn::Indent => {
+            let (mut length, mut words) = (None, Vec::new());
+            loop {
+                if let Ok(word) = ident_in(input, |s| matches!(s, "hanging" | "each-line")) {
+                    let word = Sv::Kw(word);
+                    if words.contains(&word) {
+                        return Err(());
+                    }
+                    words.push(word);
+                } else if length.is_none() && !input.is_exhausted() {
+                    length = Some(Sv::Len(parse_len(input, true, quirk)?));
+                } else {
+                    break;
+                }
+            }
+            let length = length.ok_or(())?;
+            Ok(if words.is_empty() { length } else { Sv::List([vec![length], words].concat()) })
+        }
+        Syn::AutoString => kw(input, &["auto"]).or_else(|_| input.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())),
+        Syn::LineClamp => kw(input, &["none"]).or_else(|_| match input.expect_integer() {
+            Ok(i) if i >= 1 => Ok(Sv::Num(i as f32)),
+            _ => Err(()),
+        }),
+        Syn::Words(alone, groups) => kw(input, alone).or_else(|_| {
+            let mut found: Vec<Option<String>> = vec![None; groups.len()];
+            while let Ok(word) = ident_in(input, |s| groups.iter().any(|g| g.contains(&s))) {
+                let group = groups.iter().position(|g| g.contains(&word.as_str())).ok_or(())?;
+                if found[group].replace(word).is_some() {
+                    return Err(());
+                }
+            }
+            let words: Vec<String> = found.into_iter().flatten().collect();
+            if words.is_empty() { Err(()) } else { Ok(Sv::Kw(words.join(" "))) }
+        }),
         Syn::TouchAction => {
             use crate::style::TouchAction as T;
             let first = ident_in(input, |s| T::bits(s).is_some())?;
@@ -2909,48 +2976,20 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "text-decoration" => {
-            let (mut line, mut color) = (None, None);
-            let mut any = false;
-            for _ in 0..4 {
-                if line.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::DecorLine, i, false)) {
-                        line = Some(v);
-                        any = true;
-                        continue;
-                    }
-                }
-                if ident_in(input, |s| {
-                    matches!(
-                        s,
-                        "solid" | "double" | "dotted" | "dashed" | "wavy" | "auto" | "from-font"
-                    )
-                })
-                .is_ok()
-                {
-                    any = true;
-                    continue;
-                }
-                if color.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {
-                        color = Some(v);
-                        any = true;
-                        continue;
-                    }
-                }
-                if input.try_parse(|i| parse_len(i, true, false)).is_ok() {
-                    any = true;
-                    continue;
-                }
-                break;
+            const PARTS: [Prop; 4] = [P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor];
+            let mut found = [const { None }; 4];
+            while !input.is_exhausted() {
+                let next = PARTS.iter().zip(&mut found).find_map(|(p, slot)| {
+                    let value = input.try_parse(|i| parse_longhand(p.syntax(), i, false)).ok()?;
+                    slot.is_none().then(|| *slot = Some(value))
+                });
+                next.ok_or(())?;
             }
-            if !any {
+            if found.iter().all(Option::is_none) {
                 return Err(());
             }
-            out.push((P::TextDecorationLine, line.unwrap_or(Sv::DecorLines(0))));
-            out.push((
-                P::TextDecorationColor,
-                color.unwrap_or(Sv::Color(CssColor::Current)),
-            ));
+            let initial = [Sv::DecorLines(0), kwv("auto"), kwv("solid"), Sv::Color(CssColor::Current)];
+            out.extend(PARTS.into_iter().zip(found.into_iter().zip(initial).map(|(v, initial)| v.unwrap_or(initial))));
             Ok(())
         }
         _ => Err(()),
@@ -3191,14 +3230,7 @@ pub fn parse_property(
 /// The parser accepts some values that the engine does not implement, so that a page does not lose the other
 /// declarations of a fallback. `CSS.supports` and `@supports` must give false for them: a page that gets true
 /// takes the branch for a feature that is not there. Add a value here when the parser maps it to another value.
-pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
-    let lower = value.to_ascii_lowercase();
-    let has = |word: &str| lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == word);
-    match canonical_name(&name.to_ascii_lowercase()) {
-        // The style of the line is read and dropped.
-        "text-decoration" if ["wavy", "double", "dotted", "dashed"].iter().any(|w| has(w)) => return false,
-        _ => {}
-    }
+pub fn has_effect(decls: &[Declaration]) -> bool {
     decls.iter().all(|d| match &d.decl {
         // The paint does not draw an SVG filter.
         Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(_))),
@@ -3210,9 +3242,8 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         }
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
-            (P::Display, "-webkit-box")
                 // The layout of each value of `text-wrap-style` is the layout of `auto`.
-                | (P::TextWrapStyle, "stable" | "pretty")
+                (P::TextWrapStyle, "stable" | "pretty")
                 // There is no dictionary for hyphenation.
                 | (P::Hyphens, "auto")
                 // Only a forced break between columns has an effect, and `break-inside` only for columns.

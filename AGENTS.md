@@ -535,6 +535,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   has its static position from the alignment (`AbsPending::anchor`). After a change of this code, run
   `crates/gloria-ref/tests/flex_grid.rs`: it compares 297 cases with the rectangles of Chrome.
   To add a case, use `flex_grid.py` of that directory.
+- The text properties are done: tab stops, `text-align-last`, `text-justify`, `hanging` and `each-line` of
+  `text-indent`, `hyphenate-character`, `full-width`, `line-clamp` (`layout/clamp.rs`), and the thickness, the offset,
+  the style, and the gaps of the decorations (`paint/decoration.rs`; `docs/browser-design.md`, section 6, "Inline
+  layout", and section 7, "Text decorations"; tests: `crates/gloria/tests/text_props.rs`). The rare inherited properties
+  are in the group `inherited.text` (`style/text.rs`). A tab is a unit of its own (`linebreak::TAB`), and its width
+  comes from its place in the line: a new loop that adds the widths of units calls `tab_width`. The place of a
+  character in a text fragment has `TextFrag::justify` and `TextFrag::spread`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout

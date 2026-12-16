@@ -1166,6 +1166,8 @@ pub(crate) struct Core {
     pub(crate) images: Vec<Image>,
     /// The SVG documents of the page and their drawings. The paint asks for drawings through a shared reference.
     pub(crate) svgs: RefCell<crate::svg::inline::Store>,
+    /// The gaps of the underlines of the page.
+    pub(crate) ink: RefCell<crate::paint::decoration::InkCache>,
     image_urls: HashMap<String, ImageState>,
     /// The URLs of the images whose bytes came from another origin (`Load::foreign`).
     tainted_images: HashSet<String>,
@@ -2624,6 +2626,7 @@ impl Core {
             svg: &|_, _, _| None,
             canvas: &|_| None,
             outline: &|_, _| None,
+            ink: &|_, _| Rc::from([]),
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
@@ -2937,6 +2940,7 @@ impl Page {
             next_request,
             images: Vec::new(),
             svgs: RefCell::default(),
+            ink: RefCell::default(),
             image_urls: HashMap::new(),
             tainted_images: HashSet::new(),
             canvas_seen: 0,
@@ -4627,6 +4631,7 @@ impl Page {
                 };
                 let host = RefCell::new(core.hosts.text.as_mut());
                 let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
+                let ink = |item: &DisplayItem, band: (f32, f32)| crate::paint::decoration::gaps(&core.ink, &outline, item, band);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
@@ -4634,6 +4639,7 @@ impl Page {
                     svg: &svg,
                     canvas: &canvas,
                     outline: &outline,
+                    ink: &ink,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
