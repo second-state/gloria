@@ -85,16 +85,22 @@
   <div class="cell" id="icon" style="background-color:#1e9632;-webkit-mask:url(badge.svg) center / 32px 32px no-repeat;mask:url(badge.svg) center / 32px 32px no-repeat"></div>
 </div>
 
-<!-- Row 6: what the engine does not draw shows nothing: an image, a pattern, HTML, another file. -->
+<!-- Row 6: what the engine does not draw shows nothing: HTML and another file. -->
 <div class="row">
   <svg id="nothing" width="48" height="48">
-    <image href="scene.png" width="48" height="48"/>
-    <pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="2" height="2"/></pattern>
-    <rect width="48" height="48" fill="url(#p)"/>
     <foreignObject width="48" height="48"><div class="fill" style="width:48px;height:48px"></div></foreignObject>
     <use href="other.svg#shape"/>
   </svg>
   <ul style="margin:0"><li id="item">item</li></ul>
+</div>
+
+<!-- Row 7: text, a pattern, markers, images, and the order of the fill and the stroke. -->
+<div class="row">
+  <svg id="text" width="48" height="48"><text x="24" y="24" font-size="30" font-weight="bold" text-anchor="middle" dominant-baseline="central" fill="#1e64c8">M</text></svg>
+  <svg id="pattern" width="48" height="48"><pattern id="p" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#c82828"/></pattern><rect width="48" height="48" fill="url(#p)"/></svg>
+  <svg id="marker" width="48" height="48"><marker id="m" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1e64c8"/></marker><path d="M4 24H44" stroke="#1e64c8" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>
+  <svg id="image" width="48" height="48"><image href="badge.svg" width="48" height="48"/><image href="scene.png" x="36" width="12" height="12"/></svg>
+  <svg id="order" width="48" height="48"><circle cx="24" cy="24" r="16" fill="#1e9632" stroke="#c82828" stroke-width="12" paint-order="stroke"/></svg>
 </div>
 
 </body>

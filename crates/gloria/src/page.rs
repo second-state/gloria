@@ -1493,7 +1493,7 @@ pub(crate) fn element_policy(dom: &Dom, node: NodeId) -> Option<crate::navigate:
     crate::navigate::ReferrerPolicy::from_token(dom.attr(node, "referrerpolicy")?)
 }
 
-fn data_url(url: &str) -> Option<Vec<u8>> {
+pub(crate) fn data_url(url: &str) -> Option<Vec<u8>> {
     if !url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
         return None;
     }
@@ -1987,6 +1987,9 @@ impl Core {
         if dom.is_html(node, "input") {
             return dom.attr(node, "src").filter(|s| !s.is_empty()).map(|src| (resolve(&self.base_url, src), 1.0));
         }
+        if crate::svg::inline::is_svg(dom, node, "image") {
+            return crate::svg::inline::href(dom, node).map(|href| (resolve(&self.base_url, href), 1.0));
+        }
         let choice = crate::srcset::select(dom, node, &self.device())?;
         Some((resolve(&self.base_url, &choice.url), choice.density))
     }
@@ -2157,6 +2160,12 @@ impl Core {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
                     self.load_image_with(&target, element_policy(dom, n), image_set(dom, n));
+                }
+            } else if crate::svg::inline::is_svg(dom, n, "image") || crate::svg::inline::is_svg(dom, n, "feImage") {
+                // A filter reads only a `data:` URL.
+                let href = crate::svg::inline::href(dom, n).filter(|h| crate::svg::inline::is_svg(dom, n, "image") || h.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")));
+                if let Some(target) = href.map(|h| resolve(&self.base_url, h)) {
+                    self.load_image_with(&target, element_policy(dom, n), false);
                 }
             } else if dom.is_html(n, "video") {
                 if let Some(poster) = dom.attr(n, "poster").filter(|s| !s.is_empty()) {
@@ -4640,7 +4649,7 @@ impl Page {
             for (url, ok) in &done {
                 let mut nodes: Vec<NodeId> = ready.iter().filter(|(_, u)| u == url).map(|(n, _)| *n).collect();
                 for n in dom.composed_descendants(dom.document()) {
-                    let same = dom.is_html(n, "img") && core.element_source(dom, n).is_some_and(|(source, _)| source == *url);
+                    let same = (dom.is_html(n, "img") || crate::svg::inline::is_svg(dom, n, "image")) && core.element_source(dom, n).is_some_and(|(source, _)| source == *url);
                     if same && !nodes.contains(&n) {
                         nodes.push(n);
                     }
@@ -4847,7 +4856,8 @@ impl Page {
                 };
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio);
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
-                let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio);
+                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules };
+                let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around);
                 let canvas = |node: NodeId| {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
                     Some(svgs.borrow_mut().request_canvas(node, version, width, height))
@@ -4901,7 +4911,7 @@ impl Page {
         }
         // The paint asked for drawings of SVG documents: the store draws the new ones now.
         let core = &mut *self.c;
-        core.free_images = core.svgs.get_mut().draw(&mut core.images, &mut core.hosts.text);
+        core.free_images = core.svgs.get_mut().draw(&mut core.images, &mut core.hosts.text, &core.settings.accept_language);
         // The images of the canvases that changed get a copy of the bitmaps.
         for (id, node) in core.svgs.get_mut().take_canvases() {
             if let Some((px, width, height, _)) = crate::canvas::shown(&self.dom, node) {

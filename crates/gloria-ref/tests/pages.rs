@@ -406,6 +406,14 @@ fn svg_page() {
         // `mask-image`: the disc of the file in the green background color of the box. The bar is not transparent.
         let green = (0x1e, 0x96, 0x32);
         assert_eq!((at("icon", 24.0, 24.0), at("icon", 24.0, 12.0), at("icon", 4.0, 4.0)), (green, green, white));
+        // Row 7. The letter M has a full stem at its left side, and the corner of its cell is empty.
+        assert!((12..20).any(|x| at("text", x as f32, 24.0) == blue));
+        assert_eq!(at("text", 2.0, 2.0), white);
+        assert_eq!((at("pattern", 4.0, 4.0), at("pattern", 12.0, 4.0), at("pattern", 36.0, 36.0)), (red, white, red));
+        assert_eq!((at("marker", 10.0, 24.0), at("marker", 13.0, 20.5), at("marker", 24.0, 20.5), at("marker", 34.0, 20.5)), (blue, blue, white, blue));
+        assert_eq!((at("image", 24.0, 24.0), at("image", 24.0, 12.0), at("image", 2.0, 2.0)), (white, blue, white));
+        assert_ne!(at("image", 42.0, 6.0), white);
+        assert_eq!((at("order", 24.0, 10.0), at("order", 24.0, 4.0)), (green, red));
         // The parts that the engine does not draw show nothing.
         let r = rect("nothing");
         for y in 0..(48.0 * ratio) as u32 {

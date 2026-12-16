@@ -1917,6 +1917,11 @@ impl std::ops::DerefMut for ComputedStyle {
 pub struct SvgInherited {
     pub text_anchor: SvgValue,
     pub dominant_baseline: SvgValue,
+    pub marker_start: SvgValue,
+    pub marker_mid: SvgValue,
+    pub marker_end: SvgValue,
+    pub paint_order: SvgValue,
+    pub color_interpolation_filters: SvgValue,
 }
 
 /// The presentation properties of SVG that few drawings set and that are not inherited. `RarerStyle` shares the group.
@@ -1924,6 +1929,11 @@ pub struct SvgInherited {
 pub struct SvgRare {
     pub alignment_baseline: SvgValue,
     pub baseline_shift: SvgValue,
+    pub vector_effect: SvgValue,
+    pub mask_type: SvgValue,
+    pub flood_color: SvgValue,
+    pub flood_opacity: SvgValue,
+    pub lighting_color: SvgValue,
 }
 
 /// The inherited properties of `ComputedStyle` that few pages set. Each property of this group is inherited: a

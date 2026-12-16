@@ -809,7 +809,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Chrome, not the sizes of CSS Sizing 3, section 5.1 (`LayoutCx::ratio_only`). The display list has no item for SVG.
   `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
   does not show. The text of SVG (`svg/text.rs`) has the outlines of `TextHost::outline`; an SVG file gets the fonts
-  of the host only (`PageText::plain`). `image`, `filter`, `pattern`, `marker`, and animations are not drawn. An SVG image
+  of the host only (`PageText::plain`). Patterns, markers, and `image` are in `svg/server.rs` and `svg/marker.rs`; a
+  file has pictures only from `data:` URLs (`Document::read_pictures`), and an `svg` element has the loaded images of
+  the page. A new reference by id goes through `Renderer::enter`, a new buffer through `Renderer::new_layer`, and a
+  new loop over pixels takes its work from `Renderer::work`. `filter` and animations are not drawn. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
   `stack_probe.rs` has the cases `svg-*`. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
 - Canvas: `HTMLCanvasElement` and `CanvasRenderingContext2D` are done (`crates/gloria/src/canvas/`, `js/canvas.rs`,

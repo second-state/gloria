@@ -1408,7 +1408,7 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
         let context = slot(vm, v, SLOT_CANVAS);
         return canvas_picture(vm, context, w, h);
     }
-    if !vm.is_html(node, "img") {
+    if !vm.is_html(node, "img") && !crate::svg::inline::is_svg(vm, node, "image") {
         return vm.type_err("The image is not an img element, a canvas, or an ImageBitmap");
     }
     // The work of the drawing of an SVG image.

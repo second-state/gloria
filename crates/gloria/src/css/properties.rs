@@ -656,6 +656,16 @@ properties! {
     DominantBaseline, "dominant-baseline", inherited.svg.dominant_baseline, true, Syn::Svg("dominant-baseline");
     AlignmentBaseline, "alignment-baseline", rarer.svg.alignment_baseline, false, Syn::Svg("alignment-baseline");
     BaselineShift, "baseline-shift", rarer.svg.baseline_shift, false, Syn::Svg("baseline-shift");
+    MarkerStart, "marker-start", inherited.svg.marker_start, true, Syn::Svg("marker-start");
+    MarkerMid, "marker-mid", inherited.svg.marker_mid, true, Syn::Svg("marker-mid");
+    MarkerEnd, "marker-end", inherited.svg.marker_end, true, Syn::Svg("marker-end");
+    PaintOrder, "paint-order", inherited.svg.paint_order, true, Syn::Svg("paint-order");
+    ColorInterpolationFilters, "color-interpolation-filters", inherited.svg.color_interpolation_filters, true, Syn::Svg("color-interpolation-filters");
+    VectorEffect, "vector-effect", rarer.svg.vector_effect, false, Syn::Svg("vector-effect");
+    MaskType, "mask-type", rarer.svg.mask_type, false, Syn::Svg("mask-type");
+    FloodColor, "flood-color", rarer.svg.flood_color, false, Syn::Svg("flood-color");
+    FloodOpacity, "flood-opacity", rarer.svg.flood_opacity, false, Syn::Svg("flood-opacity");
+    LightingColor, "lighting-color", rarer.svg.lighting_color, false, Syn::Svg("lighting-color");
     StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
     StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }
@@ -777,6 +787,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundAttachment,
             ]
         }
+        "marker" => vec![P::MarkerStart, P::MarkerMid, P::MarkerEnd],
         "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat, P::MaskOrigin, P::MaskClip, P::MaskComposite, P::MaskMode],
         "font" => vec![
             P::FontStyle,
@@ -841,13 +852,13 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 67] = [
+pub const SHORTHANDS: [&str; 68] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
-    "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "overscroll-behavior", "padding",
+    "margin", "margin-block", "margin-inline", "marker", "mask", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "scroll-margin", "scroll-margin-block",
     "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
@@ -3082,6 +3093,11 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         }
         "background" => parse_background(input, out),
         "border-image" => parse_border_image(input, out),
+        "marker" => {
+            let value = parse_longhand(P::MarkerStart.syntax(), input, false)?;
+            out.extend([P::MarkerStart, P::MarkerMid, P::MarkerEnd].map(|p| (p, value.clone())));
+            Ok(())
+        }
         "mask" => parse_mask(input, out),
         "font" => {
             let (mut style, mut weight, mut caps, mut width) = (None, None, None, None);

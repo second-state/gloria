@@ -2620,6 +2620,8 @@ interfaces did not change: the host draws an `Image` item.
 | `raster.rs` | The rasterizer: 16 lines for each row of pixels and an exact part of each pixel in the row. The fill rules are `nonzero` and `evenodd`. It has layers, masks, and gradients. |
 | `render.rs` | The walk through the tree of a document. |
 | `text.rs` | The layout of `text`, `tspan`, and `textPath`. |
+| `server.rs` | Patterns, the `image` element, and the conditions (`systemLanguage`). |
+| `marker.rs` | The vertices of a path and the markers on them. |
 | `inline.rs` | The `svg` element of an HTML document, and the store of the drawings of a page. |
 
 **The two sources.** One renderer draws the two:
@@ -2647,11 +2649,15 @@ interfaces did not change: the host draws an `Image` item.
    element is a style sheet of the document. The SVG properties are `fill`, `stroke`, `fill-opacity`,
    `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
    `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, `stop-opacity`, `text-anchor`, `dominant-baseline`,
-   `alignment-baseline`, and `baseline-shift`. A computed style keeps the text of their values. The font properties,
+   `alignment-baseline`, `baseline-shift`, `marker-start`, `marker-mid`, `marker-end`, `paint-order`,
+   `vector-effect`, `mask-type`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
+   `lighting-color`. A computed style keeps the text of their values. The font properties,
    `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
    is a number of pixels in their attributes. `clip-path` and `mask` of an element in an `svg` element come only from the attributes.
-   A reference (`use`, a paint, a clip path, a mask) can name an element of another `svg` element of the same
-   document, also one with `display: none`.
+   A reference (`use`, a paint, a clip path, a mask, a marker) can name an element of another `svg` element of the same
+   document, also one with `display: none`. The elements in an element with `display: none` have no style in the
+   tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`), and it keeps
+   them for one version of the tree and of the rules, for at most 20 000 elements.
 
 **Drawings.** The paint asks the store of the page (`svg::inline::Store`) for a drawing of a source at the size of
 its box in device pixels. The store keeps a drawing by its source and its size, so a new size or a new device pixel
@@ -2661,13 +2667,30 @@ the display list does not show. The id of a freed image can name a new image lat
 The base image of an SVG file (`Page::image` with the id that the layout uses) is empty; the items of the display
 list name the drawings.
 
-**What the renderer draws.** `svg` (also inside another), `g`, `a`, `switch` (its first child), `path`, `rect` with
+**What the renderer draws.** `svg` (also inside another), `g`, `a`, `switch`, `image`, `path`, `rect` with
 round corners, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `use` with `defs` and `symbol`, `viewBox` with
 `preserveAspectRatio`, the `transform` attribute with all functions, `fill`, `fill-rule`, `fill-opacity`, `stroke`
 and its properties, `opacity` of a group, `display`, `visibility`, `linearGradient` and `radialGradient`
 (`gradientUnits`, `gradientTransform`, `spreadMethod`, and `href` to another gradient), `clipPath`
-(`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance of its content), the CSS colors, and
-lengths with units and percentages.
+(`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance or the alpha of its content in
+its region), `pattern`, `marker`, `paint-order`, `vector-effect: non-scaling-stroke`, the CSS colors, and lengths
+with units and percentages.
+
+- **`pattern`.** The renderer draws one tile into its own buffer with the resolution of the drawing, and the buffer
+  is the paint of the shape. The origin of the content is the corner of the tile, as in Chrome. All attributes are
+  done, and `href` to another pattern. The content outside of the tile does not show (`overflow` has no effect).
+- **`marker`.** `orient` (`auto`, `auto-start-reverse`, an angle), `markerUnits`, `viewBox`, `refX` and `refY` with
+  keywords, and `overflow` are done. The curves of one arc have no vertex between them. Not done: `context-fill` and
+  `context-stroke`.
+- **`image`.** In an SVG file, only a `data:` URL has a picture: the engine decodes it when it reads the file, and no
+  other URL starts a request. In an `svg` element, the page loads the file as it loads the file of an `img` element:
+  with the security policies, the referrer policy, the cache, and the `load` and `error` events. The element is an
+  image source of a canvas with the origin-clean flag of its file. An SVG file as the picture is drawn at the size
+  that the page shows, with its own ids and with the fonts of the host. An SVG file without a `viewBox` keeps its
+  ratio; Chrome stretches it for `slice`. Not done: `image-rendering`.
+- **Conditions.** `systemLanguage` reads the languages of the page (`NavSettings::accept_language`). An element with
+  `requiredExtensions` does not show. `switch` shows its first child that the engine can draw and whose conditions
+  are true: it skips a `foreignObject`.
 
 **Text.** The shapes of the glyphs come from `TextHost::outline`, as for a canvas. A host without outlines (the
 default of the interface) shows no text in a drawing; the other shapes show. `text.rs` makes runs: the host shapes a
@@ -2685,7 +2708,7 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
-- `image`, `foreignObject`, `marker`, and a `pattern` as a paint (the fallback color after the `url()` applies).
+- `foreignObject`.
 - The `filter` element, and the `filter` property on an element in an `svg` element: the element shows without the
   filter. The `filter` property of the `svg` element itself applies (section 6, "Filters and blend modes").
 - Animations (SMIL elements, and CSS animations and transitions of the SVG properties: a property takes its
@@ -2709,10 +2732,14 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 | The pixels of all drawings of a page | 48 MiB of pixels (192 MiB of memory) | A drawing over the limit does not show. |
 | The elements that one drawing visits (a `use` counts each time) | 200 000 | The rest does not show. |
 | The segments of one path, and the points of one drawing | 500 000 and 4 000 000 | The rest does not show. |
-| The steps of the rasterizer for one drawing | 400 000 000 | The rest does not show. |
+| The steps of the rasterizer for one drawing: the sides on each line, and a part of each pixel that a fill, a layer, or a picture changes | 400 000 000 | The rest does not show. |
 | The characters of the text, and the values of the position lists | 200 000 (a `use` counts each time) | The rest does not show. |
-| Open references (`use`, clip path, mask) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
-| Layers at one time (groups with opacity or a mask) | 8 | A deeper group draws without its own layer. |
+| The markers and the `image` elements | They count as elements that the drawing visits. | The rest does not show. |
+| The pictures of a file, and their pixels with the ones of the files in it | 64 and 64 MiB of pixels | The other pictures do not show. |
+| SVG files in SVG files | 4 | A deeper file does not show. The counters of a drawing count for all files in it. |
+| The tile of a pattern | 2048 pixels on a side | A larger tile is drawn with fewer pixels. |
+| Open references (`use`, clip path, mask, pattern, marker) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
+| Layers at one time (groups with opacity, a clip path, or a mask, and the tiles of patterns) | 64, with 64 MiB of pixels | A deeper group does not show. |
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
 | The rules of the style sheets of a file, the numbers of a dash list, the functions of a transform | 1024, 64, 256 | |
 
@@ -2917,7 +2944,7 @@ computed style of the element (10 pixels for an element that is not in the docum
 `TextHost::measure` and `metrics`. A host without `outline` gets one warning in the console log, the text draws
 nothing, and `measureText` still works.
 
-**The image sources.** `drawImage` and `createPattern` take an `img` element (a decoded image file or an SVG file),
+**The image sources.** `drawImage` and `createPattern` take an `img` element or an `image` element of SVG (a decoded image file or an SVG file),
 a `canvas` element, and nothing else. An SVG file is drawn at the size of the draw, so it stays sharp. An `img`
 that is not complete draws nothing; an `img` that failed throws `InvalidStateError`. Other objects throw `TypeError`.
 
@@ -3141,8 +3168,8 @@ of `self.fonts` in a worker ("Web fonts", "The CSS Font Loading API"). The globa
 - `imageSmoothingQuality` keeps its value, and each quality is bilinear.
 - `toDataURL` and `toBlob` write PNG for each type: the standard asks for PNG when a type is not supported.
 - WebGL and `captureStream` are not defined. `getContext` gives `null` for `webgl`, `webgl2`, and `webgpu`.
-- A `video`, an `image` element of SVG, and an `ImageData` are not image sources of `drawImage` (`TypeError`).
-  A `video`, an `image` element of SVG, and a `VideoFrame` are not sources of `createImageBitmap`.
+- A `video` and an `ImageData` are not image sources of `drawImage` (`TypeError`).
+  A `video` and a `VideoFrame` are not sources of `createImageBitmap`.
 - `requestAnimationFrame` is not in the global scope of a worker: a worker draws its frames from timers and
   messages.
 - A frame of an `OffscreenCanvas` does not change the natural size of its placeholder.

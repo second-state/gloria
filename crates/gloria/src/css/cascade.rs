@@ -857,6 +857,33 @@ impl RuleSet {
         }
     }
 
+    /// The styles of an element and its descendants without a style, because an element around them has
+    /// `display: none`. A drawing of SVG can show such an element (`svg::inline`). The styles do not go into the
+    /// style slots, and they have no transitions, no animations, and no containers. At most `room` elements.
+    pub(crate) fn hidden_styles(&self, dom: &Dom, scopes: &Scopes, target: NodeId, room: usize) -> HashMap<NodeId, Rc<ComputedStyle>> {
+        let mut out: HashMap<NodeId, Rc<ComputedStyle>> = HashMap::new();
+        // The elements around the target without a style, from the outer one.
+        let mut todo: Vec<NodeId> = std::iter::successors(Some(target), |n| dom.flat_parent_element(*n)).take_while(|n| dom.style(*n).is_none()).collect();
+        let Some(root) = dom.root_element().filter(|_| !todo.is_empty()) else { return out };
+        todo.reverse();
+        todo.extend(dom.descendants(target).into_iter().filter(|n| *n != target && dom.is_element(*n)));
+        let mut containers = Containers::default();
+        let mut cx = self.context(dom, scopes, None, &mut containers, None);
+        (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
+        for node in todo.into_iter().take(room) {
+            let parent = dom.flat_parent_element(node).and_then(|p| out.get(&p).or_else(|| dom.style(p)).cloned());
+            let Some(parent) = parent else { continue };
+            cx.matcher.set_ancestors(dom, node);
+            let decls = cx.collect(dom, node, None);
+            let mut style = cx.compute(&decls, &parent, false);
+            cx.recycle(decls);
+            style.note_parent(&parent);
+            out.insert(node, Rc::new(style));
+        }
+        out
+    }
+
     /// Computes the styles of a part of the document. The other elements have current styles in their style slots.
     /// For a root with `true`, the function computes the style of the root and of all its descendants. For a root
     /// with `false`, it computes the style of the root, and the styles of the children of each element whose style

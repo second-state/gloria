@@ -317,9 +317,9 @@ impl Renderer<'_> {
     }
 
     fn metrics(&mut self, st: &State) -> crate::host::FontMetrics {
-        let font = font_id(self.host, &st.text);
+        let font = font_id(self.host(), &st.text);
         let (size, k) = host_size(st.font_size);
-        let m = self.host.metrics(font, size);
+        let m = self.host().metrics(font, size);
         crate::host::FontMetrics { ascent: m.ascent * k, descent: m.descent * k, line_gap: 0.0, x_height: m.x_height * k }
     }
 
@@ -356,7 +356,7 @@ impl Renderer<'_> {
             };
             joined = ch.c == '\u{200D}';
             if starts {
-                let font = font_id(self.host, &leaf.state.text);
+                let font = font_id(self.host(), &leaf.state.text);
                 let metrics = self.metrics(&leaf.state);
                 out.push(Piece {
                     run: Run {
@@ -384,7 +384,7 @@ impl Renderer<'_> {
             let run = &mut p.run;
             let (size, k) = host_size(run.state.font_size);
             let spaces = run.text.chars().filter(|c| matches!(c, ' ' | '\u{a0}')).count();
-            run.width = self.host.measure(run.font, size, &run.text) * k + run.letter_spacing * run.text.chars().count() as f32 + run.word_spacing * spaces as f32;
+            run.width = self.host().measure(run.font, size, &run.text) * k + run.letter_spacing * run.text.chars().count() as f32 + run.word_spacing * spaces as f32;
         }
         out
     }
@@ -493,7 +493,7 @@ impl Renderer<'_> {
         // from right to left.
         let marked = if run.rtl { format!("\u{202E}{}", run.text) } else { String::new() };
         let text = if run.rtl { &marked } else { &run.text };
-        let Some(commands) = self.host.outline(run.font, size, text, run.letter_spacing / k, run.word_spacing / k) else { return Vec::new() };
+        let Some(commands) = self.host().outline(run.font, size, text, run.letter_spacing / k, run.word_spacing / k) else { return Vec::new() };
         let tf = run.tf.then(&Tf::scale(k, k));
         let at = |x: f32, y: f32| tf.apply(x, y);
         crate::paint::text_clip::segments(&commands)

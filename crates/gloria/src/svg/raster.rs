@@ -262,12 +262,95 @@ impl Gradient {
     }
 }
 
+/// Pixels as a paint: the tile of a pattern, or an image.
+#[derive(Clone, Debug)]
+pub struct Texture {
+    /// RGBA with premultiplied alpha.
+    px: Vec<u8>,
+    w: usize,
+    h: usize,
+    /// From pixel coordinates to the coordinates of the texture. The pixel `i` is between `i` and `i + 1`.
+    inverse: Tf,
+    repeat: bool,
+}
+
+impl Texture {
+    /// `to_pixels` moves the coordinates of the texture to the pixels of the buffer. `None`: the texture has no
+    /// pixel, or the transform has no inverse. An image that the drawing shows at less than one half of its size
+    /// loses one half of its columns or rows first: each of them keeps its part of the color.
+    pub fn new(mut px: Vec<u8>, mut w: usize, mut h: usize, mut to_pixels: Tf, repeat: bool) -> Option<Texture> {
+        if w == 0 || h == 0 || px.len() != w * h * 4 {
+            return None;
+        }
+        while !repeat {
+            let (kx, ky) = (to_pixels.a.hypot(to_pixels.b), to_pixels.c.hypot(to_pixels.d));
+            let (nw, nh) = (if kx <= 0.5 { w.div_ceil(2) } else { w }, if ky <= 0.5 { h.div_ceil(2) } else { h });
+            if (nw, nh) == (w, h) {
+                break;
+            }
+            let (sx, sy) = (if nw < w { 2 } else { 1 }, if nh < h { 2 } else { 1 });
+            let mut small = vec![0u8; nw * nh * 4];
+            for y in 0..nh {
+                let (y0, y1) = (y * sy, (y * sy + sy - 1).min(h - 1));
+                for x in 0..nw {
+                    let (x0, x1) = (x * sx, (x * sx + sx - 1).min(w - 1));
+                    let at = [(y0 * w + x0) * 4, (y0 * w + x1) * 4, (y1 * w + x0) * 4, (y1 * w + x1) * 4];
+                    for j in 0..4 {
+                        let sum: u32 = at.iter().map(|i| px[i + j] as u32).sum();
+                        small[(y * nw + x) * 4 + j] = ((sum + 2) / 4) as u8;
+                    }
+                }
+            }
+            to_pixels = to_pixels.then(&Tf::scale(w as f32 / nw as f32, h as f32 / nh as f32));
+            (px, w, h) = (small, nw, nh);
+        }
+        Some(Texture { px, w, h, inverse: to_pixels.invert()?, repeat })
+    }
+
+    /// The color at a point in pixel coordinates, with premultiplied alpha: a mix of the four pixels around it.
+    fn at(&self, x: f32, y: f32) -> [f32; 4] {
+        let (u, v) = self.inverse.apply(x, y);
+        if !(u.is_finite() && v.is_finite()) {
+            return [0.0; 4];
+        }
+        let (w, h) = (self.w as f32, self.h as f32);
+        let (u, v) = if self.repeat { (u.rem_euclid(w), v.rem_euclid(h)) } else { (u.clamp(0.0, w), v.clamp(0.0, h)) };
+        let (fu, fv) = (u - 0.5, v - 0.5);
+        let (iu, iv) = (fu.floor(), fv.floor());
+        let (mut tu, mut tv) = (fu - iu, fv - iv);
+        // The error of the numbers must not make a sharp tile soft.
+        for t in [&mut tu, &mut tv] {
+            if *t < 0.004 {
+                *t = 0.0;
+            } else if *t > 0.996 {
+                *t = 1.0;
+            }
+        }
+        let place = |i: f32, n: usize| {
+            let i = i as i64;
+            (if self.repeat { i.rem_euclid(n as i64) } else { i.clamp(0, n as i64 - 1) }) as usize
+        };
+        let (x0, x1, y0, y1) = (place(iu, self.w), place(iu + 1.0, self.w), place(iv, self.h), place(iv + 1.0, self.h));
+        let mut out = [0.0f32; 4];
+        for (x, y, k) in [(x0, y0, (1.0 - tu) * (1.0 - tv)), (x1, y0, tu * (1.0 - tv)), (x0, y1, (1.0 - tu) * tv), (x1, y1, tu * tv)] {
+            if k > 0.0 {
+                let p = &self.px[(y * self.w + x) * 4..][..4];
+                for j in 0..4 {
+                    out[j] += p[j] as f32 * k;
+                }
+            }
+        }
+        out.map(|c| c / 255.0)
+    }
+}
+
 /// What fills a shape.
 #[derive(Clone, Debug)]
 pub enum Paint {
     /// Red, green, blue, and alpha from 0 to 1. The alpha is not premultiplied.
     Solid([f32; 4]),
     Gradient(Box<Gradient>),
+    Texture(Box<Texture>),
 }
 
 /// The rectangle of the pixels that changed. It is empty if `x1` is not more than `x0`.
@@ -310,11 +393,13 @@ impl Layer {
         Layer { w, h, px: vec![0; w * h * 4], dirty: Dirty::default() }
     }
 
-    /// Fills a shape with a paint.
+    /// Fills a shape with a paint. The steps of `work` count the sides and the pixels.
     pub fn fill(&mut self, edges: &mut Vec<Edge>, even_odd: bool, paint: &Paint, opacity: f32, work: &mut u64) {
         let (w, h) = (self.w, self.h);
         let (px, dirty) = (&mut self.px, &mut self.dirty);
+        let mut pixels = 0;
         scan(edges, even_odd, w, h, work, &mut |y, x0, cov| {
+            pixels += cov.len() as u64;
             dirty.add(x0, y, x0 + cov.len(), y + 1);
             let row = &mut px[(y * w + x0) * 4..(y * w + x0 + cov.len()) * 4];
             match paint {
@@ -334,16 +419,25 @@ impl Layer {
                         }
                     }
                 }
+                Paint::Texture(t) => {
+                    for (i, (p, &k)) in row.as_chunks_mut::<4>().0.iter_mut().zip(cov).enumerate() {
+                        if k > 0.0 {
+                            blend(p, &t.at((x0 + i) as f32 + 0.5, y as f32 + 0.5), k * opacity);
+                        }
+                    }
+                }
             }
         });
+        *work = work.saturating_sub(pixels / if matches!(paint, Paint::Solid(_)) { 8 } else { 2 });
     }
 
     /// Draws a layer of the same size on top of this layer. The mask and the opacity make the top layer weaker.
-    pub fn composite(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>) {
+    pub fn composite(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>, work: &mut u64) {
         let d = top.dirty;
         if d.x1 <= d.x0 || top.w != self.w || top.h != self.h {
             return;
         }
+        *work = work.saturating_sub(((d.x1 - d.x0) * (d.y1 - d.y0)) as u64 / 4);
         for y in d.y0..d.y1 {
             for x in d.x0..d.x1 {
                 let i = y * self.w + x;
@@ -408,14 +502,19 @@ impl Mask {
         }
     }
 
-    /// The mask of the `mask` element: the luminance of each pixel of a layer, multiplied by its alpha.
-    pub fn from_luminance(layer: &Layer) -> Mask {
+    /// The mask of the `mask` element: the luminance of each pixel of a layer, multiplied by its alpha. With
+    /// `alpha`, only the alpha.
+    pub fn of_layer(layer: &Layer, alpha: bool) -> Mask {
         let mut mask = Mask::new(layer.w, layer.h);
         let d = layer.dirty;
         for y in d.y0..d.y1 {
             for x in d.x0..d.x1 {
                 let i = y * layer.w + x;
                 let p = &layer.px[i * 4..i * 4 + 4];
+                if alpha {
+                    mask.a[i] = p[3];
+                    continue;
+                }
                 // The colors have premultiplied alpha, so the sum has the alpha in it.
                 mask.a[i] = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 + 0.5).min(255.0) as u8;
             }
@@ -535,7 +634,7 @@ mod tests {
         add_polygon(&mut edges, &square(0.0, 0.0, 1.0, 1.0), &Tf::IDENTITY);
         mask.add(&mut edges, false, &mut { u64::MAX });
         assert_eq!(mask.a, [255, 0]);
-        base.composite(&top, 0.5, Some(&mask));
+        base.composite(&top, 0.5, Some(&mask), &mut 1000);
         assert_eq!(px(&base, 0, 0), [128, 0, 0, 128]);
         assert_eq!(px(&base, 1, 0), [0, 0, 0, 0]);
         // The union of two shapes, and the luminance of a white layer.
@@ -543,7 +642,7 @@ mod tests {
         mask.add(&mut edges, false, &mut { u64::MAX });
         assert_eq!(mask.a, [255, 255]);
         let white = fill(2, 1, &[&square(1.0, 0.0, 2.0, 1.0)], false, &Paint::Solid([1.0, 1.0, 1.0, 1.0]));
-        let luminance = Mask::from_luminance(&white);
+        let luminance = Mask::of_layer(&white, false);
         assert_eq!(luminance.a, [0, 255]);
         mask.intersect(&luminance);
         assert_eq!(mask.a, [0, 255]);

@@ -341,7 +341,7 @@ fn the_limits_for_input_that_is_not_trusted() {
     assert_eq!(draw(&deep, 8, 8).width, 8);
     assert!(Document::parse(format!("<svg>{}{}</svg>", "<g>".repeat(600), "</g>".repeat(600)).as_bytes()).is_none());
     // Groups with opacity that nest deeper than the limit of the layers show nothing, and they do not fail.
-    let deep = format!("<svg>{}<rect width='8' height='8' fill='red'/>{}</svg>", "<g opacity='0.9'>".repeat(40), "</g>".repeat(40));
+    let deep = format!("<svg>{}<rect width='8' height='8' fill='red'/>{}</svg>", "<g opacity='0.9'>".repeat(70), "</g>".repeat(70));
     assert!(draw(&deep, 8, 8).rgba.iter().all(|b| *b == 0));
 }
 
@@ -491,4 +491,165 @@ fn text_that_is_not_trusted() {
     assert_eq!(draw8("<text id='t' y='8'><textPath href='#t'>ab</textPath></text>").width, 8);
     let deep = format!("<text y='8' font-size='16' fill='red'>{}a{}</text>", "<tspan>".repeat(400), "</tspan>".repeat(400));
     assert_eq!(px(&draw8(&deep), 1, 4), RED);
+}
+
+/// A PNG file with a red pixel at the left and a blue pixel at the right.
+const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR42mP4z8AAQv8BD/kD/Zh51wAAAAAASUVORK5CYII=";
+
+/// The rows of the drawing of a content in an `svg` element of `w` by `h` pixels.
+fn grid(w: u32, h: u32, content: &str) -> Vec<String> {
+    picture(&draw(&format!("<svg width='{w}' height='{h}'>{content}</svg>"), w, h))
+}
+
+#[test]
+fn patterns() {
+    let tile = "<rect width='2' height='2' fill='red'/><rect x='2' y='2' width='2' height='2' fill='blue'/>";
+    let fill = "<rect width='8' height='4' fill='url(#p)'/>";
+    let checks = ["RR..RR..", "RR..RR..", "..BB..BB", "..BB..BB"];
+    assert_eq!(grid(8, 4, &format!("<pattern id='p' width='4' height='4' patternUnits='userSpaceOnUse'>{tile}</pattern>{fill}")), checks);
+    // Parts of the bounding box, a view box, and parts of the bounding box for the content.
+    assert_eq!(grid(8, 4, &format!("<pattern id='p' width='.5' height='1'>{tile}</pattern>{fill}")), checks);
+    assert_eq!(grid(8, 4, &format!("<pattern id='p' width='50%' height='100%' viewBox='0 0 4 4'>{tile}</pattern>{fill}")), checks);
+    let content = "<rect width='.25' height='.5' fill='red'/><rect x='.25' y='.5' width='.25' height='.5' fill='blue'/>";
+    assert_eq!(grid(8, 4, &format!("<pattern id='p' width='.5' height='1' patternContentUnits='objectBoundingBox'>{content}</pattern>{fill}")), checks);
+    // The position of the tile moves the content. A transform, and a pattern that takes its content from another one.
+    assert_eq!(grid(8, 4, &format!("<pattern id='p' x='2' width='4' height='4' patternUnits='userSpaceOnUse'>{tile}</pattern>{fill}"))[0], "..RR..RR");
+    assert_eq!(grid(8, 4, &format!("<pattern id='q' width='2' height='2' patternUnits='userSpaceOnUse'><rect width='1' height='2' fill='red'/></pattern><pattern id='p' href='#q' patternTransform='scale(2)'/>{fill}"))[3], "RR..RR..");
+    // The opacity of the fill, and a stroke with a pattern.
+    let image = draw(&format!("<svg width='8' height='4'><pattern id='p' width='4' height='4' patternUnits='userSpaceOnUse'>{tile}</pattern><rect width='8' height='4' fill='url(#p)' fill-opacity='.5'/></svg>"), 8, 4);
+    assert_eq!(px(&image, 0, 0), [255, 0, 0, 128]);
+    assert_eq!(grid(8, 4, &format!("<pattern id='p' width='4' height='4' patternUnits='userSpaceOnUse'>{tile}</pattern><path d='M0 1H8' stroke='url(#p)' stroke-width='2'/>"))[0], "RR..RR..");
+    // A pattern without a size or without content gives no paint. One that fills itself ends.
+    for p in ["<pattern id='p' height='1'><rect width='9' height='9'/></pattern>", "<pattern id='p' width='1' height='1'/>", "<pattern id='p' width='1' height='1'><rect width='9' height='9' fill='url(#p)'/></pattern>"] {
+        assert_eq!(grid(8, 4, &format!("{p}{fill}")), ["........"; 4], "{p}");
+    }
+}
+
+#[test]
+fn markers() {
+    let square = |attrs: &str| format!("<marker id='m' markerWidth='2' markerHeight='2' markerUnits='userSpaceOnUse' {attrs}><rect width='2' height='2' fill='red'/></marker>");
+    let path = |attrs: &str| format!("<path d='M1 1H5V5' fill='none' {attrs}/>");
+    let all = "marker-start='url(#m)' marker-mid='url(#m)' marker-end='url(#m)'";
+    assert_eq!(grid(8, 8, &format!("{}{}", square(""), path(all))), ["........", ".RR..RR.", ".RR..RR.", "........", "........", ".....RR.", ".....RR.", "........"]);
+    assert_eq!(grid(8, 8, &format!("{}{}", square("refX='1' refY='1'"), path("style='marker-end:url(#m)'"))), ["........", "........", "........", "........", "....RR..", "....RR..", "........", "........"]);
+    // The size is a multiple of the width of the stroke, and the view box scales the content.
+    let marker = "<marker id='m' viewBox='0 0 10 10' refX='center' refY='5' markerWidth='2' markerHeight='2'><rect width='10' height='10' fill='red'/></marker>";
+    assert_eq!(grid(8, 4, &format!("{marker}<line x1='4' y1='2' x2='9' y2='2' stroke-width='2' marker-start='url(#m)'/>")), ["..RRRR.."; 4]);
+    // The viewport of the marker clips its content, unless `overflow` is `visible`.
+    let wide = |attrs: &str| format!("<marker id='m' markerWidth='2' markerHeight='1' {attrs}><rect width='4' height='1' fill='red'/></marker><line x2='1' marker-start='url(#m)'/>");
+    assert_eq!((grid(8, 1, &wide("")), grid(8, 1, &wide("overflow='visible'"))), (vec!["RR......".to_string()], vec!["RRRR....".to_string()]));
+    // `orient`: the arrow has its tip at the right, so after the turn the tip is at the bottom.
+    let arrow = |orient: &str| format!("<marker id='m' orient='{orient}' markerWidth='9' markerHeight='9' overflow='visible' markerUnits='userSpaceOnUse'><rect y='-1' width='4' height='2' fill='blue'/></marker>");
+    assert_eq!(grid(4, 6, &format!("{}<path d='M2 0V2' marker-end='url(#m)'/>", arrow("auto"))), ["....", "....", ".BB.", ".BB.", ".BB.", ".BB."]);
+    assert_eq!(grid(6, 2, &format!("{}<path d='M4 1H6' marker-start='url(#m)'/>", arrow("auto-start-reverse")))[0], "BBBB..");
+    assert_eq!(grid(4, 4, &format!("{}<path d='M2 0H6' marker-start='url(#m)'/>", arrow("0.25turn")))[3], ".BB.");
+    // The content inherits from the `marker` element. Only the four shapes with vertices have markers.
+    let content = "<g fill='blue'><marker id='m' markerWidth='1' markerHeight='1'><rect width='1' height='1'/></marker></g>";
+    assert_eq!(grid(2, 1, &format!("{content}<g fill='red' marker-end='url(#m)'><polyline points='0 0 1 0'/><rect width='0' height='1'/></g>")), [".B"]);
+    assert_eq!(grid(2, 1, &format!("{content}<rect width='2' height='1' fill='none' marker-start='url(#m)'/>")), [".."]);
+}
+
+#[test]
+fn image_elements() {
+    let image = |attrs: &str, url: &str| format!("<image {attrs} href=\"{url}\"/>");
+    assert_eq!(grid(8, 4, &image("width='8' height='4'", PNG))[0].replace('?', ""), "RR" .to_string() + "BB");
+    assert_eq!(grid(4, 4, &image("width='4' height='4' preserveAspectRatio='none' transform='translate(1 0)'", PNG)).len(), 4);
+    // The natural size, one side from the ratio, and the alignment of the view box.
+    assert_eq!(grid(4, 2, &image("", PNG)), ["RB..", "...."]);
+    let file = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='1'%3E%3Crect width='1' height='1' fill='red'/%3E%3Crect x='1' width='1' height='1' fill='blue'/%3E%3C/svg%3E";
+    assert_eq!(grid(8, 2, &image("width='4'", file)), ["RRBB....", "RRBB...."]);
+    assert_eq!(grid(8, 4, &image("x='1' width='4' height='4'", file)), [".........".get(..8).unwrap(), ".RRBB...", ".RRBB...", "........"]);
+    assert_eq!(grid(8, 4, &image("width='4' height='4' preserveAspectRatio='xMinYMin slice'", file)), ["RRRR...."; 4]);
+    // A file with only a view box fills the rectangle.
+    let file = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3Crect width='1' height='1' fill='green'/%3E%3C/svg%3E";
+    assert_eq!(grid(6, 2, &image("width='6' height='2'", file)), ["..GG.."; 2]);
+    // The ids of a file are not the ids of the document, and the picture is in a group with an opacity.
+    let drawing = draw(&format!("<svg width='4' height='2'><linearGradient id='g'><stop stop-color='red'/></linearGradient><g opacity='.5'>{}</g></svg>", image("width='4' height='2'", "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='9' height='9' fill='url(%23g) blue'/%3E%3C/svg%3E")), 4, 2);
+    assert_eq!(px(&drawing, 1, 1), [0, 0, 255, 128]);
+    // A URL of another file has no picture: a file loads nothing.
+    for url in ["a.png", "http://a.test/a.png", "data:image/png;base64,AAAA", "data:,", "#a"] {
+        assert_eq!(grid(4, 2, &image("width='4' height='2'", url)), ["...."; 2], "{url}");
+    }
+    // A picture that is much larger than its place keeps the colors of all its pixels.
+    let mut stripes = String::from("data:image/svg+xml,");
+    stripes.push_str("%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/%3E");
+    assert_eq!(grid(4, 1, &image("width='4' height='1'", &stripes)), ["...."]);
+}
+
+#[test]
+fn a_smaller_picture_has_the_mean_of_its_pixels() {
+    // Eight columns, black and white, in one pixel.
+    let px: Vec<u8> = (0..64).flat_map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+    let texture = raster::Texture::new(px, 8, 8, Tf::scale(0.125, 0.125), false).expect("a texture");
+    let mut layer = raster::Layer::new(1, 1);
+    let mut edges = Vec::new();
+    raster::add_polygon(&mut edges, &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], &Tf::IDENTITY);
+    layer.fill(&mut edges, false, &raster::Paint::Texture(Box::new(texture)), 1.0, &mut 1000);
+    assert!((126..=130).contains(&layer.px[0]), "{:?}", layer.px);
+}
+
+#[test]
+fn switch_paint_order_and_vector_effect() {
+    let rect = |attrs: &str, color: &str| format!("<rect width='2' height='1' fill='{color}' {attrs}/>");
+    let switch = |items: &[(&str, &str)]| grid(2, 1, &format!("<switch>{}</switch>", items.iter().map(|(a, c)| rect(a, c)).collect::<String>()))[0].clone();
+    assert_eq!(switch(&[("systemLanguage='de'", "red"), ("systemLanguage='fr, en-US'", "blue"), ("", "green")]), "BB");
+    assert_eq!(switch(&[("systemLanguage=''", "red"), ("requiredExtensions='http://a.test/'", "red"), ("requiredFeatures='x'", "green")]), "GG");
+    assert_eq!(grid(2, 1, &rect("systemLanguage='de'", "red")), [".."]);
+    let order = |value: &str| grid(6, 1, &format!("<path d='M0 0H4V1H0Z' fill='red' stroke='blue' stroke-width='4' paint-order='{value}'/>"))[0].clone();
+    assert_eq!((order("normal"), order("stroke"), order("fill"), order("stroke fill markers")), ("BBBBBB".into(), "RRRRBB".into(), "BBBBBB".into(), "RRRRBB".into()));
+    assert_eq!(order("fill stroke fill"), "BBBBBB");
+    let line = |attrs: &str| grid(1, 8, &format!("<g transform='scale(4)'><path d='M0 1H4' stroke='red' stroke-width='2' {attrs}/></g>")).concat();
+    assert_eq!((line(""), line("vector-effect='non-scaling-stroke'")), ("RRRRRRRR".into(), "...RR...".into()));
+}
+
+#[test]
+fn the_region_and_the_type_of_a_mask() {
+    let masked = |mask: &str, content: &str| grid(8, 1, &format!("<mask id='m' {mask}>{content}</mask><rect width='4' height='1' fill='red' mask='url(#m)'/>"))[0].clone();
+    let white = "<rect width='99' height='99' fill='white'/>";
+    assert_eq!(masked("", white), "RRRR....");
+    assert_eq!(masked("width='.5'  x='0'", white), "RR......");
+    assert_eq!(masked("maskUnits='userSpaceOnUse' x='1' y='0' width='2' height='1'", white), ".RR.....");
+    let black = "<rect width='2' height='99' fill='black'/>";
+    assert_eq!((masked("", black), masked("mask-type='alpha'", black), masked("style='mask-type:alpha'", black)), ("........".into(), "RR......".into(), "RR......".into()));
+    // An element without an area has no region in parts of its box.
+    assert_eq!(grid(4, 2, &format!("<mask id='m'>{white}</mask><path d='M0 1H4' stroke='red' stroke-width='2' mask='url(#m)'/>")), ["...."; 2]);
+}
+
+#[test]
+fn servers_that_are_not_trusted() {
+    // Patterns, markers, and masks that use each other end. Each level has two uses of the next level.
+    for (open, close, attr) in [
+        ("<pattern id='ID' width='1' height='1'>", "</pattern>", "fill='url(#NEXT)'"),
+        ("<marker id='ID' markerWidth='9' markerHeight='9'>", "</marker>", "marker-start='url(#NEXT)' marker-end='url(#NEXT)'"),
+        ("<mask id='ID'>", "</mask>", "mask='url(#NEXT)'"),
+        ("<clipPath id='ID'>", "</clipPath>", "clip-path='url(#NEXT)'"),
+    ] {
+        let mut body = String::new();
+        for i in 0..40 {
+            let shape = format!("<path d='M0 0H8V8H0Z' {}/>", attr.replace("NEXT", &format!("s{}", (i + 1) % 40)));
+            body.push_str(&format!("{}{shape}{shape}{close}", open.replace("ID", &format!("s{i}"))));
+        }
+        body.push_str(&format!("<path d='M0 0H8V8H0Z' {}/>", attr.replace("NEXT", "s0")));
+        assert_eq!(draw8(&body).width, 8, "{open}");
+    }
+    // A pattern with a tile of many pixels, or with very many tiles.
+    for (w, scale) in [("1e9", "1"), ("1e-9", "1"), ("1e-30", "1"), ("1", "1e20"), ("1", "1e-20"), ("1", "0")] {
+        let body = format!("<pattern id='p' width='{w}' height='{w}' patternUnits='userSpaceOnUse' patternTransform='scale({scale})'><rect width='9' height='9'/></pattern><rect width='8' height='8' fill='url(#p)'/>");
+        assert_eq!(draw8(&body).width, 8, "{w} {scale}");
+    }
+    // Many markers on a path.
+    let path = "L1 1 2 2".repeat(100_000);
+    let body = format!("<marker id='m' markerWidth='9' markerHeight='9'><rect width='9' height='9'/></marker><path d='M0 0{path}' marker-mid='url(#m)'/>");
+    assert_eq!(draw8(&body).width, 8);
+    // A file in a file in a file: the counters are for all of them.
+    let mut inner = String::from("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='red'/></svg>");
+    for level in 1..8 {
+        let url = inner.bytes().map(|b| format!("%{b:02x}")).collect::<String>();
+        inner = format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><image href='data:,{url}'/></svg>");
+        let shown = px(&draw(&inner, 8, 8), 4, 4);
+        assert_eq!(shown, if level <= 4 { RED } else { NONE }, "{level}");
+        if inner.len() > 2_000_000 {
+            break;
+        }
+    }
 }

@@ -515,6 +515,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
                 None => join(&[first, (style, "none"), last], "none"),
             }
         }
+        "marker" => return v.iter().all(|m| *m == v[0]).then(|| v[0].to_string()),
         "background" | "mask" => return layers(v, name == "mask"),
         "border-image" if current.is_some() => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
         "border-image" => {
@@ -1225,8 +1226,12 @@ impl Computed<'_> {
     fn svg(&self, prop: Prop, value: &SvgValue) -> String {
         let Some(text) = &value.0 else {
             return match prop {
-                Prop::Fill | Prop::StopColor => "rgb(0, 0, 0)",
-                Prop::Stroke | Prop::StrokeDasharray => "none",
+                Prop::Fill | Prop::StopColor | Prop::FloodColor => "rgb(0, 0, 0)",
+                Prop::LightingColor => "rgb(255, 255, 255)",
+                Prop::Stroke | Prop::StrokeDasharray | Prop::MarkerStart | Prop::MarkerMid | Prop::MarkerEnd | Prop::VectorEffect => "none",
+                Prop::PaintOrder => "normal",
+                Prop::MaskType => "luminance",
+                Prop::ColorInterpolationFilters => "linearrgb",
                 Prop::StrokeWidth => "1px",
                 Prop::StrokeLinecap => "butt",
                 Prop::StrokeLinejoin => "miter",
@@ -1240,7 +1245,7 @@ impl Computed<'_> {
             }
             .to_string();
         };
-        if matches!(prop, Prop::Fill | Prop::Stroke | Prop::StopColor) {
+        if matches!(prop, Prop::Fill | Prop::Stroke | Prop::StopColor | Prop::FloodColor | Prop::LightingColor) {
             let mut input = ParserInput::new(text);
             let mut parser = Parser::new(&mut input);
             if let Ok(c) = parser.parse_entirely(|i| parse_color(i).map_err(|_| i.new_custom_error::<(), ()>(()))) {
@@ -1410,6 +1415,16 @@ impl Computed<'_> {
             P::DominantBaseline => self.svg(prop, &s.inherited.svg.dominant_baseline),
             P::AlignmentBaseline => self.svg(prop, &s.rarer.svg.alignment_baseline),
             P::BaselineShift => self.svg(prop, &s.rarer.svg.baseline_shift),
+            P::MarkerStart => self.svg(prop, &s.inherited.svg.marker_start),
+            P::MarkerMid => self.svg(prop, &s.inherited.svg.marker_mid),
+            P::MarkerEnd => self.svg(prop, &s.inherited.svg.marker_end),
+            P::PaintOrder => self.svg(prop, &s.inherited.svg.paint_order),
+            P::ColorInterpolationFilters => self.svg(prop, &s.inherited.svg.color_interpolation_filters),
+            P::VectorEffect => self.svg(prop, &s.rarer.svg.vector_effect),
+            P::MaskType => self.svg(prop, &s.rarer.svg.mask_type),
+            P::FloodColor => self.svg(prop, &s.rarer.svg.flood_color),
+            P::FloodOpacity => self.svg(prop, &s.rarer.svg.flood_opacity),
+            P::LightingColor => self.svg(prop, &s.rarer.svg.lighting_color),
             P::StopColor => self.svg(prop, &s.stop_color),
             P::StopOpacity => self.svg(prop, &s.stop_opacity),
             _ => return None,

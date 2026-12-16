@@ -107,6 +107,12 @@ pub fn numbers(text: &str, limit: usize) -> Vec<f32> {
 /// Parses path data. An error ends the path: the result has the segments before the error (SVG 2, section 9.5.4).
 /// The result has at most `limit` segments.
 pub fn parse_path(d: &str, limit: usize) -> Vec<Seg> {
+    parse_path_with(d, limit, &mut |_| {})
+}
+
+/// `parse_path` that tells `end` the number of segments after each command. An arc is one command, and it can have
+/// more than one segment.
+pub fn parse_path_with(d: &str, limit: usize, end: &mut dyn FnMut(usize)) -> Vec<Seg> {
     let mut scan = Scan { s: d.as_bytes(), i: 0 };
     let mut out: Vec<Seg> = Vec::new();
     // The current point, the start of the subpath, and the last control point of a curve.
@@ -206,6 +212,7 @@ pub fn parse_path(d: &str, limit: usize) -> Vec<Seg> {
             _ => break,
         }
         control = next_control;
+        end(out.len());
     }
     out.truncate(limit);
     out

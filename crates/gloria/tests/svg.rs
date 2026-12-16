@@ -257,7 +257,8 @@ fn an_svg_image_starts_no_request_and_runs_no_script() {
         <foreignObject width='10' height='10'><img xmlns='http://www.w3.org/1999/xhtml' src='/foreign.png'/></foreignObject></svg>";
     let html = "<img id=i src='/a.svg' alt=a><svg id=s width=10 height=10 onload='window.ran = 3'><image href='/inline.png' width=10 height=10 /><use href='/use.svg#a' /><rect width=10 height=10 fill='url(/paint.svg#p) red' /></svg>";
     let mut h = load(html, &[("/a.svg", "image/svg+xml", file)]);
-    assert_eq!(asked(&h), ["/a.svg"]);
+    // Only the `image` element of the document loads its file.
+    assert_eq!(asked(&h), ["/a.svg", "/inline.png"]);
     assert_eq!((px(drawing(&h, "i"), 5, 5), px(drawing(&h, "s"), 5, 5)), (BLUE, RED));
     assert_eq!(eval(&mut h, "return typeof window.ran;"), "\"undefined\"");
 }
@@ -454,4 +455,68 @@ fn text_has_the_styles_of_the_document() {
     h.page.check_incremental().expect("the incremental update");
     assert_eq!(eval(&mut h, "const s = getComputedStyle(document.querySelector('#a text')); return [s.textAnchor, s.dominantBaseline, s.baselineShift, s.getPropertyValue('alignment-baseline')];"), "[\"middle\",\"auto\",\"0px\",\"auto\"]");
     assert_eq!(eval(&mut h, "return [CSS.supports('text-anchor', 'end'), CSS.supports('text-anchor', 'left'), CSS.supports('dominant-baseline: central')];"), "[true,false,true]");
+}
+
+/// A PNG file with a red pixel at the left and a blue pixel at the right.
+const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR42mP4z8AAQv8BD/kD/Zh51wAAAAAASUVORK5CYII=";
+
+/// A file that is green.
+const FIELD: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='green'/></svg>";
+
+#[test]
+fn an_image_element_loads_its_file_as_an_img_element_does() {
+    let html = "<script>window.log = []; document.addEventListener('load', (e) => log.push('load ' + e.target.id), true); document.addEventListener('error', (e) => log.push('error ' + e.target.id), true);</script>
+        <svg id=s width=8 height=8><image id=one href=/a.svg width=4 height=8 /><image id=two xlink:href=b.svg x=4 width=4 height=8 /><image href='' /><image href='#s' /></svg>";
+    let mut h = load(html, &[("/a.svg", "image/svg+xml", FIELD), ("/c.svg", "image/svg+xml", HALVES)]);
+    assert_eq!(asked(&h), ["/a.svg", "/b.svg"]);
+    let image = drawing(&h, "s");
+    assert_eq!((px(image, 1, 4), px(image, 6, 4)), (GREEN, NONE));
+    assert_eq!(eval(&mut h, "return log.sort();"), "[\"error two\",\"load one\"]");
+    // A script changes the URL: the page loads the new file, and the drawing changes.
+    eval(&mut h, "document.getElementById('two').setAttribute('href', '/c.svg'); return 0;");
+    assert_eq!(asked(&h), ["/c.svg"]);
+    let image = drawing(&h, "s");
+    assert_eq!((px(image, 1, 4), px(image, 4, 4), px(image, 7, 4)), (GREEN, RED, BLUE));
+    // A canvas takes the element as an image source.
+    assert_eq!(eval(&mut h, "const x = document.createElement('canvas').getContext('2d'); x.drawImage(document.getElementById('one'), 0, 0); return [...x.getImageData(1, 1, 1, 1).data];"), "[0,128,0,255]");
+}
+
+#[test]
+fn an_image_in_a_file_is_only_a_data_url() {
+    let file = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><image href='/a.svg' width='4' height='8'/><image x='4' width='4' height='8' href=\"PNG\" preserveAspectRatio='none'/></svg>".replace("PNG", PNG);
+    let h = load("<img id=i alt=i src=/f.svg>", &[("/a.svg", "image/svg+xml", FIELD), ("/f.svg", "image/svg+xml", &file)]);
+    assert_eq!(asked(&h), ["/f.svg"]);
+    assert_eq!((rows(&h, "i")[4].get(..4).unwrap(), px(drawing(&h, "i"), 4, 4), px(drawing(&h, "i"), 7, 4)), ("....", RED, BLUE));
+}
+
+#[test]
+fn the_rules_of_the_document_apply_in_a_hidden_svg_element() {
+    let html = "<style>.c{fill:green} div .d{fill:blue;stroke-width:0} :root{--x:red} .e{fill:var(--x)} div{color:blue}</style>
+        <div style='display:none'><p><svg><symbol id=s viewBox='0 0 4 1'><rect class=c width=1 height=1 /><g class=d><rect x=1 width=1 height=1 /></g><rect class=e x=2 width=1 height=1 /><rect x=3 width=1 height=1 fill=currentColor /></symbol></svg></p></div>
+        <svg id=a width=4 height=1><use href='#s' /></svg>";
+    let mut h = load(html, &[]);
+    // The elements inherit from the `use` element, which has no color.
+    assert_eq!(rows(&h, "a")[0], "GBRK");
+    eval(&mut h, "document.querySelector('.c').setAttribute('class', 'd'); return 0;");
+    assert_eq!(rows(&h, "a")[0], "BBRK");
+    // The elements still have no box and no style of their own.
+    assert_eq!(eval(&mut h, "const e = document.querySelector('.d'); return [getComputedStyle(e).fill, e.getClientRects().length];"), "[\"\",0]");
+}
+
+#[test]
+fn patterns_and_markers_have_the_styles_of_the_document() {
+    let html = "<style>.m{marker-end:url(#m)} #m rect{fill:blue} .v{overflow:visible}</style>
+        <svg style='display:none'><pattern id=p width=2 height=8 patternUnits=userSpaceOnUse><rect width=1 height=8 fill=red /></pattern>
+        <marker id=m markerWidth=2 markerHeight=1 orient=auto><rect width=4 height=1 /></marker></svg>
+        <svg id=a width=8 height=8><rect width=8 height=8 fill='url(#p)' /></svg>
+        <svg id=b width=8 height=1><path class=m d='M0 0H2' /></svg>
+        <svg id=c width=8 height=1><switch><rect systemLanguage=fr width=8 height=1 fill=red /><rect systemLanguage=en width=8 height=1 fill=green /></switch></svg>";
+    let mut h = load(html, &[]);
+    assert_eq!((rows(&h, "a")[3].as_str(), rows(&h, "b")[0].as_str(), rows(&h, "c")[0].as_str()), ("R.R.R.R.", "..BB....", "GGGGGGGG"));
+    eval(&mut h, "document.getElementById('m').setAttribute('class', 'v'); return 0;");
+    assert_eq!(rows(&h, "b")[0], "..BBBB..");
+    eval(&mut h, "document.getElementById('m').setAttribute('overflow', 'hidden'); document.getElementById('m').removeAttribute('class'); return 0;");
+    assert_eq!(rows(&h, "b")[0], "..BB....");
+    assert_eq!(eval(&mut h, "const s = getComputedStyle(document.querySelector('.m')); return [s.markerEnd, s.markerStart, s.paintOrder, s.vectorEffect, s.maskType, s.floodColor];"), "[\"url(\\\"#m\\\")\",\"none\",\"normal\",\"none\",\"luminance\",\"rgb(0, 0, 0)\"]");
+    assert_eq!(eval(&mut h, "const e = document.querySelector('.m'); e.style.marker = 'url(#x)'; const a = [e.style.markerMid, e.style.marker]; e.style.markerMid = 'none'; return a.concat(e.style.marker, CSS.supports('paint-order', 'stroke fill'), CSS.supports('paint-order', 'stroke stroke'));"), "[\"url(\\\"#x\\\")\",\"url(\\\"#x\\\")\",\"\",true,false]");
 }

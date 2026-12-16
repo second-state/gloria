@@ -107,6 +107,20 @@ fn an_image_of_another_origin_taints_the_canvas() {
 }
 
 #[test]
+fn an_svg_image_element_has_the_flag_of_its_file() {
+    let mut h = page(
+        &format!("<svg width=8 height=8><image id=i href='{B}/red.png' /><image id=v href='{B}/red.svg' /><image id=own href='/red.png' /></svg>"),
+        &[(&format!("{B}/red.png"), red()), (&format!("{B}/red.svg"), svg()), (&format!("{A}/red.png"), red())],
+    );
+    for id in ["i", "v"] {
+        assert_eq!(eval(&mut h, &format!("return drawn(image('{id}'))")), "SecurityError,SecurityError,SecurityError", "{id}");
+    }
+    assert_eq!(eval(&mut h, "return drawn(image('own')) === CLEAN"), "true");
+    // The `svg` element around the image, and a filter element, are not image sources.
+    assert_eq!(eval(&mut h, "try { drawn(document.querySelector('svg')); return 'drawn'; } catch (e) { return e.name; }"), "TypeError");
+}
+
+#[test]
 fn a_redirect_to_another_origin_taints_the_image() {
     let files = [
         // The page follows the redirect.

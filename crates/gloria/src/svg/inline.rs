@@ -6,10 +6,11 @@
 //! element, as SVG says.
 
 use super::style::{parse_len, Len, Spec, Weight, PRESENTATION};
-use super::{parse_view_box, xml, Document, Node, Tree};
+use super::{parse_view_box, xml, Document, Env, Fonts, Node, Picture, Tree};
+use crate::css::cascade::{RuleSet, Scopes};
 use crate::dom::{Dom, DomTree, ElementData, NodeId};
 use crate::font::{LoadedFace, PageText};
-use crate::layout::tree::transform_text;
+use crate::layout::tree::{transform_text, ImageInfo};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::style::{ComputedStyle, Display, Visibility};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,13 @@ pub const MAX_STORE_PIXELS: usize = 48 * 1024 * 1024;
 /// True if the node is an SVG element with this name.
 pub fn is_svg(dom: &Dom, node: NodeId, name: &str) -> bool {
     dom.element(node).is_some_and(|e| &*e.name.ns == SVG_NS && &*e.name.local == name)
+}
+
+/// The URL of `href` or `xlink:href` of an element, if it is not empty and not a reference in the document.
+pub fn href(dom: &Dom, node: NodeId) -> Option<&str> {
+    let el = dom.element(node)?;
+    let find = |ns: &str| el.attrs.iter().find(|a| &*a.name.local == "href" && &*a.name.ns == ns).map(|a| crate::ascii::trim_c0_space(&a.value));
+    find("").or_else(|| find(XLINK_NS)).filter(|h| !h.is_empty() && !h.starts_with('#'))
 }
 
 /// True if the node is an SVG element, or a node whose parent is an SVG element (the text of a `style` element,
@@ -72,22 +80,54 @@ impl Ids {
     }
 }
 
+/// The largest number of elements whose hidden styles a page keeps.
+const MAX_HIDDEN: usize = 20_000;
+
+/// The styles of the elements that have no box because an element around them has `display: none`, for one version
+/// of the tree and of the rules. A `symbol` in a hidden `svg` element is the usual case.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    styles: HashMap<NodeId, Rc<ComputedStyle>>,
+    key: Option<(u64, Rc<RuleSet>)>,
+}
+
+impl Hidden {
+    fn style<'a>(&'a self, dom: &'a Dom, node: NodeId) -> Option<&'a Rc<ComputedStyle>> {
+        dom.style(node).or_else(|| self.styles.get(&node))
+    }
+
+    /// Computes the styles of an element and its descendants, if the element has no style.
+    fn add(&mut self, dom: &Dom, node: NodeId, rules: Option<&Rc<RuleSet>>, scopes: &Scopes) {
+        let Some(rules) = rules.filter(|_| self.style(dom, node).is_none()) else { return };
+        let room = MAX_HIDDEN.saturating_sub(self.styles.len());
+        self.styles.extend(rules.hidden_styles(dom, scopes, node, room));
+    }
+}
+
+/// What the store reads from the page for a document of an `svg` element.
+pub(crate) struct Surroundings<'a> {
+    /// The loaded image for the URL of an `image` element.
+    pub picture: &'a dyn Fn(&str) -> Option<ImageInfo>,
+    pub rules: Option<&'a Rc<RuleSet>>,
+    pub scopes: &'a Scopes,
+}
+
 /// The presentation properties that an element specifies, from its computed style and the style of its parent.
-fn spec_of(dom: &Dom, node: NodeId, el: &ElementData, root: bool) -> Spec {
+fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: bool) -> Spec {
     let mut spec = Spec::default();
     for name in ["clip-path", "mask"] {
         if let Some(value) = el.attr(name) {
             spec.set(name, value);
         }
     }
-    let Some(s) = dom.style(node) else {
+    let Some(s) = hidden.style(dom, node) else {
         // The cascade gave the element no style. The attributes of the element give the properties.
         for a in el.attrs.iter().filter(|a| a.name.ns.is_empty() && PRESENTATION.contains(&&*a.name.local)) {
             spec.set(&a.name.local, &a.value);
         }
         return spec;
     };
-    let parent: Option<&ComputedStyle> = if root { None } else { dom.parent(node).and_then(|p| dom.style(p)).map(|p| &**p) };
+    let parent: Option<&ComputedStyle> = if root { None } else { dom.parent(node).and_then(|p| hidden.style(dom, p)).map(|p| &**p) };
     macro_rules! text {
         ($($field:ident $name:literal)*) => {
             $(if let Some(value) = &s.inherited.$field.0 {
@@ -120,6 +160,9 @@ fn spec_of(dom: &Dom, node: NodeId, el: &ElementData, root: bool) -> Spec {
     if let Some(value) = &s.stop_opacity.0 {
         spec.set("stop-opacity", value);
     }
+    if matches!(&*el.name.local, "svg" | "symbol" | "marker") && s.overflow_x == crate::style::Overflow::Visible {
+        spec.overflow = Some(true);
+    }
     // The box of the outermost `svg` element has the opacity of that element: the paint of the page applies it.
     if !root {
         if s.opacity < 1.0 {
@@ -132,7 +175,8 @@ fn spec_of(dom: &Dom, node: NodeId, el: &ElementData, root: bool) -> Spec {
     spec
 }
 
-/// Gives a spec the text properties that are different from the ones of the parent.
+/// Gives a spec the text properties, and the properties that few drawings set, that are different from the ones of
+/// the parent.
 fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
     let differs = |same: fn(&ComputedStyle, &ComputedStyle) -> bool| parent.is_none_or(|p| !same(p, s));
     if differs(|a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
@@ -164,6 +208,16 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
         ("dominant-baseline", &s.inherited.svg.dominant_baseline, parent.map(|p| &p.inherited.svg.dominant_baseline)),
         ("alignment-baseline", &s.rarer.svg.alignment_baseline, None),
         ("baseline-shift", &s.rarer.svg.baseline_shift, None),
+        ("marker-start", &s.inherited.svg.marker_start, parent.map(|p| &p.inherited.svg.marker_start)),
+        ("marker-mid", &s.inherited.svg.marker_mid, parent.map(|p| &p.inherited.svg.marker_mid)),
+        ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end)),
+        ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order)),
+        ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters)),
+        ("vector-effect", &s.rarer.svg.vector_effect, None),
+        ("mask-type", &s.rarer.svg.mask_type, None),
+        ("flood-color", &s.rarer.svg.flood_color, None),
+        ("flood-opacity", &s.rarer.svg.flood_opacity, None),
+        ("lighting-color", &s.rarer.svg.lighting_color, None),
     ];
     for (name, value, parent) in values {
         if let Some(text) = value.0.as_ref().filter(|_| parent != Some(value)) {
@@ -173,7 +227,7 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
 }
 
 /// Copies an element and its descendants into the tree. Returns the index of the copy of the element.
-fn copy(dom: &Dom, from: NodeId, root: bool, tree: &mut Tree) -> Option<u32> {
+fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree) -> Option<u32> {
     let first = tree.nodes.len() as u32;
     // The work list: the node, the index of its parent in the tree, its depth, and true in a `text` element.
     let mut work: Vec<(NodeId, Option<u32>, usize, bool)> = vec![(from, None, 0, false)];
@@ -181,7 +235,7 @@ fn copy(dom: &Dom, from: NodeId, root: bool, tree: &mut Tree) -> Option<u32> {
         let Some(el) = dom.element(n) else {
             if let (true, Some(p), Some(text)) = (in_text && tree.nodes.len() < xml::MAX_NODES, parent, dom.text(n)) {
                 // The text has the style of its parent.
-                let text = dom.parent(n).and_then(|e| dom.style(e)).map_or_else(|| text.to_string(), |s| transform_text(text, s.text_transform));
+                let text = dom.parent(n).and_then(|e| hidden.style(dom, e)).map_or_else(|| text.to_string(), |s| transform_text(text, s.text_transform));
                 let index = tree.nodes.len() as u32;
                 tree.nodes[p as usize].children.push(index);
                 tree.nodes.push(Node::of_text(&text));
@@ -202,7 +256,7 @@ fn copy(dom: &Dom, from: NodeId, root: bool, tree: &mut Tree) -> Option<u32> {
                     node.attrs.push((format!("xlink:{}", a.name.local).into(), a.value.as_str().into()));
                 }
             }
-            node.spec = spec_of(dom, n, el, root && parent.is_none());
+            node.spec = spec_of(dom, hidden, n, el, root && parent.is_none());
         }
         let index = tree.nodes.len() as u32;
         if let Some(p) = parent {
@@ -226,7 +280,7 @@ fn references(tree: &Tree, from: usize, out: &mut Vec<Rc<str>>) {
             out.push(id.into());
         }
         let spec = &node.spec;
-        out.extend(spec.clip_path.iter().chain(&spec.mask).cloned());
+        out.extend(spec.clip_path.iter().chain(&spec.mask).chain(spec.markers.iter().flatten()).cloned());
         for paint in [&spec.fill, &spec.stroke] {
             if let Some(super::PaintSpec::Server(id, _)) = paint {
                 out.push(id.clone());
@@ -237,9 +291,10 @@ fn references(tree: &Tree, from: usize, out: &mut Vec<Rc<str>>) {
 
 /// Makes the SVG document of an `svg` element. The tree has the element, its descendants, and the elements of
 /// other places of the HTML document that they refer to by id (a `symbol` of another `svg` element, for example).
-pub fn document(dom: &Dom, root: NodeId, ids: &mut Ids) -> Option<Document> {
+/// `picture` finds the picture of a URL.
+fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around: &Surroundings, picture: &dyn Fn(&str) -> Option<Picture>) -> Option<Document> {
     let mut tree = Tree::default();
-    copy(dom, root, true, &mut tree)?;
+    copy(dom, hidden, root, true, &mut tree)?;
     let mut known: HashSet<Rc<str>> = HashSet::new();
     let mut wanted = Vec::new();
     let (mut from, mut imports) = (0, 0);
@@ -254,12 +309,21 @@ pub fn document(dom: &Dom, root: NodeId, ids: &mut Ids) -> Option<Document> {
             known.insert(id.clone());
             if let Some(target) = ids.get(dom, &id) {
                 imports += 1;
-                copy(dom, target, false, &mut tree);
+                hidden.add(dom, target, around.rules, around.scopes);
+                copy(dom, hidden, target, false, &mut tree);
             }
         }
     }
     let style = dom.style(root)?;
-    Some(Document::new(tree, false, style.color, style.rem()))
+    let mut document = Document::new(tree, false, style.color, style.rem());
+    for node in document.tree.nodes.iter().filter(|n| matches!(&*n.name, "image" | "feImage")) {
+        if let Some(url) = node.source().filter(|u| !u.is_empty() && !u.starts_with('#')) {
+            if let Some(found) = picture(url) {
+                document.pictures.insert(url.into(), found);
+            }
+        }
+    }
+    Some(document)
 }
 
 /// What a drawing shows: an SVG file by the id of its image, or an `svg` element.
@@ -309,6 +373,7 @@ pub struct Store {
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
     ids: Ids,
+    hidden: Hidden,
     /// The web fonts of the last paint.
     fonts: Rc<Vec<LoadedFace>>,
     /// The ids of images that a new drawing can use, and the next id after them.
@@ -380,7 +445,7 @@ impl Store {
 
     /// The drawing of a source for a box of `width` by `height` CSS pixels: the image and its size in pixels.
     /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
-    pub fn request(&mut self, dom: &Dom, source: Source, width: f32, height: f32, device_pixel_ratio: f32) -> Drawing {
+    pub(crate) fn request(&mut self, dom: &Dom, source: Source, width: f32, height: f32, device_pixel_ratio: f32, around: &Surroundings) -> Drawing {
         if let Source::Mask(from, color) = source {
             if !self.files.contains_key(&from.0) {
                 // A decoded image as a mask: the mask has the pixels of the image. The size 0 by 0 tells the
@@ -404,7 +469,16 @@ impl Store {
             Source::Element(node) => {
                 if !self.current.contains(&node) {
                     // The first request of this paint: read the element again, and compare with the last paint.
-                    let Some(new) = document(dom, node, &mut self.ids) else { return Some(None) };
+                    let version = dom.tree_version();
+                    if !self.hidden.key.as_ref().is_some_and(|(v, rules)| *v == version && around.rules.is_some_and(|r| Rc::ptr_eq(r, rules))) {
+                        self.hidden = Hidden { key: around.rules.map(|r| (version, r.clone())), ..Hidden::default() };
+                    }
+                    let files = &self.files;
+                    let find = |url: &str| {
+                        let info = (around.picture)(url)?;
+                        Some(files.get(&info.id.0).map_or(Picture::Page(info.id, info.width, info.height), |d| Picture::Drawing(d.clone())))
+                    };
+                    let Some(new) = document(dom, node, &mut self.ids, &mut self.hidden, around, &find) else { return Some(None) };
                     if self.elements.get(&node).is_none_or(|old| **old != new) {
                         self.elements.insert(node, Rc::new(new));
                         self.drawings.retain(|key, _| key.0 != source);
@@ -442,7 +516,8 @@ impl Store {
 
     /// Ends a paint: draws the new drawings into the images of the page. Returns the ids that are still free.
     /// An SVG file has the fonts of the host only: the web fonts belong to the document that shows the file.
-    pub(crate) fn draw(&mut self, images: &mut Vec<Image>, text: &mut PageText) -> Vec<u32> {
+    /// `languages` is the list of `Accept-Language`.
+    pub(crate) fn draw(&mut self, images: &mut Vec<Image>, text: &mut PageText, languages: &str) -> Vec<u32> {
         if images.len() < self.next as usize {
             images.resize(self.next as usize, Image { width: 0, height: 0, rgba: Vec::new() });
         }
@@ -466,8 +541,7 @@ impl Store {
             images[id as usize] = image;
         }
         for (id, document, width, height, w, h, color) in self.waiting.drain(..) {
-            let host = if document.image { text.plain() } else { text.as_mut() };
-            let mut image = document.render(host, width, height, w, h);
+            let mut image = document.draw(Env { fonts: Fonts::Page(text), images, languages }, width, height, w, h);
             if let Some(color) = color {
                 tint(&mut image, color);
             }

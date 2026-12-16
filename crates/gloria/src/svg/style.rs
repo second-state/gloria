@@ -34,6 +34,14 @@ impl Len {
     }
 }
 
+/// Parses an angle in degrees: a number with an optional unit.
+pub fn parse_angle(text: &str) -> Option<f32> {
+    let text = text.trim_ascii();
+    let units = [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / std::f32::consts::PI), ("turn", 360.0)];
+    let (number, k) = units.iter().find_map(|(unit, k)| Some((text.strip_suffix(unit)?, *k))).unwrap_or((text, 1.0));
+    number.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v * k)
+}
+
 /// Parses a length: a number with an optional unit.
 pub fn parse_len(text: &str) -> Option<Len> {
     let text = text.trim_ascii();
@@ -91,6 +99,40 @@ pub enum PaintSpec {
     /// A paint server by its id, and the color to use if the document has no such server. An empty id is a
     /// reference to another file, which the engine does not load.
     Server(Rc<str>, Option<Color>),
+}
+
+/// The parts of a shape in the order of `paint-order`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Fill,
+    Stroke,
+    Markers,
+}
+
+/// Parses `paint-order`. The parts that the value does not name come after the ones that it names.
+fn parse_paint_order(text: &str) -> Option<[Part; 3]> {
+    const ALL: [Part; 3] = [Part::Fill, Part::Stroke, Part::Markers];
+    if text == "normal" {
+        return Some(ALL);
+    }
+    let mut order = Vec::new();
+    for word in text.split_ascii_whitespace() {
+        let part = match word {
+            "fill" => Part::Fill,
+            "stroke" => Part::Stroke,
+            "markers" => Part::Markers,
+            _ => return None,
+        };
+        if order.contains(&part) {
+            return None;
+        }
+        order.push(part);
+    }
+    if order.is_empty() {
+        return None;
+    }
+    order.extend(ALL.into_iter().filter(|p| !order.contains(p)).collect::<Vec<_>>());
+    order.try_into().ok()
 }
 
 /// The id of `url(#id)`, and the text after it. A reference to another file gives an empty id.
@@ -206,7 +248,22 @@ pub struct Spec {
     /// A percentage is a part of the font size of the parent.
     pub font_size: Option<Len>,
     pub text: Option<Box<TextSpec>>,
+    /// The ids of the `marker` elements at the first vertex, at the vertices between, and at the last vertex. An
+    /// empty id means: no marker.
+    pub markers: [Option<Rc<str>>; 3],
+    pub paint_order: Option<[Part; 3]>,
+    /// True for `color-interpolation-filters: linearRGB`.
+    pub linear_filters: Option<bool>,
     // Properties that are not inherited.
+    /// True for `overflow: visible`.
+    pub overflow: Option<bool>,
+    /// True for `vector-effect: non-scaling-stroke`.
+    pub fixed_stroke: Option<bool>,
+    /// True for `mask-type: alpha`.
+    pub alpha_mask: Option<bool>,
+    pub flood_color: Option<CssColor>,
+    pub flood_opacity: Option<f32>,
+    pub lighting_color: Option<CssColor>,
     pub opacity: Option<f32>,
     /// True for `display: none`.
     pub hidden: Option<bool>,
@@ -254,6 +311,17 @@ pub const PRESENTATION: &[&str] = &[
     "stop-opacity",
     "clip-path",
     "mask",
+    "overflow",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
+    "vector-effect",
+    "mask-type",
+    "color-interpolation-filters",
+    "flood-color",
+    "flood-opacity",
+    "lighting-color",
 ];
 
 /// The largest number of values of `stroke-dasharray`.
@@ -463,6 +531,40 @@ impl Spec {
             "direction" | "white-space" => self.set_font(name, value),
             _ if name.starts_with("font") => self.set_font(name, value),
             "stop-color" => self.stop_color = parse_color(value).or(self.stop_color.take()),
+            "flood-color" => self.flood_color = parse_color(value).or(self.flood_color.take()),
+            "lighting-color" => self.lighting_color = parse_color(value).or(self.lighting_color.take()),
+            "flood-opacity" => self.flood_opacity = parse_opacity(value).or(self.flood_opacity),
+            "marker-start" => self.markers[0] = reference(value).or(self.markers[0].take()),
+            "marker-mid" => self.markers[1] = reference(value).or(self.markers[1].take()),
+            "marker-end" => self.markers[2] = reference(value).or(self.markers[2].take()),
+            "marker" => {
+                if let Some(id) = reference(value) {
+                    self.markers = [Some(id.clone()), Some(id.clone()), Some(id)];
+                }
+            }
+            "paint-order" => self.paint_order = parse_paint_order(&lower).or(self.paint_order),
+            "vector-effect" => {
+                self.fixed_stroke = match lower.as_str() {
+                    "none" => Some(false),
+                    "non-scaling-stroke" => Some(true),
+                    _ => self.fixed_stroke,
+                }
+            }
+            "mask-type" => {
+                self.alpha_mask = match lower.as_str() {
+                    "luminance" => Some(false),
+                    "alpha" => Some(true),
+                    _ => self.alpha_mask,
+                }
+            }
+            "color-interpolation-filters" => {
+                self.linear_filters = match lower.as_str() {
+                    "auto" | "linearrgb" => Some(true),
+                    "srgb" => Some(false),
+                    _ => self.linear_filters,
+                }
+            }
+            "overflow" => self.overflow = Some(matches!(lower.as_str(), "visible" | "auto")),
             "clip-path" => self.clip_path = reference(value).or(self.clip_path.take()),
             "mask" => self.mask = reference(value).or(self.mask.take()),
             _ => {}
@@ -494,8 +596,7 @@ pub fn parse_transform(text: &str) -> Tf {
             ("translate", 1 | 2) => Tf::translate(v[0], arg(1).unwrap_or(0.0)),
             ("scale", 1 | 2) => Tf::scale(v[0], arg(1).unwrap_or(v[0])),
             ("rotate", 1 | 3) => {
-                let (s, c) = v[0].to_radians().sin_cos();
-                let turn = Tf { a: c, b: s, c: -s, d: c, e: 0.0, f: 0.0 };
+                let turn = Tf::rotate(v[0]);
                 let (cx, cy) = (arg(1).unwrap_or(0.0), arg(2).unwrap_or(0.0));
                 Tf::translate(cx, cy).then(&turn).then(&Tf::translate(-cx, -cy))
             }
