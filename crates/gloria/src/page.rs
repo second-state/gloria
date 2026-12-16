@@ -5322,11 +5322,15 @@ impl Page {
     /// `any-pointer` are `coarse`, and `hover` and `any-hover` are `none`. The interfaces `TouchEvent`, `Touch`,
     /// and `TouchList` and the handlers `ontouchstart` and the others are in a document only if the number was
     /// not 0 when the page made the document. Thus call this function before the first navigation.
+    ///
+    /// Only a page with a touch screen reads `<meta name=viewport>` and has the zoom of the fingers, as in Chrome.
+    /// Without one, the layout viewport has the size of `set_viewport`.
     pub fn set_touch_points(&mut self, points: u32) {
         if self.c.touch_points != points {
             self.c.touch_points = points;
             self.c.style_dirty = true;
             dom::state_mut(&mut self.dom).touch_points = points;
+            self.refit_viewport();
         }
     }
 

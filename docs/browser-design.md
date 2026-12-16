@@ -4018,9 +4018,9 @@ a navigation cannot leave a handle of an old heap.
   the scroll containers and the text controls from the innermost one, the viewport, and then the documents around
   the frame. The first one that can move in the direction is the result. If none can move, the first one with a
   range is the result: a finger at the end of a list scrolls nothing. If nothing has a range, the events go on.
-- **The pinch** (tests: `tests/pinch_zoom.rs`). A second finger ends the tap. If the page can zoom and `touch-action`
-  permits `pinch-zoom`, two fingers zoom the visual viewport after one of them moved 10 px: the documents get
-  `pointercancel` and `touchcancel`. The point in the middle of the fingers stays below them. When one finger leaves, the
+- **The pinch** (tests: `tests/pinch_zoom.rs`). A second finger ends the tap. If the device has a touch screen, the page
+  can zoom, and `touch-action` permits `pinch-zoom`, two fingers zoom the visual viewport after one of them moved
+  10 px: the documents get `pointercancel` and `touchcancel`. The point in the middle of the fingers stays below them. When one finger leaves, the
   other one scrolls on both axes. If a listener canceled a `touchstart` or the first `touchmove`, the events of the two
   fingers go to the document. The elements around the `iframe` count for `touch-action`, because the pinch zooms the page.
 - A drag along a slider moves its thumb. A drag across it scrolls.
@@ -4069,6 +4069,12 @@ other code works in the layout viewport. A new function of `Page` with a place m
 - **The coordinates of a script** are the ones of the layout viewport: `clientX`, `getBoundingClientRect`, and `pageX`.
   `visualViewport` has `offsetLeft`, `offsetTop`, `pageLeft`, `pageTop`, `width`, `height`, and `scale`.
 - **The keyboard.** `Page::set_keyboard_height` makes the visual viewport lower. The layout does not change.
+
+**The touch screen decides.** The viewport tag, the fallback of 980 pixels, the pinch, and the double tap have an effect
+only if `Page::set_touch_points` gave a number that is not 0. Chrome on a desktop computer ignores the tag too. Without a
+touch screen, the layout viewport has the size of the host, and the scale of `Page::set_page_scale` has the limits 1 and
+5. The page keeps the tag (`Core::used_tag` decides if it has an effect). Thus a change of the number applies the rule
+again, and the window gets `resize` if the layout viewport changed.
 
 **The viewport tag** (`visual/tag.rs`; tests: `tests/meta_viewport.rs`). The last `<meta name=viewport>` of the document of
 the page gives the size of the layout viewport and the limits of the scale. The rules are the ones of Chrome on Android, and

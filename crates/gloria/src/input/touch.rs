@@ -287,7 +287,7 @@ impl Page {
             }
             return;
         };
-        let zooms = self.c.pinch.min < self.c.pinch.max && a.permits & b.permits & TouchAction::PINCH != 0;
+        let zooms = self.c.touch_points > 0 && self.c.pinch.min < self.c.pinch.max && a.permits & b.permits & TouchAction::PINCH != 0;
         if !zooms {
             return;
         }

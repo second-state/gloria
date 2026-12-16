@@ -329,3 +329,22 @@ fn the_keyboard_of_the_host_covers_the_visual_viewport() {
     h.settle();
     assert_eq!(view(&h), (1.0, 0.0, 0.0));
 }
+
+#[test]
+fn two_fingers_zoom_only_on_a_touch_screen() {
+    let mut h = page("");
+    h.page.set_touch_points(0);
+    h.settle();
+    pinch(&mut h, 200.0, 150.0);
+    assert_eq!(view(&h).0, 1.0);
+    h.page.set_page_scale(2.0, 200.0, 150.0);
+    h.settle();
+    assert_eq!(view(&h), (2.0, 100.0, 75.0), "the host zooms");
+    pinch(&mut h, 200.0, 150.0);
+    assert_eq!(view(&h).0, 2.0);
+    h.page.set_page_scale(1.0, 0.0, 0.0);
+    h.page.set_touch_points(2);
+    h.settle();
+    pinch(&mut h, 200.0, 150.0);
+    assert!(view(&h).0 > 1.5, "{:?}", view(&h));
+}

@@ -783,7 +783,8 @@ impl Page {
 - **`set_touch_points`** states how many fingers the screen sees. The scripts and the style sheets of a page read it:
   `navigator.maxTouchPoints`, `ontouchstart` in the window, `TouchEvent`, and the media features `pointer` and `hover`.
   Call it before the first navigation: a document gets the names `ontouchstart` and `TouchEvent` when the page makes
-  it. `Touch` events work without this call, but the scripts then get only pointer events and mouse events.
+  it. `Touch` events work without this call, but the scripts then get only pointer events and mouse events, and the
+  fingers do not zoom. The page reads `<meta name=viewport>` only if the number is not 0 (section 4.8).
 - **The inertia is the work of the host.** The page moves the content only as far as the finger moves. A host that
   wants inertia reads `touch_scrolls()` before it sends the `End`. If the value is true, the host sends `Wheel` events
   at the place of the finger after the `End`, with smaller and smaller distances, until the next `Start`. The host
@@ -1012,9 +1013,14 @@ impl Page {
 }
 ```
 
-**The zoom.** `Touch` events are sufficient: two fingers zoom, and a double tap zooms a page that is wider than the
-screen. A host that recognizes the gestures itself calls `set_page_scale`: the point (`x`, `y`) of the screen stays at its
-place, and the page applies the limits. `scroll_by` moves a page with a zoom.
+**The touch screen decides.** The viewport tag, `set_wide_fallback`, the pinch, and the double tap have an effect only if
+the number of `set_touch_points` is not 0, as in Chrome. Without a touch screen, the layout has the size of `set_viewport`,
+and `set_page_scale` works with the limits 1 and 5. A change of the number while a page is open applies the rule at once.
+
+**The zoom.** With a touch screen, `Touch` events are sufficient: two fingers zoom, and a double tap zooms a page that is
+wider than the screen. A host that recognizes the gestures itself (a trackpad, for example) calls
+`set_page_scale`: the point (`x`, `y`) of the screen stays at its place, and the page applies the limits. `scroll_by`
+moves a page with a zoom.
 
 - The host draws no differently: the display list has one `PushTransform` around all its items. Apply the transform to
   the size of the font before you rasterize a glyph. Do not scale a bitmap of the text.

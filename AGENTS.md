@@ -408,7 +408,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::set_touch_points` decides if a document has `TouchEvent` and `ontouchstart`. The inertia is the work of the host.
   The page has a layout viewport (`Core::viewport`) and a visual viewport with a scale (`visual.rs`, `visual/tag.rs`;
   `docs/browser-design.md`, section 7, "The visual viewport"; tests: `tests/pinch_zoom.rs`, `tests/meta_viewport.rs`,
-  `tests/visual_viewport.rs`). `Core::screen` is the size that the host set. The code of the page works in the layout
+  `tests/visual_viewport.rs`). The viewport tag and the zoom of the fingers have an effect only if the number of
+  `Page::set_touch_points` is not 0 (`Core::used_tag`). `Core::screen` is the size that the host set. The code of the page works in the layout
   viewport; a new function of `Page` that takes or gives a place converts it with `View` (`Page::on_screen`). A scroll
   of the user that can reach the viewport goes through `Page::pan_viewport`.
   The double tap and the long press are in `input/gesture.rs`, and `contextmenu` is in `input/menu.rs` (section 7, "The

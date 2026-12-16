@@ -8,8 +8,12 @@ use common::{empty, Harness, ORIGIN, PLAIN};
 use gloria::page::{InputEvent, TouchPhase, Viewport};
 
 fn load(tag: Option<&str>, wide: bool, html: &str) -> Harness {
+    load_on(5, tag, wide, html)
+}
+/// The page on a device whose touch screen sees `points` fingers.
+fn load_on(points: u32, tag: Option<&str>, wide: bool, html: &str) -> Harness {
     let mut h = empty();
-    h.page.set_touch_points(5);
+    h.page.set_touch_points(points);
     h.page.set_wide_fallback(wide);
     let tag = tag.map_or(String::new(), |t| format!("<meta id=m name=viewport content='{t}'>"));
     h.page.load_html(&format!("<!doctype html>{tag}{PLAIN}<script>var log = []; addEventListener('resize', () => log.push('w')); visualViewport.addEventListener('resize', () => log.push('v'));</script>{html}"), &format!("{ORIGIN}/"));
@@ -189,4 +193,53 @@ fn the_tag_of_a_frame_and_of_a_shadow_tree_do_nothing() {
     h.settle();
     assert_eq!(js(&mut h, READ), "400 300 1.000");
     assert_eq!(js(&mut h, "[frames[0].innerWidth, frames[0].visualViewport.scale].join()"), "200,1");
+}
+
+#[test]
+fn a_device_without_a_touch_screen_ignores_the_tag() {
+    for tag in [None, Some("width=800"), Some("width=200"), Some("initial-scale=2"), Some("width=device-width, user-scalable=no"), Some("width=device-width, minimum-scale=2, maximum-scale=3")] {
+        let mut h = load_on(0, tag, true, "");
+        assert_eq!(js(&mut h, READ), "400 300 1.000", "{tag:?}");
+        assert_eq!(js(&mut h, "log.join('')"), "", "{tag:?}");
+        let v = h.page.visual_viewport();
+        assert_eq!((v.scale, v.min_scale, v.max_scale), (1.0, 1.0, 5.0), "{tag:?}");
+        // A host with a trackpad zooms the page itself.
+        h.page.set_page_scale(9.0, 0.0, 0.0);
+        h.settle();
+        assert_eq!(js(&mut h, READ), "400 300 5.000", "{tag:?}");
+        h.page.set_page_scale(0.1, 0.0, 0.0);
+        h.settle();
+        assert_eq!(js(&mut h, READ), "400 300 1.000", "{tag:?}");
+    }
+    assert_eq!(js(&mut load_on(1, Some("width=800"), true, ""), READ), "800 600 0.500", "one point is sufficient");
+    assert_eq!(js(&mut load_on(1, None, true, ""), READ), "980 735 0.408");
+    // The keyboard of such a device makes only the visual viewport lower.
+    let mut h = load_on(0, Some("interactive-widget=resizes-content"), true, "");
+    h.page.set_keyboard_height(200.0);
+    h.settle();
+    assert_eq!(js(&mut h, "[innerHeight, visualViewport.height].join()"), "300,100");
+}
+
+#[test]
+fn a_change_of_the_touch_points_applies_the_tag_again() {
+    let mut h = load_on(0, Some("width=800"), true, "");
+    let set = |h: &mut Harness, points: u32| {
+        h.page.set_touch_points(points);
+        h.settle();
+        (js(h, READ), js(h, "log.splice(0).join('')"))
+    };
+    let wanted = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(set(&mut h, 5), wanted("800 600 0.500", "wv"));
+    assert_eq!(set(&mut h, 2), wanted("800 600 0.500", ""));
+    assert_eq!(set(&mut h, 0), wanted("400 300 1.000", "wv"));
+    // The page keeps the tag that a script writes while the device has no touch screen. The zoom of the user stays.
+    h.page.set_page_scale(2.0, 0.0, 0.0);
+    h.settle();
+    js(&mut h, "document.querySelector('meta').content = 'width=600, initial-scale=1'");
+    h.settle();
+    assert_eq!(js(&mut h, READ), "400 300 2.000");
+    h.page.set_page_scale(1.0, 0.0, 0.0);
+    h.settle();
+    js(&mut h, "log = []");
+    assert_eq!(set(&mut h, 1), wanted("600 450 1.000", "w"));
 }

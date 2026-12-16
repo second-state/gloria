@@ -14,9 +14,9 @@
 //! `--layout-limit MIB` sets the layout limit of the page, in MiB (`Page::set_layout_limit`).
 //! `--dark` states that the user prefers a dark color scheme (`Page::set_color_scheme`).
 //! `--touch` states a touch screen with 5 fingers (`Page::set_touch_points`): the page has `ontouchstart`, and the
-//! media feature `pointer` is `coarse`. The steps with a finger (`tap`, `swipe`, `pinch`, and the
-//! others) work with it and without it.
-//! `--wide` gives a page without a viewport tag a layout width of 980 pixels (`Page::set_wide_fallback`).
+//! media feature `pointer` is `coarse`. The page reads `<meta name=viewport>` only with it. The steps `tap`, `swipe`, and
+//! `longpress` work with it and without it. The zoom of `pinch` and `doubletap` needs it.
+//! `--wide` gives a page without a viewport tag a layout width of 980 pixels (`Page::set_wide_fallback`). It needs `--touch`.
 //! `--cache` gives the page an HTTP cache in memory (`Page::set_http_cache`). Without it, each load is a request.
 //!
 //! `cargo run -p gloria-ref -- --replay acceptance-pages/NAME --settle 3000 --events --out page.png`

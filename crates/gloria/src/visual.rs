@@ -128,9 +128,14 @@ impl Core {
         View { scale: p.scale, rect: Rect::new(p.offset.x, p.offset.y, shown.width / p.scale, shown.height / p.scale) }
     }
 
+    /// The tag that has an effect. Only a device with a touch screen reads the viewport tag, as in Chrome.
+    fn used_tag(&self) -> Tag {
+        self.pinch.tag.filter(|_| self.touch_points > 0).unwrap_or_default()
+    }
+
     /// The size of the part of the screen that the visual viewport has (`visual`), or that the layout viewport fills.
     fn shown_size(&self, visual: bool) -> Size {
-        let covered = match self.pinch.tag.unwrap_or_default().widget {
+        let covered = match self.used_tag().widget {
             Widget::ResizesContent => self.keyboard,
             Widget::ResizesVisual if visual => self.keyboard,
             _ => 0.0,
@@ -143,7 +148,7 @@ impl Core {
     /// true if the layout viewport changed.
     pub(crate) fn fit_viewport(&mut self, reset: bool) -> bool {
         let screen = self.shown_size(false);
-        let fit = self.pinch.tag.unwrap_or_default().fit(screen, if self.wide { WIDE } else { screen.width });
+        let fit = self.used_tag().fit(screen, if self.wide && self.touch_points > 0 { WIDE } else { screen.width });
         let reset = reset || self.pinch.scale == self.pinch.initial;
         (self.pinch.min, self.pinch.max, self.pinch.initial) = (fit.min, fit.max, fit.initial);
         let new = Viewport { width: fit.layout.width, height: fit.layout.height, device_pixel_ratio: self.screen.device_pixel_ratio };
@@ -170,7 +175,7 @@ impl Core {
         let old = std::mem::replace(&mut self.pinch.tag, new);
         // A new initial scale takes the zoom of the user away.
         let initial = |t: Option<Tag>| t.and_then(|t| t.initial);
-        let reset = initial(new).is_some() && initial(new) != initial(old);
+        let reset = self.touch_points > 0 && initial(new).is_some() && initial(new) != initial(old);
         self.viewport_changed |= self.fit_viewport(reset);
     }
 
@@ -230,7 +235,7 @@ impl Page {
     /// Sets the scale of the page, for a host that recognizes the gestures itself. The point (`x`, `y`) of the screen
     /// stays above the same point of the page. The page puts the scale into its limits (`VisualViewport`). The layout
     /// does not change: the display list has the scale as one transform around all items. `scroll_by` moves the
-    /// visual viewport first.
+    /// visual viewport first. On a device without a touch screen (`set_touch_points`), the limits are 1 and 5.
     pub fn set_page_scale(&mut self, scale: f32, x: f32, y: f32) {
         if scale.is_finite() && x.is_finite() && y.is_finite() {
             self.c.zoom_at(scale, Point::new(x, y));
@@ -258,7 +263,8 @@ impl Page {
 
     /// A page without `<meta name=viewport>`, or with a tag that states no width and no scale, gets a layout viewport
     /// with a width of 980 pixels, and the screen shows it at the scale that fits, as in Chrome on Android. The
-    /// default is false: such a page gets the size of `set_viewport`.
+    /// default is false: such a page gets the size of `set_viewport`. The setting has an effect only on a device with
+    /// a touch screen (`set_touch_points`).
     pub fn set_wide_fallback(&mut self, on: bool) {
         if self.c.wide != on {
             self.c.wide = on;
@@ -266,7 +272,7 @@ impl Page {
         }
     }
 
-    /// The screen or the keyboard changed: the document gets its new layout viewport.
+    /// The screen, the keyboard, or the touch screen changed: the document gets its new layout viewport.
     pub(crate) fn refit_viewport(&mut self) {
         if self.c.fit_viewport(false) {
             self.viewport_resized();
