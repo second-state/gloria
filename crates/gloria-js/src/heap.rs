@@ -1973,6 +1973,10 @@ impl Heap {
     pub fn obj(&self, o: ObjId) -> &Object {
         self.objects.get(o.0)
     }
+    /// The object in the slot of `o`, or `None` if a collection freed it. The slot can have another object now.
+    pub(crate) fn live_obj(&self, o: ObjId) -> Option<&Object> {
+        self.objects.slot(o.0)
+    }
     #[inline]
     pub fn obj_mut(&mut self, o: ObjId) -> &mut Object {
         self.objects.get_mut(o.0)

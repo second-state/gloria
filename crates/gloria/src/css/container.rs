@@ -676,8 +676,10 @@ impl Containers {
     /// Reads the sizes of the containers from the fragment tree. Returns the elements that read a size that changed.
     pub(crate) fn update(&mut self, dom: &Dom, root: &Fragment) -> Vec<NodeId> {
         self.current = true;
-        self.sizes.retain(|n, _| dom.is_connected(*n));
-        self.readers.retain(|n| dom.is_connected(*n));
+        // The tables are not roots of the collector: they can have all elements of the document. An identity that another
+        // element has now costs at most one style, because `note` writes the two tables for each new style.
+        self.sizes.retain(|n, _| crate::dom::is_live(dom, *n));
+        self.readers.retain(|n| crate::dom::is_live(dom, *n));
         if self.readers.is_empty() || self.sizes.is_empty() {
             return Vec::new();
         }
