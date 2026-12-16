@@ -5,11 +5,12 @@
 //! each rectangle goes through `View` at the boundary to the host. Only the document of the page has a scale: the
 //! visual viewport of a frame is its layout viewport.
 
-use crate::geom::{Point, Rect, Size};
-use crate::page::{Core, InputEvent, Page};
+pub(crate) mod tag;
 
-/// The scales that a page permits, if it does not state other ones. The numbers are the ones of Chrome on Android.
-const MAX_SCALE: f32 = 5.0;
+use crate::dom::{Dom, NodeId};
+use crate::geom::{Point, Rect, Size};
+use crate::page::{Core, InputEvent, Page, Viewport};
+use tag::{Tag, Widget, MAX_SCALE, WIDE};
 
 /// The visual viewport, for the host (`Page::visual_viewport`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +21,9 @@ pub struct VisualViewport {
     pub offset: Point,
     /// The size of the part that shows, in pixels of the page.
     pub size: Size,
+    /// The size of the layout viewport. It is the size of `Page::viewport`, if no `<meta name=viewport>` gives another
+    /// one.
+    pub layout_size: Size,
     /// The smallest and the largest scale that the page permits. If they are equal, the user cannot zoom.
     pub min_scale: f32,
     pub max_scale: f32,
@@ -32,11 +36,15 @@ pub(crate) struct Pinch {
     pub offset: Point,
     pub min: f32,
     pub max: f32,
+    /// The viewport tag of the document.
+    tag: Option<Tag>,
+    /// The scale that the tag gives, if the user does not zoom.
+    initial: f32,
 }
 
 impl Default for Pinch {
     fn default() -> Pinch {
-        Pinch { scale: 1.0, offset: Point::default(), min: 1.0, max: MAX_SCALE }
+        Pinch { scale: 1.0, offset: Point::default(), min: 1.0, max: MAX_SCALE, tag: None, initial: 1.0 }
     }
 }
 
@@ -114,13 +122,54 @@ impl Core {
             return View { scale: 1.0, rect: Rect::new(0.0, 0.0, self.viewport.width, self.viewport.height) };
         }
         let p = &self.pinch;
-        let shown = self.shown_size();
+        let shown = self.shown_size(true);
         View { scale: p.scale, rect: Rect::new(p.offset.x, p.offset.y, shown.width / p.scale, shown.height / p.scale) }
     }
 
-    /// The size of the part of the screen that the keyboard does not cover.
-    fn shown_size(&self) -> Size {
-        Size::new(self.screen.width, (self.screen.height - self.keyboard).max(0.0))
+    /// The size of the part of the screen that the visual viewport has (`visual`), or that the layout viewport fills.
+    fn shown_size(&self, visual: bool) -> Size {
+        let covered = match self.pinch.tag.unwrap_or_default().widget {
+            Widget::ResizesContent => self.keyboard,
+            Widget::ResizesVisual if visual => self.keyboard,
+            _ => 0.0,
+        };
+        Size::new(self.screen.width, (self.screen.height - covered).max(0.0))
+    }
+
+    /// Calculates the layout viewport and the limits of the scale from the screen, the keyboard, and the viewport tag.
+    /// The scale of the user stays, if `reset` is false. The current document is the document of the page. Returns
+    /// true if the layout viewport changed.
+    pub(crate) fn fit_viewport(&mut self, reset: bool) -> bool {
+        let screen = self.shown_size(false);
+        let fit = self.pinch.tag.unwrap_or_default().fit(screen, if self.wide { WIDE } else { screen.width });
+        let reset = reset || self.pinch.scale == self.pinch.initial;
+        (self.pinch.min, self.pinch.max, self.pinch.initial) = (fit.min, fit.max, fit.initial);
+        let new = Viewport { width: fit.layout.width, height: fit.layout.height, device_pixel_ratio: self.screen.device_pixel_ratio };
+        let changed = new != self.viewport;
+        if changed {
+            self.viewport = new;
+            // Media queries and viewport units read the viewport.
+            self.style_dirty = true;
+            self.reselect = true;
+        }
+        self.set_view(if reset { fit.initial } else { self.pinch.scale }, self.pinch.offset);
+        changed
+    }
+
+    /// Reads the viewport tag of the document. If the last tag went away, the viewport stays, as in Chrome.
+    pub(crate) fn read_viewport_tag(&mut self, dom: &Dom, nodes: &[NodeId]) {
+        if self.frame_id != 0 {
+            return;
+        }
+        let new = tag::find(dom, nodes);
+        if new.is_none() || new == self.pinch.tag {
+            return;
+        }
+        let old = std::mem::replace(&mut self.pinch.tag, new);
+        // A new initial scale takes the zoom of the user away.
+        let initial = |t: Option<Tag>| t.and_then(|t| t.initial);
+        let reset = initial(new).is_some() && initial(new) != initial(old);
+        self.viewport_changed |= self.fit_viewport(reset);
     }
 
     /// The largest offset of the visual viewport in the layout viewport.
@@ -173,7 +222,7 @@ impl Page {
     /// two fingers (`InputEvent::Touch`) and with `set_page_scale`.
     pub fn visual_viewport(&self) -> VisualViewport {
         let (view, p) = (self.c.view(), &self.c.pinch);
-        VisualViewport { scale: view.scale, offset: view.offset(), size: Size::new(view.rect.width, view.rect.height), min_scale: p.min, max_scale: p.max }
+        VisualViewport { scale: view.scale, offset: view.offset(), size: Size::new(view.rect.width, view.rect.height), layout_size: Size::new(self.c.viewport.width, self.c.viewport.height), min_scale: p.min, max_scale: p.max }
     }
 
     /// Sets the scale of the page, for a host that recognizes the gestures itself. The point (`x`, `y`) of the screen
@@ -188,7 +237,8 @@ impl Page {
 
     /// Tells the page that the on-screen keyboard covers the lowest part of the screen: `height` is in pixels of the
     /// screen, and 0 means no keyboard. The visual viewport gets smaller, and the layout does not change, as in
-    /// Chrome on Android. The control with the focus moves above the keyboard. A host that makes the viewport smaller
+    /// Chrome on Android. The property `interactive-widget` of the viewport tag can say something else. The control
+    /// with the focus moves above the keyboard. A host that makes the viewport smaller
     /// with `set_viewport` does not call this function.
     pub fn set_keyboard_height(&mut self, height: f32) {
         let height = if height.is_finite() { height.clamp(0.0, self.c.screen.height) } else { 0.0 };
@@ -197,11 +247,27 @@ impl Page {
         }
         let opens = height > self.c.keyboard;
         self.c.keyboard = height;
-        let p = self.c.pinch;
-        self.c.set_view(p.scale, p.offset);
+        self.refit_viewport();
         self.c.paint_dirty = true;
         if opens {
             self.reveal_focus();
+        }
+    }
+
+    /// A page without `<meta name=viewport>`, or with a tag that states no width and no scale, gets a layout viewport
+    /// with a width of 980 pixels, and the screen shows it at the scale that fits, as in Chrome on Android. The
+    /// default is false: such a page gets the size of `set_viewport`.
+    pub fn set_wide_fallback(&mut self, on: bool) {
+        if self.c.wide != on {
+            self.c.wide = on;
+            self.refit_viewport();
+        }
+    }
+
+    /// The screen or the keyboard changed: the document gets its new layout viewport.
+    pub(crate) fn refit_viewport(&mut self) {
+        if self.c.fit_viewport(false) {
+            self.viewport_resized();
         }
     }
 

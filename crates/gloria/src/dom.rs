@@ -1813,6 +1813,17 @@ pub(crate) fn take_changes(vm: &mut Vm) -> Option<Vec<Change>> {
     changes_mut(vm).replace(Vec::new())
 }
 
+/// True if a viewport tag can have changed after the last `take_changes`. The function does not look into an inserted
+/// subtree: a tag there has its effect at the next update.
+pub(crate) fn viewport_tag_changed(vm: &Vm) -> bool {
+    let is_meta = |n: NodeId| vm.is_html(n, "meta");
+    vm.document_data().changes.iter().flatten().any(|c| match c {
+        Change::Attr { node, name, .. } => &**name == "content" && is_meta(*node),
+        Change::Insert { child, .. } => is_meta(*child),
+        _ => false,
+    })
+}
+
 /// True if the next `take_changes` gives `None`.
 pub(crate) fn changes_unknown(vm: &Vm) -> bool {
     vm.document_data().changes.is_none()

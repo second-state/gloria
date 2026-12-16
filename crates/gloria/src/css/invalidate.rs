@@ -422,7 +422,8 @@ fn content_reads(dom: &Dom, node: NodeId, name: &str) -> bool {
 pub(crate) fn changes_resources(change: &Change) -> bool {
     match change {
         Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
-        // `disabled` on a `link` element takes its sheet away. `content` is the value of `<meta name=color-scheme>`.
+        // `disabled` on a `link` element takes its sheet away. `content` is the value of `<meta name=color-scheme>`
+        // and of `<meta name=viewport>`.
         Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled" | "poster" | "content"),
         Change::State { .. } | Change::Value(_) | Change::Restyle(_) | Change::Flat(_) | Change::Custom(_) => false,
         Change::Sheets(_) => true,

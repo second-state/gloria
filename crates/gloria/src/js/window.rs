@@ -180,8 +180,11 @@ fn viewport(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 }
 
 /// `$.viewportSize()`: the width, the height, the device pixel ratio, and the size of the screen. The screen of a
-/// document in a frame is its viewport. The function does not need the layout.
+/// document in a frame is its viewport. The function makes the layout current only after a change of the viewport tag.
 fn viewport_size(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    if crate::dom::viewport_tag_changed(vm) {
+        with_core(vm, |vm, c| c.update_layout(vm));
+    }
     let v = core(vm).map_or([0.0, 0.0, 1.0, 0.0, 0.0], |c| {
         let screen = if c.frame_id == 0 { c.screen } else { c.viewport };
         [c.viewport.width, c.viewport.height, c.viewport.device_pixel_ratio, screen.width, screen.height]

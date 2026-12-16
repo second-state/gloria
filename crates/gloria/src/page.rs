@@ -1241,6 +1241,10 @@ pub(crate) struct Core {
     pub(crate) screen: Viewport,
     /// The height of the on-screen keyboard that covers the screen (`Page::set_keyboard_height`).
     pub(crate) keyboard: f32,
+    /// A page without a viewport tag gets a wide layout viewport (`Page::set_wide_fallback`).
+    pub(crate) wide: bool,
+    /// The viewport tag changed the layout viewport: the window gets `resize`.
+    pub(crate) viewport_changed: bool,
     /// The visual viewport of the document of the page. The other documents have none (`Core::view`).
     pub(crate) pinch: crate::visual::Pinch,
     pub(crate) url: String,
@@ -1477,7 +1481,7 @@ pub(crate) struct Core {
     /// `visualViewport`. `None` before the first `pump` of the document.
     visual: Option<(crate::visual::View, Point)>,
     /// True after a change of the viewport: the `img` elements select their sources again.
-    reselect: bool,
+    pub(crate) reselect: bool,
     /// The errors of scripts of this task that no code handled: the message and the URL.
     pub(crate) script_errors: Vec<ScriptErrorInfo>,
     /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
@@ -2283,6 +2287,7 @@ impl Core {
         };
         let mut has_title = false;
         self.schemes = schemes_of(dom, &nodes);
+        self.read_viewport_tag(dom, &nodes);
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
             if dom.is_html(n, "title") && !has_title && scope.is_none() {
@@ -3482,6 +3487,8 @@ impl Page {
             viewport,
             screen: viewport,
             keyboard: 0.0,
+            wide: false,
+            viewport_changed: false,
             pinch: Default::default(),
             realm: 0,
             frames: Vec::new(),
@@ -4394,6 +4401,8 @@ impl Page {
         core.hosts.text.get_mut().set_faces(core.fonts.loaded());
         core.scroll = Point::default();
         core.pinch = Default::default();
+        core.fit_viewport(true);
+        core.viewport_changed = false;
         core.drop_layout();
         core.layout_refused = false;
         core.list_refused = false;
@@ -5115,6 +5124,9 @@ impl Page {
     /// Dispatches `resize` and `scroll` at `visualViewport` after a change of the visual viewport or of the scroll
     /// offset.
     fn visual_viewport_events(&mut self) {
+        if self.frame == 0 && std::mem::take(&mut self.c.viewport_changed) && self.c.phase == Phase::Complete {
+            self.dispatch_window_event(DomEvent::new("resize", false, false));
+        }
         let now = (self.c.view(), self.c.scroll);
         let Some(before) = self.c.visual.replace(now) else { return };
         // The window gets no `resize` before the end of the load.
@@ -5583,28 +5595,34 @@ impl Page {
         self.c.images.get(id.0 as usize)
     }
 
-    /// Sets the size of the viewport. If a text control has the focus, the next `pump` scrolls the page so that
-    /// the control shows.
+    /// Sets the size of the viewport: the part of the screen that shows the page. The layout viewport has this size, if
+    /// the document has no `<meta name=viewport>` that states another one (`visual_viewport`). If a text control has
+    /// the focus, the next `pump` scrolls the page so that the control shows.
     pub fn set_viewport(&mut self, viewport: Viewport) {
-        self.c.screen = viewport;
-        self.apply_viewport(viewport);
-        let p = self.c.pinch;
-        self.c.set_view(p.scale, p.offset);
+        if viewport != self.c.screen {
+            self.c.screen = viewport;
+            self.refit_viewport();
+        }
     }
 
-    /// Sets the viewport of the current frame.
+    /// Sets the viewport of the current frame, which is not the frame of the page.
     pub(crate) fn apply_viewport(&mut self, viewport: Viewport) {
         if viewport != self.c.viewport {
             self.c.viewport = viewport;
             // Media queries and viewport units read the viewport.
             self.c.style_dirty = true;
             self.c.reselect = true;
-            // A host makes the viewport smaller when it shows its on-screen keyboard: the control that the user
-            // edits stays in view.
-            self.reveal_focus();
-            if self.c.phase == Phase::Complete {
-                self.dispatch_window_event(DomEvent::new("resize", false, false));
-            }
+            self.viewport_resized();
+        }
+    }
+
+    /// The layout viewport of the current document has a new size.
+    pub(crate) fn viewport_resized(&mut self) {
+        // A host makes the viewport smaller when it shows its on-screen keyboard: the control that the user
+        // edits stays in view.
+        self.reveal_focus();
+        if self.c.phase == Phase::Complete {
+            self.dispatch_window_event(DomEvent::new("resize", false, false));
         }
     }
 
