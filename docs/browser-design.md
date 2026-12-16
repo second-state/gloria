@@ -737,6 +737,10 @@ pseudo-element changed; an element gets or loses its style (`display: none`); th
 form control changed; an attribute other than `class`, `id`, and `style` changed; `content` reads the attribute
 that changed; a check box changed; a new style finds no fragment.
 
+**The steps.** A script can change a style and read the layout in a loop. `Core::update_layout` counts the work as steps
+of the task: 32 for each new style (`STEPS_PER_STYLE`), and 16 for each fragment and for each question for the
+widths of a content (`STEPS_PER_BOX`, `work::boxes`). `Core::measure_text` counts the text of a text control.
+
 **What is not incremental.** Layout is for the full document when it runs. The display list is for the full
 document, and the dirty region is the full viewport. There is no style sharing.
 
@@ -747,12 +751,17 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 
 ### Computed values
 
-- A length is absolute (`px`) after the cascade. `math::UNITS` has the table of the units. `ex` and `ch` are 0.5 em,
-  `cap` is 0.7 em, and `ic` is 1 em; `rex`, `rch`, `rcap`, and `ric` are the same parts of the font size of the root
-  element. The units of a container are in the section "Container queries". `lh` is the line height of the element, and `rlh` is the one of the root element; for `line-height: normal`
-  they are 1.2 times the font size. The cascade does not ask the Text interface. In `font-size` and `line-height`,
+- A length is absolute (`px`) after the cascade. `math::UNITS` has the table of the units. `ch` is 0.5 em, and `ic` is 1 em; `rch` and
+  `ric` are the same parts of the font size of the root element. `ex` and `cap` are the x-height and the height of the
+  capital letters of the first font of the element (`TextHost::metrics`, `cap_height`), and `rex` and `rcap` are the
+  ones of the root element (`values::FontUnit`). Most elements have no such unit, so the cascade does not ask the host at
+  first: the properties get their values with 0.5 em and 0.7 em. If a value read one of these units, the cascade gets
+  the metrics and applies the declarations again (`take_font_read`). `Containers::reads_fonts` says that a document has
+  such a value: a font that arrives then makes all styles old (`Core::update_layout`). A media query, the presentation
+  attributes of SVG, the `font` of a canvas, and the style of a highlight in the paint use 0.5 em and 0.7 em. The units of a container are in the section "Container queries". `lh` is the line height of the element, and `rlh` is the one of the root element; for `line-height: normal`
+  they are 1.2 times the font size. In `font-size` and `line-height`,
   `em` and `lh` read the parent.
-- A value that can hold a percentage is `LP { px, percent, lo, hi }`. `calc()` with lengths and percentages reduces to
+- A value that can hold a percentage is `LP { px, percent, more }`. `calc()` with lengths and percentages reduces to
   this value ("The math functions").
 - `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows. This is also the
   rule for a color expression with `currentColor` in it (see "Colors").
@@ -778,11 +787,19 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 - **Percentages.** The layout knows the base of a percentage, so the computed value must be a function of the base.
   `LP` holds `px + percent * base` with one lower and one upper limit (`min()`, `max()`, `clamp()` of one percentage and
   lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). Each other function of the base
-  is a formula: `abs(10% - 5px)`, `min(50% + 10px, 100% - 20px)`, `calc(1px * sign(10% - 5px))`. `LP` has the id of the
-  formula, and a table of the thread has the simplified tree (`math::Formulas`). One text has one id. A formula has at
-  most 256 parts; with more parts, the value does not parse. The table has at most 65536 parts: then the formula with the
-  oldest use goes away, and a length without its formula is zero. An animation between two lengths that are not linear
-  makes a formula for each frame (`math::combine`). A column of a table whose width is a formula is an `auto` column.
+  is a formula: `abs(10% - 5px)`, `min(50% + 10px, 100% - 20px)`, `calc(1px * sign(10% - 5px))`. A column of
+  a table whose width is a formula is an `auto` column. An animation between two lengths that are not linear makes a
+  formula for each frame (`math::combine`).
+- **The owner of a formula.** The limits, the step, and the formula are in `LP::more`, behind a shared pointer. The length
+  owns them. There is no table of formulas: in a table, the formulas of a hostile frame remove or replace the
+  formulas of the page, and the page gets wrong lengths, also with a text of another origin. A copy of a style
+  shares the formula. A length without these parts pays one pointer that is null, and `LP` is not `Copy`. The bytes are in
+  `ComputedStyle::list_bytes` (`LP::bytes`; the lengths that share a formula count one part each), so they are in the
+  layout meter of the document, and the foreign documents have one half of that limit. A formula has at most 256 parts and
+  48 levels: its `Clone`, `Drop`, and `PartialEq` then need a small stack. With more, the value does not parse. A result of
+  an animation above the limits changes at the middle.
+- **Negative results.** A calculation with a percentage can give a negative length in the layout. Code that reads a property
+  without negative lengths calls `LP::resolve_positive`.
 - **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
   `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
 - A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
@@ -992,8 +1009,13 @@ them for a vertical writing mode). A new layout mode that gives space to `auto` 
 `layout::boxes::Boxes` has the fragments of each element, sorted by node. The page makes the list at the first read
 after a layout (`Core::boxes`), and the bytes are in the layout limit. A pseudo-element has the computed values.
 
-A keyword that is an alias has the name of the engine in a computed value: `start` in `align-items` is
-`flex-start`, and the `normal` of some alignment properties is `stretch` or `flex-start`.
+An element in an element with `display: none` has no style slot. The page makes its style and the styles of the elements
+around it when a script asks (`Core::style_of`, `RuleSet::hidden_style`). It keeps at most 1000 of them, for one version of
+the tree and of the styles, and each counts as steps. These styles have no transitions and no containers.
+
+`min-width` and `min-height` give `auto` only for an item of a flex container or of a grid, and `0px` for each other
+element. A keyword that is an alias has the name of the engine in a computed value: `start` in `align-items` is
+`flex-start`.
 
 **Rules.** The text of a rule is its state (`#text` of `CSSRule` in `js/globals.js`). The `style` object of a
 `CSSStyleRule` keeps the rule and reads the declarations from that text (`hooks.ruleBlock`). A write changes the text
@@ -1538,7 +1560,8 @@ It makes anonymous boxes:
 - The text of a flex container becomes an anonymous flex item.
 - `::before` and `::after` with a `content` list make a box. Each run of text is a text box and each image is a replaced box.
 - A list item with a marker gets a marker box. The marker is a shape, text, or an image. With `list-style-position: inside`
-  the marker is text or an image at the start of the first line.
+  the marker is text or an image at the start of the first line. A marker outside of the line is beside the first line. If
+  the item has no line, the marker has a line of its own: the item is then at least one line high (`layout_contents`).
 - The builder keeps the counters while it walks the tree (CSS Lists Level 3, section 4): each element applies
   `counter-reset`, then `counter-increment`, then `counter-set`. A counter is in scope for the element that makes it, the
   descendants, and the later siblings with their descendants. `ol`, `ul`, `menu`, and `dir` reset the `list-item` counter
@@ -2317,8 +2340,9 @@ the anchors. For a box that is not absolutely positioned, the cascade replaces e
 (`cascade::finish_anchors`). Without a fallback, the property has its initial value.
 
 **The anchor.** The positioned boxes of a containing block get their places after the layout of its content
-(`LayoutCx::resolve_abs_in`). `anchor::Index` then finds the fragments with a name below the containing block. The last
-fragment with the name counts, as in Chrome. A positioned box is an anchor only for the boxes after it. The implicit
+(`LayoutCx::resolve_abs_in`). `anchor::Index` then finds the fragments with a name below the containing block, and it has a
+table by the name, the scope, and the tree. The index of an inner containing block refers to the index around it, and its
+bytes are in the layout meter. The last fragment with the name counts, as in Chrome. A positioned box is an anchor only for the boxes after it. The implicit
 anchor is the element that opened the popover. An inline element has the rectangle around its fragments, and the
 transforms between the anchor and the containing block count.
 
@@ -2338,8 +2362,8 @@ the option does not fit at the new place, the next update makes a layout. `posit
 the paint and the hit test do not see a hidden box.
 
 **The limits for input that is not trusted.** A box has at most 64 options. The options of one layout make at most
-1 Mi fragments, and the search for the anchors visits at most 1 Mi fragments. After that, a box has its own style or no
-anchor. At most 64 scroll containers and 64 scopes of `anchor-scope` count.
+1 Mi fragments, and the search for the anchors visits at most 1 Mi fragments. Each lookup of a name counts in the second
+number (`anchor_walk`). After that, a box has its own style or no anchor. At most 64 scroll containers and 64 scopes of `anchor-scope` count.
 
 **Not implemented, and differences.**
 
@@ -2814,7 +2838,7 @@ interfaces did not change: the host draws an `Image` item.
    initial value) or the bounding box of the element (`fill-box`, `content-box`). `border-box` and `stroke-box` are not done.
    An SVG file has these properties in its style sheet too.
    A reference (`use`, a paint, a clip path, a mask, a marker, a filter) can name an element of another `svg` element of the same
-   document, also one with `display: none`. The elements in an element with `display: none` have no style in the
+   document, also one with `display: none`. The elements in an element with `display: none` have no style slot in the
    tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`), and it keeps
    them for one version of the tree and of the rules, for at most 20 000 elements.
 
@@ -3991,11 +4015,12 @@ The CSS Custom Highlight API is done: `Highlight`, `HighlightRegistry`, `CSS.hig
 
 - The objects of the script have the ranges and the priorities. A change sets a mark in Rust. Before the next paint,
   `Page::pump` calls `hooks.syncHighlights`, and the bindings give all highlights to `DocumentData::highlights`. A change of
-  a range by a script changes `DomState::range_edits`, and the page paints again.
+  a range by a script changes `DomState::range_edits`, and the page paints again. The number of a highlight is its place in
+  the list, so a highlight with a name that matches no rule stays in the list, with an empty name.
 - A highlight changes no layout, and the cascade gives it no style slot. `highlight::show` finds the fragments of the
   text of each range with `Map::covered`. `RuleSet::highlight` computes the style of a highlight only for the elements of that
-  text. The page keeps the result for one layout and one set of styles (`Core::highlights`), and its bytes count for the
-  layout limit.
+  text. Each document keeps its result for one layout and one set of styles (`Core::highlights`, a field of the frame), and
+  its bytes count for the layout limit.
 - A highlight inherits each of its properties from the same highlight of the parent element. These properties apply:
   `color`, `-webkit-text-fill-color`, `background-color`, `text-decoration` and its longhands, `text-underline-offset`, and
   `text-shadow`. Without a color, the text keeps the color below the highlight.
@@ -4006,7 +4031,8 @@ The CSS Custom Highlight API is done: `Highlight`, `HighlightRegistry`, `CSS.hig
 - A range does not show if it is collapsed, if a node of it is outside of the document, or if an offset of a
   `StaticRange` is larger than its node.
 - Limits for input that is not trusted: the work of one paint has a limit (`highlight::MAX_WORK`), and the ranges after the
-  limit do not show. A name with more than 1024 units matches no rule.
+  limit do not show. The paint does not search the index of a child: a live range names the child before its end
+  (`ranges::Mark`). A name with more than 1024 units matches no rule. `highlightsFromPoint()` counts its work as steps.
 - `highlightsFromPoint()` gives the highlights at a point, the top one first. It reads the text of a shadow tree only
   if the option `shadowRoots` has its root.
 - Not done: `text-emphasis-color` and `stroke` of a highlight, and the text of a text control. `Highlight.type` has no effect.
@@ -6809,10 +6835,13 @@ Not implemented:
   object is the node document of its element. A type selector matches an XHTML element of an XML document without regard to the case of its name.
   The entities of the internal subset of a document type declaration are not defined.
 - `Range` is live (`crates/gloria/src/dom/ranges.rs`): a change of the tree or of a text moves its boundary points
-  (DOM Standard, sections 4.2.3, 4.10, and 4.11). The boundary points of `Range` and `StaticRange` are host data. The
-  document has a weak list of its live ranges. A boundary point in an element keeps the child before it, so an
-  insertion does not change the range: the offset comes from a cache for one version of the tree. A removal reads each
-  live range one time, and the page counts this work as steps of the task. The box of a range has the full box of each text node that the range
+  (DOM Standard, sections 4.2.3, 4.10, and 4.11). The boundary points of `Range` and `StaticRange` are host data. Each
+  document has a weak list of its live ranges (`DocumentData::ranges`), so the ranges of a frame do not cost the page
+  anything. The range knows its document and its number in the list (`RangeData::home`), and an entry with another number
+  is old. An adoption moves the ranges to the list of the new document (`ranges::after_adopt`). A boundary point in an
+  element keeps the child before it, so an insertion does not change the range: the offset comes from a cache for one
+  version of the tree. A removal reads each live range of the document one time (`ranges::for_each`), and this work and the
+  walk from a boundary point to the removed node count as steps of the task. The box of a range has the full box of each text node that the range
   touches: the offsets in a text node do not make it smaller.
 - `Selection`: the selection has at most one range. The selection of a text control stays separate
   (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is in section 7.

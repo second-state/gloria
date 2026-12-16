@@ -626,7 +626,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria-ref/pages/subgrid.html`.
 - `Range` is live (`crates/gloria/src/dom/ranges.rs`): the boundary points are host data, and the tree moves them. New code
   that changes the text of a node calls `DomTree::edit_text` with the `TextEdit`, and code that splits or joins text
-  nodes calls `ranges::after_split` or `ranges::before_join`.
+  nodes calls `ranges::after_split` or `ranges::before_join`. Each document has its own list of ranges, and an adoption moves
+  the ranges (`ranges::after_adopt`). Code that reads all ranges of a document uses `ranges::for_each`, which counts steps; a
+  native function that changes the tree in a loop calls `ranges::count` first. `tests/ranges_review.rs` compares the ranges with
+  a model of the DOM Standard: add a new operation that moves a boundary point to its `MODEL`.
 - The Custom Highlight API is done (`crates/gloria/src/highlight.rs`, `js/highlight.js`; `docs/browser-design.md`, section 7,
   "The highlights of scripts"; tests: `crates/gloria/tests/highlights.rs`). A highlight has no style slot:
   `RuleSet::highlight` computes its style for the paint. New code that changes a style, a layout, or a range without
@@ -660,7 +663,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,
   `parse_integer`, `parse_percentage`, `parse_time`, `parse_angle`), never with `expect_number` of cssparser: these
   functions take a math function and move its result into the range. A new unit goes into `math::UNITS`. A `Ctx` is
-  made with `Ctx::new`. `LP` can have a step: code that reads `lo` and `hi` asks `LP::step` first.
+  made with `Ctx::new`. `LP` can have limits, a step, or a formula: code that reads `px` and `percent` asks `LP::is_linear`
+  first. A length owns its formula, so `LP` and `Size` are not `Copy`: never put a formula, or another value of a page, into a
+  table of the thread. A new type with an `LP` in it implements `Scale` with `bytes`, and a new field with a length goes
+  into the lists of `zoom.rs`: the zoom and the layout meter read them. A property without negative lengths uses
+  `LP::resolve_positive`. `ex` and `cap` read the metrics of the font (`values::FontUnit`): code that applies declarations to
+  a style with a new `Ctx` asks `take_font_read` after it.
 - `@scope` is done (`cascade::ScopeRoots`; `docs/browser-design.md`, section 5, "Scoped rules"; tests:
   `crates/gloria/tests/css_scope.rs`). A selector in an `@scope` rule is parsed with `select::parse_scoped_selectors`
   and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
@@ -677,6 +685,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   computed value as text. New code that resolves a custom property uses `custom::Customs`. The animator calculates the
   custom properties before the other properties: an effect on a custom property makes the style of the cascade again
   (`again` of `Animator::restyle`), and the property of a transition is an `animate::Name`.
+- `tests/css_review2.rs` has the attack tests of a review of the formulas, the highlights, the anchors, `::first-line`, and the
+  column breaks. `Core::update_layout` counts the new styles and the fragments as steps of the task: a new loop of the
+  layout that does not make fragments needs its own count or a limit. A new value of the paint that belongs to one
+  document goes into `frame_core!` of `page.rs`, not only into `Core`.
 - `tests/css_review.rs` has the attack tests of an independent review of the container queries, the registered
   properties, the scopes, the math functions, and the rule objects. Its random test combines them with shadow trees,
   popovers, and dialogs: add a new feature of the cascade to its `RULES`. A native function that gives a text of a
