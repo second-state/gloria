@@ -290,6 +290,16 @@ const CASES: &[(&str, &str)] = &[
          <h2>one</h2><p class=a title=t>text</p><h2 class=on data-x=q>two</h2><ol><li>1</li><li class=b>2</li><li class=b>3</li></ol><h2>three</h2><ul><li class=a title=z>u</li></ul>",
     ),
     (
+        "first lines",
+        "<style>p::first-line { color: red; font-size: 1.5em } div::first-line { text-transform: uppercase; background: yellow } .a::first-line { letter-spacing: 2px; text-decoration: underline }
+         .on::first-line { color: green } .hl span { color: blue; font-size: .8em } div:hover::first-line { color: blue } p:hover span { color: lime } .b::before { content: 'x y'; color: red }
+         .b::first-letter { float: left; font-size: 2em } .on::first-letter { color: navy } p.a::after { content: ' z'; font-size: .5em } .hl:hover i { font-weight: bold }</style>
+         <div>one two three four five six seven <span>eight <i>nine <b>ten</b></i></span> eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two</div>
+         <div class=on><p>some words here <span>and <i>there</i></span></p><p class=b>a second paragraph with <span class=a>a span</span></p></div>
+         <section class='a hl'>text <span>s <i>i</i></span><br>after the break</section><ul class=on><li>item <b>b</b></li></ul><table class=a><td class=on>a cell</table>
+         <p class='a b' style='width:90px'>stra\u{df}e <ruby>base<rt>note</rt></ruby> <span style='display:inline-block'>block</span> <input> end of the text</p>",
+    ),
+    (
         "display none",
         "<style>.a { display: none } .on > * { display: none } .b { display: contents } [hidden] + p { color: red } .hl { display: inline-block; transition: opacity 1s } div div { animation: k 1s infinite }
          @keyframes k { from { margin-left: 0 } to { margin-left: 30px } }</style>

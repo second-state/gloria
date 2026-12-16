@@ -139,10 +139,17 @@ pub enum Pseudo {
     Backdrop,
     /// `::file-selector-button`: the button of a file control.
     FileButton,
+    /// The style that the content of an element inherits on the first formatted line of a block container with a
+    /// `::first-line` style: the style of `::first-line`, or the style of an inline element on that line.
+    FirstLine,
+    /// The styles of `::before`, `::after`, and `::first-letter` on that line.
+    LineBefore,
+    LineAfter,
+    LineLetter,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 13;
     pub const ALL: [Pseudo; Pseudo::COUNT] = [
         Pseudo::Before,
         Pseudo::After,
@@ -153,6 +160,10 @@ impl Pseudo {
         Pseudo::Scrollbar,
         Pseudo::Backdrop,
         Pseudo::FileButton,
+        Pseudo::FirstLine,
+        Pseudo::LineBefore,
+        Pseudo::LineAfter,
+        Pseudo::LineLetter,
     ];
 }
 
@@ -830,7 +841,8 @@ pub struct Node {
     connected: bool,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
-    pseudo_styles: [Option<Rc<ComputedStyle>>; Pseudo::COUNT],
+    /// The styles of the pseudo-elements. Most nodes have none.
+    pseudo_styles: Option<Box<PseudoStyles>>,
     layout_rect: Option<Rect>,
     /// True if the first box of the node is an inline box: a transform and a filter do not change it.
     inline_box: bool,
@@ -839,6 +851,8 @@ pub struct Node {
     js: Option<Box<JsData>>,
     live: Rc<Cell<usize>>,
 }
+
+type PseudoStyles = [Option<Rc<ComputedStyle>>; Pseudo::COUNT];
 
 impl Node {
     /// The bytes of the blocks that the node owns: the heap limit of the page counts them. The number is an
@@ -883,7 +897,7 @@ impl Node {
         };
         // Many nodes can have the same computed style: each node counts its part.
         let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.group_bytes()) / Rc::strong_count(s));
-        let styles = style(&self.style) + self.pseudo_styles.iter().map(style).sum::<usize>();
+        let styles = style(&self.style) + self.pseudo_styles.as_ref().map_or(0, |p| std::mem::size_of::<PseudoStyles>() + BLOCK + p.iter().map(style).sum::<usize>());
         let js = self.js.as_ref().map_or(0, |js| {
             std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + (js.slots.capacity() + js.attrs.capacity()) * 8
         });
@@ -2640,10 +2654,17 @@ pub trait DomTree {
         node_mut(self.vm_mut(), n).style = style;
     }
     fn pseudo_style(&self, n: NodeId, pseudo: Pseudo) -> Option<&Rc<ComputedStyle>> {
-        node(self.vm(), n).pseudo_styles[pseudo as usize].as_ref()
+        node(self.vm(), n).pseudo_styles.as_ref()?[pseudo as usize].as_ref()
     }
     fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
-        node_mut(self.vm_mut(), n).pseudo_styles[pseudo as usize] = style;
+        let styles = &mut node_mut(self.vm_mut(), n).pseudo_styles;
+        if style.is_some() || styles.is_some() {
+            let list = styles.get_or_insert_default();
+            list[pseudo as usize] = style;
+            if list.iter().all(Option::is_none) {
+                *styles = None;
+            }
+        }
     }
     /// The border box of the first box of the node, in page coordinates without scroll offsets. A node that is not
     /// connected (`is_connected`) has no box: a layout empties the slots of the nodes of its document only, so the

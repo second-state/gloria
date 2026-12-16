@@ -1,0 +1,62 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+body { width: 800px; display: flow-root }
+.c { float: left; width: 60px; margin: 5px; color: black; outline: 1px solid #ddd }
+.f::first-line { color: red; font-size: 20px }
+.u::first-line { background: yellow; text-decoration: underline; color: green }
+#b span { color: blue } #c span { font-size: 2em; color: black } #d .s { color: blue }
+#e p { margin: 0; color: blue } #f p { margin: 0 } #f p::first-line { background: cyan }
+#g::first-letter { font-size: 3em } #h::first-letter { float: left; font-size: 2em }
+#i .ib { display: inline-block } #j::before { content: 'A A '; color: blue } #k::before { content: 'A A '; font-size: .5em }
+#l { white-space: pre } #m { line-height: 3 } #m::first-line { line-height: 1 } #n::first-line { letter-spacing: 5px; word-spacing: 5px }
+#o::first-line { text-transform: uppercase; margin: 10px; padding: 10px; border: 5px solid; position: relative; left: 10px; text-align: right; text-indent: 10px; visibility: hidden; display: none }
+#p { display: inline-block } #q { text-align: right } #r { display: flex } #s li { margin: 0; padding: 0 } ul { margin: 0; padding: 0 } #t td { padding: 0 } table { border-spacing: 0 }
+#x::first-line { opacity: .2; text-shadow: 20px 0 red; vertical-align: 10px; background-clip: text }
+</style>
+<div class="c f" id=a>A B A B A B A B</div>
+<div class="c f" id=b>A <span>B A B A B A</span> B</div>
+<div class="c f" id=c>A <span>B A B A B A</span> B</div>
+<div class="c f" id=d>A <span><span class=s>B A</span> B A B A</span> B</div>
+<div class="c f" id=e><p>A B A B A B</p><p>A B A</p></div>
+<div class="c f" id=f><p>A B A B A B</p><p>A B A B A B</p></div>
+<div class="c f" id=g>A B A B A B A B</div>
+<div class="c f" id=h>A B A B A B A B</div>
+<div class="c f" id=i>A <span class=ib>B</span> <span class=ib>A</span> A B A B</div>
+<div class="c f" id=j>A B A B A B A B</div>
+<div class="c f" id=k>A B A B A B A B</div>
+<div class="c f" id=l>AB
+AB AB</div>
+<div class="c u" id=m>A B A B A B A B</div>
+<div class="c u" id=n>A B A B A B A B</div>
+<div class="c u" id=o>A B A B A B A B</div>
+<div class="c u" id=o2><b id=o3>A</b> B <i style="font-size:20px">A</i> B A B A B</div>
+<div class="c u" id=p>A B A B A B A B</div>
+<div class="c u" id=q>A B A B A B A B</div>
+<div class="c f" id=r>A B A B A B A B</div>
+<ul class="c f" id=s><li>A B A B A B</li><li>A B A B</li></ul>
+<table class="c f" id=t><td>A B A B A B</td></table>
+<div class="c f" id=u><div></div><p style="margin:0">A B A B A B</p></div>
+<div class="c f" id=v><div style="float:left">A</div><p style="margin:0">A B A B A B</p></div>
+<div class="c f" id=w><div style="display:inline-block">A B A B A B</div>A B A B</div>
+<div class="c u" id=x>A B A B A B A B</div>
+<div class="c f" id=y><div style="overflow:hidden">A B A B A B</div>A B A B</div>
+<div class="c f" id=z>A B<br>A B A B</div>
+<div class="c f" id=z1><br>A B A B</div>
+<div class="c f" id=z2>AAAA<wbr>AAAAAAAAAAA</div>
+<div class="c f" id=z3 style="overflow-wrap:anywhere">AAAAAAAAAAAAAAA</div>
+<div class="c f" id=z4><div><div>A B A B A B</div></div>A B A B</div>
+<div class="c f" id=z5><div style="display:none">A B A B A B</div><!-- --> A B A B A B</div>
+<div class="c f" id=z6 style="width:min-content">A B A B A B</div>
+<div class="c f" id=z7 style="width:auto">A B A B A B</div>
+<script src=lib.js></script><script>
+test(() => {
+    for (const e of document.querySelectorAll('.c')) {
+        out(e.id, rect(e), '|', rects(e));
+        const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) if (walker.currentNode.data.trim() !== '') out(' ', textRects(walker.currentNode, 0, walker.currentNode.length));
+        for (const s of e.querySelectorAll('span, p, b, i')) if (e.id !== 'd') out('  span', rects(s));
+    }
+    const names = ['color', 'fontSize', 'lineHeight', 'display', 'marginLeft', 'paddingLeft', 'position', 'textAlign', 'textIndent', 'backgroundColor', 'textTransform', 'visibility', 'width', 'opacity', 'verticalAlign', 'textShadow', 'float', 'content'];
+    for (const e of ['#a', '#m', '#n', '#o', '#x', '#b span', '#f p', '#e p']) out(e, names.map((n) => style(e, n, '::first-line')).join('; '));
+});
+</script>

@@ -2783,7 +2783,8 @@ impl Core {
 
     /// The style of a pseudo-element for a script: the style of its slot, or the style that it has without a box.
     pub(crate) fn pseudo_style(&mut self, dom: &Dom, node: NodeId, pseudo: Option<crate::dom::Pseudo>) -> Option<Rc<crate::style::ComputedStyle>> {
-        if let Some(style) = pseudo.and_then(|p| dom.pseudo_style(node, p)) {
+        // The slot of `::first-line` has the style that the content inherits.
+        if let Some(style) = pseudo.filter(|p| *p != crate::dom::Pseudo::FirstLine).and_then(|p| dom.pseudo_style(node, p)) {
             return Some(style.clone());
         }
         let rules = self.rules.clone()?;

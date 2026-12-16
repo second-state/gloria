@@ -615,6 +615,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`LayoutCx::set_subgrid`). A new use of the tracks of a grid must read `AxisGeom`: `pos` has the areas of the items,
   and `raw` has the tracks for a subgrid. The tests are `tests/pages/grid-subgrid*.html` and
   `crates/gloria-ref/pages/subgrid.html`.
+- `::first-line` is done (`cascade::first_line`, `Builder::mark_first_line`, `layout/inline/first.rs`; `docs/browser-design.md`,
+  sections 5 and 6, "The first line"; tests: `crates/gloria/tests/first_line.rs`, `first-line*.html` of
+  `crates/gloria-ref/tests/chrome`). A paragraph with it has two sets of units. A new kind of unit that is not text must be
+  the same in the two sets, because `first::resume` counts them, and a new unit that keeps the result of a layout goes into `first::Rest`.
+  A new property that applies to the line goes into `first_line_takes`.
 - Multi-column layout is done (`crates/gloria/src/layout/multicol.rs`; `docs/browser-design.md`, section 6,
   "Multi-column layout", has the rules and the limits). The container lays out its content one time as a strip with
   the width of a column, finds the places where the strip can break (`collect`: atoms, slices, margins), puts the

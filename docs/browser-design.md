@@ -915,7 +915,7 @@ A percentage in a translation and in `transform-origin` is a part of the border 
 has the rules for the third dimension.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::file-selector-button`
+`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::first-line` ("The first line" below), `::file-selector-button`
 (section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
@@ -1041,7 +1041,21 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 **Comparison with Chrome.** `crates/gloria-ref/tests/chrome/` has small pages whose scripts write rectangles and computed
 values as lines of text. `chrome.py` writes the lines of Chrome, and `chrome_pages.rs` compares the lines of Gloria with them.
 
-Later rounds: `::first-line`.
+**The first line.** `::first-line` gives a block container the style of its first formatted line (CSS Pseudo-Elements 4,
+section 2.1). The rules are the rules of Chrome:
+
+- The properties that apply are in `cascade::first_line_takes`: the color, the background, the font, the text decoration,
+  the text shadow, the spacing of letters and words, `line-height`, `text-transform`, `visibility`, and the custom
+  properties. `opacity`, `box-shadow`, and `vertical-align` are only in the computed value.
+- The slot `Pseudo::FirstLine` of an element has the style that its content inherits on that line
+  (`Cx::first_line`). For a block container with such a rule, it is the style of the rule. For an inline element on that
+  line, the cascade computes the declarations of the element again with the slot of the parent: a font size in `em`
+  grows, and a color of the element stays. A block in normal flow without a rule of its own gives the slot of its parent to its content.
+  The slots `LineBefore`, `LineAfter`, and `LineLetter` have the styles of the other pseudo-elements on that line.
+- A change of a slot that changes only the paint needs no layout (`ComputedStyle::same_layout`).
+- `getComputedStyle(e, '::first-line')` gives the style with all declarations that apply. The slot is not in it.
+- A transition or an animation of an inline element does not show on a first line with a style.
+- Section 6, "The first line", has the layout.
 
 ### Container queries
 
@@ -1466,7 +1480,7 @@ Animations 2 and CSS Transitions 2.
   attribute of `KeyframeEffect`, select `::before`, `::after`, or `::marker` of the target as the thing that the
   effect changes ("Pseudo-elements" above). The forms `:before` and `:after` become `::before` and `::after`, and
   the names have no case. An effect of a script shows only if the pseudo-element has a box; it has its timing
-  and its events without one. Each other pseudo-element selector that parses (`::first-letter`,
+  and its events without one. Each other pseudo-element selector that parses (`::first-letter`, `::first-line`,
   `::selection`) keeps its value: the effect has its timing, and it shows nothing. A `CSSAnimation` or
   `CSSTransition` object of a pseudo-element has the element as the `target` of its effect and the selector as
   `pseudoElement`. `getAnimations()` of an element gives the animations of the element only; with `subtree:
@@ -1523,6 +1537,16 @@ It makes anonymous boxes:
   The number of a marker is the value of `list-item`. The builder also keeps the depth of the quotation marks.
 - A block container with a `::first-letter` style gets an inline box or a float around the first letter of its first
   text, with the punctuation next to the letter. Content that is not text before the letter stops the search.
+
+**The first line.** An element with a `::first-line` style gives it to one block container (`Builder::mark_first_line`): its
+own box, or the first box in normal flow in it, and so on, until a box has inline content. A table, a flex container, a grid, and
+an inline block end the search. An empty first block has no line, and then no line gets the style. `LayoutBox::line`
+has the style of a box on that line, and the text if `text-transform` gives another one. `layout/inline/first.rs` makes
+the units of such a paragraph two times: first with the styles of the line, and after the first line again with the
+usual styles. `resume` finds the place in the new units: it counts the units that are not text, and then it compares the
+offsets of the text. An atomic inline and a float have one layout. The content of the line is in an inline box
+with the role `first-line` and without a node; its background and its decorations are those of the line.
+`text-wrap-style: balance` does not balance a paragraph whose first line has a style.
 
 A box has a `ComputedStyle`, an optional `NodeId`, a kind, and children.
 
@@ -6228,7 +6252,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   `caret-color` and `scrollbar-color` have no transition.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- `::first-line` and `::highlight()` (`CSS.supports` is false for them). `::marker` uses only the color, the font properties, and `content`.
+- `::highlight()` (`CSS.supports` is false for it). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.

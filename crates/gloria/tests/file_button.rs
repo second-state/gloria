@@ -82,7 +82,7 @@ fn the_selector() {
     let got = eval(
         &mut h,
         "const s = new CSSStyleSheet(); s.replaceSync('INPUT::FILE-selector-button, a::-webkit-file-upload-button {}');
-         ['::file-selector-button', '::-webkit-file-upload-button', '.a:hover::file-selector-button', '::file-selector-button::before', '::first-line', '::highlight(a)', '::file-selector-button:hover'].map((t) => CSS.supports(`selector(${t})`)).join()",
+         ['::file-selector-button', '::-webkit-file-upload-button', '.a:hover::file-selector-button', '::file-selector-button::before', '::target-text', '::highlight(a)', '::file-selector-button:hover'].map((t) => CSS.supports(`selector(${t})`)).join()",
     );
     assert_eq!(got, "true,true,true,false,false,false,false");
     let mut h = harness(&format!("{PLAIN}<style id=s>INPUT::FILE-selector-button {{}}</style>"));

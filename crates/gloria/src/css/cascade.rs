@@ -868,8 +868,16 @@ impl RuleSet {
         if cx.levels.on {
             cx.push_level(node, &parent);
         }
-        let decls = if pseudo.is_some() { cx.collect(dom, node, pseudo) } else { Vec::new() };
-        let mut style = cx.compute(&decls, &parent, false);
+        let mut decls = if pseudo.is_some() { cx.collect(dom, node, pseudo) } else { Vec::new() };
+        let mut around = &parent;
+        if pseudo == Some(Pseudo::FirstLine) {
+            decls.retain(|(_, d)| first_line_takes(&d.decl));
+            // A block inherits the style of the first line of the block around it.
+            if decls.is_empty() && is_block_container(parent.display) {
+                around = dom.pseudo_style(node, Pseudo::FirstLine).unwrap_or(around);
+            }
+        }
+        let mut style = cx.compute(&decls, around, false);
         match pseudo {
             // Only an element of the top layer has a backdrop that is `fixed`.
             Some(Pseudo::Backdrop) => {
@@ -881,7 +889,7 @@ impl RuleSet {
             Some(Pseudo::Before | Pseudo::After) if style.content == Content::Normal => style.content = Content::None,
             _ => {}
         }
-        if style.display != Display::None && !matches!(pseudo, Some(Pseudo::Selection | Pseudo::FirstLetter)) {
+        if style.display != Display::None && !matches!(pseudo, Some(Pseudo::Selection | Pseudo::FirstLetter | Pseudo::FirstLine)) {
             fix_display(&mut style, false, Some(parent.display));
         }
         Some(style)
@@ -1250,7 +1258,6 @@ impl<'a> Cx<'a> {
                 (self.ctx.rem, self.ctx.rlh) = root_units(&style);
             }
         }
-        self.recycle(decls);
         let old = dom.style(node).cloned();
         // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
         let style = match &old {
@@ -1282,12 +1289,17 @@ impl<'a> Cx<'a> {
         }
         let mut pseudo_changed = false;
         let mut pseudo_paint = Vec::new();
+        // The style of the first line, and true if the children must read it again.
+        let mut line = None;
+        let mut line_changed = false;
+        if self.has_pseudo[Pseudo::FirstLine as usize] || dom.pseudo_style(node, Pseudo::FirstLine).is_some() {
+            line = self.first_line(dom, node, parent_display, &decls, &style);
+            line_changed = self.set_line_style(dom, node, Pseudo::FirstLine, line.clone(), &mut pseudo_changed, &mut pseudo_paint);
+        }
+        self.recycle(decls);
 
         let text_control = dom.is_html(node, "input") || dom.is_html(node, "textarea");
-        let block_container = matches!(
-            style.display,
-            Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption | Display::BlockRuby
-        );
+        let block_container = is_block_container(style.display);
         let scrolls = style.scrolls() || is_root || dom.is_html(node, "body");
         for pseudo in [
             Pseudo::Before,
@@ -1312,8 +1324,11 @@ impl<'a> Cx<'a> {
                     Pseudo::Scrollbar => scrolls,
                     Pseudo::Backdrop => top && style.display != Display::None,
                     Pseudo::FileButton => text_control && dom.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("file")),
+                    // `first_line` makes these styles.
+                    Pseudo::FirstLine | Pseudo::LineBefore | Pseudo::LineAfter | Pseudo::LineLetter => false,
                 };
             let mut slot = None;
+            let mut on_line = None;
             let mut decls = Vec::new();
             if wanted {
                 decls = self.collect(dom, node, Some(pseudo));
@@ -1388,6 +1403,25 @@ impl<'a> Cx<'a> {
                 };
                 self.animator = Some(animator);
             }
+            let line_slot = match pseudo {
+                Pseudo::Before => Some(Pseudo::LineBefore),
+                Pseudo::After => Some(Pseudo::LineAfter),
+                Pseudo::FirstLetter => Some(Pseudo::LineLetter),
+                _ => None,
+            };
+            if let Some(line_slot) = line_slot.filter(|_| line.is_some() || line_changed) {
+                if let (Some(line), Some(ps)) = (&line, &slot) {
+                    if ps.display == Display::Inline || pseudo == Pseudo::FirstLetter {
+                        let mut s = self.compute(&decls, line, false);
+                        s.position = Position::Static;
+                        fix_display(&mut s, false, Some(style.display));
+                        s.display = ps.display;
+                        s.fix_overflow();
+                        on_line = Some(Rc::new(s));
+                    }
+                }
+                self.set_line_style(dom, node, line_slot, on_line, &mut pseudo_changed, &mut pseudo_paint);
+            }
             self.recycle(decls);
             if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
                 crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
@@ -1419,12 +1453,75 @@ impl<'a> Cx<'a> {
             self.clear(dom, node, false);
             return None;
         }
-        if !all && !changed && style.display != Display::Contents {
+        if !all && !changed && !line_changed && style.display != Display::Contents {
             // The children read only the style of their parent, and their selectors match as before.
             // The children of an element with `display: contents` also read the `display` of the box above it.
             return None;
         }
         Some((style, all))
+    }
+
+    /// The style that the content of an element inherits on the first formatted line (CSS Pseudo-Elements 4, section
+    /// 2.1): the style of `::first-line` of a block container, or the style of an inline element whose parent has the
+    /// style of that line. A block in normal flow gives the style of its parent to its content: the tree builder finds
+    /// the block container that has the first line (`Builder::mark_first_line`).
+    #[inline(never)]
+    fn first_line(&mut self, dom: &Dom, node: NodeId, parent_display: Option<Display>, decls: &Matched<'a>, style: &Rc<ComputedStyle>) -> Option<Rc<ComputedStyle>> {
+        if is_block_container(style.display) {
+            let mut own = self.collect(dom, node, Some(Pseudo::FirstLine));
+            own.retain(|(_, d)| first_line_takes(&d.decl));
+            let line = (!own.is_empty()).then(|| {
+                let mut s = self.compute(&own, style, false);
+                // The box of the line has only a background.
+                s.opacity = 1.0;
+                s.box_shadow = Rc::from([]);
+                Rc::new(s)
+            });
+            self.recycle(own);
+            if line.is_some() {
+                return line;
+            }
+        }
+        let parent = dom.flat_parent_element(node)?;
+        let around = dom.pseudo_style(parent, Pseudo::FirstLine)?;
+        if style.is_floating() || style.is_out_of_flow() {
+            return None;
+        }
+        if style.display.is_inline_box() || style.display == Display::Contents {
+            let mut s = self.compute(decls, around, false);
+            fix_display(&mut s, false, parent_display);
+            s.note_parent(around);
+            s.fix_overflow();
+            return Some(Rc::new(s));
+        }
+        matches!(style.display, Display::Block | Display::ListItem | Display::FlowRoot).then(|| around.clone())
+    }
+
+    /// Puts a style of the first line into its slot. Returns true if the style changed.
+    fn set_line_style(
+        &mut self,
+        dom: &mut Dom,
+        node: NodeId,
+        pseudo: Pseudo,
+        new: Option<Rc<ComputedStyle>>,
+        changed: &mut bool,
+        paint: &mut Vec<(Rc<ComputedStyle>, Rc<ComputedStyle>)>,
+    ) -> bool {
+        let old = dom.pseudo_style(node, pseudo).cloned();
+        match (&old, &new) {
+            (None, None) => return false,
+            (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && old == new) => return false,
+            _ => {}
+        }
+        if let Some(new) = new.as_ref().filter(|_| self.partial.is_none() || old.is_none()) {
+            crate::layout::meter::add(crate::layout::meter::STYLE + new.list_bytes());
+        }
+        match (old, &new) {
+            (Some(old), Some(new)) if old.same_layout(new) => paint.push((old, new.clone())),
+            _ => *changed = true,
+        }
+        dom.set_pseudo_style(node, pseudo, new);
+        true
     }
 
     /// Removes the styles of the children of an element that are not in the flat tree: the children of a shadow
@@ -2375,6 +2472,27 @@ fn old_flexible_box(style: &mut ComputedStyle) {
         style.legacy_box = true;
         style.flex_direction = if vertical { FlexDirection::Column } else { FlexDirection::Row };
     }
+}
+
+fn is_block_container(display: Display) -> bool {
+    matches!(
+        display,
+        Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption | Display::BlockRuby
+    )
+}
+
+/// True if a declaration applies to `::first-line` (CSS Pseudo-Elements 4, section 2.1.1). The list is the list of
+/// Chrome.
+fn first_line_takes(decl: &Decl) -> bool {
+    let name = match decl {
+        Decl::Custom(..) => return true,
+        Decl::Longhand(p, _) => p.name(),
+        Decl::WithVar(name, ..) => name,
+    };
+    let group = ["background", "font", "text-decoration", "text-underline", "-webkit-text-fill"].iter().any(|g| {
+        name.strip_prefix(g).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    });
+    group || matches!(name, "color" | "box-shadow" | "letter-spacing" | "line-height" | "opacity" | "ruby-position" | "text-justify" | "text-shadow" | "text-transform" | "vertical-align" | "visibility" | "word-spacing")
 }
 
 /// Changes `display` as CSS 2.2 section 9.7 and Flexbox section 4 require.
