@@ -49,15 +49,39 @@ fn u24(bytes: &[u8]) -> usize {
     bytes[0] as usize | (bytes[1] as usize) << 8 | (bytes[2] as usize) << 16
 }
 
-/// Decodes a WebP file to RGBA pixels. Returns `None` for data that is not valid. If the data of the picture ends
-/// early, the rows that are not there are transparent.
-pub(crate) fn decode(data: &[u8]) -> Option<Image> {
+/// The width and the height of the picture of a WebP file, and the largest number of bytes that `decode` holds at one
+/// time (the comment of the module has the numbers). `None`: the file is not valid, or the picture is too large.
+pub(crate) fn size(data: &[u8]) -> Option<(usize, usize, usize)> {
+    let mut chunks = chunks(data)?;
+    let (name, payload) = chunks.next()?;
+    let (width, height, work) = match &name {
+        b"VP8 " => vp8::size(payload).map(|(w, h)| (w, h, 11))?,
+        b"VP8L" => vp8l::header(payload).map(|(w, h, _)| (w, h, 10))?,
+        b"VP8X" if payload.len() >= 10 => {
+            // The frame of an animation can have the size of the canvas and a buffer of its own.
+            let work = if chunks.any(|(name, _)| &name == b"ANMF") { 19 } else { 11 };
+            (u24(&payload[4..7]) + 1, u24(&payload[7..10]) + 1, work)
+        }
+        _ => return None,
+    };
+    // The numbers are halves of a byte for each pixel.
+    Some((width, height, pixel_count(width, height)? * work / 2))
+}
+
+/// The chunks after the header of a WebP file.
+fn chunks(data: &[u8]) -> Option<Chunks<'_>> {
     if data.len() < 12 || &data[..4] != b"RIFF" || &data[8..12] != b"WEBP" {
         return None;
     }
     let stated = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
     let end = stated.checked_add(8).map_or(data.len(), |end| end.min(data.len()));
-    let mut chunks = Chunks { data: data.get(12..end)? };
+    Some(Chunks { data: data.get(12..end)? })
+}
+
+/// Decodes a WebP file to RGBA pixels. Returns `None` for data that is not valid. If the data of the picture ends
+/// early, the rows that are not there are transparent.
+pub(crate) fn decode(data: &[u8]) -> Option<Image> {
+    let mut chunks = chunks(data)?;
     let (name, payload) = chunks.next()?;
     match &name {
         b"VP8 " => lossy(payload, None),
@@ -80,8 +104,7 @@ fn extended(header: &[u8], chunks: Chunks<'_>) -> Option<Image> {
         match &name {
             b"ALPH" => alpha = Some(body),
             b"VP8 " | b"VP8L" => {
-                let image = if &name == b"VP8L" { lossless(body) } else { lossy(body, alpha) }?;
-                return (image.width as usize == width && image.height as usize == height).then_some(image);
+                return picture(&name, body, alpha, (width, height));
             }
             b"ANMF" => return first_frame(body, width, height),
             // `ICCP`, `EXIF`, `XMP `, `ANIM`, and chunks that the decoder does not know.
@@ -107,10 +130,7 @@ fn first_frame(frame: &[u8], width: usize, height: usize) -> Option<Image> {
         match &name {
             b"ALPH" => alpha = Some(body),
             b"VP8 " | b"VP8L" => {
-                let image = if &name == b"VP8L" { lossless(body) } else { lossy(body, alpha) }?;
-                if image.width as usize != frame_width || image.height as usize != frame_height {
-                    return None;
-                }
+                let image = picture(&name, body, alpha, (frame_width, frame_height))?;
                 if frame_width == width && frame_height == height {
                     return Some(image);
                 }
@@ -125,6 +145,17 @@ fn first_frame(frame: &[u8], width: usize, height: usize) -> Option<Image> {
         }
     }
     None
+}
+
+/// Decodes the chunk of a picture that must have this size. The check is before the decoder allocates.
+fn picture(name: &[u8; 4], data: &[u8], alpha: Option<&[u8]>, size: (usize, usize)) -> Option<Image> {
+    if name == b"VP8L" {
+        vp8l::header(data).filter(|(w, h, _)| (*w, *h) == size)?;
+        lossless(data)
+    } else {
+        vp8::size(data).filter(|s| *s == size)?;
+        lossy(data, alpha)
+    }
 }
 
 fn lossless(data: &[u8]) -> Option<Image> {

@@ -3,6 +3,9 @@
 //!
 //! The bytes of the image give its format (`sniff`). The URL and the `Content-Type` header do not.
 //! An SVG image is not in this file: `crate::svg` draws it at the size that the page shows.
+//!
+//! `header` gives the size of a picture and the memory that its decoder needs. The page reads it when the file arrives,
+//! and it decodes the pixels when the picture shows (`crate::pictures`).
 
 use crate::paint::Image;
 use zune_core::bytestream::ZCursor;
@@ -50,16 +53,99 @@ pub fn decodes_type(mime: &str) -> bool {
     matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/webp" | "image/svg+xml" | "image/x-icon" | "image/vnd.microsoft.icon")
 }
 
+/// What the header of an image file says. The page reads it before a decoder allocates memory for the pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Header {
+    /// The size of the picture after the turn of the Exif orientation.
+    pub width: u32,
+    pub height: u32,
+    /// The largest number of bytes that the decoder holds at one time, with the full pixels of the result.
+    full: usize,
+    /// The same number for a picture with a smaller size, without the result.
+    reduced: usize,
+}
+
+impl Header {
+    pub(crate) fn new(width: usize, height: usize, full: usize, reduced: usize) -> Header {
+        Header { width: width as u32, height: height as u32, full, reduced }
+    }
+
+    /// The number of bytes of the pixels for a shift (`decode_reduced`).
+    pub fn bytes(&self, shift: u8) -> usize {
+        reduced_side(self.width, shift) as usize * reduced_side(self.height, shift) as usize * 4
+    }
+
+    /// The largest number of bytes that the decoder holds at one time for a shift, with the result.
+    pub fn work(&self, shift: u8) -> usize {
+        if shift == 0 { self.full.max(self.bytes(0)) } else { self.reduced + self.bytes(shift) }
+    }
+}
+
+/// The largest shift of `decode_reduced`.
+pub(crate) const MAX_SHIFT: u8 = 6;
+
+/// The number of pixels of a side of a picture whose pixels are the means of squares with a side of `1 << shift`. The
+/// last pixel can be the mean of fewer pixels.
+pub(crate) fn reduced_side(side: u32, shift: u8) -> u32 {
+    side.div_ceil(1 << shift)
+}
+
+/// Reads the header of an image file. `None`: the engine does not decode the file, or the picture is larger than
+/// the limit. The data after the header can still be not valid: then `decode` gives `None`.
+pub(crate) fn header(data: &[u8]) -> Option<Header> {
+    match sniff(data)? {
+        Format::Png => png_header(data),
+        Format::Jpeg => {
+            let decoder = jpeg_decoder(data, ColorSpace::RGB)?;
+            let (width, height, count) = jpeg_size(&decoder)?;
+            let out = count * jpeg_output(&decoder).num_components();
+            let held = out + jpeg_coefficients(data, count);
+            let turned = jpeg_orientation(&decoder) != 1;
+            // The pixels become RGBA in a second buffer, if the decoder does not give RGBA. A turn needs one more.
+            let full = held.max(if out == count * 4 { out } else { out + count * 4 }).max(if turned { count * 8 } else { 0 });
+            let (width, height) = if jpeg_orientation(&decoder) >= 5 { (height, width) } else { (width, height) };
+            Some(Header::new(width, height, full, held))
+        }
+        Format::Gif => {
+            let frame = gif_frame(data)?;
+            // The compressed data without its block lengths, the indexes, and the picture.
+            let work = data.len() + frame.width * frame.height + frame.count * 4;
+            Some(Header::new(frame.screen.0, frame.screen.1, work, work))
+        }
+        Format::Bmp => {
+            let mut decoder = zune_bmp::BmpDecoder::new(ZCursor::new(data));
+            decoder.decode_headers().ok()?;
+            let (width, height) = decoder.dimensions()?;
+            let count = pixel_count(width, height)?;
+            let out = count * decoder.colorspace()?.num_components();
+            Some(Header::new(width, height, out + count * 4, out))
+        }
+        Format::WebP => {
+            let (width, height, work) = crate::webp::size(data)?;
+            Some(Header::new(width, height, work, work))
+        }
+        Format::Ico => crate::ico::header(data, None),
+    }
+}
+
 /// Decodes an image to RGBA pixels. Returns `None` for a format that the engine does not decode and for data that
 /// is not valid.
 pub fn decode(data: &[u8]) -> Option<Image> {
+    decode_reduced(data, 0)
+}
+
+/// `decode` for a picture that shows smaller than its pixels: each pixel of the result is the mean of a square of the
+/// picture with a side of `1 << shift` pixels. The square at (0, 0) starts at the top left corner of the picture.
+pub(crate) fn decode_reduced(data: &[u8], shift: u8) -> Option<Image> {
+    let shift = shift.min(MAX_SHIFT);
+    let small = |image: Image| if shift == 0 { Some(image) } else { finish(image.rgba, ColorSpace::RGBA, (image.width as usize, image.height as usize), 1, shift) };
     match sniff(data)? {
-        Format::Png => decode_png(data),
-        Format::Jpeg => decode_jpeg(data),
-        Format::Gif => decode_gif(data),
-        Format::Bmp => decode_bmp(data),
-        Format::WebP => crate::webp::decode(data),
-        Format::Ico => crate::ico::decode(data, None),
+        Format::Png => decode_png_reduced(data, shift),
+        Format::Jpeg => decode_jpeg(data, shift),
+        Format::Gif => small(decode_gif(data)?),
+        Format::Bmp => decode_bmp(data, shift),
+        Format::WebP => small(crate::webp::decode(data)?),
+        Format::Ico => small(crate::ico::decode(data, None)?),
     }
 }
 
@@ -69,58 +155,212 @@ pub(crate) fn pixel_count(width: usize, height: usize) -> Option<usize> {
     (width > 0 && height > 0 && width <= u32::MAX as usize && height <= u32::MAX as usize && count <= MAX_PIXELS).then_some(count)
 }
 
-/// Decodes a PNG image. A palette becomes colors, 16-bit samples become 8-bit samples, and an animated PNG gives
-/// its default image.
-pub(crate) fn decode_png(data: &[u8]) -> Option<Image> {
-    // `to_rgba` adds the alpha channel. With the option `png_set_add_alpha_channel`, zune-png 0.5.2 gives a wrong
+fn png_decoder(data: &[u8]) -> Option<zune_png::PngDecoder<ZCursor<&[u8]>>> {
+    // `finish` adds the alpha channel. With the option `png_set_add_alpha_channel`, zune-png 0.5.2 gives a wrong
     // last row for a grayscale image with fewer than 8 bits for each pixel.
     let options = DecoderOptions::default().png_set_strip_to_8bit(true);
     let mut decoder = zune_png::PngDecoder::new_with_options(ZCursor::new(data), options);
     decoder.decode_headers().ok()?;
+    Some(decoder)
+}
+
+pub(crate) fn png_header(data: &[u8]) -> Option<Header> {
+    let decoder = png_decoder(data)?;
     let (width, height) = decoder.dimensions()?;
     let count = pixel_count(width, height)?;
+    let channels = decoder.colorspace()?.num_components();
+    let sample = if decoder.depth()? == zune_core::bit_depth::BitDepth::Sixteen { 2 } else { 1 };
+    // The decoder has a copy of the compressed data, then the data of the rows and the buffer of the result. The rows
+    // have one byte more each. 16-bit samples become 8-bit samples in the buffer of the result.
+    let out = count * channels * sample;
+    let held = data.len() + 2 * out + 4 * height;
+    let full = held.max(if channels == 4 { out } else { out + count * 4 });
+    Some(Header::new(width, height, full, held))
+}
+
+/// Decodes a PNG image. A palette becomes colors, 16-bit samples become 8-bit samples, and an animated PNG gives
+/// its default image.
+pub(crate) fn decode_png(data: &[u8]) -> Option<Image> {
+    decode_png_reduced(data, 0)
+}
+
+fn decode_png_reduced(data: &[u8], shift: u8) -> Option<Image> {
+    let mut decoder = png_decoder(data)?;
+    let size = decoder.dimensions()?;
+    pixel_count(size.0, size.1)?;
     let colorspace = decoder.colorspace()?;
-    let pixels = decoder.decode_raw().ok()?;
-    let rgba = to_rgba(&pixels, colorspace, count)?;
-    Some(Image { width: width as u32, height: height as u32, rgba })
+    let mut pixels = decoder.decode_raw().ok()?;
+    drop(decoder);
+    if pixels.capacity() >= 2 * pixels.len() {
+        // The buffer had 16-bit samples.
+        pixels.shrink_to_fit();
+    }
+    finish(pixels, colorspace, size, 1, shift)
+}
+
+fn jpeg_decoder(data: &[u8], output: ColorSpace) -> Option<zune_jpeg::JpegDecoder<ZCursor<&[u8]>>> {
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(output);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options);
+    decoder.decode_headers().ok()?;
+    Some(decoder)
+}
+
+/// The width, the height, and the number of the pixels of a JPEG file, before the turn of the orientation.
+fn jpeg_size(decoder: &zune_jpeg::JpegDecoder<ZCursor<&[u8]>>) -> Option<(usize, usize, usize)> {
+    let info = decoder.info()?;
+    let (width, height) = (info.width as usize, info.height as usize);
+    Some((width, height, pixel_count(width, height)?))
+}
+
+fn jpeg_orientation(decoder: &zune_jpeg::JpegDecoder<ZCursor<&[u8]>>) -> u8 {
+    decoder.exif().and_then(|e| exif_orientation(e)).unwrap_or(1)
+}
+
+/// The color space of the output for full pixels: RGBA for a usual file, so that the pixels need only one buffer. It is
+/// RGB for another file: zune-jpeg 0.5.15 writes CMYK data wrongly to an RGBA output.
+fn jpeg_output(decoder: &zune_jpeg::JpegDecoder<ZCursor<&[u8]>>) -> ColorSpace {
+    if decoder.input_colorspace() == Some(ColorSpace::YCbCr) { ColorSpace::RGBA } else { ColorSpace::RGB }
+}
+
+/// The bytes of the coefficients that the decoder keeps for a JPEG file with `count` pixels: zero for a file whose first
+/// scan has all components and all coefficients, because the decoder makes its pixels row by row.
+fn jpeg_coefficients(data: &[u8], count: usize) -> usize {
+    // Without a better number: four components with the size of the picture.
+    let most = count * 8;
+    let (mut at, mut frame) = (2, None::<(bool, usize, usize)>);
+    loop {
+        let Some(&[0xFF, marker]) = data.get(at..at + 2) else { return most };
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD8) {
+            at += 2;
+            continue;
+        }
+        let Some(&[high, low]) = data.get(at + 2..at + 4) else { return most };
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        let body = data.get(at + 4..at + 2 + length.max(2)).unwrap_or(&[]);
+        match marker {
+            0xC0..=0xC2 => {
+                let parts = usize::from(body.get(5).copied().unwrap_or(0)).min(4);
+                let factors: Vec<usize> = (0..parts).filter_map(|i| body.get(7 + i * 3)).map(|f| usize::from(f >> 4) * usize::from(f & 15)).collect();
+                let largest = factors.iter().copied().max().unwrap_or(1).max(1);
+                // A component has a part of the samples of the largest one. Each coefficient has two bytes.
+                frame = Some((marker == 0xC2, parts, (2 * count * factors.iter().sum::<usize>()).div_ceil(largest)));
+            }
+            0xDA => {
+                let Some((progressive, parts, bytes)) = frame else { return most };
+                let whole = !progressive && usize::from(body.first().copied().unwrap_or(0)) == parts;
+                return if whole { 0 } else { bytes };
+            }
+            _ => {}
+        }
+        at += 2 + length.max(2);
+    }
 }
 
 /// Decodes a JPEG image. The decoder converts grayscale, CMYK, and YCCK data to RGB. The orientation of the Exif
 /// data turns the image.
-fn decode_jpeg(data: &[u8]) -> Option<Image> {
-    // The output is RGB: zune-jpeg 0.5.15 writes CMYK data wrongly to an RGBA output.
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options);
-    decoder.decode_headers().ok()?;
-    let info = decoder.info()?;
-    let (width, height) = (info.width as usize, info.height as usize);
-    let count = pixel_count(width, height)?;
+fn decode_jpeg(data: &[u8], shift: u8) -> Option<Image> {
+    let mut decoder = jpeg_decoder(data, ColorSpace::RGB)?;
+    let (width, height, _) = jpeg_size(&decoder)?;
+    if shift == 0 && jpeg_output(&decoder) == ColorSpace::RGBA {
+        // The decoder reads the option before the headers.
+        decoder = jpeg_decoder(data, ColorSpace::RGBA)?;
+    }
     let colorspace = decoder.output_colorspace()?;
-    let orientation = decoder.exif().and_then(|e| exif_orientation(e)).unwrap_or(1);
+    let orientation = jpeg_orientation(&decoder);
     let pixels = decoder.decode().ok()?;
-    let rgba = to_rgba(&pixels, colorspace, count)?;
+    drop(decoder);
+    finish(pixels, colorspace, (width, height), orientation, shift)
+}
+
+fn decode_bmp(data: &[u8], shift: u8) -> Option<Image> {
+    let mut decoder = zune_bmp::BmpDecoder::new(ZCursor::new(data));
+    decoder.decode_headers().ok()?;
+    let size = decoder.dimensions()?;
+    pixel_count(size.0, size.1)?;
+    let colorspace = decoder.colorspace()?;
+    let pixels = decoder.decode().ok()?;
+    finish(pixels, colorspace, size, 1, shift)
+}
+
+/// Makes the image from the pixels of a decoder: RGBA, with the turn of the Exif orientation, and with the size for the
+/// shift (`decode_reduced`).
+fn finish(mut pixels: Vec<u8>, colorspace: ColorSpace, (width, height): (usize, usize), orientation: u8, shift: u8) -> Option<Image> {
+    let count = width * height;
+    if pixels.len() < count.checked_mul(colorspace.num_components())? {
+        return None;
+    }
+    if shift > 0 {
+        return match colorspace {
+            ColorSpace::RGBA => Some(reduce::<4>(&pixels, width, height, orientation, shift, |p| *p)),
+            ColorSpace::RGB => Some(reduce::<3>(&pixels, width, height, orientation, shift, |p| [p[0], p[1], p[2], 255])),
+            ColorSpace::Luma => Some(reduce::<1>(&pixels, width, height, orientation, shift, |p| [p[0], p[0], p[0], 255])),
+            ColorSpace::LumaA => Some(reduce::<2>(&pixels, width, height, orientation, shift, |p| [p[0], p[0], p[0], p[1]])),
+            _ => None,
+        };
+    }
+    let rgba = if colorspace == ColorSpace::RGBA {
+        pixels.truncate(count * 4);
+        pixels
+    } else {
+        to_rgba(&pixels, colorspace, count)?
+    };
     Some(orient(Image { width: width as u32, height: height as u32, rgba }, orientation))
 }
 
-fn decode_bmp(data: &[u8]) -> Option<Image> {
-    let mut decoder = zune_bmp::BmpDecoder::new(ZCursor::new(data));
-    decoder.decode_headers().ok()?;
-    let (width, height) = decoder.dimensions()?;
-    let count = pixel_count(width, height)?;
-    let colorspace = decoder.colorspace()?;
-    let pixels = decoder.decode().ok()?;
-    let rgba = to_rgba(&pixels, colorspace, count)?;
-    Some(Image { width: width as u32, height: height as u32, rgba })
+/// Makes a picture smaller: a pixel of the result is the mean of a square of pixels. The color of a pixel counts with
+/// its alpha value, as in a filter for premultiplied pixels. `color` gives the RGBA value of a pixel with `N` channels.
+fn reduce<const N: usize>(pixels: &[u8], width: usize, height: usize, orientation: u8, shift: u8, color: impl Fn(&[u8; N]) -> [u8; 4]) -> Image {
+    let (turned_w, turned_h) = if orientation >= 5 { (height, width) } else { (width, height) };
+    let (out_w, out_h) = (reduced_side(turned_w as u32, shift) as usize, reduced_side(turned_h as u32, shift) as usize);
+    let pixels = pixels.as_chunks::<N>().0;
+    let mut rgba = Vec::with_capacity(out_w * out_h * 4);
+    let mut sums = vec![[0u32; 5]; out_w];
+    for row in 0..out_h {
+        sums.fill([0; 5]);
+        for y in (row << shift)..((row + 1) << shift).min(turned_h) {
+            // The pixels of a row of the turned picture are in the file at a constant distance.
+            let (first, step) = turned_row(width, height, orientation, y);
+            let mut at = first as isize;
+            for (cell, sum) in sums.iter_mut().enumerate() {
+                for _ in 0..(1usize << shift).min(turned_w - (cell << shift)) {
+                    let [r, g, b, a] = color(&pixels[at as usize]).map(u32::from);
+                    *sum = [sum[0] + r * a, sum[1] + g * a, sum[2] + b * a, sum[3] + a, sum[4] + 1];
+                    at += step;
+                }
+            }
+        }
+        for [r, g, b, a, n] in &sums {
+            let mean = |v: &u32| if *a == 0 { 0 } else { ((v + a / 2) / a) as u8 };
+            rgba.extend_from_slice(&[mean(r), mean(g), mean(b), ((a + n / 2) / n) as u8]);
+        }
+    }
+    Image { width: out_w as u32, height: out_h as u32, rgba }
 }
 
-fn to_rgba(pixels: &[u8], colorspace: ColorSpace, count: usize) -> Option<Vec<u8>> {
-    let channels = colorspace.num_components();
-    if pixels.len() < count.checked_mul(channels)? {
-        return None;
+/// The place in the file of the first pixel of the row `y` of a turned picture, and the distance to the next pixel of the
+/// row. `w` and `h` are the size of the picture in the file.
+fn turned_row(w: usize, h: usize, orientation: u8, y: usize) -> (usize, isize) {
+    let row = w as isize;
+    match orientation {
+        2 => (y * w + w - 1, -1),
+        3 => ((h - 1 - y) * w + w - 1, -1),
+        4 => ((h - 1 - y) * w, 1),
+        5 => (y, row),
+        6 => ((h - 1) * w + y, -row),
+        7 => ((h - 1) * w + w - 1 - y, -row),
+        8 => (w - 1 - y, row),
+        _ => (y * w, 1),
     }
+}
+
+/// `pixels` has at least `count` pixels.
+fn to_rgba(pixels: &[u8], colorspace: ColorSpace, count: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(count * 4);
     match colorspace {
-        ColorSpace::RGBA => out.extend_from_slice(&pixels[..count * 4]),
         ColorSpace::RGB => {
             for p in pixels.as_chunks::<3>().0.iter().take(count) {
                 out.extend_from_slice(&[p[0], p[1], p[2], 255]);
@@ -181,20 +421,12 @@ fn orient(image: Image, orientation: u8) -> Image {
     let (w, h) = (image.width as usize, image.height as usize);
     // The orientations 5 to 8 exchange the width and the height.
     let (out_w, out_h) = if orientation >= 5 { (h, w) } else { (w, h) };
+    let pixels = image.rgba.as_chunks::<4>().0;
     let mut rgba = Vec::with_capacity(image.rgba.len());
     for y in 0..out_h {
+        let (first, step) = turned_row(w, h, orientation, y);
         for x in 0..out_w {
-            let (sx, sy) = match orientation {
-                2 => (w - 1 - x, y),
-                3 => (w - 1 - x, h - 1 - y),
-                4 => (x, h - 1 - y),
-                5 => (y, x),
-                6 => (y, h - 1 - x),
-                7 => (w - 1 - y, h - 1 - x),
-                _ => (w - 1 - y, x),
-            };
-            let at = (sy * w + sx) * 4;
-            rgba.extend_from_slice(&image.rgba[at..at + 4]);
+            rgba.extend_from_slice(&pixels[(first as isize + x as isize * step) as usize]);
         }
     }
     Image { width: out_w as u32, height: out_h as u32, rgba }
@@ -232,9 +464,25 @@ impl<'a> Bytes<'a> {
     }
 }
 
-/// Decodes the first frame of a GIF image (GIF89a specification). The size of the result is the size of the
-/// logical screen. The pixels that the frame does not cover are transparent.
-fn decode_gif(data: &[u8]) -> Option<Image> {
+/// The first frame of a GIF file, from the bytes before its data.
+struct GifFrame {
+    /// The size of the picture, and the number of its pixels.
+    screen: (usize, usize),
+    count: usize,
+    left: usize,
+    top: usize,
+    width: usize,
+    height: usize,
+    interlaced: bool,
+    transparent: Option<u8>,
+    palette: Vec<u8>,
+    /// The place of the data of the frame in the file.
+    data: usize,
+}
+
+/// Reads a GIF file (GIF89a specification) to the data of its first frame. The size of the picture is the size of the
+/// logical screen.
+fn gif_frame(data: &[u8]) -> Option<GifFrame> {
     let mut bytes = Bytes { data, at: 6 };
     let (screen_w, screen_h) = (bytes.u16()? as usize, bytes.u16()? as usize);
     let packed = bytes.u8()?;
@@ -257,15 +505,21 @@ fn decode_gif(data: &[u8]) -> Option<Image> {
         }
     }
     let (left, top) = (bytes.u16()? as usize, bytes.u16()? as usize);
-    let (frame_w, frame_h) = (bytes.u16()? as usize, bytes.u16()? as usize);
+    let (width, height) = (bytes.u16()? as usize, bytes.u16()? as usize);
     let packed = bytes.u8()?;
     let local = if packed & 0x80 != 0 { Some(table(&mut bytes, packed)?) } else { None };
-    let palette = local.or(global).unwrap_or_default();
-    let interlaced = packed & 0x40 != 0;
     // A file without a logical screen size has the size of its frame.
-    let (width, height) = if screen_w == 0 || screen_h == 0 { (left + frame_w, top + frame_h) } else { (screen_w, screen_h) };
-    let count = pixel_count(width, height)?;
-    pixel_count(frame_w, frame_h)?;
+    let screen = if screen_w == 0 || screen_h == 0 { (left + width, top + height) } else { (screen_w, screen_h) };
+    let count = pixel_count(screen.0, screen.1)?;
+    pixel_count(width, height)?;
+    let palette = local.or(global).unwrap_or_default();
+    Some(GifFrame { screen, count, left, top, width, height, interlaced: packed & 0x40 != 0, transparent, palette, data: bytes.at })
+}
+
+/// Decodes the first frame of a GIF image. The pixels that the frame does not cover are transparent.
+fn decode_gif(data: &[u8]) -> Option<Image> {
+    let GifFrame { screen: (width, height), count, left, top, width: frame_w, height: frame_h, interlaced, transparent, palette, data: at } = gif_frame(data)?;
+    let mut bytes = Bytes { data, at };
     let min_code_size = bytes.u8()?;
     let indexes = lzw(&bytes.sub_blocks(), min_code_size, frame_w * frame_h)?;
     // The rows of an interlaced frame come in four passes.
@@ -605,6 +859,83 @@ mod tests {
         assert_eq!((image.width, image.height, image.rgba), (1, 1, vec![200, 100, 50, 255]));
         let image = decode(include_bytes!("../tests/webp/lossy-16x16.webp")).expect("a WebP image");
         assert_eq!((image.width, image.height, image.rgba.len()), (16, 16, 1024));
+    }
+
+    /// A picture with a color and an alpha value for each pixel that a formula gives.
+    fn pattern(width: usize, height: usize) -> Vec<u8> {
+        (0..width * height).flat_map(|i| [(i * 7) as u8, (i * 13 + 5) as u8, (i / width * 31) as u8, (i * 29 + 100) as u8]).collect()
+    }
+
+    #[test]
+    fn a_header_gives_the_size_and_the_memory() {
+        let files: [(&[u8], (u32, u32)); 6] = [
+            (&png(3, 2, 8, 2, &[], &[&[0; 9], &[0; 9]]), (3, 2)),
+            (include_bytes!("../tests/images/halves.jpg"), (16, 8)),
+            (include_bytes!("../tests/images/halves-cmyk.jpg"), (16, 8)),
+            (&gif((7, 5), (0, 0, 2, 2), false, None, &[[0; 3]; 4], &[0, 1, 2, 3]), (7, 5)),
+            (&bmp(2, &[&[[0; 3], [0; 3]], &[[0; 3], [0; 3]]]), (2, 2)),
+            (include_bytes!("../tests/webp/lossy-16x16.webp"), (16, 16)),
+        ];
+        for (data, size) in files {
+            let h = header(data).unwrap_or_else(|| panic!("{:?} has no header", sniff(data)));
+            assert_eq!((h.width, h.height), size, "{:?}", sniff(data));
+            assert_eq!(h.bytes(0), (size.0 * size.1 * 4) as usize);
+            // The result is a part of the work, and a smaller result does not need more.
+            assert!(h.work(0) >= h.bytes(0) && h.work(2) <= h.work(0) + h.bytes(2), "{:?} {h:?}", sniff(data));
+            let image = decode(data).expect("an image");
+            assert_eq!((image.width, image.height), size);
+            let small = decode_reduced(data, 1).expect("a small image");
+            assert_eq!((small.width, small.height, small.rgba.len()), (size.0.div_ceil(2), size.1.div_ceil(2), h.bytes(1)));
+        }
+        // A picture above the limit has no header, so nothing allocates.
+        assert_eq!(header(&gif((65535, 65535), (0, 0, 1, 1), false, None, &[[0; 3]; 4], &[0])), None);
+        assert_eq!(header(&png(100_000, 100_000, 8, 2, &[], &[])), None);
+    }
+
+    #[test]
+    fn a_reduced_picture_has_the_means_of_squares() {
+        let px = [[255, 0, 0, 255], [0, 0, 255, 255], [9, 9, 9, 0], [9, 9, 9, 0], [0, 255, 0, 255]].concat();
+        let image = finish(px, ColorSpace::RGBA, (5, 1), 1, 1).expect("an image");
+        // The mean of two opaque pixels, two transparent pixels, and a square with one pixel.
+        assert_eq!((image.width, image.height), (3, 1));
+        assert_eq!(image.rgba, [128, 0, 128, 255, 0, 0, 0, 0, 0, 255, 0, 255]);
+        // A transparent pixel has no part in the color.
+        let image = finish([[200, 0, 0, 255], [0, 90, 0, 0]].concat(), ColorSpace::RGBA, (2, 1), 1, 1).expect("an image");
+        assert_eq!(image.rgba, [200, 0, 0, 128]);
+        assert_eq!(finish(vec![10, 20, 30, 40], ColorSpace::Luma, (2, 2), 1, 1).expect("an image").rgba, [25, 25, 25, 255]);
+        // The turn is before the reduction.
+        for orientation in 1..=8 {
+            let full = finish(pattern(13, 6), ColorSpace::RGBA, (13, 6), orientation, 0).expect("an image");
+            let (w, h) = (full.width as usize, full.height as usize);
+            let after = finish(full.rgba, ColorSpace::RGBA, (w, h), 1, 2);
+            assert_eq!(finish(pattern(13, 6), ColorSpace::RGBA, (13, 6), orientation, 2), after, "{orientation}");
+        }
+    }
+
+    /// A usual JPEG file decodes to RGBA in one buffer: the colors are the ones of the RGB output.
+    #[test]
+    fn the_rgba_output_of_jpeg_has_the_colors_of_the_rgb_output() {
+        let data = include_bytes!("../tests/images/halves.jpg");
+        let mut rgb = jpeg_decoder(data, ColorSpace::RGB).expect("a decoder");
+        assert_eq!(jpeg_output(&rgb), ColorSpace::RGBA);
+        let expected = to_rgba(&rgb.decode().expect("the pixels"), ColorSpace::RGB, 128);
+        assert_eq!(decode(data).map(|i| i.rgba), expected);
+    }
+
+    /// The decoder keeps the coefficients of a progressive file only.
+    #[test]
+    fn the_coefficients_of_a_jpeg_count() {
+        let file = |marker: u8, scan: u8| {
+            let mut out = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, marker, 0, 17, 8, 0, 8, 0, 16, 3];
+            out.extend_from_slice(&[1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xDA, 0, 12, scan]);
+            out.resize(out.len() + 9, 0);
+            out
+        };
+        assert_eq!(jpeg_coefficients(&file(0xC0, 3), 128), 0);
+        // 4:2:0 has 1.5 samples for each pixel.
+        assert_eq!(jpeg_coefficients(&file(0xC0, 1), 128), 384);
+        assert_eq!(jpeg_coefficients(&file(0xC2, 3), 128), 384);
+        assert_eq!(jpeg_coefficients(&[0xFF, 0xD8, 0xFF], 128), 1024);
     }
 
     /// The JPEG files have 16 by 8 pixels: the left half is red, the right half is blue.

@@ -4,7 +4,7 @@
 //! The data is not trusted. Each read has a check, and the numbers of the entries that the decoder sorts and tries have
 //! limits.
 
-use crate::image::{decode_png, pixel_count, sniff, Format};
+use crate::image::{decode_png, pixel_count, png_header, sniff, Format, Header};
 use crate::paint::Image;
 
 /// The largest number of entries that the decoder reads, and that it tries to decode.
@@ -30,6 +30,28 @@ fn u32_at(data: &[u8], at: usize) -> Option<u32> {
 /// image. `None`: the largest image, as Chrome does for an `img` element. Of two images with one size, the one with
 /// more bits for each pixel is better.
 pub(crate) fn decode(data: &[u8], size: Option<u32>) -> Option<Image> {
+    entries(data, size)?.iter().take(MAX_TRIES).find_map(|e| if sniff(e.data) == Some(Format::Png) { decode_png(e.data) } else { decode_dib(e.data) })
+}
+
+/// The size of the picture that `decode` gives, and the memory that it needs. If the data of the best
+/// entry is not valid after its header, `decode` can give a picture with another size.
+pub(crate) fn header(data: &[u8], size: Option<u32>) -> Option<Header> {
+    let read = |e: &Entry| if sniff(e.data) == Some(Format::Png) { png_header(e.data) } else { dib_header(e.data) };
+    let tried: Vec<Header> = entries(data, size)?.iter().take(MAX_TRIES).filter_map(read).collect();
+    let best = tried.first()?;
+    // Another entry can need more memory than the best one.
+    let work = tried.iter().map(|h| h.work(0)).max()?;
+    Some(Header::new(best.width as usize, best.height as usize, work, work))
+}
+
+/// The header of a BMP image without its file header.
+fn dib_header(data: &[u8]) -> Option<Header> {
+    let Dib { width, height, count, .. } = dib(data)?;
+    Some(Header::new(width, height, count * 4, count * 4))
+}
+
+/// The entries of the file, the best one first.
+fn entries(data: &[u8], size: Option<u32>) -> Option<Vec<Entry<'_>>> {
     let count = usize::from(u16_at(data, 4)?).min(MAX_ENTRIES);
     // In a CUR file, the field of the bits has a coordinate of the hot spot.
     let cursor = data.get(2) == Some(&2);
@@ -50,11 +72,25 @@ pub(crate) fn decode(data: &[u8], size: Option<u32>) -> Option<Image> {
         let order = if enough && size.is_some() { u32::MAX - area(e) } else { area(e) };
         std::cmp::Reverse((enough, order, e.bits))
     });
-    entries.iter().take(MAX_TRIES).find_map(|e| if sniff(e.data) == Some(Format::Png) { decode_png(e.data) } else { decode_dib(e.data) })
+    Some(entries)
 }
 
-/// Decodes a BMP image without its file header. The height in the header is the height of the colors and of the mask.
-fn decode_dib(data: &[u8]) -> Option<Image> {
+/// The header of a BMP image without its file header.
+struct Dib {
+    width: usize,
+    height: usize,
+    count: usize,
+    top_down: bool,
+    bits: usize,
+    colors: usize,
+    masks: [u32; 3],
+    /// The place of the palette or of the pixels.
+    at: usize,
+}
+
+/// Reads the header of a BMP image without its file header. The height in the header is the height of the colors and of
+/// the mask.
+fn dib(data: &[u8]) -> Option<Dib> {
     let header = u32_at(data, 0)? as usize;
     if header < 40 {
         return None;
@@ -83,6 +119,12 @@ fn decode_dib(data: &[u8]) -> Option<Image> {
         }
         _ => return None,
     }
+    Some(Dib { width, height, count, top_down, bits, colors, masks, at })
+}
+
+/// Decodes a BMP image without its file header.
+fn decode_dib(data: &[u8]) -> Option<Image> {
+    let Dib { width, height, count, top_down, bits, colors, masks, mut at } = dib(data)?;
     let palette = if bits <= 8 {
         let most = 1 << bits;
         let n = if colors == 0 { most } else { colors.min(most) };
