@@ -342,7 +342,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         });
         let others = [&s.translate, &s.rotate, &s.scale];
         // Without other properties, the drawing reads the attribute: an animation of SVG can change it.
-        let offset = s.offset_place();
+        let offset = s.offset_place(Some(&Default::default()), (0.0, 0.0));
         let plain = by_attribute && offset.is_none() && origin == [LP::ZERO; 2] && others.iter().all(|l| l.is_empty());
         if !plain && (s.has_transform() || attribute.is_some()) {
             let mut list: Vec<TransformOp<LP>> = others.into_iter().flat_map(|l| l.iter().cloned()).collect();

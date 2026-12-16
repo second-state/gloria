@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0 }
+#c { position: relative; width: 300px; height: 200px; border: 10px solid; padding: 20px; margin: 30px }
+#m { width: 40px; height: 20px; margin-left: 50px }
+</style>
+<div id=c><div id=m></div></div>
+<script src=lib.js></script>
+<script>
+const m = el('#m'), c = el('#c');
+const show = (css, more = '') => { m.style.cssText = css; out(css, more, '|', rect(m)); };
+test(() => {
+    for (const path of ['ray(0deg)', 'ray(90deg)', 'ray(45deg)', 'ray(90deg closest-side)', 'ray(90deg closest-corner)', 'ray(90deg farthest-side)',
+        'ray(90deg farthest-corner)', 'ray(90deg sides)', 'ray(60deg sides)', 'ray(200deg sides contain)', 'ray(90deg contain)', 'ray(90deg at 10px 20px)',
+        'ray(90deg sides at right 10px bottom 0)', 'ray(135deg farthest-side at center)', 'ray(90deg) content-box', 'ray(90deg at center) padding-box',
+        'ray(90deg sides at -20px 50%)', 'ray(-90deg sides at -20px 50%)', 'ray(90deg closest-side at -20px 50%)',
+        'content-box', 'border-box', 'padding-box', 'fill-box', 'stroke-box', 'view-box', 'circle(50px)', 'circle()', 'circle(50px at 10px 20px)', 'circle(25%)',
+        'ellipse(50px 20px)', 'ellipse(50px 20px at 0 0) content-box', 'inset(10px)', 'inset(10px round 20px)', 'inset(10px 20px 30px 40px) content-box', 'rect(10px 100px 90px 5px)', 'xywh(10px 20px 50% 60px round 5px)',
+        'polygon(0 0, 100% 0, 100% 100%)', 'polygon(10px 10px, 50% 20px, 60px 90%) padding-box', 'shape(from 10px 10px, line to 50% 50%, hline by 20px)', 'shape(from 0 0, curve to 100px 0 with 50px 80px)',
+        'shape(from 0 0, line to 100px 0, line to 100px 50px, close)', 'path("M0 0L100 0")', 'path("M0 0L100 0") content-box', 'path("M0 0L100 0L100 100Z") padding-box'])
+        for (const distance of ['0', path.startsWith('ellipse') ? '25%' : '30px', '50%', '110%'])
+            show(`offset-path: ${path}; offset-distance: ${distance}`);
+    for (const rotate of ['auto', 'reverse', '0deg', 'auto 90deg'])
+        for (const path of ['ray(90deg)', 'ray(30deg closest-side)', 'circle(50px)', 'border-box'])
+            show(`offset-path: ${path}; offset-distance: 20px; offset-rotate: ${rotate}`);
+    for (const position of ['auto', 'normal', '10px 20px', 'right bottom', '25% 75%'])
+        for (const path of ['none', 'ray(90deg)', 'ray(90deg at 5px 5px)', 'circle(50px)', 'ellipse(50px 20px)', 'border-box', 'path("M0 0L100 0")', 'polygon(0 0, 100% 0)', 'shape(from 0 0, line to 50px 0)'])
+            show(`offset-path: ${path}; offset-distance: 20px; offset-position: ${position}`);
+    for (const anchor of ['auto', '0 0', 'right bottom', '10px 5px'])
+        for (const position of ['auto', 'normal', '10px 20px'])
+            for (const path of ['none', 'ray(90deg)', 'circle(50px)'])
+                show(`offset-path: ${path}; offset-anchor: ${anchor}; offset-position: ${position}; transform-origin: 5px 5px; offset-distance: 10px`);
+    for (const more of ['position: absolute', 'position: absolute; left: 100px; top: 50px', 'position: relative; left: 10px; top: 5px', 'float: right', 'transform: translateX(10px) rotate(90deg)', 'translate: 5px 10px'])
+        for (const path of ['ray(90deg)', 'ray(90deg at 5px 5px)', 'content-box', 'circle(50px)'])
+            show(`offset-path: ${path}; offset-distance: 20px; ${more}`);
+});
+</script>

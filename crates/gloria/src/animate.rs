@@ -132,12 +132,17 @@ pub(crate) enum Value {
     FontTags(FontTags),
     /// The value of `clip-path` or `shape-outside`.
     Shape(ShapeValue<LP>),
+    Shapes([ShapeValue<LP>; 2]),
+    Corner(Curve),
     /// The value of a property that has no other `Value`: a style that has the value. Two such values have no
     /// values between them.
     Discrete(Whole),
     Custom(CustomValue),
-    /// The text of a property of SVG without a color (`svg_value`), or of `offset-path`.
+    /// The text of a property of SVG without a color (`svg_value`).
     Svg(Rc<str>),
+    Route(OffsetPath),
+    /// `offset-position`.
+    Place(OffsetPosition),
     OffsetRotate(OffsetRotate),
 }
 
@@ -293,6 +298,8 @@ animate_plain!(Rc<[TransformOp<LP>]>, Transform);
 animate_plain!(Visibility, Visibility);
 animate_plain!(LineHeight, LineHeight);
 animate_plain!(ShapeValue<LP>, Shape);
+animate_plain!([ShapeValue<LP>; 2], Shapes);
+animate_plain!(Curve, Corner);
 animate_plain!(Layers<LP>, Positions);
 animate_plain!(Layers<BgSize>, BgSizes);
 animate_plain!(Rc<TrackList<LP>>, Tracks);
@@ -422,11 +429,23 @@ impl Animate for SvgValue {
 
 impl Animate for OffsetPath {
     fn value(&self, _style: &ComputedStyle) -> Value {
-        Value::Svg(self.0.as_ref().map_or_else(|| "none".into(), |p| p.text.clone()))
+        Value::Route(self.clone())
     }
     fn from_value(v: &Value) -> Option<Self> {
         match v {
-            Value::Svg(text) => Some(OffsetPath((&**text != "none").then(|| MotionPath::new(text.clone())))),
+            Value::Route(path) => Some(path.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl Animate for OffsetPosition {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Place(self.clone())
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        match v {
+            Value::Place(place) => Some(place.clone()),
             _ => None,
         }
     }
@@ -579,6 +598,7 @@ animatable! {
     ClipPath => clip_path,
     ShapeOutside => shape_outside,
     ShapeMargin => shape_margin,
+    ShapeImageThreshold => shape_image_threshold,
     BackdropFilter => backdrop_filter,
     Transform => transform,
     TransformOrigin => transform_origin,
@@ -591,7 +611,14 @@ animatable! {
     OffsetDistance => motion.distance,
     OffsetRotate => motion.rotate,
     OffsetAnchor => motion.anchor,
+    OffsetPosition => motion.position,
     ObjectPosition => object_position,
+    ObjectViewBox => object_view_box,
+    CornerTopLeftShape => edge.top_left,
+    CornerTopRightShape => edge.top_right,
+    CornerBottomRightShape => edge.bottom_right,
+    CornerBottomLeftShape => edge.bottom_left,
+    BorderShape => edge.border,
     ScrollPaddingTop => scroll_padding_top,
     ScrollPaddingRight => scroll_padding_right,
     ScrollPaddingBottom => scroll_padding_bottom,
@@ -722,12 +749,19 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
             Value::FontTags(FontTags(Some(x.iter().zip(y).map(axis).collect::<Option<_>>()?)))
         },
         (Value::Shape(x), Value::Shape(y)) => Value::Shape(crate::shape::mix(x, y, t, &|a, b| lp_mix(a, b, t))?),
+        (Value::Shapes([a, b]), Value::Shapes([c, d])) if b.is_some() == d.is_some() => {
+            let one = |a, b| crate::shape::mix(a, b, t, &|a, b| lp_mix(a, b, t));
+            Value::Shapes([one(a, c)?, if b.is_some() { one(b, d)? } else { None }])
+        }
+        (Value::Corner(x), Value::Corner(y)) => Value::Corner(x.mix(*y, t)),
         (Value::LineHeight(LineHeight::Number(x)), Value::LineHeight(LineHeight::Number(y))) => Value::LineHeight(LineHeight::Number(lerp(*x, *y, t))),
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
         (Value::Custom(x), Value::Custom(y)) => {
             let value = x.value.as_ref()?.mix(y.value.as_ref()?, t)?;
             Value::Custom(CustomValue::new(value, x, y))
         }
+        (Value::Route(OffsetPath(Some(x))), Value::Route(OffsetPath(Some(y)))) => Value::Route(OffsetPath(Some(x.mix(y, t, &|a, b| lp_mix(a, b, t))?))),
+        (Value::Place(OffsetPosition::At(x)), Value::Place(OffsetPosition::At(y))) => Value::Place(OffsetPosition::At([lp_mix(&x[0], &y[0], t)?, lp_mix(&x[1], &y[1], t)?])),
         (Value::Svg(x), Value::Svg(y)) => Value::Svg(crate::svg::path::text_between(x, y, t)?.into()),
         // `visibility`: the box is visible for the full time when one end is `visible`.
         (Value::Visibility(x), Value::Visibility(y)) if *x == Visibility::Visible || *y == Visibility::Visible => {
@@ -1335,9 +1369,10 @@ fn damage_of(p: Prop) -> Damage {
     match p {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
+        | P::CornerTopLeftShape | P::CornerTopRightShape | P::CornerBottomRightShape | P::CornerBottomLeftShape | P::BorderShape
         | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::ColumnRuleWidth | P::BoxShadow | P::Transform | P::TransformOrigin
         | P::StopColor | P::StopOpacity | P::Translate | P::Rotate | P::Scale
-        | P::OffsetPath | P::OffsetDistance | P::OffsetRotate | P::OffsetAnchor | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
+        | P::OffsetPath | P::OffsetDistance | P::OffsetRotate | P::OffsetAnchor | P::OffsetPosition | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
         _ => Damage::Layout,
     }
 }

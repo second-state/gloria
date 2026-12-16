@@ -209,7 +209,17 @@ pub struct LayoutCx<'a> {
     alts: &'a anchor::Alts,
     anchor_walk: usize,
     option_room: usize,
+    /// The images of `shape-outside`, and the number of points of gradients that the layout can read for it.
+    shape_rows: &'a ShapeRows<'a>,
+    shape_work: usize,
 }
+
+/// Gives the rows of the image with a URL for a threshold (`shape::ImageRows`). `None`: the image is not there, or the document
+/// must not read its pixels.
+pub type ShapeRows<'a> = dyn Fn(&str, f32, &mut dyn TextHost) -> Option<Rc<crate::shape::ImageRows>> + 'a;
+
+/// The points of gradients that one layout pass reads for `shape-outside`. After them, a float has its margin box.
+const SHAPE_WORK: usize = 1 << 23;
 
 /// The properties that select a font: the address of the family list, the weight, the style, and the address of the
 /// other font properties.
@@ -226,8 +236,9 @@ type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport. `direction` is the principal direction of the
 /// document (`crate::direction::principal`): the direction of the viewport and of the initial containing block.
-/// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor.
-pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction, anchors: &anchor::AnchorInput) -> Fragment {
+/// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor,
+/// and `shape_rows` is for the images of `shape-outside`.
+pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction, anchors: &anchor::AnchorInput, shape_rows: &ShapeRows) -> Fragment {
     let alts = anchor::Alts::default();
     let mut cx = LayoutCx {
         text,
@@ -256,6 +267,8 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         alts: &alts,
         anchor_walk: anchor::ROOM.0,
         option_room: anchor::ROOM.1,
+        shape_rows,
+        shape_work: SHAPE_WORK,
     };
     // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
     let mode = root.style.space;
@@ -730,11 +743,25 @@ impl<'a> LayoutCx<'a> {
     /// The intrinsic size of a replaced element in the space of the style of its box: width, height. In a
     /// vertical formatting context, the width of that space is the height of the picture.
     fn replaced_intrinsic(&self, b: &LayoutBox, r: &Replaced) -> (f32, f32) {
-        let (w, h) = self.replaced_physical(r);
-        let (w, h) = (w * b.style.used_zoom(), h * b.style.used_zoom());
+        let (w, h) = self.viewed_size(b, r);
         let (w, h) = if b.style.space.is_vertical() { (h, w) } else { (w, h) };
         let contained = self.contained(b);
         (contained.0.unwrap_or(w), contained.1.unwrap_or(h))
+    }
+
+    /// The natural size of a replaced element with the zoom.
+    fn natural_size(&self, r: &Replaced, zoom: f32) -> (f32, f32) {
+        let (w, h) = self.replaced_physical(r);
+        (w * zoom, h * zoom)
+    }
+
+    /// `natural_size`, or the size of the part of the image that `object-view-box` selects.
+    fn viewed_size(&self, b: &LayoutBox, r: &Replaced) -> (f32, f32) {
+        let size = self.natural_size(r, b.style.used_zoom());
+        match r {
+            Replaced::Image { info: Some(_), .. } | Replaced::Canvas(..) => crate::paint::build::view_box(&b.style, size).map_or(size, |v| (v.width, v.height)),
+            _ => size,
+        }
     }
 
     /// The intrinsic size of a replaced element on the screen: width, height.
@@ -786,7 +813,7 @@ impl<'a> LayoutCx<'a> {
     fn replaced_ratio(&self, b: &LayoutBox, r: &Replaced) -> Option<Ratio> {
         let style = &b.style;
         let contained = self.contained(b).0.is_some();
-        let (iw, ih) = if contained { self.replaced_physical(r) } else { self.replaced_intrinsic(b, r) };
+        let (iw, ih) = if contained { self.viewed_size(b, r) } else { self.replaced_intrinsic(b, r) };
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };

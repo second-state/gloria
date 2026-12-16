@@ -835,6 +835,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and needs no group. `shape.rs` has the shapes of `clip-path` and `shape-outside`, and `css/shape.rs` is their parser.
   New code that reads the image of a property matches `BgImage::used()` (the option of an `image-set()`), and
   `BgImage::url()` for a file. A new loop over the lines next to a float uses `FloatCtx::line_band`.
+- `corner-shape`, `border-shape`, images in `shape-outside`, `object-view-box`, and each form of `offset-path` but `url()` are
+  done (`paint/edge.rs`, `style/motion.rs`; `docs/browser-design.md`, section 6, "Masks and shapes", and section 7, "The
+  motion path"; tests: `crates/gloria/tests/box_shapes.rs`). New code that paints or clips with `border_radii` asks `Edge::of`
+  first. New code that calculates the transform of a box gives `transform_matrix` the boxes of `BoxFrag::around` or `Core::around`.
 - Containment is done: `contain`, `content-visibility`, `contain-intrinsic-size`, `will-change`, and `overflow-clip-margin`
   (`docs/browser-design.md`, section 6, "Containment"; tests: `crates/gloria/tests/containment.rs`).
   `ComputedStyle::containment` is the one function that gives the containment of a box, and `LayoutCx::contained` gives

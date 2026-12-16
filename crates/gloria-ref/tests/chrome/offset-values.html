@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0 }
+#g { width: 500px; height: 300px }
+#c { position: relative; width: 300px; height: 200px; border: 10px solid; padding: 20px; margin: 30px; border-radius: 40px }
+#b { margin: 10px; width: 200px; height: 100px; padding: 5px }
+#m { width: 40px; height: 20px; margin-left: 50px }
+</style>
+<div id=g><div id=c><div id=b><div id=m></div></div></div></div><svg id=s width=200 height=100 viewBox="0 0 100 50"><rect id=r x=10 y=10 width=20 height=10 /></svg>
+<script src=lib.js></script>
+<script>
+const m = el('#m'), c = el('#c'), b = el('#b');
+const show = (css, more = '', e = m) => { e.style.cssText = css; out(css, more, '|', rect(e)); };
+test(() => {
+    const paths = ['ray(90deg)', 'border-box', 'ray(90deg at 0 0)', 'content-box'];
+    for (const p of paths) for (const x of ['position: absolute; left: 100px; top: 50px', 'position: fixed; offset-distance: 10px; offset-anchor: 0 0', 'position: relative; left: 7px; top: 5px', 'zoom: 2', 'zoom: 2; offset-distance: 20px']) for (const a of ['auto', 'normal']) if (!x.includes('fixed') || a === 'auto') show(`offset-path: ${p}; offset-position: ${a}; ${x}`);
+    m.style.cssText = '';
+    for (const p of ['ray(90deg)', 'border-box', 'content-box', 'padding-box', 'circle(50px)', 'ray(90deg closest-side at 10px 10px)']) for (const d of [0, '10%', '-10px']) show(`offset-path: ${p}; offset-distance: ${d}`, 'child', b);
+    b.style.cssText = '';
+    b.style.display = 'flex'; show('offset-path: ray(90deg)', 'flex'); b.style.display = 'grid'; show('offset-path: ray(90deg)', 'grid');
+    b.style.cssText = 'display: grid; grid-template-columns: 60px 60px; grid-template-rows: 20px 40px'; show('offset-path: ray(90deg); grid-area: 2 / 2', 'grid area'); show('offset-path: border-box; grid-area: 2 / 2; position: absolute', 'grid area');
+    b.style.cssText = 'overflow: hidden'; show('offset-path: ray(90deg); offset-distance: -30px', 'negative'); show('offset-path: circle(20px); offset-distance: -10px', 'negative'); show('offset-path: path("M0 0L100 0"); offset-distance: -10px', 'negative');
+    b.style.cssText = 'writing-mode: vertical-rl'; show('offset-path: ray(90deg at 0 0); offset-distance: 30px', 'vertical'); show('offset-path: border-box; offset-distance: 30px', 'vertical');
+    b.style.cssText = 'display: contents'; show('offset-path: ray(90deg)', 'contents'); b.style.cssText = 'position: relative; transform: translateX(5px)'; show('offset-path: ray(90deg)', 'transform');
+    b.style.cssText = '';
+    show('offset-path: ray(90deg); position: sticky; top: 50px');
+    show('offset-path: ray(0deg); offset-distance: 400px'); 
+    c.style.overflow = 'auto'; show('offset-path: ray(90deg); offset-distance: 400px'); out('scroll', c.scrollWidth, c.scrollHeight); c.style.overflow = '';
+    m.style.cssText = '';
+    for (const p of ['ray(90deg)', 'ray(90deg at 0 0)', 'border-box', 'circle(10px)', 'fill-box', 'view-box', 'stroke-box', 'polygon(0 0, 10px 0)', 'path("M0 0L10 0")', 'content-box', 'ray(90deg) fill-box']) show(`offset-path: ${p}; offset-distance: 5px`, 'svg', el('#r'));
+    const mid = (from, to, name = 'offsetPath') => { const a = m.animate({ [name]: [from, to] }, { duration: 100, fill: 'both' }); a.pause(); a.currentTime = 25; out(name, from, to, '|', getComputedStyle(m)[name]); a.cancel(); };
+    mid('ray(0deg)', 'ray(100deg)'); mid('ray(0deg sides)', 'ray(100deg)'); mid('ray(0deg contain)', 'ray(100deg)'); mid('ray(0deg at 0 0)', 'ray(100deg at 100px 100%)'); mid('ray(0deg at 0 0)', 'ray(100deg)');
+    mid('circle(10px)', 'circle(50px)'); mid('circle(10px) content-box', 'circle(50px) content-box'); mid('circle(10px) content-box', 'circle(50px)'); mid('inset(0)', 'inset(10px)'); mid('circle(10px at 0 0)', 'circle(50px)'); mid('border-box', 'content-box'); mid('none', 'border-box'); mid('path("M0 0L10 0")', 'path("M0 0L50 40")');mid('ray(0deg) content-box', 'ray(100deg) content-box'); mid('polygon(0 0, 10px 10px)', 'polygon(10px 0, 10px 50px)'); 
+    mid('0 0', '100px 50%', 'offsetPosition'); mid('auto', '100px 50%', 'offsetPosition'); mid('normal', '100px 50%', 'offsetPosition'); mid('normal', 'auto', 'offsetPosition');
+    for (const t of ['circle(10px at center)', 'circle(closest-side)', 'circle(farthest-side at 1px 2px)', 'ellipse()', 'ellipse(closest-side farthest-side)', 'ellipse(closest-side closest-side at 0 0)', 'polygon(evenodd, 0 0, 1px 1px)', 'inset(1px 1px 1px 1px)', 'inset(1px round 1px / 2px)', 'circle(10px) border-box', 'circle(10px) fill-box', 'view-box circle(3px)', 'ray(400deg)', 'ray(-0.5turn)','ray(calc(1deg * 3) at calc(1px + 10%) 5px)','ray(0deg) fill-box']) { m.style.cssText = 'offset-path:' + t; out(t, '|', m.style.offsetPath, '|', style(m, 'offsetPath')); if (!t.startsWith('ray')) { m.style.cssText = 'clip-path:' + t; out(t, '|', m.style.clipPath, '|', style(m, 'clipPath')); } }
+    const value = (name, v) => { m.style.cssText = ''; m.style.setProperty(name, v); out(name, '|', v, '|', CSS.supports(name, v), '|', m.style.getPropertyValue(name), '|', style(m, name)); };
+    for (const v of ['ray(45deg)','ray(45deg closest-side)','ray(closest-side 45deg contain)','ray(45deg at 10px 20px)','ray(0 sides)','ray(45deg sides at center)','ray(45deg farthest-corner contain at left 10px top 5px)','ray(45deg 10px)','ray(at center)','ray(45deg) border-box','border-box ray(45deg)','content-box','border-box','margin-box','padding-box','fill-box','stroke-box','view-box','circle(10px)','circle(10px at 5px 6px)','ellipse(10px 20px)','inset(5px)','inset(5px round 3px)','rect(1px 2px 3px 4px)','xywh(1px 2px 3px 4px)','polygon(0 0, 10px 0, 10px 10px)','polygon(nonzero, 0 0, 10px 0)','shape(from 0 0, line to 10px 10px)','path("M0 0L10 10") content-box','none border-box','none','circle(10px) padding-box','path("")','path("M0 0")','ray(1turn)','ray(calc(10deg*2) closest-corner)','ray(45deg at 10px)','ray(45deg closest-side closest-side)','path(evenodd, "M0 0L1 1")','border-box border-box'])
+     value('offset-path',v);
+    for (const v of ['auto','normal','10px 20px','left','center','10% 20%','right 10px bottom 5px','top','1px 2px 3px','auto auto']) value('offset-position',v);
+    for (const v of ['auto','0 0','left top','normal']) value('offset-anchor',v);
+    for (const v of ['10px 20px ray(45deg) 10px','ray(45deg) / center','normal ray(1deg)','auto path("M0 0L1 1") 5px reverse 10deg','10px 20px','border-box 5px','circle(5px) content-box 10% auto','10px none','auto','normal','left ray(0deg) 1px 2deg / top']) value('offset',v);
+});
+</script>

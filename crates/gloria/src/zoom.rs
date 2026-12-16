@@ -365,7 +365,7 @@ macro_rules! rarer_lengths {
     ($then:ident, $style:expr, $with:expr) => {
         $then!($style, $with;
             object_position border_image_width border_image_outset mask_position_x mask_position_y mask_size column_width column_rule_width
-            grid_template_columns grid_template_rows grid_auto_columns grid_auto_rows clip_path shape_outside shape_margin clip
+            grid_template_columns grid_template_rows grid_auto_columns grid_auto_rows clip_path shape_outside object_view_box shape_margin clip
             perspective perspective_origin scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left
             scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left
             contain_intrinsic_width contain_intrinsic_height overflow_clip_margin text_decoration_thickness
@@ -388,7 +388,11 @@ impl RarerStyle {
         // A percentage is no length for `scale_lengths`, but it can have a formula.
         let mut sum = self.border_image_slice.edges.bytes();
         rarer_lengths!(bytes, self, sum);
+        sum += self.edge.border.bytes();
         sum += self.motion.distance.bytes() + self.motion.anchor.iter().flatten().map(LP::bytes).sum::<usize>();
+        if let OffsetPosition::At(at) = &self.motion.position {
+            sum += at.iter().map(LP::bytes).sum::<usize>();
+        }
         sum
     }
 }
@@ -452,10 +456,19 @@ impl ComputedStyle {
         }
         let rarer = &mut *rare.rarer;
         rarer_lengths!(scale, rarer, f);
+        if rarer.edge.border[0].is_some() {
+            rarer.edge.border.scale(f);
+        }
         if rarer.motion.path.0.is_some() {
             let motion = &mut *rarer.motion;
             motion.distance.scale(f);
             motion.anchor.iter_mut().flatten().for_each(|l| l.scale(f));
+            if let OffsetPosition::At(at) = &mut motion.position {
+                at.iter_mut().for_each(|l| l.scale(f));
+            }
+            if let Some(path) = motion.path.0.as_mut().filter(|p| !matches!(p.route, Route::Path(_))) {
+                *path = path.scaled(f).unwrap_or_else(|| path.clone());
+            }
         }
     }
 }

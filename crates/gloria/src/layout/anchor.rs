@@ -152,6 +152,9 @@ impl AnchorFrag {
 pub struct Moves {
     offset: Cell<Point>,
     pub anchor: Option<Box<AnchorFrag>>,
+    /// The boxes of the containing block for a motion path that reads them (`ComputedStyle::moves_around`). The top left
+    /// corner of the box itself is the origin. `Fragment::compute_overflow` sets it.
+    pub around: Option<Box<crate::shape::Boxes>>,
 }
 
 impl Moves {
@@ -169,7 +172,8 @@ impl Moves {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.anchor.as_ref().map_or(0, |a| a.bytes())
+        let around = self.around.as_ref().map_or(0, |_| std::mem::size_of::<crate::shape::Boxes>() + super::meter::BLOCK);
+        self.anchor.as_ref().map_or(0, |a| a.bytes()) + around
     }
 }
 
@@ -528,7 +532,7 @@ impl Walk<'_, '_, '_> {
             None => steps.clone(),
         };
         let own = (self.flat && b.style.has_transform() && !b.inline).then(|| {
-            let own = crate::paint::build::transform_matrix_3d(&b.style, &rect);
+            let own = crate::paint::build::transform_matrix_3d(&b.style, &rect, b.around());
             matrix.map_or(own, |m| m.mul(&own))
         });
         let matrix = own.as_ref().or(matrix);

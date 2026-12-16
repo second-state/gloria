@@ -378,6 +378,42 @@ impl<'a> LayoutCx<'a> {
         flow
     }
 
+    /// The space that a float with `shape-outside` takes. `None`: its margin box.
+    fn float_shape(&mut self, b: &LayoutBox, shape: &crate::shape::Shape<crate::css::values::LP>, margin: f32, boxes: &crate::shape::Boxes) -> Option<crate::shape::FloatShape> {
+        use crate::shape::FloatShape;
+        let crate::shape::Form::Image(image) = &shape.form else { return Some(FloatShape::new(shape, margin, boxes)) };
+        let (style, content) = (&b.style, boxes.content.0);
+        let zoom = style.used_zoom();
+        // The image of a replaced element has the place of its picture. For the other boxes it has its natural size.
+        let place = match &b.kind {
+            BoxKind::Replaced(r) => Some(crate::paint::build::object_rect(style, self.natural_size(r, zoom), content)),
+            _ => None,
+        };
+        let (image, density) = image.used();
+        match image {
+            BgImage::Url(url) => {
+                let rows = (self.shape_rows)(url, style.shape_image_threshold, self.text)?;
+                let (w, h) = (rows.size.0 / density * zoom, rows.size.1 / density * zoom);
+                let place = place.unwrap_or_else(|| {
+                    let scale = if rows.ratio_only { (content.width / w).min(content.height / h) } else { 1.0 };
+                    crate::geom::Rect::new(content.x, content.y, w * scale, h * scale)
+                });
+                let (x, y) = (place.width / rows.width as f32, place.height / rows.rows.len() as f32);
+                let list = rows.rows.iter().enumerate().map(|(i, (first, end))| {
+                    let edge = |i: usize| place.y + i as f32 * y;
+                    [edge(i), edge(i + 1), place.x + *first as f32 * x, place.x + *end as f32 * x]
+                });
+                Some(FloatShape::of_rows(list, rows.rows.len(), margin, boxes))
+            }
+            BgImage::Gradient(g) => {
+                let rows = crate::paint::build::gradient_rows(g, style, place.unwrap_or(content), &mut self.shape_work)?;
+                let count = rows.len();
+                Some(FloatShape::of_rows(rows.into_iter(), count, margin, boxes))
+            }
+            BgImage::None | BgImage::Set(..) => None,
+        }
+    }
+
     /// Lays out a float and puts it into the float context. `y` is the highest position, in the content box of the container.
     pub fn layout_float(&mut self, c: &'a LayoutBox, cb: Cb, floats: &mut FloatCtx, origin: Point, y: f32) -> Fragment {
         let mark = self.abs.len();
@@ -393,7 +429,9 @@ impl<'a> LayoutCx<'a> {
         if let (Some(shape), Some(b), crate::writing::Mode::Htb) = (&c.style.shape_outside, frag.as_box(), c.style.space) {
             let border = crate::geom::Rect::new(p.x + dims.margin.left, p.y + dims.margin.top, frag.rect.width, frag.rect.height);
             let boxes = crate::paint::build::shape_boxes(b, border);
-            floats.set_shape(c.style.float_side(), crate::shape::FloatShape::new(shape, c.style.shape_margin.resolve_positive(cb.width), &boxes));
+            if let Some(shape) = self.float_shape(c, shape, c.style.shape_margin.resolve_positive(cb.width), &boxes) {
+                floats.set_shape(c.style.float_side(), shape);
+            }
         }
         let (rx, ry) = self.relative(&mut frag, &c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;

@@ -4,6 +4,7 @@ use super::color::Interpolation;
 use super::grid;
 use super::values::*;
 use super::vars::VarText;
+use crate::shape::{Form, ShapeBox};
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
 use std::rc::Rc;
@@ -29,6 +30,8 @@ pub enum Sv {
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
     Shape(ShapeValue<Len>),
+    /// `border-shape`: the outer shape and the inner shape.
+    Shapes([ShapeValue<Len>; 2]),
     /// `contain-intrinsic-width` and `contain-intrinsic-height`: `auto`, and a length (`None` is `none`).
     IntrinsicSize(bool, Option<Len>),
     /// `overflow-clip-margin`.
@@ -69,6 +72,8 @@ pub enum Sv {
     Easing(Easing),
     /// `offset-path`.
     Motion(Option<Rc<MotionPath>>),
+    /// `offset-path` with a route that reads the containing block.
+    Route(Rc<(Route<Len>, ShapeBox)>),
     /// `offset-rotate`: true for `auto`, and the angle in degrees.
     OffsetRotate(bool, f32),
 }
@@ -155,6 +160,14 @@ impl Sv {
             // The items of a list are values of one layer: they have no list in them.
             Sv::List(items) => items.iter_mut().for_each(|v| if let Sv::Image(image) = v { resolve_image(image, &resolve) }),
             Sv::Content(items) => items.iter_mut().for_each(|v| if let ContentItem::Image(url) = v { resolve(url) }),
+            Sv::Shape(Some(shape)) if matches!(shape.form, Form::Image(_)) => {
+                let area = shape.area;
+                if let Form::Image(image) = &shape.form {
+                    let mut image = image.clone();
+                    resolve_image(&mut image, &resolve);
+                    *shape = Rc::new(crate::shape::Shape { form: Form::Image(image), area });
+                }
+            }
             _ => {}
         }
     }
@@ -170,6 +183,11 @@ impl Sv {
             Sv::Image(i) => image(i),
             Sv::List(items) => items.iter().for_each(|v| if let Sv::Image(i) = v { image(i) }),
             Sv::Content(items) => items.iter().for_each(|v| if let ContentItem::Image(url) = v { f(url) }),
+            Sv::Shape(Some(shape)) => {
+                if let Form::Image(i) = &shape.form {
+                    image(i);
+                }
+            }
             _ => {}
         }
     }
@@ -205,6 +223,10 @@ pub fn is_logical(name: &str) -> bool {
                 | "border-start-end-radius"
                 | "border-end-start-radius"
                 | "border-end-end-radius"
+                | "corner-start-start-shape"
+                | "corner-start-end-shape"
+                | "corner-end-start-shape"
+                | "corner-end-end-shape"
         )
 }
 
@@ -318,7 +340,14 @@ pub enum Syn {
     OffsetRotate,
     /// `offset-anchor`: `auto`, or a position.
     OffsetAnchor,
+    /// `auto`, `normal`, or a position.
+    OffsetPosition,
     ClipRect,
+    /// `object-view-box`.
+    ViewBox,
+    /// `<corner-shape-value>`: the parameter of the superellipse.
+    Corner,
+    BorderShape,
     /// `filter` and `backdrop-filter`: `none` or a list of filter functions.
     Filter,
     Transform,
@@ -430,12 +459,13 @@ macro_rules! properties {
                         return sides[physical_side(mode, direction, i)];
                     }
                 }
-                if let Some(i) = RADIUS.iter().position(|p| *p == self) {
+                for corners in [RADIUS, CORNER_SHAPE] {
+                    let Some(i) = corners.iter().position(|p| *p == self) else { continue };
                     // The corners in the order of `RADIUS`: the block side and the inline side of each.
                     const CORNERS: [(usize, usize); 4] = [(0, 3), (0, 1), (2, 1), (2, 3)];
                     let (b, i) = (physical_side(mode, direction, CORNERS[i].0), physical_side(mode, direction, CORNERS[i].1));
                     let at = CORNERS.iter().position(|c| (c.0 == b && c.1 == i) || (c.0 == i && c.1 == b));
-                    return RADIUS[at.unwrap_or(0)];
+                    return corners[at.unwrap_or(0)];
                 }
                 if !mode.is_vertical() {
                     return self;
@@ -653,6 +683,7 @@ properties! {
     ClipPath, "clip-path", clip_path, false, Syn::Shape(false);
     ShapeOutside, "shape-outside", shape_outside, false, Syn::Shape(true);
     ShapeMargin, "shape-margin", shape_margin, false, Syn::LpNN;
+    ShapeImageThreshold, "shape-image-threshold", shape_image_threshold, false, Syn::Alpha;
     Clip, "clip", clip, false, Syn::ClipRect;
     Filter, "filter", filter, false, Syn::Filter;
     BackdropFilter, "backdrop-filter", backdrop_filter, false, Syn::Filter;
@@ -670,6 +701,7 @@ properties! {
     OffsetDistance, "offset-distance", motion.distance, false, Syn::Lp;
     OffsetRotate, "offset-rotate", motion.rotate, false, Syn::OffsetRotate;
     OffsetAnchor, "offset-anchor", motion.anchor, false, Syn::OffsetAnchor;
+    OffsetPosition, "offset-position", motion.position, false, Syn::OffsetPosition;
     TransformStyle, "transform-style", transform_style, false, kw!(TransformStyle);
     BackfaceVisibility, "backface-visibility", backface_visibility, false, kw!(BackfaceVisibility);
     Content, "content", content, false, Syn::Content;
@@ -690,6 +722,12 @@ properties! {
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ImageOrientation, "image-orientation", inherited.image_orientation, true, kw!(ImageOrientation);
     ObjectPosition, "object-position", object_position, false, Syn::Position2;
+    ObjectViewBox, "object-view-box", object_view_box, false, Syn::ViewBox;
+    CornerTopLeftShape, "corner-top-left-shape", edge.top_left, false, Syn::Corner;
+    CornerTopRightShape, "corner-top-right-shape", edge.top_right, false, Syn::Corner;
+    CornerBottomRightShape, "corner-bottom-right-shape", edge.bottom_right, false, Syn::Corner;
+    CornerBottomLeftShape, "corner-bottom-left-shape", edge.bottom_left, false, Syn::Corner;
+    BorderShape, "border-shape", edge.border, false, Syn::BorderShape;
     AspectRatio, "aspect-ratio", aspect_ratio, false, Syn::Ratio;
     TransitionProperty, "transition-property", transition_property, false, Syn::Items(ItemSyn::TransitionProperty);
     TransitionDuration, "transition-duration", transition_duration, false, Syn::Items(ItemSyn::TimeNN);
@@ -876,6 +914,12 @@ const RADIUS: [Prop; 4] = [
     P::BorderBottomRightRadius,
     P::BorderBottomLeftRadius,
 ];
+const CORNER_SHAPE: [Prop; 4] = [
+    P::CornerTopLeftShape,
+    P::CornerTopRightShape,
+    P::CornerBottomRightShape,
+    P::CornerBottomLeftShape,
+];
 
 const GRID: [Prop; 6] = [
     P::GridTemplateRows,
@@ -929,6 +973,12 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "border-style" => BORDER_STYLE.to_vec(),
         "border-color" => BORDER_COLOR.to_vec(),
         "border-radius" => RADIUS.to_vec(),
+        "corner-shape" => CORNER_SHAPE.to_vec(),
+        // The corners of a side, from left to right and from top to bottom.
+        "corner-top-shape" | "corner-block-start-shape" => vec![P::CornerTopLeftShape, P::CornerTopRightShape],
+        "corner-right-shape" | "corner-inline-end-shape" => vec![P::CornerTopRightShape, P::CornerBottomRightShape],
+        "corner-bottom-shape" | "corner-block-end-shape" => vec![P::CornerBottomLeftShape, P::CornerBottomRightShape],
+        "corner-left-shape" | "corner-inline-start-shape" => vec![P::CornerTopLeftShape, P::CornerBottomLeftShape],
         "border" => [&BORDER_WIDTH[..], &BORDER_STYLE, &BORDER_COLOR, &BORDER_IMAGE].concat(),
         "border-image" => BORDER_IMAGE.to_vec(),
         "border-top" | "border-block-start" => side(0),
@@ -999,7 +1049,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "container" => vec![P::ContainerName, P::ContainerType],
-        "offset" => vec![P::OffsetPath, P::OffsetDistance, P::OffsetRotate, P::OffsetAnchor],
+        "offset" => vec![P::OffsetPosition, P::OffsetPath, P::OffsetDistance, P::OffsetRotate, P::OffsetAnchor],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         // The old names are shorthands (CSS Fragmentation 3, section 3.4). They are not in `SHORTHANDS`: a
         // declaration block shows the longhands.
@@ -1031,11 +1081,13 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 74] = [
+pub const SHORTHANDS: [&str; 83] = [
     "-webkit-text-stroke", "animation", "background", "background-position", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
-    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
+    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container",
+    "corner-block-end-shape", "corner-block-start-shape", "corner-bottom-shape", "corner-inline-end-shape", "corner-inline-start-shape",
+    "corner-left-shape", "corner-right-shape", "corner-shape", "corner-top-shape", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "marker", "mask", "mask-position", "offset", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
@@ -1043,12 +1095,13 @@ pub const SHORTHANDS: [&str; 74] = [
 ];
 
 /// The flow-relative longhands. `canonical_name` gives the longhand of each for `horizontal-tb` and `ltr`.
-pub const LOGICAL_LONGHANDS: [&str; 48] = [
+pub const LOGICAL_LONGHANDS: [&str; 52] = [
     "block-size", "border-block-end-color", "border-block-end-style", "border-block-end-width", "border-block-start-color",
     "border-block-start-style", "border-block-start-width", "border-end-end-radius", "border-end-start-radius",
     "border-inline-end-color", "border-inline-end-style", "border-inline-end-width", "border-inline-start-color",
     "border-inline-start-style", "border-inline-start-width", "border-start-end-radius", "border-start-start-radius",
-    "contain-intrinsic-block-size", "contain-intrinsic-inline-size", "inline-size", "inset-block-end", "inset-block-start", "inset-inline-end", "inset-inline-start", "margin-block-end",
+    "contain-intrinsic-block-size", "contain-intrinsic-inline-size", "corner-end-end-shape", "corner-end-start-shape", "corner-start-end-shape",
+    "corner-start-start-shape", "inline-size", "inset-block-end", "inset-block-start", "inset-inline-end", "inset-inline-start", "margin-block-end",
     "margin-block-start", "margin-inline-end", "margin-inline-start", "max-block-size", "max-inline-size", "min-block-size",
     "min-inline-size", "overflow-block", "overflow-inline", "overscroll-behavior-block", "overscroll-behavior-inline", "padding-block-end", "padding-block-start", "padding-inline-end",
     "padding-inline-start", "scroll-margin-block-end", "scroll-margin-block-start", "scroll-margin-inline-end",
@@ -1283,6 +1336,10 @@ pub fn canonical_name(name: &str) -> &str {
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
+        "corner-start-start-shape" => "corner-top-left-shape",
+        "corner-start-end-shape" => "corner-top-right-shape",
+        "corner-end-end-shape" => "corner-bottom-right-shape",
+        "corner-end-start-shape" => "corner-bottom-left-shape",
         "border-inline-start-width" => "border-left-width",
         "border-inline-start-style" => "border-left-style",
         "border-inline-start-color" => "border-left-color",
@@ -1660,6 +1717,9 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Shadows(list))
         }
         Syn::Shape(outside) => super::shape::parse(input, outside).map(Sv::Shape),
+        Syn::ViewBox => super::shape::view_box(input).map(Sv::Shape),
+        Syn::Corner => super::shape::corner(input).map(Sv::Num),
+        Syn::BorderShape => super::shape::border(input).map(Sv::Shapes),
         // The text has absolute commands. Each element has a copy of its value.
         Syn::PathData => {
             if ident_in(input, |s| s == "none").is_ok() {
@@ -1668,10 +1728,20 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             let text = super::serialize::path_data(&super::shape::form(input)?).ok_or(())?;
             if text.len() > 16 * 1024 { Err(()) } else { Ok(Sv::Str(text)) }
         }
-        Syn::OffsetPath => match parse_longhand(Syn::PathData, input, quirk)? {
-            Sv::Str(text) => Ok(Sv::Motion((text != "none").then(|| MotionPath::new(text.into())))),
-            _ => Err(()),
-        },
+        Syn::OffsetPath => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Motion(None));
+            }
+            let (route, area) = super::shape::route(input)?;
+            match route {
+                // The text of `path()` is its value: the elements of one rule share its lines.
+                Route::Shape(form @ Form::Path(crate::shape::ShapePath { shape: false, .. })) => {
+                    let text = super::serialize::path_data(&form).filter(|t| t.len() <= 16 * 1024).ok_or(())?;
+                    Ok(Sv::Motion(Some(MotionPath::new(Route::Path(text.into()), area))))
+                }
+                route => Ok(Sv::Route(Rc::new((route, area)))),
+            }
+        }
         Syn::OffsetRotate => {
             let direction = |i: &mut Parser| ident_in(i, |s| matches!(s, "auto" | "reverse"));
             let mut word = direction(input).ok();
@@ -1686,6 +1756,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::OffsetRotate(word.is_some(), angle.unwrap_or(0.0) + turn))
         }
         Syn::OffsetAnchor => kw(input, &["auto"]).or_else(|_| parse_longhand(Syn::Position2, input, quirk)),
+        Syn::OffsetPosition => kw(input, &["auto", "normal"]).or_else(|_| parse_longhand(Syn::Position2, input, quirk)),
         Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
         Syn::BorderSlice => {
             let fill = |i: &mut Parser| i.try_parse(|i| kw(i, &["fill"])).ok();
@@ -2299,7 +2370,7 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
     }
 }
 
-fn parse_image(input: &mut Parser) -> PR<BgImage> {
+pub(super) fn parse_image(input: &mut Parser) -> PR<BgImage> {
     if ident_in(input, |s| s == "none").is_ok() {
         return Ok(BgImage::None);
     }
@@ -3423,6 +3494,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "scroll-margin" => sides(input, &SCROLL_MARGIN, out),
         "border-width" => sides(input, &BORDER_WIDTH, out),
         "border-style" => sides(input, &BORDER_STYLE, out),
+        "corner-shape" => sides(input, &CORNER_SHAPE, out),
         "border-color" => sides(input, &BORDER_COLOR, out),
         "margin-inline" => two(input, P::MarginLeft, P::MarginRight, out),
         "margin-block" => two(input, P::MarginTop, P::MarginBottom, out),
@@ -3486,14 +3558,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             out.push((prop, Sv::Kw(if word == "always" { "page".into() } else { word })));
             Ok(())
         }
-        // The position of `offset-position` has no effect on a `path()`, and it does not parse.
         "offset" => {
-            let path = input.try_parse(|i| parse_longhand(Syn::OffsetPath, i, quirk)).or_else(|_| {
-                // The initial value of `offset-position` and no path.
-                ident_in(input, |s| s == "normal").map(|_| Sv::Motion(None))
-            })?;
+            let position = input.try_parse(|i| parse_longhand(Syn::OffsetPosition, i, quirk)).ok();
+            let path = input.try_parse(|i| parse_longhand(Syn::OffsetPath, i, quirk)).ok();
+            if position.is_none() && path.is_none() {
+                return Err(());
+            }
             let (mut distance, mut rotate) = (None, None);
-            for _ in 0..2 {
+            for _ in 0..if path.is_some() { 2 } else { 0 } {
                 if distance.is_none() {
                     distance = input.try_parse(|i| parse_longhand(Syn::Lp, i, quirk)).ok();
                 }
@@ -3502,7 +3574,8 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 }
             }
             let anchor = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::OffsetAnchor, input, quirk)? } else { Sv::Kw("auto".to_string()) };
-            out.push((P::OffsetPath, path));
+            out.push((P::OffsetPosition, position.unwrap_or(kwv("normal"))));
+            out.push((P::OffsetPath, path.unwrap_or(Sv::Motion(None))));
             out.push((P::OffsetDistance, distance.unwrap_or(Sv::Len(Len::ZERO))));
             out.push((P::OffsetRotate, rotate.unwrap_or(Sv::OffsetRotate(true, 0.0))));
             out.push((P::OffsetAnchor, anchor));
@@ -3577,7 +3650,8 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "overflow" => two(input, P::OverflowX, P::OverflowY, out),
         // A value with one length and a value with two lengths: `auto` belongs to the length after it.
         "contain-intrinsic-size" => two(input, P::ContainIntrinsicWidth, P::ContainIntrinsicHeight, out),
-        "overscroll-behavior" | "scroll-padding-inline" | "scroll-padding-block" | "scroll-margin-inline" | "scroll-margin-block" => {
+        "corner-top-shape" | "corner-right-shape" | "corner-bottom-shape" | "corner-left-shape" | "corner-block-start-shape" | "corner-block-end-shape"
+        | "corner-inline-start-shape" | "corner-inline-end-shape" | "overscroll-behavior" | "scroll-padding-inline" | "scroll-padding-block" | "scroll-margin-inline" | "scroll-margin-block" => {
             let props = shorthand(name).ok_or(())?;
             two(input, props[0], props[1], out)
         }

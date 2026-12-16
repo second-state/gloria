@@ -1,0 +1,28 @@
+objectViewBox inset(0) inset(10px) 50 | inset(5px)
+objectViewBox inset(0) none 50 | none
+objectViewBox xywh(0 0 10px 10px) inset(5px) 50 | inset(2.5px calc(50% - 2.5px) calc(50% - 2.5px) 2.5px)
+shapeImageThreshold 0 1 25 | 0.25
+shape-image-threshold | 0 | true | 0 | 0
+shape-image-threshold | 0.5 | true | 0.5 | 0.5
+shape-image-threshold | 1.5 | true | 1.5 | 1
+shape-image-threshold | -1 | true | -1 | 0
+shape-image-threshold | 50% | true | 0.5 | 0.5
+shape-image-threshold | auto | false |  | 0
+shape-image-threshold | calc(0.2 + 0.1) | true | calc(0.3) | 0.3
+object-view-box | none | true | none | none
+object-view-box | inset(10px) | true | inset(10px) | inset(10px)
+object-view-box | inset(10px 20px round 5px) | true | inset(10px 20px round 5px) | inset(10px 20px round 5px)
+object-view-box | rect(0 10px 20px auto) | true | rect(0px 10px 20px auto) | inset(0px calc(100% - 10px) calc(100% - 20px) 0%)
+object-view-box | xywh(0 0 10px 20px) | true | xywh(0px 0px 10px 20px) | inset(0px calc(100% - 10px) calc(100% - 20px) 0px)
+object-view-box | circle(5px) | false |  | none
+object-view-box | auto | false |  | none
+object-view-box | inset(10%) content-box | false |  | none
+object-view-box | content-box | false |  | none
+object-view-box | inset(1em) | true | inset(1em) | inset(16px)
+shape-outside | linear-gradient(red, blue) | true | linear-gradient(red, blue) | linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))
+shape-outside | linear-gradient(red, blue) content-box | false |  | none
+shape-outside | url("data:,x") | true | url("data:,x") | url("data:,x")
+shape-outside | image-set("data:,x" 2x) | true | image-set(url("data:,x") 2x) | image-set(url("data:,x") 2dppx)
+shape-outside | none | true | none | none
+shape-outside | url("data:,x") margin-box | false |  | none
+ReferenceError ready is not defined

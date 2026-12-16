@@ -4,6 +4,7 @@ use super::properties::{ident_in, parse_position};
 use super::math::Calc;
 use super::values::{parse_angle, parse_len, parse_len_nonneg, Len, PR};
 use crate::shape::{Form, PathCommand, Shape, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
+use crate::style::{Curve, Ray, RaySize, Route};
 use crate::svg::path::Scan;
 use cssparser::Parser;
 use std::rc::Rc;
@@ -17,16 +18,10 @@ pub(super) fn parse(input: &mut Parser, outside: bool) -> PR<ShapeValue<Len>> {
     if let Some(url) = (!outside).then(|| input.try_parse(|i| i.expect_url().map(|u| u.as_ref().to_string())).ok()).flatten() {
         return Ok(Some(Rc::new(Shape { form: Form::Url(url.into()), area: ShapeBox::Border })));
     }
-    let area = |i: &mut Parser| -> PR<ShapeBox> {
-        let word = ident_in(i, |s| matches!(s, "margin-box" | "border-box" | "padding-box" | "content-box") || (!outside && matches!(s, "fill-box" | "stroke-box" | "view-box")))?;
-        // The boxes of SVG have a box of CSS for an element of HTML (CSS Masking 1, section 7.5).
-        Ok(match word.as_str() {
-            "margin-box" => ShapeBox::Margin,
-            "padding-box" => ShapeBox::Padding,
-            "content-box" | "fill-box" => ShapeBox::Content,
-            _ => ShapeBox::Border,
-        })
-    };
+    if let Some(image) = outside.then(|| input.try_parse(super::properties::parse_image).ok()).flatten() {
+        return Ok(Some(Rc::new(Shape { form: Form::Image(image), area: ShapeBox::Margin })));
+    }
+    let area = |i: &mut Parser| area(i, if outside { &ShapeBox::NAMES[..4] } else { &ShapeBox::NAMES[..7] });
     let before = area(input).ok();
     let form = match input.try_parse(form) {
         Ok(form) => form,
@@ -36,6 +31,104 @@ pub(super) fn parse(input: &mut Parser, outside: bool) -> PR<ShapeValue<Len>> {
     let given = before.or_else(|| area(input).ok());
     let default = if outside { ShapeBox::Margin } else { ShapeBox::Border };
     Ok(Some(Rc::new(Shape { form, area: given.unwrap_or(default) })))
+}
+
+/// Parses the value of `object-view-box`: `none`, `inset()`, `rect()`, or `xywh()`.
+pub(super) fn view_box(input: &mut Parser) -> PR<ShapeValue<Len>> {
+    if ident_in(input, |s| s == "none").is_ok() {
+        return Ok(None);
+    }
+    match form(input)? {
+        form @ Form::Inset(..) => Ok(Some(Rc::new(Shape { form, area: ShapeBox::Content }))),
+        _ => Err(()),
+    }
+}
+
+/// Parses `<corner-shape-value>`: a keyword or `superellipse()`. The result is the parameter of the superellipse.
+pub(super) fn corner(input: &mut Parser) -> PR<f32> {
+    if let Ok(name) = ident_in(input, |s| Curve::NAMES.iter().any(|n| n.0 == s)) {
+        return Curve::NAMES.iter().find(|n| n.0 == name).map(|n| n.1).ok_or(());
+    }
+    input.expect_function_matching("superellipse").map_err(|_| ())?;
+    input
+        .parse_nested_block(|i| {
+            let value = match ident_in(i, |s| s == "infinity" || s == "-infinity") {
+                Ok(word) => Ok(if word == "infinity" { f32::INFINITY } else { f32::NEG_INFINITY }),
+                // The result of `calc(infinity)` is the largest number.
+                Err(()) => super::values::parse_number(i).map(|v| if v.abs() == f32::MAX { v.signum() * f32::INFINITY } else { v }),
+            };
+            value.map_err(|_| i.new_custom_error::<(), ()>(()))
+        })
+        .map_err(|_: cssparser::ParseError<()>| ())
+}
+
+/// Parses `border-shape`: `none`, or one or two basic shapes, each with or without a box after it. One shape is the
+/// line in the middle of the border. Two shapes are the outer edge and the inner edge.
+pub(super) fn border(input: &mut Parser) -> PR<[ShapeValue<Len>; 2]> {
+    if ident_in(input, |s| s == "none").is_ok() {
+        return Ok([None, None]);
+    }
+    let one = |i: &mut Parser| -> PR<(Form<Len>, Option<ShapeBox>)> { Ok((form(i)?, area(i, &ShapeBox::NAMES).ok())) };
+    let (outer, outer_box) = one(input)?;
+    let inner = input.try_parse(one).ok();
+    let default = if inner.is_some() { ShapeBox::Border } else { ShapeBox::HalfBorder };
+    let shape = |form, area| Some(Rc::new(Shape { form, area }));
+    Ok([shape(outer, outer_box.unwrap_or(default)), inner.and_then(|(form, area)| shape(form, area.unwrap_or(ShapeBox::Padding)))])
+}
+
+/// One of the boxes `names`.
+fn area(input: &mut Parser, names: &[(&str, ShapeBox)]) -> PR<ShapeBox> {
+    let word = ident_in(input, |s| names.iter().any(|n| n.0 == s))?;
+    names.iter().find(|n| n.0 == word).map(|n| n.1).ok_or(())
+}
+
+/// The value of `offset-path` without `none`: `ray()` or a basic shape, with or without a box, or a box.
+pub(super) fn route(input: &mut Parser) -> PR<(Route<Len>, ShapeBox)> {
+    let area = |i: &mut Parser| area(i, &ShapeBox::NAMES[1..7]);
+    let before = area(input).ok();
+    let route = match input.try_parse(|i| ray(i).map(Route::Ray).or_else(|_| form(i).map(Route::Shape))) {
+        Ok(route) => route,
+        Err(()) if before.is_some() => Route::Shape(Form::Box),
+        Err(()) => return Err(()),
+    };
+    let after = before.or_else(|| area(input).ok());
+    Ok((route, after.unwrap_or(ShapeBox::Border)))
+}
+
+/// An angle: the number zero is not an angle here.
+fn angle_with_unit(input: &mut Parser) -> PR<f32> {
+    let start = input.state();
+    if matches!(input.next(), Ok(cssparser::Token::Number { .. })) {
+        return Err(());
+    }
+    input.reset(&start);
+    parse_angle(input)
+}
+
+/// `ray(<angle> && <ray-size>? && contain? && [at <position>]?)`.
+fn ray(input: &mut Parser) -> PR<Ray<Len>> {
+    input.try_parse(|i| {
+        i.expect_function_matching("ray").map_err(|_| ())?;
+        i.parse_nested_block(|i| -> Result<_, cssparser::ParseError<()>> {
+            let (mut angle, mut size, mut contain, mut at) = (None, None, false, None);
+            while !i.is_exhausted() {
+                if let Some(a) = (angle.is_none()).then(|| i.try_parse(angle_with_unit).ok()).flatten() {
+                    angle = Some(a);
+                } else if let Some(s) = (size.is_none()).then(|| ident_in(i, |s| RaySize::from_kw(s).is_some()).ok()).flatten() {
+                    size = RaySize::from_kw(&s);
+                } else if !contain && i.try_parse(|i| i.expect_ident_matching("contain")).is_ok() {
+                    contain = true;
+                } else if at.is_none() && i.try_parse(|i| i.expect_ident_matching("at")).is_ok() {
+                    at = Some(parse_position(i, 4).map(|(x, y)| [x, y]).map_err(|_| i.new_custom_error::<(), ()>(()))?);
+                } else {
+                    return Err(i.new_custom_error(()));
+                }
+            }
+            let angle = angle.ok_or_else(|| i.new_custom_error::<(), ()>(()))?;
+            Ok(Ray { angle, size: size.unwrap_or(RaySize::ClosestSide), contain, at })
+        })
+        .map_err(|_| ())
+    })
 }
 
 pub(super) fn form(input: &mut Parser) -> PR<Form<Len>> {
@@ -54,8 +147,8 @@ fn function(name: &str, i: &mut Parser) -> PR<Form<Len>> {
         }
         parse_len_nonneg(i, true).map(ShapeRadius::Length)
     };
-    let at = |i: &mut Parser| -> PR<[Len; 2]> {
-        if i.try_parse(|i| i.expect_ident_matching("at")).is_ok() { parse_position(i, 4).map(|(x, y)| [x, y]) } else { Ok([Len::Pct(0.5), Len::Pct(0.5)]) }
+    let at = |i: &mut Parser| -> PR<Option<[Len; 2]>> {
+        if i.try_parse(|i| i.expect_ident_matching("at")).is_ok() { parse_position(i, 4).map(|(x, y)| Some([x, y])) } else { Ok(None) }
     };
     let rule = |i: &mut Parser| ident_in(i, |s| s == "nonzero" || s == "evenodd").map(|k| k == "evenodd");
     Ok(match name {

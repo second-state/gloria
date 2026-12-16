@@ -12,6 +12,7 @@ use std::rc::Rc;
 mod align;
 mod anchor;
 mod font;
+mod edge;
 mod motion;
 mod text;
 mod ui;
@@ -19,6 +20,7 @@ mod ui;
 pub use align::*;
 pub use anchor::*;
 pub use font::*;
+pub use edge::*;
 pub use motion::*;
 pub use text::*;
 pub use ui::*;
@@ -2264,6 +2266,7 @@ pub struct RarerStyle {
     pub clip_path: ShapeValue<LP>,
     pub shape_outside: ShapeValue<LP>,
     pub shape_margin: LP,
+    pub shape_image_threshold: f32,
     pub clip: ClipRect,
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
@@ -2293,6 +2296,7 @@ pub struct RarerStyle {
     pub stop_opacity: SvgValue,
     pub svg: Shared<SvgRare>,
     pub motion: Shared<Motion>,
+    pub edge: Shared<EdgeStyle>,
     /// `perspective` in pixels. `None` is `none`.
     pub perspective: Option<f32>,
     pub perspective_origin: [LP; 2],
@@ -2339,6 +2343,8 @@ pub struct RarerStyle {
     pub box_decoration_break: BoxDecorationBreak,
     pub object_fit: ObjectFit,
     pub object_position: [LP; 2],
+    /// `object-view-box`: the form is `Form::Inset`.
+    pub object_view_box: ShapeValue<LP>,
     /// The specified `display` was `-webkit-box` or `-webkit-inline-box`, and `display` is `flex` or `inline-flex`.
     pub legacy_box: bool,
     /// The same, but `-webkit-line-clamp` made `display` `flow-root` or `inline-block`.
@@ -2374,7 +2380,7 @@ fn images_bytes(layers: &Layers<BgImage>) -> usize {
     part(&layers.0, std::mem::size_of_val(&*layers.0) + urls)
 }
 
-fn image_bytes(image: &BgImage) -> usize {
+pub(crate) fn image_bytes(image: &BgImage) -> usize {
     match image {
         BgImage::Url(url) => url.capacity(),
         BgImage::Set(set) => part(set, set.options.iter().map(|o| std::mem::size_of::<SetOption>() + image_bytes(&o.image) + o.kind.as_ref().map_or(0, String::capacity)).sum()),
@@ -2471,6 +2477,7 @@ impl RarerStyle {
         self.length_bytes()
             + crate::shape::bytes(&self.clip_path)
             + crate::shape::bytes(&self.shape_outside)
+            + crate::shape::bytes(&self.object_view_box)
             + images_bytes(&self.mask_image)
             + layers_bytes(&self.mask_position_x)
             + layers_bytes(&self.mask_position_y)
@@ -2513,6 +2520,7 @@ impl RarerStyle {
             + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
             + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |svg| svg.d.0.as_ref().map_or(0, |d| d.len())))
+            + INITIAL.with(|initial| self.edge.bytes(&initial.rarer.edge, |e| e.border.iter().map(crate::shape::bytes).sum()))
             + INITIAL.with(|initial| self.motion.bytes(&initial.rarer.motion, |m| m.path.0.as_ref().map_or(0, |p| part(p, p.bytes()))))
     }
 }
@@ -2625,6 +2633,7 @@ impl ComputedStyle {
             clip_path: None,
             shape_outside: None,
             shape_margin: LP::ZERO,
+            shape_image_threshold: 0.0,
             clip: None,
             counter_reset: Rc::from(Vec::new()),
             counter_increment: Rc::from(Vec::new()),
@@ -2650,6 +2659,7 @@ impl ComputedStyle {
             stop_opacity: SvgValue::default(),
             svg: Shared::new(SvgRare::default()),
             motion: Shared::new(Motion::default()),
+            edge: Shared::new(EdgeStyle::default()),
             perspective: None,
             perspective_origin: [const { LP::percent(0.5) }; 2],
             transform_style: TransformStyle::Flat,
@@ -2690,6 +2700,7 @@ impl ComputedStyle {
             box_decoration_break: BoxDecorationBreak::Slice,
             object_fit: ObjectFit::Fill,
             object_position: [const { LP::percent(0.5) }; 2],
+            object_view_box: None,
             legacy_box: false,
             legacy_clamp: false,
             resize: Resize::None,
@@ -3017,7 +3028,7 @@ impl ComputedStyle {
                 column_rule_width column_rule_style column_rule_color
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
-                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion
+                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion edge
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
                 overflow_clip_margin
                 container_name
@@ -3059,6 +3070,14 @@ impl ComputedStyle {
             text_overflow unicode_bidi
         );
         s
+    }
+
+    /// The image of `shape-outside`.
+    pub(crate) fn shape_image(&self) -> Option<&str> {
+        match self.shape_outside.as_deref() {
+            Some(crate::shape::Shape { form: crate::shape::Form::Image(image), .. }) => image.url(),
+            _ => None,
+        }
     }
 
     /// Calls `f` with the URL of each image that the style shows: the background, the border, the list marker, and

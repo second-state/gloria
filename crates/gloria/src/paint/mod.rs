@@ -5,6 +5,7 @@
 mod border_image;
 pub mod build;
 pub(crate) mod decoration;
+mod edge;
 mod space;
 pub(crate) mod text_clip;
 
@@ -63,6 +64,30 @@ pub enum GradientShape {
     /// The position is the angle of the ray from the center to the point, as a part of one turn. Position 0 is
     /// the ray at `angle` degrees, where 0 is up and 90 is right. The position grows clockwise to 1.
     Conic { center: Point, angle: f32 },
+}
+
+impl Gradient {
+    /// The alpha at a point, from 0 to 255.
+    pub(crate) fn alpha_at(&self, p: Point) -> f32 {
+        let at = match self.shape {
+            GradientShape::Linear { start, end } => {
+                let (dx, dy) = (end.x - start.x, end.y - start.y);
+                ((p.x - start.x) * dx + (p.y - start.y) * dy) / (dx * dx + dy * dy).max(f32::MIN_POSITIVE)
+            }
+            GradientShape::Radial { center, radius_x, radius_y } => ((p.x - center.x) / radius_x).hypot((p.y - center.y) / radius_y),
+            GradientShape::Conic { center, angle } => (((p.x - center.x).atan2(center.y - p.y).to_degrees() - angle) / 360.0).rem_euclid(1.0),
+        };
+        let (Some(first), Some(last)) = (self.stops.first(), self.stops.last()) else { return 0.0 };
+        let length = last.0 - first.0;
+        let at = if self.repeating && length > 0.0 { first.0 + (at - first.0).rem_euclid(length) } else { at };
+        // The first stop after the point.
+        let i = self.stops.partition_point(|s| s.0 <= at);
+        match (i.checked_sub(1).map(|i| self.stops[i]), self.stops.get(i)) {
+            (Some((a, from)), Some(&(b, to))) => f32::from(from.a) + (f32::from(to.a) - f32::from(from.a)) * (at - a) / (b - a),
+            (Some((_, c)), None) | (None, Some(&(_, c))) => f32::from(c.a),
+            (None, None) => 0.0,
+        }
+    }
 }
 
 /// How the host draws an image whose size on the screen is not its size in pixels (`image-rendering`).

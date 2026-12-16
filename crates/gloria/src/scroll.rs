@@ -423,7 +423,7 @@ impl Core {
             let rect = dom.layout_rect(n);
             if let Some(rect) = rect {
                 if s.has_transform() || s.in_space || s.makes_space() {
-                    map = map.enter(s, &rect, space.as_ref().map(|(s, r)| (&**s, r)));
+                    map = map.enter(s, &rect, self.around.get(&n), space.as_ref().map(|(s, r)| (&**s, r)));
                     if s.makes_space() {
                         space = Some((s.clone(), rect));
                     }

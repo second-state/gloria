@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<style>
+body { margin: 0 }
+#m { width: 100px; height: 60px }
+#o { width: 200px; height: 120px; box-sizing: border-box; margin: 20px; background: red }
+</style>
+<div id=m></div><div id=o></div>
+<script src=lib.js></script>
+<script>
+const m = el('#m'), o = el('#o');
+test(() => {
+    for (const v of ['none', 'circle()', 'inset(5px)', 'inset(5px 5px)', 'path("M0 0L10 0L10 10Z")', 'circle() content-box', 'circle(50%) circle(30%)', 'inset(1px) border-box inset(2px) padding-box', 'shape(from 0 0, line to 10px 10px)',
+        'polygon(0 0, 10px 0, 0 10px)', 'border-box', 'auto', 'url(#a)', 'circle(5px) border-box circle(3px)', 'circle(5px) padding-box', 'circle(5px) margin-box', 'padding-box circle(5px)', 'circle(5px) half-border-box',
+        'circle(5px) circle(3px) content-box', 'circle(5px) border-box circle(3px) border-box', 'circle(5px) padding-box circle(3px) content-box', 'circle(5px), circle(3px)', 'inset(1px 2px) rect(0 0 1px 1px)', 'circle(5px) circle(4px) circle(3px)',
+        'circle(5px) fill-box', 'circle(5px) view-box', 'circle(2em at left top)', 'CIRCLE(5px) BORDER-BOX', 'circle(5px) half-border-box circle(3px) half-border-box']) {
+        m.style.cssText = ''; m.style.setProperty('border-shape', v);
+        out(v, '|', CSS.supports('border-shape', v), '|', m.style.getPropertyValue('border-shape'), '|', style(m, 'border-shape'));
+    }
+    m.style.cssText = 'border-radius: 5px; border: 1px solid red; border-shape: circle(); border: 2px solid blue';
+    out(m.style.cssText);
+    m.style.cssText = '';
+    const mid = (from, to) => { const a = m.animate({ borderShape: [from, to] }, { duration: 100, fill: 'both' }); a.pause(); a.currentTime = 25; out(from, '>', to, '|', getComputedStyle(m).borderShape); a.cancel(); };
+    mid('circle(10px)', 'circle(20px)'); mid('circle(10px) circle(5px)', 'circle(20px) circle(9px)'); mid('circle(10px)', 'circle(20px) circle(9px)'); mid('none', 'circle(20px)'); mid('circle(10px) border-box', 'circle(20px) padding-box'); mid('inset(0px)', 'inset(40px 20px)');
+    // The places where the box takes the point.
+    for (const css of ['border-shape: circle(40px)', 'border-shape: circle(40px); border: 10px solid', 'border-shape: circle(40px) circle(20px); border: 10px solid', 'border-shape: polygon(0 0, 100% 0, 50% 100%); border: 4px solid', 'border-shape: circle(100px)', 'border-shape: circle(40px); overflow: hidden']) {
+        o.style.cssText = css;
+        const r = o.getBoundingClientRect(), row = [];
+        for (const y of [-10, 3, 10, 25, 45, 60, 97, 118, 130]) for (const x of [-10, 3, 30, 57, 62, 80, 100, 141, 197, 210]) row.push(document.elementFromPoint(r.x + x, r.y + y) === o ? 1 : 0);
+        out(css, '|', row.join('').replace(/(.{10})/g, '$1 '));
+    }
+});
+</script>

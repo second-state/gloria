@@ -58,7 +58,7 @@ fn zero_of(function: &str) -> Zero {
         "scale" | "scalex" | "scaley" | "scalez" | "scale3d" => Zero::Factor,
         "rotate" | "rotatex" | "rotatey" | "rotatez" | "skew" | "skewx" | "skewy" | "hue-rotate" => Zero::Deg,
         "translate" | "translatex" | "translatey" | "translatez" | "translate3d" | "perspective" | "blur" | "drop-shadow" | "inset" | "circle"
-        | "ellipse" | "polygon" | "rect" | "xywh" | "minmax" | "fit-content" | "linear-gradient" | "repeating-linear-gradient"
+        | "ellipse" | "polygon" | "rect" | "xywh" | "shape" | "minmax" | "fit-content" | "linear-gradient" | "repeating-linear-gradient"
         | "-webkit-linear-gradient" | "radial-gradient" | "repeating-radial-gradient" => Zero::Px,
         _ => Zero::Number,
     }
@@ -83,6 +83,7 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::Layers(LayerSyn::Position | LayerSyn::Axis(_) | LayerSyn::Size)
         | Syn::Position2
         | Syn::OffsetAnchor
+        | Syn::OffsetPosition
         | Syn::BgSize
         | Syn::Radius
         | Syn::BorderSpacing
@@ -275,6 +276,18 @@ fn function_text(name: &str, inner: String) -> String {
         "-webkit-gradient" => point_gradient_words(&inner),
         "image-set" | "-webkit-image-set" => return format!("image-set({})", items(&inner).into_iter().map(image_option_words).collect::<Vec<_>>().join(", ")),
         "circle" | "ellipse" | "polygon" => shape_words(&inner),
+        "ray" => ray_words(&inner),
+        "inset" => {
+            let (edges, round) = inner.split_once(" round ").map_or((&*inner, String::new()), |(e, r)| (e, format!(" round {r}")));
+            let four = match components(edges)[..] {
+                [a] => [a, a, a, a],
+                [a, b] => [a, b, a, b],
+                [a, b, c] => [a, b, c, b],
+                [a, b, c, d] => [a, b, c, d],
+                _ => return format!("inset({inner})"),
+            };
+            format!("{}{round}", sides(&four))
+        }
         _ => inner,
     };
     let name = CAPITALS.iter().find(|n| n.eq_ignore_ascii_case(name)).copied().unwrap_or(name);
@@ -313,7 +326,6 @@ fn shape_words(inner: &str) -> String {
     [radii, at.as_deref().unwrap_or("")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// The arguments of a gradient of CSS Images 4 in the shortest form. `name` has no `repeating-`.
 /// The arguments of `-webkit-gradient()`: the keywords of the points are percentages, and the position of a stop is a number.
 fn point_gradient_words(inner: &str) -> String {
     let word = |w: &str| match w {
@@ -333,6 +345,7 @@ fn point_gradient_words(inner: &str) -> String {
     args.collect::<Vec<_>>().join(", ")
 }
 
+/// The arguments of a gradient of CSS Images 4 in the shortest form. `name` has no `repeating-`.
 fn gradient_words(name: &str, inner: &str) -> String {
     let args = items(inner);
     let Some((first, stops)) = args.split_first() else { return String::new() };
@@ -536,21 +549,25 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             let parts = components(&text);
             let (boxes, shape): (Vec<&str>, Vec<&str>) = parts.into_iter().partition(|p| p.ends_with("-box"));
             let shape = match value {
-                Sv::Shape(Some(s)) => match &s.form {
-                    Form::Path(path) if !path.shape => path_text(path, true, &|l: &Len| if let Len::Px(v) = l { number(*v) } else { "0".to_string() }),
-                    _ => shape.join(" "),
-                },
+                Sv::Shape(Some(s)) => specified_path(&s.form).unwrap_or_else(|| shape.join(" ")),
                 _ => shape.join(" "),
             };
-            match boxes[..] {
-                [area] if shape.is_empty() => area.to_string(),
-                [area] if area != default => format!("{shape} {area}"),
-                _ => shape,
-            }
+            with_box(shape, &boxes, default)
         }
+        Syn::BorderShape => match value {
+            Sv::Shapes(shapes) => {
+                let mut shapes = shapes.iter().flatten();
+                let words = components(&text).into_iter().map(|word| match if word.ends_with("-box") { None } else { shapes.next() } {
+                    Some(s) => specified_path(&s.form).unwrap_or_else(|| word.to_string()),
+                    None => word.to_string(),
+                });
+                words.collect::<Vec<_>>().join(" ")
+            }
+            _ => text,
+        },
         Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(size_words).collect::<Vec<_>>().join(", "),
-        Syn::OffsetAnchor if text == "auto" => text,
-        Syn::Position2 | Syn::OffsetAnchor | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
+        Syn::OffsetAnchor | Syn::OffsetPosition if text == "auto" || text == "normal" => text,
+        Syn::Position2 | Syn::OffsetAnchor | Syn::OffsetPosition | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
         Syn::Radius | Syn::BorderSpacing | Syn::SnapAlign => match components(&text)[..] {
             [a, b] if a == b => a.to_string(),
             _ => text,
@@ -574,7 +591,11 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             _ => text,
         },
         Syn::OffsetPath => match value {
-            Sv::Motion(Some(path)) => path.text.to_string(),
+            Sv::Motion(Some(path)) => route_text(&path.route, path.area, &|_| String::new()),
+            Sv::Route(_) => {
+                let (boxes, shape): (Vec<&str>, Vec<&str>) = components(&text).into_iter().partition(|p| p.ends_with("-box"));
+                with_box(shape.join(" "), &boxes, "border-box")
+            }
             _ => "none".to_string(),
         },
         Syn::OffsetRotate => {
@@ -644,6 +665,51 @@ fn position_words(text: &str) -> String {
         }
         _ => text.to_string(),
     }
+}
+
+/// The text of a specified `path()`, or `None` for another shape.
+fn specified_path(form: &Form<Len>) -> Option<String> {
+    let Form::Path(path) = form else { return None };
+    (!path.shape).then(|| path_text(path, true, &|l: &Len| if let Len::Px(v) = l { number(*v) } else { "0".to_string() }))
+}
+
+/// The text of a shape with its reference box. The default box is not in the text.
+fn with_box(shape: String, boxes: &[&str], default: &str) -> String {
+    match boxes[..] {
+        [area] if shape.is_empty() => area.to_string(),
+        [area] if area != default => format!("{shape} {area}"),
+        _ => shape,
+    }
+}
+
+/// The arguments of `ray()` in the order of the syntax, without the size `closest-side`.
+fn ray_words(inner: &str) -> String {
+    let parts = components(inner);
+    let at = parts.iter().position(|p| *p == "at").unwrap_or(parts.len());
+    let is_size = |p: &str| RaySize::from_kw(p).is_some();
+    let (mut words, place) = (parts[..at].to_vec(), parts.get(at + 1..).unwrap_or_default());
+    // The words of a ray can come after its position.
+    let after = place.iter().position(|p| is_size(p) || *p == "contain" || super::values::angle_of_text(p).is_some()).unwrap_or(place.len());
+    words.extend(&place[after..]);
+    words.sort_by_key(|w| if is_size(w) { 1 } else if *w == "contain" { 2 } else { 0 });
+    words.retain(|w| *w != "closest-side");
+    let text = words.join(" ");
+    if after == 0 { text } else { format!("{text} at {}", position_words(&place[..after].join(" "))) }
+}
+
+/// The text of an `offset-path`. `one` gives the text of a length.
+fn route_text(route: &Route<LP>, area: ShapeBox, form: &dyn Fn(&Form<LP>) -> String) -> String {
+    let text = match route {
+        Route::Path(text) => text.to_string(),
+        Route::Ray(ray) => {
+            let size = RaySize::NAMES.iter().find(|n| n.1 == ray.size && ray.size != RaySize::ClosestSide).map_or(String::new(), |n| format!(" {}", n.0));
+            let at = ray.at.as_ref().map_or(String::new(), |[x, y]| format!(" at {} {}", lp(x), lp(y)));
+            format!("ray({}deg{size}{}{at})", number(ray.angle), if ray.contain { " contain" } else { "" })
+        }
+        Route::Shape(f) => form(f),
+    };
+    let boxes = if area == ShapeBox::Border && !text.is_empty() { Vec::new() } else { vec![area.name()] };
+    with_box(text, &boxes, "")
 }
 
 /// The specified text of a position on each axis.
@@ -852,6 +918,9 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
     };
     Some(match name {
         "margin" | "padding" | "inset" | "scroll-margin" | "scroll-padding" | "border-width" | "border-style" | "border-color" => sides(v),
+        "corner-shape" => sides(v),
+        "corner-top-shape" | "corner-right-shape" | "corner-bottom-shape" | "corner-left-shape" | "corner-block-start-shape" | "corner-block-end-shape"
+        | "corner-inline-start-shape" | "corner-inline-end-shape" => pair(v[0], v[1]),
         "border-radius" => {
             let corners: Vec<Vec<&str>> = v.iter().map(|c| components(c)).collect();
             let h: Vec<&str> = corners.iter().filter_map(|c| c.first().copied()).collect();
@@ -998,14 +1067,17 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             _ => return None,
         },
         "offset" => {
-            let rest = match (v[1], v[2], current.is_some()) {
-                (distance, rotate, true) => format!(" {distance} {rotate}"),
-                _ if v[0] == "none" => String::new(),
-                (distance, rotate, _) => [(distance, "0px"), (rotate, "auto")].iter().filter(|(v, initial)| v != initial).map(|(v, _)| format!(" {v}")).collect(),
-            };
-            let anchor = if v[3] == "auto" { String::new() } else { format!(" / {}", v[3]) };
-            let path = if v[0] == "none" && current.is_none() { "normal" } else { v[0] };
-            format!("{path}{rest}{anchor}")
+            let mut parts: Vec<&str> = v[..1].iter().copied().filter(|p| *p != "normal").collect();
+            if current.is_some() {
+                parts.extend(&v[1..4]);
+            } else if v[1] != "none" {
+                parts.push(v[1]);
+                parts.extend([(v[2], "0px"), (v[3], "auto")].iter().filter(|(v, initial)| v != initial).map(|(v, _)| *v));
+            } else if parts.is_empty() {
+                parts.push("normal");
+            }
+            let anchor = if v[4] == "auto" { String::new() } else { format!(" / {}", v[4]) };
+            format!("{}{anchor}", parts.join(" "))
         }
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
         "text-decoration" => join(&[(v[0], "none"), (v[1], "auto"), (v[2], "solid"), (v[3], current.unwrap_or("currentcolor"))], "none"),
@@ -1691,23 +1763,28 @@ impl Computed<'_> {
 
     fn shape(&self, shape: &ShapeValue<LP>, default: ShapeBox) -> String {
         let Some(shape) = shape else { return "none".to_string() };
+        with_box(self.form(&shape.form), &[shape.area.name()], default.name())
+    }
+
+    /// The text of a basic shape without its box. `Form::Box` has none.
+    fn form(&self, form: &Form<LP>) -> String {
         let point = |p: &[LP; 2]| format!("{} {}", lp(&p[0]), lp(&p[1]));
         let radius = |r: &ShapeRadius<LP>| match r {
             ShapeRadius::ClosestSide => "closest-side".to_string(),
             ShapeRadius::FarthestSide => "farthest-side".to_string(),
             ShapeRadius::Length(l) => lp(l),
         };
-        let function = |name: &str, radii: &[&ShapeRadius<LP>], at: &[LP; 2]| {
+        let function = |name: &str, radii: &[&ShapeRadius<LP>], at: &Option<[LP; 2]>| {
             let mut parts = Vec::new();
             if radii.iter().any(|r| **r != ShapeRadius::ClosestSide) {
                 parts.extend(radii.iter().map(|r| radius(r)));
             }
-            if at.iter().any(|l| *l != LP::percent(0.5)) {
+            if let Some(at) = at {
                 parts.push(format!("at {}", point(at)));
             }
             format!("{name}({})", parts.join(" "))
         };
-        let form = match &shape.form {
+        match form {
             Form::Box => String::new(),
             Form::Url(url) => format!("url({})", quoted(url)),
             Form::Inset(edges, radii) => {
@@ -1730,18 +1807,8 @@ impl Computed<'_> {
                 format!("polygon({}{})", if *even_odd { "evenodd, " } else { "" }, points.join(", "))
             }
             Form::Path(path) if path.shape => shape_function(path),
+            Form::Image(image) => self.image(image),
             Form::Path(path) => path_text(path, false, &|l: &LP| number(l.px)),
-        };
-        let area = match shape.area {
-            ShapeBox::Margin => "margin-box",
-            ShapeBox::Border => "border-box",
-            ShapeBox::Padding => "padding-box",
-            ShapeBox::Content => "content-box",
-        };
-        match () {
-            _ if form.is_empty() => area.to_string(),
-            _ if shape.area == default => form,
-            _ => format!("{form} {area}"),
         }
     }
 
@@ -1874,9 +1941,24 @@ impl Computed<'_> {
             P::ClipPath => self.shape(&s.clip_path, ShapeBox::Border),
             P::ShapeOutside => self.shape(&s.shape_outside, ShapeBox::Margin),
             P::ShapeMargin => lp(&s.shape_margin),
-            P::OffsetPath => s.motion.path.0.as_ref().map_or("none".to_string(), |p| p.text.to_string()),
+            P::ShapeImageThreshold => number(s.shape_image_threshold.clamp(0.0, 1.0)),
+            P::ObjectViewBox => self.shape(&s.object_view_box, ShapeBox::Content),
+            P::CornerTopLeftShape => s.edge.top_left.text(),
+            P::CornerTopRightShape => s.edge.top_right.text(),
+            P::CornerBottomRightShape => s.edge.bottom_right.text(),
+            P::CornerBottomLeftShape => s.edge.bottom_left.text(),
+            P::BorderShape => match &s.edge.border {
+                [outer, None] => self.shape(outer, ShapeBox::HalfBorder),
+                [outer, inner] => format!("{} {}", self.shape(outer, ShapeBox::Border), self.shape(inner, ShapeBox::Padding)),
+            },
+            P::OffsetPath => s.motion.path.0.as_ref().map_or("none".to_string(), |p| route_text(&p.route, p.area, &|f| self.form(f))),
             P::OffsetDistance => lp(&s.motion.distance),
             P::OffsetRotate => format!("{}{}deg", if s.motion.rotate.auto { "auto " } else { "" }, number(s.motion.rotate.angle)),
+            P::OffsetPosition => match &s.motion.position {
+                OffsetPosition::Normal => "normal".to_string(),
+                OffsetPosition::Auto => "auto".to_string(),
+                OffsetPosition::At([x, y]) => format!("{} {}", lp(x), lp(y)),
+            },
             P::OffsetAnchor => s.motion.anchor.as_ref().map_or("auto".to_string(), |[x, y]| format!("{} {}", lp(x), lp(y))),
             P::Content => match &s.content {
                 Content::Normal => "normal".to_string(),

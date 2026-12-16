@@ -275,7 +275,8 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
         if let Some((s, r)) = vm.transformable_style(*b).filter(wanted).cloned().zip(vm.layout_rect(*b)) {
             let shift = sticky.get(b).copied().unwrap_or_default();
             let rect = r.translate(shift.x - scroll.x, shift.y - scroll.y);
-            map = map.enter(&s, &rect, space.as_ref().map(|(s, r)| (&**s, r)));
+            let around = if s.moves_around() { with_core(vm, |_, c| c.around.get(b).cloned()).flatten() } else { None };
+            map = map.enter(&s, &rect, around.as_ref(), space.as_ref().map(|(s, r)| (&**s, r)));
             if s.makes_space() {
                 space = Some((s, rect));
             }

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0 }
+#m { width: 100px; height: 60px }
+#o { width: 200px; height: 120px; box-sizing: border-box; background: red }
+</style>
+<div id=m></div><div id=o></div>
+<script src=lib.js></script>
+<script>
+const m = el('#m'), o = el('#o');
+const corners = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+// The points of the top left corner that the box takes. Chrome tests a full pixel: the page leaves out the points near the
+// curve with the parameter `s`.
+const hits = (shape, s, radius, more = '') => {
+    o.style.cssText = `corner-shape: ${shape}; border-radius: ${radius}px; ${more}`;
+    const r = o.getBoundingClientRect();
+    let row = '';
+    const n = 2 ** Math.abs(s);
+    for (let y = 2.5; y < radius; y += 6) {
+        for (let x = 2.5; x < radius; x += 6) {
+            const [u, v] = s < 0 ? [x / radius, y / radius] : [1 - x / radius, 1 - y / radius];
+            const near = Math.abs((u ** n + v ** n) ** (1 / n) - 1) * radius < 3;
+            row += near ? '-' : document.elementFromPoint(r.x + x, r.y + y) === o ? '1' : '0';
+        }
+        row += ' ';
+    }
+    out(shape, radius, more, '|', row);
+};
+test(() => {
+    const value = (name, v) => { m.style.cssText = ''; m.style.setProperty(name, v); out(name, '|', v, '|', CSS.supports(name, v), '|', m.style.getPropertyValue(name), '|', style(m, name)); };
+    for (const v of ['round', 'squircle', 'bevel', 'scoop', 'notch', 'square', 'superellipse(2)', 'superellipse(infinity)', 'superellipse(-infinity)', 'superellipse(0.5)', 'superellipse(-1)', 'round bevel', 'round bevel notch scoop', 'round bevel round', 'bevel scoop bevel scoop', 'superellipse(1)', 'superellipse(0)', 'superellipse(calc(1 + 1))', 'superellipse(pi)', 'none', 'round / bevel', 'superellipse(1) superellipse(1)', 'superellipse(1px)', 'superellipse()', 'SCOOP', 'superellipse(1e9)', 'superellipse(0.12345678)', 'superellipse(calc(infinity))', 'round round round round round'])
+        value('corner-shape', v);
+    for (const n of ['corner-top-left-shape', 'corner-start-start-shape', 'corner-start-end-shape', 'corner-end-start-shape', 'corner-end-end-shape', 'corner-top-shape', 'corner-right-shape', 'corner-bottom-shape', 'corner-left-shape', 'corner-block-start-shape', 'corner-block-end-shape', 'corner-inline-start-shape', 'corner-inline-end-shape', 'corner-top-left', 'corners', 'corner', 'corner-top'])
+        for (const v of ['bevel', 'bevel scoop', 'bevel scoop notch', '10px bevel']) {
+            value(n, v);
+            if (CSS.supports(n, v)) for (const mode of ['', 'direction: rtl', 'writing-mode: vertical-rl', 'writing-mode: vertical-lr; direction: rtl']) { m.style.cssText = `${n}: ${v}; ${mode}`; out(' ', mode, corners.map((c) => style(m, `corner-${c}-shape`)).join(' ')); }
+        }
+    for (const t of ['corner-shape: bevel; border-radius: 10px', 'corner-top-shape: bevel', 'corner-top-left-shape: bevel; corner-top-right-shape: bevel; corner-bottom-right-shape: bevel; corner-bottom-left-shape: bevel', 'corner-shape: scoop !important', 'corner-top-left-shape: scoop; corner-shape: inherit', 'corner-shape: var(--x)', 'corner-top-shape: bevel; corner-bottom-shape: bevel']) { m.style.cssText = t; out(t, '|', m.style.cssText, '|', m.style.cornerShape); }
+    m.style.cssText = '';
+    const mid = (from, to, name, t = 50) => { const a = m.animate({ [name]: [from, to] }, { duration: 100, fill: 'both' }); a.pause(); a.currentTime = t; out(name, from, to, t, '|', getComputedStyle(m)[name]); a.cancel(); };
+    for (const [a, b] of [['bevel', 'round'], ['notch', 'square'], ['notch', 'bevel'], ['round', 'square'], ['scoop', 'round'], ['superellipse(2)', 'superellipse(4)'], ['superellipse(-3)', 'superellipse(1)']]) for (const t of [10, 25, 50, 75]) mid(a, b, 'cornerTopLeftShape', t);
+    mid('round', 'bevel scoop', 'cornerShape');
+    for (const [shape, s] of [['round', 1], ['squircle', 2], ['bevel', 0], ['scoop', -1], ['notch', -30], ['square', 30], ['superellipse(0.5)', 0.5], ['superellipse(-2)', -2], ['superellipse(5)', 5]]) {
+        hits(shape, s, 40);
+        hits(shape, s, 60, 'border: 10px solid blue');
+    }
+    hits('square', 30, 0);
+});
+</script>

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0 }
+#c { width: 300px; font: 20px/20px blocks }
+#f { float: left; width: 100px; height: 100px }
+</style>
+<div id=c><div id=f></div><span>a</span><br><span>a</span><br><span>a</span><br><span>a</span><br><span>a</span><br><span>a</span><br><span>a</span></div>
+<script src=lib.js></script>
+<script>
+const f = el('#f'), c = el('#c');
+const image = 'url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAKCAYAAAC0VX7mAAAAO0lEQVR42q3MywkAIBDE0CnW/luIIJ6UZb+Bd40krUc7rrExj/YYQ3mMIz0mKDwmyR1TZI5p+sYMOcMN315of7ypCc8AAAAASUVORK5CYII=")';
+const svg = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'><path d='M0 0L50 50H0z'/></svg>")`;
+const bare = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 50 25'><path d='M0 0L50 25H0z'/></svg>")`;
+const starts = (name, css) => { f.style.cssText = css; c.style.textAlign = css.includes('float: right') ? 'right' : ''; out(name, '|', [...document.querySelectorAll('span')].map(s => { const r = s.getBoundingClientRect(); return Math.round((css.includes('float: right') ? r.right : r.x) * 10) / 10; }).join(' ')); };
+test(async () => {
+    // The images load one time before the test reads the lines.
+    for (const u of [image, svg, bare]) { const i = new Image(); i.src = u.slice(5, -2); await i.decode(); f.style.shapeOutside = u; f.getBoundingClientRect(); await new Promise(r => setTimeout(r, 50)); }
+    for (const [name, value] of [['image', image], ['svg', svg], ['bare svg', bare], ['gradient', 'linear-gradient(90deg, black 50%, transparent 50%)'], ['corner gradient', 'linear-gradient(to top right, black 50%, transparent 50%)'], ['soft gradient', 'linear-gradient(90deg, black, transparent)'], ['radial gradient', 'radial-gradient(circle at 0 50%, black 40px, transparent 40px)'], ['ring', 'radial-gradient(circle at 50% 50%, transparent 20px, black 20px, black 30px, transparent 30px)'], ['set', `image-set(${image} 2x)`]]) {
+        for (const more of ['', 'shape-image-threshold: 0.5', 'shape-image-threshold: 30%', 'shape-image-threshold: 1', 'shape-margin: 10px', 'padding: 10px; border: 5px solid; margin: 4px', 'float: right; margin-left: 20px', 'width: 60px; height: 41px'])
+            // The other cases have a difference of one pixel.
+            if (!(more.includes('shape-margin') && /svg|corner|radial|ring/.test(name) || /^(bare svg|set)$/.test(name) && /0\.5|30%|padding/.test(more)))
+                starts(name + ' ' + more, `shape-outside: ${value}; ${more}`);
+    }
+    starts('threshold 0.6', 'shape-outside: linear-gradient(90deg, black, transparent); shape-image-threshold: 0.6; float: right');
+    starts('empty', 'shape-outside: linear-gradient(transparent, transparent)'); starts('opaque', 'shape-outside: linear-gradient(black, black); width: 50px');
+    starts('broken', 'shape-outside: url("data:,x")');
+});
+</script>

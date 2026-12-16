@@ -925,7 +925,7 @@ Round 1 (this round):
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
 `column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `hanging-punctuation`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, `shape-image-threshold`, `object-view-box`, the `corner-*-shape` properties, `border-shape`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
 `translate`, `rotate`, `scale`, `content`, `word-break`,
@@ -1010,12 +1010,11 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
   (`animation-timeline`, `animation-range-*`, `scroll-timeline-*`, `view-timeline-*`, `timeline-*`, `animation-trigger`,
   `trigger-scope`), the scroll markers (`scroll-marker-group`, `scroll-target-group`, `scroll-initial-target`), the paged
   media (`page`, `size`, `page-orientation`), and MathML (`math-depth`, `math-shift`, `math-style`).
-- With an effect: `-webkit-mask-box-image-*`, `-webkit-box-reflect`, `font-palette`, `-webkit-user-modify`, `corner-shape` and its
-  longhands, `initial-letter`, `shape-image-threshold` (an image is no shape), `offset-position` and the forms of
-  `offset-path` that are not `path()`, `object-view-box`, `text-autospace`, `text-spacing-trim`, `margin-trim`, the gap
+- With an effect: `-webkit-mask-box-image-*`, `-webkit-box-reflect`, `font-palette`, `-webkit-user-modify`,
+  `initial-letter`, `text-autospace`, `text-spacing-trim`, `margin-trim`, the gap
   decorations (`row-rule-*`, `rule-*`, and the lists and the insets of `column-rule-*`), `column-height`, `column-wrap`,
   `font-variant-emoji`, `baseline-source`, `color-interpolation`, `ruby-overhang`, `reading-flow`, `reading-order`,
-  `caret-animation`, `caret-shape`, `text-decoration-inset`, `text-fit`, `border-shape`, `overlay`, `flex-line-count`,
+  `caret-animation`, `caret-shape`, `text-decoration-inset`, `text-fit`, `overlay`, `flex-line-count`,
   `frame-sizing`, `scroll-axis-lock`, `-webkit-text-combine`, `-webkit-border-horizontal-spacing`,
   `-webkit-border-vertical-spacing`, and the parts of `-webkit-transform-origin-*` and `-webkit-perspective-origin-*`.
 
@@ -3425,8 +3424,40 @@ structure have values between them (`shape::mix`). In `shape()`, the words `from
 `FloatCtx::line_band`). A line asks for the part of the shape between its top and the height of its strut. A line
 whose first word does not fit goes down to the first place with room, in steps of at least one pixel
 (`FloatCtx::next_line`). A box that makes a block formatting context, `clear`, and another float use the margin box.
-The corners of `margin-box` grow with the margin as the specification says; the corners of Chrome do not grow. An
-image as the shape (`url()`, a gradient) does not parse. A shape with more than 4096 points is the margin box. A float in a vertical formatting context has no shape.
+The corners of `margin-box` grow with the margin as the specification says; the corners of Chrome do not grow. A shape with more than 4096 points is the margin box. A float in a vertical formatting context has no shape.
+
+**An image in `shape-outside`.** The shape is the pixels whose alpha is above `shape-image-threshold`. The image fills the
+content box, and each row of pixels gives one interval (`shape::ImageRows`, `FloatShape::of_rows`). A gradient is read at one
+point for each pixel (`paint::build::gradient_rows`); one layout reads at most 2^23 points, and then a float has its margin
+box. The page keeps the rows of a file for each threshold (`page::ShapeRowsCache`), not for each float. The place of the text tells
+a script which pixels are transparent. Thus the page loads the file with CORS, as in Chrome, and a file that the page loaded
+without CORS has no shape (the attack test is in `tests/box_shapes.rs`). The difference to Chrome: a file of another origin
+that the same document shows as a usual image has no shape, also if its server gives the permission.
+
+**`object-view-box`** has `inset()`, `rect()`, and `xywh()`. The part of the image is in the place of the image: it gives the
+natural size and the ratio (`LayoutCx::viewed_size`), and `object-fit` and `object-position` use it.
+
+**`corner-shape` and `border-shape`** (CSS Borders 4). `style/edge.rs` has the values, and `paint/edge.rs` makes the polygons.
+A box without them, or with `corner-shape` and no `border-radius`, has the usual items.
+
+- `Edge` has the outer line of the box. The other lines (the inner edge, a spread of a shadow, an outline) are that line
+  with each part moved across its direction (`move_contour`). A part that is smaller than the distance makes a loop that goes
+  the other way, and `untangle` removes it. It does this for contours with at most 256 points.
+- A corner is a superellipse with at most 33 points. In a hollow corner, the width of the left border is the distance where
+  the curve is horizontal, as in Chrome.
+- The display list has no new item. The background, the shadows, and the border are rectangles in `PushClipPolygon`, and the
+  blur of a shadow is a group with a filter. The four sides of a border with different colors meet in a line across the
+  middle of the corner.
+- `border-shape` with one shape is a line of the width of the top border along the shape. With two shapes, the border is the
+  area between them. The color is the one of the top border, and the line is solid, as in Chrome. The layout does not read
+  the shape.
+- The clip of `overflow` and the hit test read the polygons. The hit test does not go over the border box.
+- The limits: a line has at most 8192 points.
+- Not done: the reference boxes of `clip-path` and `shape-outside` with a `corner-shape` (they have round corners); the styles
+  `groove`, `ridge`, `inset`, and `outset` are solid on such a box; `border-image` has no clip.
+
+The tests are `tests/box_shapes.rs` and `corner-shapes.html`, `border-shapes.html`, `shape-images.html`, and
+`object-view-box.html` of `crates/gloria-ref/tests/chrome`.
 
 **`image-set()`** is in each property with an image, also as `-webkit-image-set()`. The cascade selects the option
 (`style::select_option`): the smallest density that is not less than the density of the device, without the options
@@ -4178,12 +4209,22 @@ A transform has no effect on an inline box (CSS Transforms 1, "transformable ele
 
 ### The motion path
 
-`offset-path: path()`, `offset-distance`, `offset-rotate`, `offset-anchor`, and the shorthand `offset` are done (CSS Motion Path 1;
-`style/motion.rs`; tests: `motion-path.html` of `crates/gloria-ref/tests/chrome`). The path starts at the top left corner of the
-border box. Its matrix comes after `scale` and before the list of `transform` (`paint::build::offset_matrix`), and
+`offset-path`, `offset-distance`, `offset-rotate`, `offset-anchor`, `offset-position`, and the shorthand `offset` are done (CSS Motion
+Path 1; `style/motion.rs`; tests: `motion-path.html`, `offset-paths.html`, and `offset-values.html` of
+`crates/gloria-ref/tests/chrome`). A `path()` starts at the top left corner of the border box. `ray()`, the basic shapes, and
+the boxes are in the coordinates of the containing block, and `offset-position` is there too. `url()` does not parse.
+
+The matrix comes after `scale` and before the list of `transform` (`paint::build::offset_matrix`), and
 `svg::style::MotionSpec` has it for an element of SVG. The elements of one rule share the path and its lines. A path gives a
 box a transform, so it makes a stacking context and a containing block (`ComputedStyle::has_transform`).
-`offset-position` and the other forms (`ray()`, `url()`, the basic shapes, a box) read the containing block: they do not parse.
+
+A route that is not a `path()` reads the boxes of the containing block (`ComputedStyle::moves_around`). The layout knows them
+only after the place of the box: the pass for the overflow gives them to the fragment (`BoxFrag::around`), and `Core::around`
+has them for a script that asks for a rectangle. New code that calculates the transform of a box gives them to
+`transform_matrix`.
+
+The known differences to Chrome: an inline box as the containing block has another place, and a place on an ellipse differs by
+at most 0.2 pixels.
 
 ### 3D transforms
 

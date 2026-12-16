@@ -191,6 +191,8 @@ const RULES: &[&str] = &[
     "@function --f(--a) { --l: calc(var(--a) * 2); result: var(--l); @media (width > 400px) { result: attr(data-x px, 3px) } }",
     ".a { width: --f(4px); margin-left: calc(sibling-index() * 1px); --y: sibling-count() }", "p { padding: attr(data-x px); min-height: calc-size(min-content, size + 2px); --x: attr(data-x type(<length>)) }",
     ".b { height: if(style(--y: 4): attr(data-x px, 9px); media(width > 400px): 8px; else: --f(var(--x))) }", ".c { margin-top: random(--k element-scoped, 0px, 9px); &::before { content: attr(data-x) } }",
+    ".a { offset-path: circle(var(--x)) content-box; offset-distance: 30%; offset-position: 10% 1cqw }", ".b { offset-path: ray(30deg sides contain at right 10px top); overflow: auto }", "p { border-radius: 8px; corner-shape: scoop superellipse(var(--y)); border-shape: circle(var(--x)) inset(1cqw) }",
+    ".d { float: left; shape-outside: linear-gradient(to right, var(--z), transparent); shape-image-threshold: calc(var(--y) / 9); object-view-box: inset(var(--x)); corner-top-shape: bevel }",
     "@media all { .c { overflow: auto; max-height: 20px } .c::-webkit-scrollbar { width: 6px; height: 4px } .c::-webkit-scrollbar-thumb:hover { color: var(--z) } }",
     "@media all { ::-webkit-scrollbar { width: var(--x) } .b { overflow: scroll; scrollbar-gutter: stable both-edges } }", "::details-content { color: var(--z); content-visibility: visible; padding: 2px }",
     "@media all { .a::details-content { display: contents } [open]::details-content { display: flex; --y: 6 } }",

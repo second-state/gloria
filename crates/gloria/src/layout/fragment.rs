@@ -138,6 +138,11 @@ pub struct BoxFrag {
 }
 
 impl BoxFrag {
+    /// The boxes that the motion path reads.
+    pub(crate) fn around(&self) -> Option<&crate::shape::Boxes> {
+        self.sticky.around.as_deref()
+    }
+
     /// The widths of the borders without the space of the scroll bars (`ComputedStyle::bars`).
     pub(crate) fn own_border(&self) -> Edges {
         let (b, bars) = (&self.border, &self.style.bars);
@@ -208,6 +213,15 @@ impl Fragment {
         super::meter::add(self.own_bytes());
     }
 
+    /// Gives a box with a motion path the boxes of its containing block.
+    fn set_around(&mut self, cb: Option<(&BoxFrag, Rect)>) {
+        super::meter::sub(self.own_bytes());
+        if let Some(b) = self.as_box_mut() {
+            b.sticky.around = cb.map(|(of, rect)| Box::new(crate::paint::build::shape_boxes(of, rect)));
+        }
+        super::meter::add(self.own_bytes());
+    }
+
     /// The number of fragments in the tree.
     pub(super) fn count(&self) -> usize {
         let (mut n, mut work) = (0, vec![self]);
@@ -267,12 +281,13 @@ impl Fragment {
 
     /// Computes the scrollable overflow of each box fragment below this fragment.
     pub fn compute_overflow(&mut self) -> Rect {
-        self.overflow_in(None)
+        self.overflow_in(None, None)
     }
 
     /// `compute_overflow` in a space: the style and the border box of the nearest box around this fragment that
     /// makes a space for its children (`ComputedStyle::makes_space`). The rectangle is relative to this fragment.
-    fn overflow_in(&mut self, space: Option<(&ComputedStyle, Rect)>) -> Rect {
+    /// `cb` is the containing block of this fragment, if it is not a root, and its border box.
+    fn overflow_in(&mut self, space: Option<(&ComputedStyle, Rect)>, cb: Option<(&BoxFrag, Rect)>) -> Rect {
         if crate::guard::stack_low() {
             return self.overflow();
         }
@@ -281,8 +296,18 @@ impl Fragment {
         let mut all = self.as_box().filter(|b| !b.style.bars.is_zero()).map_or(own, |b| own.inset(&b.style.bars));
         let style = self.as_box().filter(|b| !b.inline && b.style.makes_space()).map(|b| b.style.clone());
         let space = style.as_deref().map(|s| (s, own)).or(space);
+        // An inline box, a table row, and a table row group are not containing blocks.
+        let cb = match &self.kind {
+            FragKind::Box(b) if !b.inline && !matches!(b.role, "row" | "row-group") => Some((&**b, own)),
+            _ => cb,
+        };
         for c in &mut self.children {
-            let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(-c.rect.x, -c.rect.y))));
+            let (x, y) = (-c.rect.x, -c.rect.y);
+            let cb = cb.map(|(b, r)| (b, r.translate(x, y)));
+            if c.as_box().is_some_and(|b| b.style.moves_around()) {
+                c.set_around(cb);
+            }
+            let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(x, y))), cb);
             if o.width > 0.0 || o.height > 0.0 {
                 if let Some(o) = transformed(c, o.translate(c.rect.x, c.rect.y), space) {
                     all = all.union(&o);
@@ -316,7 +341,7 @@ fn transformed(f: &Fragment, r: Rect, space: Option<(&ComputedStyle, Rect)>) -> 
     let Some(b) = f.as_box().filter(|b| !b.inline) else { return Some(r) };
     let parent = space.filter(|_| b.style.in_space);
     if parent.is_none() && !b.style.has_3d_transform() && !b.style.preserves_3d() {
-        return Some(if b.style.has_transform() { bounds(&transform_matrix(&b.style, &f.rect), r) } else { r });
+        return Some(if b.style.has_transform() { bounds(&transform_matrix(&b.style, &f.rect, b.around()), r) } else { r });
     }
     if parent.is_some_and(|(s, _)| s.preserves_3d()) {
         return None;
@@ -332,7 +357,7 @@ fn transformed(f: &Fragment, r: Rect, space: Option<(&ComputedStyle, Rect)>) -> 
 /// The matrix of a box at `rect` with the perspective of its parent.
 fn plane_matrix(b: &BoxFrag, rect: &Rect, parent: Option<(&ComputedStyle, Rect)>) -> Matrix4 {
     use crate::paint::build::{perspective_matrix, transform_matrix_3d};
-    let own = transform_matrix_3d(&b.style, rect);
+    let own = transform_matrix_3d(&b.style, rect, b.around());
     parent.map_or(own, |(s, r)| perspective_matrix(s, &r).mul(&own))
 }
 

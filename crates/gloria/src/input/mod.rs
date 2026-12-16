@@ -390,7 +390,7 @@ impl Page {
             if let Some(b) = f.as_box() {
                 let mut rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
                 if !b.inline {
-                    map = map.enter(&b.style, &rect, space.as_ref().map(|(s, r)| (*s, r)));
+                    map = map.enter(&b.style, &rect, b.around(), space.as_ref().map(|(s, r)| (*s, r)));
                     if b.style.makes_space() {
                         space = Some((&b.style, rect));
                     }
