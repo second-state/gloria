@@ -370,7 +370,7 @@ fn hostile_bytes_of_a_host_need_little_work() {
 fn the_bindings_read_damaged_values() {
     let databases = Databases::new();
     let h = &mut page(&databases, &[]);
-    run(h, "const db = await opened('d', 1, (db) => { const s = db.createObjectStore('s'); s.createIndex('i', 'list', { multiEntry: true }); const v = { list: [1, 'b', [new Date(4)]], when: new Date(3), map: new Map([[1, { a: 2n }]]), set: new Set([NaN]), re: /a/g, e: new RangeError('m'), u: new Uint16Array([1, 2]), w: new DataView(new ArrayBuffer(3)), blob: new File(['abc'], 'n', { type: 't/x' }), box: new String('s'), n: null, d: new DOMException('m', 'n') }; v.self = v; s.put(v, 1); }); db.close(); return 1;");
+    run(h, "const db = await opened('d', 1, (db) => { const s = db.createObjectStore('s'); s.createIndex('i', 'list', { multiEntry: true }); const v = { list: [1, 'b', [new Date(4)]], when: new Date(3), map: new Map([[1, { a: 2n }]]), set: new Set([NaN]), re: /a/g, e: new RangeError('m'), u: new Uint16Array([1, 2]), w: new DataView(new ArrayBuffer(3)), blob: new File(['abc'], 'n', { type: 't/x' }), box: new String('s'), n: null, d: new DOMException('m', 'n'), parts: [new DOMRect(1, 2), new DOMPoint(1), new DOMMatrix([1, 2, 3, 4, 5, 6]), new DOMQuad(), new ImageData(2, 2), new QuotaExceededError('m', { quota: 1 })] }; v.self = v; s.put(v, 1); }); db.close(); return 1;");
     let bytes = databases.snapshot(A);
     let from = bytes.windows(4).position(|w| w == b"[[0]").expect("the text");
     let to = from + bytes[from..].windows(4).position(|w| w == b",[]]").expect("the end") + 4;
@@ -380,7 +380,9 @@ fn the_bindings_read_damaged_values() {
         (seed >> 8) as usize % n
     };
     let (mut loaded, mut values) = (0, 0);
-    let words: &[&[u8]] = &[b"\"Port\"", b"\"Offscreen\"", b"\"CryptoKey\"", b"\"ImageBitmap\"", b"\"FileList\"", b"\"Blob\"", b"\"View\"", b"\"DataView\"", b"null", b"{}", b"[]", b"[0]", b"9999999999", b"-1", b"\"__proto__\""];
+    // The native functions get the objects that the bindings made from the damaged text.
+    h.page.eval("globalThis.use = (list) => { const c = document.createElement('canvas').getContext('2d'); for (const v of list) for (const o of Array.isArray(v?.parts) ? v.parts : []) for (const f of [() => c.putImageData(o, 0, 0), () => c.setTransform(o), () => new DOMMatrix().multiply(o), () => structuredClone(o), () => JSON.stringify(o), () => String(o), () => o.getBounds()]) try { f(); } catch {} }; 0").unwrap();
+    let words: &[&[u8]] = &[b"\"Port\"", b"\"Offscreen\"", b"\"CryptoKey\"", b"\"ImageBitmap\"", b"\"FileList\"", b"\"Blob\"", b"\"View\"", b"\"DataView\"", b"\"Interface\"", b"\"ImageData\"", b"\"DOMMatrix\"", b"\"DOMQuad\"", b"null", b"{}", b"[]", b"[0]", b"9999999999", b"-1", b"\"__proto__\""];
     for _ in 0..600 {
         let mut text = bytes[from..to].to_vec();
         for _ in 0..1 + random(3) {
@@ -401,7 +403,7 @@ fn the_bindings_read_damaged_values() {
             continue;
         }
         loaded += 1;
-        let got = run(h, "const db = await opened('d'); const all = []; for (const f of [(s) => s.getAll(), (s) => s.index('i').openCursor(), (s) => s.getAllRecords()]) { const t = db.transaction('s'); const r = f(t.objectStore('s')); r.onerror = (e) => e.preventDefault(); all.push(await ended(t), r.error && r.error.name); } db.close(); return all.join();");
+        let got = run(h, "const db = await opened('d'); const all = []; for (const f of [(s) => s.getAll(), (s) => s.index('i').openCursor(), (s) => s.getAllRecords()]) { const t = db.transaction('s'); const r = f(t.objectStore('s')); r.onerror = (e) => e.preventDefault(); all.push(await ended(t), r.error && r.error.name); if (Array.isArray(r.result)) use(r.result); } db.close(); return all.join();");
         values += got.contains("complete,,complete,,complete,") as u32;
         assert!(!got.contains("throws"), "{got}");
     }
