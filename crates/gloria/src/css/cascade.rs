@@ -501,6 +501,8 @@ pub(crate) struct RuleSet {
     /// The `@keyframes` rules whose media queries match, with the place of their layer. The rule of the last
     /// layer wins, and in one layer the last rule wins.
     keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
+    /// The `@position-try` rules whose media queries match, with the place of their layer.
+    position_tries: HashMap<Rc<str>, (u32, Rc<super::sheet::PositionTryRule>)>,
     /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
     /// The rule of the last layer wins, and in one layer the last rule wins.
     counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
@@ -557,6 +559,7 @@ impl RuleSet {
             has_container: false,
             has_style_query: false,
             keyframes: HashMap::new(),
+            position_tries: HashMap::new(),
             counter_styles: HashMap::new(),
             font_faces: Vec::new(),
             registrations: Vec::new(),
@@ -682,6 +685,14 @@ impl RuleSet {
                     }
                 }
             }
+            for r in &sheet.position_tries {
+                if r.media.iter().all(|m| m.matches(&device)) {
+                    let layer = layer_of(r.layer);
+                    if set.position_tries.get(&r.name).is_none_or(|(l, _)| *l <= layer) {
+                        set.position_tries.insert(r.name.clone(), (layer, r.clone()));
+                    }
+                }
+            }
             for c in &sheet.counter_styles {
                 if c.media.iter().all(|m| m.matches(&device)) {
                     let layer = layer_of(c.layer);
@@ -793,6 +804,7 @@ impl RuleSet {
         let same_rules = |s: &Stylesheet| {
             s.rules.iter().all(|r| same(&r.media))
                 && s.keyframes.iter().all(|k| same(&k.media))
+                && s.position_tries.iter().all(|r| same(&r.media))
                 && s.font_faces.iter().all(|f| same(&f.media))
                 && s.counter_styles.iter().all(|c| same(&c.media))
                 && s.properties.iter().all(|p| same(&p.media))
@@ -1333,6 +1345,9 @@ impl<'a> Cx<'a> {
                 (self.ctx.rem, self.ctx.rlh) = root_units(&style);
             }
         }
+        if super::math::has_anchor_functions() {
+            self.finish_anchors(dom, node, &mut style, parent);
+        }
         let old = dom.style(node).cloned();
         // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
         let style = match &old {
@@ -1480,6 +1495,9 @@ impl<'a> Cx<'a> {
                 };
                 self.animator = Some(animator);
             }
+            if let Some(ps) = slot.as_mut().filter(|_| super::math::has_anchor_functions()) {
+                self.finish_anchors(dom, node, Rc::make_mut(ps), &style);
+            }
             let line_slot = match pseudo {
                 Pseudo::Before => Some(Pseudo::LineBefore),
                 Pseudo::After => Some(Pseudo::LineAfter),
@@ -1536,6 +1554,39 @@ impl<'a> Cx<'a> {
             return None;
         }
         Some((style, all))
+    }
+
+    /// The end of the style of a box on a thread that has anchors (CSS Anchor Positioning): the values that do not come
+    /// from a declaration, and the styles of the `@position-try` rules. Only an absolutely positioned box has an anchor:
+    /// another box has the fallbacks of its anchor functions.
+    #[inline(never)]
+    fn finish_anchors(&self, dom: &Dom, node: NodeId, style: &mut ComputedStyle, parent: &ComputedStyle) {
+        let placed = style.is_out_of_flow();
+        if !placed {
+            style.place_anchors(&mut |_, _| None);
+        }
+        let own = style.has_anchor_properties();
+        if own && style.anchor.scope != AnchorScope::None {
+            style.inherited.anchor_scopes = ScopeLink::push(&style.inherited.anchor_scopes, &style.anchor.scope.clone(), node);
+        }
+        if self.shadow && (own || (placed && style.has_anchor_lengths())) {
+            style.anchor.trees = [dom.containing_shadow_root(node), dom.shadow_root(node)];
+        }
+        if !placed || !own || !style.anchor.tries.0.iter().any(|t| matches!(t, TryItem::Rule(Some(_), _))) {
+            return;
+        }
+        let find = |name: &str| {
+            let trees = self.shadow.then(|| [dom.containing_shadow_root(node), dom.shadow_root(node)]).into_iter().flatten().flatten();
+            let mut sets = trees.filter_map(|root| self.scopes.get(&root)).map(|set| &set.position_tries).chain([&self.rules.position_tries]);
+            sets.find_map(|rules| rules.get(name)).map(|(_, rule)| rule.clone())
+        };
+        let tries = style.anchor.tries.clone();
+        let styles = tries.0.iter().take(MAX_TRIES).map(|item| match item {
+            TryItem::Rule(Some(name), _) => find(name).map(|rule| Rc::new(self.keyframe_style(&rule.declarations, style, parent).0)),
+            _ => None,
+        });
+        let styles: Rc<[Option<Rc<ComputedStyle>>]> = styles.collect();
+        style.anchor.styles = styles;
     }
 
     /// The style that the content of an element inherits on the first formatted line (CSS Pseudo-Elements 4, section

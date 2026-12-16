@@ -61,7 +61,9 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::LpNN
         | Syn::Size
         | Syn::BoxSize
+        | Syn::SizeLimit
         | Syn::Margin
+        | Syn::Inset
         | Syn::FontSize
         | Syn::BorderWidth
         | Syn::Spacing
@@ -384,6 +386,7 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Quotes(pairs) => quotes_text(pairs),
+        Sv::Anchor(value) => value.text(),
         Sv::Tracks(list) if list.is_empty() => "none".to_string(),
         _ => return None,
     })
@@ -645,6 +648,8 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
                 join(&[(position, "outside"), (image, "none"), (ty, "disc")], "disc")
             }
         }
+        "position-try" if v[0] == "normal" => v[1].to_string(),
+        "position-try" => format!("{} {}", v[0], v[1]),
         "container" if v[1] == "normal" => v[0].to_string(),
         "container" => format!("{} / {}", v[0], v[1]),
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
@@ -1348,6 +1353,13 @@ impl Computed<'_> {
             P::CounterSet => counters_text(&s.counter_set),
             P::ContainerType => kw(&s.container_type),
             P::ContainerName => names_text(&s.container_name),
+            P::AnchorName => AnchorValue::Names(s.anchor.names.clone()).text(),
+            P::AnchorScope => AnchorValue::Scope(s.anchor.scope.clone()).text(),
+            P::PositionAnchor => AnchorValue::Anchor(s.anchor.anchor.clone()).text(),
+            P::PositionArea => AnchorValue::Area(s.anchor.area).text(),
+            P::PositionTryFallbacks => AnchorValue::Tries(s.anchor.tries.clone()).text(),
+            P::PositionTryOrder => AnchorValue::Order(s.anchor.order).text(),
+            P::PositionVisibility => AnchorValue::Visibility(s.anchor.visibility).text(),
             P::ObjectFit => kw(&s.object_fit),
             P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.ratio) {
                 (_, None) => "auto".to_string(),

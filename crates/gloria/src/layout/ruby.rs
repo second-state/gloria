@@ -47,7 +47,7 @@ pub(super) fn wrap_parts(style: &Rc<ComputedStyle>, children: Vec<LayoutBox>, an
         if !run.is_empty() {
             let ruby = anonymous(style, Display::Ruby);
             let mut b = LayoutBox::new(ruby.clone(), None, BoxKind::Inline);
-            b.children = pairs(&ruby, std::mem::take(run), anonymous);
+            b.children = pairs(&ruby, std::mem::take(run), anonymous).into();
             out.push(b);
         }
         out.extend(rest);
@@ -85,7 +85,7 @@ struct Segment {
 fn anonymous_box(style: &Rc<ComputedStyle>, display: Display, children: Vec<LayoutBox>, anonymous: &Anonymous) -> LayoutBox {
     let kind = if display == Display::RubyBase { BoxKind::Inline } else { BoxKind::Block };
     let mut b = LayoutBox::new(anonymous(style, display), None, kind);
-    b.children = children;
+    b.children = children.into();
     b
 }
 
@@ -108,7 +108,7 @@ fn container_parts(mut b: LayoutBox, part: Display, anonymous: &Anonymous) -> (V
             out.extend(run.drain(..).filter(is_neutral));
         }
     };
-    for c in std::mem::take(&mut b.children) {
+    for c in b.children.take() {
         if c.style.display == part && is_internal(&c) {
             flush(&mut run, &mut out, false);
             out.push(c);

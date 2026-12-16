@@ -10,7 +10,7 @@
 
 use super::values::{Cq, Ctx, Len, LP, PR};
 use cssparser::{Parser, Token};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -363,6 +363,155 @@ enum Node {
     Negate(Box<Node>),
     Invert(Box<Node>),
     Call(Fun, Vec<Node>),
+    /// `anchor()` or `anchor-size()`: a length that the layout finds.
+    Anchor(Box<AnchorFn>),
+}
+
+/// `anchor()` or `anchor-size()` (CSS Anchor Positioning, sections 4 and 5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnchorFn {
+    /// The name of the anchor. Without it, the function uses the default anchor of the box.
+    pub name: Option<Rc<str>>,
+    pub part: AnchorPart,
+    fallback: Option<Node>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnchorPart {
+    Side(AnchorSide),
+    /// The distance from the start side to the end side: 1 is the end side.
+    Percent(f32),
+    /// The keyword of `anchor-size()`. Without it, the axis is the axis of the property.
+    Size(Option<AnchorDim>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorSide {
+    Inside,
+    Outside,
+    Top,
+    Right,
+    Bottom,
+    Left,
+    Start,
+    End,
+    SelfStart,
+    SelfEnd,
+    Center,
+}
+
+const SIDES: [(&str, AnchorSide); 11] = [
+    ("inside", AnchorSide::Inside),
+    ("outside", AnchorSide::Outside),
+    ("top", AnchorSide::Top),
+    ("right", AnchorSide::Right),
+    ("bottom", AnchorSide::Bottom),
+    ("left", AnchorSide::Left),
+    ("start", AnchorSide::Start),
+    ("end", AnchorSide::End),
+    ("self-start", AnchorSide::SelfStart),
+    ("self-end", AnchorSide::SelfEnd),
+    ("center", AnchorSide::Center),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorDim {
+    Width,
+    Height,
+    Block,
+    Inline,
+    SelfBlock,
+    SelfInline,
+}
+
+const DIMS: [(&str, AnchorDim); 6] = [
+    ("width", AnchorDim::Width),
+    ("height", AnchorDim::Height),
+    ("block", AnchorDim::Block),
+    ("inline", AnchorDim::Inline),
+    ("self-block", AnchorDim::SelfBlock),
+    ("self-inline", AnchorDim::SelfInline),
+];
+
+/// The anchor functions that a property accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorUse {
+    No,
+    /// `anchor-size()`.
+    Size,
+    /// `anchor()` and `anchor-size()`.
+    Inset,
+}
+
+thread_local! {
+    /// True after the parser found the first anchor function or the first property for anchors.
+    static ANCHORS: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn note_anchors() {
+    ANCHORS.set(true);
+}
+
+/// False if no style sheet of the thread has an anchor function or a property for anchors: then the cascade and the layout do not look for one.
+pub(crate) fn has_anchor_functions() -> bool {
+    ANCHORS.get()
+}
+
+fn anchor_function(name: &str) -> Option<AnchorUse> {
+    match name {
+        n if n.eq_ignore_ascii_case("anchor") => Some(AnchorUse::Inset),
+        n if n.eq_ignore_ascii_case("anchor-size") => Some(AnchorUse::Size),
+        _ => None,
+    }
+}
+
+impl AnchorFn {
+    /// Parses the arguments of the function.
+    fn parse(used: AnchorUse, reader: &Reader, input: &mut Parser) -> PR<AnchorFn> {
+        let mut name = input.try_parse(crate::style::parse_dashed).ok();
+        let word = |input: &mut Parser, words: &dyn Fn(&str) -> Option<AnchorPart>| input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|w| words(w).ok_or(())));
+        let part = if used == AnchorUse::Size {
+            let dim = |w: &str| DIMS.iter().find(|d| w.eq_ignore_ascii_case(d.0)).map(|d| AnchorPart::Size(Some(d.1)));
+            word(input, &dim).unwrap_or(AnchorPart::Size(None))
+        } else {
+            let side = |w: &str| SIDES.iter().find(|s| w.eq_ignore_ascii_case(s.0)).map(|s| AnchorPart::Side(s.1));
+            word(input, &side).or_else(|_| super::values::parse_percentage(input).map(AnchorPart::Percent))?
+        };
+        if name.is_none() && part != AnchorPart::Size(None) {
+            name = input.try_parse(crate::style::parse_dashed).ok();
+        }
+        let fallback = if input.is_exhausted() {
+            None
+        } else {
+            if name.is_some() || part != AnchorPart::Size(None) {
+                input.expect_comma().map_err(|_| ())?;
+            }
+            let (node, ty) = reader.value(input)?;
+            if Kind::of(ty) != Some(Kind::Length) || matches!(node, Node::Leaf(_, unit) if unit.base == Base::Number) {
+                return Err(());
+            }
+            Some(node)
+        };
+        note_anchors();
+        Ok(AnchorFn { name, part, fallback })
+    }
+
+    fn text(&self) -> String {
+        let part = match self.part {
+            AnchorPart::Side(side) => SIDES.iter().find(|s| s.1 == side).map(|s| s.0.to_string()),
+            AnchorPart::Percent(p) => Some(format!("{}%", super::serialize::number(p * 100.0))),
+            AnchorPart::Size(dim) => dim.and_then(|d| DIMS.iter().find(|s| s.1 == d)).map(|s| s.0.to_string()),
+        };
+        let name = self.name.as_ref().map(|n| {
+            let mut out = String::new();
+            let _ = cssparser::serialize_identifier(n, &mut out);
+            out
+        });
+        let first: Vec<String> = name.into_iter().chain(part).collect();
+        let fallback = self.fallback.as_ref().map(|f| if matches!(f, Node::Leaf(..)) { f.text() } else { function_text(f) });
+        let args: Vec<String> = Some(first.join(" ")).filter(|t| !t.is_empty()).into_iter().chain(fallback).collect();
+        format!("{}({})", if matches!(self.part, AnchorPart::Size(_)) { "anchor-size" } else { "anchor" }, args.join(", "))
+    }
 }
 
 /// Two parts with NaN at the same place are equal: a declaration is equal to itself.
@@ -374,6 +523,7 @@ impl PartialEq for Node {
             (Node::Sum(a), Node::Sum(b)) | (Node::Product(a), Node::Product(b)) => a == b,
             (Node::Negate(a), Node::Negate(b)) | (Node::Invert(a), Node::Invert(b)) => a == b,
             (Node::Call(f, a), Node::Call(g, b)) => f == g && a == b,
+            (Node::Anchor(a), Node::Anchor(b)) => a == b,
             _ => false,
         }
     }
@@ -421,6 +571,7 @@ struct Reader {
     percent: Percent,
     /// The keyword `size` is a value.
     size: bool,
+    anchor: AnchorUse,
 }
 
 impl Reader {
@@ -428,6 +579,14 @@ impl Reader {
     fn call(&self, name: &str, input: &mut Parser) -> PR<(Node, Type)> {
         if is_calc(name) {
             return self.sum(input);
+        }
+        if let Some(used) = anchor_function(name) {
+            if self.anchor == AnchorUse::No || (used == AnchorUse::Inset && self.anchor != AnchorUse::Inset) {
+                return Err(());
+            }
+            let f = AnchorFn::parse(used, self, input)?;
+            input.expect_exhausted().map_err(|_| ())?;
+            return Ok((Node::Anchor(Box::new(f)), [1, 0, 0, 0]));
         }
         let (mut fun, least, most) = function(name).ok_or(())?;
         if fun == Fun::Step(Step::Nearest) {
@@ -682,6 +841,7 @@ impl Node {
                 }
             },
             Node::Size => Val::plain(size),
+            Node::Anchor(_) => return None,
             Node::Sum(items) => {
                 let mut sum = items.first()?.value(ctx, size)?;
                 for i in &items[1..] {
@@ -736,6 +896,7 @@ impl Node {
             Node::Leaf(..) | Node::Size => 0,
             Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().map(Node::count).sum(),
             Node::Negate(a) | Node::Invert(a) => a.count(),
+            Node::Anchor(a) => a.fallback.as_ref().map_or(0, Node::count),
         }
     }
 
@@ -753,6 +914,7 @@ impl Node {
             Node::Call(fun, items) => Node::Call(*fun, all(items)),
             Node::Negate(a) => Node::Negate(Box::new(a.resolved(ctx, scale))),
             Node::Invert(a) => Node::Invert(Box::new(a.resolved(ctx, scale))),
+            Node::Anchor(a) => Node::Anchor(Box::new(AnchorFn { name: a.name.clone(), part: a.part, fallback: a.fallback.as_ref().map(|f| f.resolved(ctx, scale)) })),
         }
     }
 
@@ -766,6 +928,7 @@ impl Node {
             Node::Product(items) => items.iter().map(|i| i.at(base)).product(),
             Node::Negate(a) => -a.at(base),
             Node::Invert(a) => 1.0 / a.at(base),
+            Node::Anchor(a) => a.fallback.as_ref().map_or(0.0, |f| f.at(base)),
             Node::Call(fun, items) => calculate(*fun, &items.iter().map(|i| i.at(base)).collect::<Vec<_>>()),
         }
     }
@@ -775,7 +938,7 @@ impl Node {
         let count = |items: &[Node]| items.iter().map(Node::size_use).try_fold(0, |n, s| Some(n + usize::from(s?)));
         Some(match self {
             Node::Size => true,
-            Node::Leaf(..) => false,
+            Node::Leaf(..) | Node::Anchor(_) => false,
             Node::Sum(items) => count(items)? > 0,
             Node::Product(items) => match count(items)? {
                 0 => false,
@@ -794,13 +957,44 @@ impl Node {
             Node::Size => false,
             Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().any(Node::has_percent),
             Node::Negate(a) | Node::Invert(a) => a.has_percent(),
+            // The layout finds the value, as it does for a percentage.
+            Node::Anchor(_) => true,
         }
+    }
+
+    fn has_anchor(&self) -> bool {
+        match self {
+            Node::Leaf(..) | Node::Size => false,
+            Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().any(Node::has_anchor),
+            Node::Negate(a) | Node::Invert(a) => a.has_anchor(),
+            Node::Anchor(_) => true,
+        }
+    }
+
+    /// The calculation with a length in the place of each anchor function. `None`: a function has no anchor and no
+    /// fallback.
+    fn place_anchors(&self, find: &mut dyn FnMut(&AnchorFn) -> Option<f32>) -> Option<Node> {
+        let mut all = |items: &[Node]| items.iter().map(|i| i.place_anchors(find)).collect::<Option<Vec<_>>>();
+        Some(match self {
+            Node::Leaf(..) | Node::Size => self.clone(),
+            Node::Sum(items) => Node::Sum(all(items)?),
+            Node::Product(items) => Node::Product(all(items)?),
+            Node::Call(fun, items) => Node::Call(*fun, all(items)?),
+            Node::Negate(a) => Node::Negate(Box::new(a.place_anchors(find)?)),
+            Node::Invert(a) => Node::Invert(Box::new(a.place_anchors(find)?)),
+            Node::Anchor(a) => match (find(a), &a.fallback) {
+                (Some(v), _) => Node::Leaf(f64::from(v), &PX),
+                (None, Some(f)) => f.place_anchors(find)?,
+                (None, None) => return None,
+            },
+        })
     }
 
     /// The simplification of a calculation (CSS Values 4, section 10.12).
     fn simplify(&self) -> Node {
         match self {
             Node::Leaf(..) | Node::Size => self.clone(),
+            Node::Anchor(a) => Node::Anchor(Box::new(AnchorFn { name: a.name.clone(), part: a.part, fallback: a.fallback.as_ref().map(Node::simplify_fallback) })),
             Node::Negate(a) => match a.simplify() {
                 Node::Leaf(v, unit) => Node::Leaf(-v, unit),
                 Node::Negate(a) => *a,
@@ -855,6 +1049,15 @@ impl Node {
         }
     }
 
+    /// `simplify` for a fallback: `calc(1px + 2px)` stays a `calc()`.
+    fn simplify_fallback(&self) -> Node {
+        match (self, self.simplify()) {
+            (Node::Leaf(..), node) => node,
+            (_, leaf @ Node::Leaf(..)) => Node::Sum(vec![leaf]),
+            (_, node) => node,
+        }
+    }
+
     fn number(&self) -> f64 {
         match self {
             Node::Leaf(v, _) => *v,
@@ -866,6 +1069,7 @@ impl Node {
     fn text(&self) -> String {
         match self {
             Node::Size => "size".to_string(),
+            Node::Anchor(a) => a.text(),
             Node::Leaf(v, unit) => {
                 let v = if unit.name == "%" { v * 100.0 } else { *v };
                 match (v.is_finite(), unit.name) {
@@ -908,7 +1112,7 @@ impl Node {
     fn inner(&self) -> String {
         match self {
             Node::Leaf(v, unit) if !v.is_finite() && !unit.name.is_empty() => format!("({})", self.text()),
-            Node::Leaf(..) | Node::Size | Node::Call(..) => self.text(),
+            Node::Leaf(..) | Node::Size | Node::Call(..) | Node::Anchor(_) => self.text(),
             _ => format!("({})", self.text()),
         }
     }
@@ -1043,8 +1247,9 @@ impl Formulas {
 
 /// The length with a formula.
 fn formula(node: Node) -> Option<LP> {
+    let anchor = node.has_anchor();
     let id = FORMULAS.with_borrow_mut(|f| f.add(node))?;
-    Some(LP::formula(id))
+    Some(LP { hi: if anchor { f32::NEG_INFINITY } else { f32::INFINITY }, ..LP::formula(id) })
 }
 
 fn formula_node(id: u32) -> Option<Rc<Node>> {
@@ -1080,6 +1285,18 @@ pub(crate) fn combine(a: &LP, x: f32, b: &LP, y: f32) -> Option<LP> {
 }
 
 impl LP {
+    /// True for a length with `anchor()` or `anchor-size()`.
+    pub fn has_anchor(&self) -> bool {
+        self.hi == f32::NEG_INFINITY && self.formula_id().is_some()
+    }
+
+    /// The length with a number of pixels in the place of each anchor function. `None`: a function has no anchor and no
+    /// fallback.
+    pub fn place_anchors(&self, find: &mut dyn FnMut(&AnchorFn) -> Option<f32>) -> Option<LP> {
+        let node = formula_node(self.formula_id()?)?.place_anchors(find)?;
+        Some(Calc { node: node.simplify(), non_negative: false }.length(&Ctx::new(16.0, 16.0, 0.0, 0.0), 0.0))
+    }
+
     /// The calculation of the length. `None`: the formula is not in the table.
     fn node(&self) -> Option<Node> {
         if let Some(id) = self.formula_id() {
@@ -1118,7 +1335,12 @@ impl Calc {
     /// Parses a math function after its name. The result has one of the types in `kinds`. An error also for a formula
     /// with too many parts.
     pub fn parse(name: &str, input: &mut Parser, percent: Percent, kinds: &[Kind]) -> PR<(Calc, Kind)> {
-        let (node, ty) = input.parse_nested_block(|i| Reader { percent, size: false }.call(name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())?;
+        Calc::parse_with(name, input, percent, kinds, AnchorUse::No)
+    }
+
+    /// The same for a property that accepts anchor functions.
+    pub fn parse_with(name: &str, input: &mut Parser, percent: Percent, kinds: &[Kind], anchor: AnchorUse) -> PR<(Calc, Kind)> {
+        let (node, ty) = input.parse_nested_block(|i| Reader { percent, size: false, anchor }.call(name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())?;
         let kind = Kind::of(ty).filter(|k| kinds.contains(k)).ok_or(())?;
         if node.has_percent() {
             // The form of a value does not depend on the element, if no unit is zero.
@@ -1132,7 +1354,7 @@ impl Calc {
 
     /// Parses the calculation of `calc-size()`: a length of the form `size * a + b`.
     pub fn parse_size(input: &mut Parser) -> PR<Calc> {
-        let (node, ty) = Reader { percent: Percent::OfLength, size: true }.sum(input)?;
+        let (node, ty) = Reader { percent: Percent::OfLength, size: true, anchor: AnchorUse::No }.sum(input)?;
         input.expect_exhausted().map_err(|_| ())?;
         node.size_use().ok_or(())?;
         let calc = Calc { node, non_negative: false };
@@ -1194,10 +1416,10 @@ pub fn text(input: &mut Parser) -> Option<String> {
     input
         .try_parse(|i| {
             let name = match i.next_including_whitespace() {
-                Ok(Token::Function(name)) if is_math(name) => name.clone(),
+                Ok(Token::Function(name)) if is_math(name) || anchor_function(name).is_some() => name.clone(),
                 _ => return Err(()),
             };
-            i.parse_nested_block(|i| Reader { percent: Percent::OfLength, size: true }.call(&name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
+            i.parse_nested_block(|i| Reader { percent: Percent::OfLength, size: true, anchor: AnchorUse::Inset }.call(&name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
         })
         .ok()
         .map(|(node, _)| function_text(&node.simplify()))
@@ -1206,7 +1428,7 @@ pub fn text(input: &mut Parser) -> Option<String> {
 /// The text of a calculation with its function.
 fn function_text(node: &Node) -> String {
     match node {
-        Node::Call(..) => node.text(),
+        Node::Call(..) | Node::Anchor(_) => node.text(),
         node => format!("calc({})", node.text()),
     }
 }

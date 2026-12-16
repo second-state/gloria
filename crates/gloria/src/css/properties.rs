@@ -54,6 +54,8 @@ pub enum Sv {
     /// `container-name`. An empty list is `none`.
     Names(Vec<Rc<str>>),
     Quotes(Vec<(String, String)>),
+    /// A property of CSS Anchor Positioning.
+    Anchor(AnchorValue),
     /// `aspect-ratio`: the `auto` keyword and the ratio.
     Ratio(bool, Option<f32>),
     /// `background-repeat` of one layer: the modes of the two axes.
@@ -190,7 +192,14 @@ pub enum Syn {
     Size,
     /// The syntax of `Size`, and `calc-size()`: `width` and `height`.
     BoxSize,
+    /// The syntax of `Size`, and `anchor-size()`: the limits of `width` and `height`.
+    SizeLimit,
+    /// `auto` or a length, and `anchor-size()`.
     Margin,
+    /// The syntax of `Margin`, and `anchor()`.
+    Inset,
+    /// A property of CSS Anchor Positioning.
+    Anchor(AnchorSyn),
     Color,
     /// The value of `color-scheme`.
     ColorScheme,
@@ -396,16 +405,16 @@ properties! {
     Float, "float", float, false, kw!(Float);
     Clear, "clear", clear, false, kw!(Clear);
     BoxSizing, "box-sizing", box_sizing, false, kw!(BoxSizing);
-    Top, "top", top, false, Syn::Margin;
-    Right, "right", right, false, Syn::Margin;
-    Bottom, "bottom", bottom, false, Syn::Margin;
-    Left, "left", left, false, Syn::Margin;
+    Top, "top", top, false, Syn::Inset;
+    Right, "right", right, false, Syn::Inset;
+    Bottom, "bottom", bottom, false, Syn::Inset;
+    Left, "left", left, false, Syn::Inset;
     Width, "width", width, false, Syn::BoxSize;
     Height, "height", height, false, Syn::BoxSize;
-    MinWidth, "min-width", min_width, false, Syn::Size;
-    MinHeight, "min-height", min_height, false, Syn::Size;
-    MaxWidth, "max-width", max_width, false, Syn::Size;
-    MaxHeight, "max-height", max_height, false, Syn::Size;
+    MinWidth, "min-width", min_width, false, Syn::SizeLimit;
+    MinHeight, "min-height", min_height, false, Syn::SizeLimit;
+    MaxWidth, "max-width", max_width, false, Syn::SizeLimit;
+    MaxHeight, "max-height", max_height, false, Syn::SizeLimit;
     MarginTop, "margin-top", margin_top, false, Syn::Margin;
     MarginRight, "margin-right", margin_right, false, Syn::Margin;
     MarginBottom, "margin-bottom", margin_bottom, false, Syn::Margin;
@@ -537,6 +546,13 @@ properties! {
     CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
     ContainerType, "container-type", container_type, false, kw!(ContainerType);
     ContainerName, "container-name", container_name, false, Syn::ContainerNames;
+    AnchorName, "anchor-name", anchor.names, false, Syn::Anchor(AnchorSyn::Names);
+    AnchorScope, "anchor-scope", anchor.scope, false, Syn::Anchor(AnchorSyn::Scope);
+    PositionAnchor, "position-anchor", anchor.anchor, false, Syn::Anchor(AnchorSyn::Anchor);
+    PositionArea, "position-area", anchor.area, false, Syn::Anchor(AnchorSyn::Area);
+    PositionTryFallbacks, "position-try-fallbacks", anchor.tries, false, Syn::Anchor(AnchorSyn::Tries);
+    PositionTryOrder, "position-try-order", anchor.order, false, Syn::Anchor(AnchorSyn::Order);
+    PositionVisibility, "position-visibility", anchor.visibility, false, Syn::Anchor(AnchorSyn::Visibility);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ImageOrientation, "image-orientation", inherited.image_orientation, true, kw!(ImageOrientation);
@@ -800,6 +816,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "gap" => vec![P::RowGap, P::ColumnGap],
         "place-items" => vec![P::AlignItems, P::JustifyItems],
         "place-self" => vec![P::AlignSelf, P::JustifySelf],
+        "position-try" => vec![P::PositionTryOrder, P::PositionTryFallbacks],
         "place-content" => vec![P::AlignContent, P::JustifyContent],
         "grid-row" => vec![P::GridRowStart, P::GridRowEnd],
         "grid-column" => vec![P::GridColumnStart, P::GridColumnEnd],
@@ -837,14 +854,14 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 67] = [
+pub const SHORTHANDS: [&str; 68] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "overscroll-behavior", "padding",
-    "padding-block", "padding-inline", "place-content", "place-items", "place-self", "scroll-margin", "scroll-margin-block",
+    "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
     "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
 
@@ -979,6 +996,27 @@ pub fn parse_with_sources(name: &str, text: &str) -> Option<(Vec<(Prop, PValue)>
 }
 
 /// Changes an alias or a name with a vendor prefix to the standard name.
+/// True for a declaration that an `@position-try` rule accepts: insets, margins, sizes, the alignment of the box
+/// itself, `position-anchor`, and `position-area` (CSS Anchor Positioning, section 6.4).
+pub(crate) fn position_try_takes(decl: &Decl) -> bool {
+    match decl {
+        Decl::Longhand(prop, _) => position_try_property(prop.name()),
+        Decl::WithVar(name, ..) => position_try_property(name),
+        Decl::Custom(..) => false,
+    }
+}
+
+/// True for the name of a longhand or of a shorthand that an `@position-try` rule accepts.
+pub(crate) fn position_try_property(name: &str) -> bool {
+    use Prop as P;
+    let takes = |p: &Prop| {
+        INSET.contains(p)
+            || MARGIN.contains(p)
+            || matches!(p, P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::AlignSelf | P::JustifySelf | P::PositionAnchor | P::PositionArea)
+    };
+    Prop::from_name(canonical_name(name)).is_some_and(|p| takes(&p)) || shorthand(name).is_some_and(|l| l.iter().all(takes))
+}
+
 pub fn canonical_name(name: &str) -> &str {
     let name = match name {
         "word-wrap" => "overflow-wrap",
@@ -1107,7 +1145,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                     .map(|c| Sv::CalcSize(Box::new(c)))
                     .map_err(|_| ())
             })
-            .or_else(|_| parse_longhand(Syn::Size, input, quirk)),
+            .or_else(|_| parse_longhand(Syn::SizeLimit, input, quirk)),
+        Syn::SizeLimit => {
+            let state = input.state();
+            parse_longhand(Syn::Size, input, quirk).or_else(|_| {
+                input.reset(&state);
+                parse_anchor_len(input, AnchorUse::Size, true).map(Sv::Len)
+            })
+        }
         Syn::Size => kw(
             input,
             &[
@@ -1149,7 +1194,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 })
                 .map(Sv::Len)
         }),
-        Syn::Margin => kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)),
+        Syn::Margin | Syn::Inset => {
+            let state = input.state();
+            kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)).or_else(|_| {
+                input.reset(&state);
+                parse_anchor_len(input, if matches!(syn, Syn::Inset) { AnchorUse::Inset } else { AnchorUse::Size }, false).map(Sv::Len)
+            })
+        }
+        Syn::Anchor(syn) => crate::style::parse_anchor(syn, input).map(Sv::Anchor),
         Syn::Color => parse_color(input).map(Sv::Color),
         Syn::ColorScheme => parse_color_scheme(input).map(Sv::Kw),
         Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
@@ -2852,6 +2904,13 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "transition" => parse_transition(input, out),
         "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "position-try" => {
+            // `<'position-try-order'>? <'position-try-fallbacks'>`.
+            let order = input.try_parse(|i| parse_longhand(Syn::Anchor(AnchorSyn::Order), i, false));
+            out.push((P::PositionTryOrder, order.unwrap_or(Sv::Anchor(AnchorValue::Order(TryOrder::Normal)))));
+            out.push((P::PositionTryFallbacks, parse_longhand(Syn::Anchor(AnchorSyn::Tries), input, quirk)?));
+            Ok(())
+        }
         "container" => {
             // `<'container-name'> [ / <'container-type'> ]?`.
             let names = parse_longhand(Syn::ContainerNames, input, quirk)?;

@@ -1,0 +1,55 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+.cb{position:relative;width:200px;height:100px;border:2px solid;margin:3px 0 0 5px}
+.a{position:absolute;left:60px;top:40px;width:50px;height:20px;anchor-name:--a}
+.p{position:absolute;position-anchor:--a;width:30px;height:10px}
+@position-try --right { position-area: right; width: 12px }
+@position-try --low { position-area: none; inset: auto; top: anchor(bottom); left: anchor(left); margin: 4px 0 0 2px; height: 7px }
+@position-try --wide { position-area: bottom; width: 190px }
+@position-try --b { position-anchor: --b }
+@position-try --center { position-area: bottom; justify-self: start; align-self: end }
+[popover]{margin:0;border:0;padding:0;width:40px;height:20px;inset:auto}
+button{width:50px;height:10px;border:0;padding:0;margin:0;display:block}
+</style>
+<body></body>
+<script src=lib.js></script><script>
+const wait=()=>new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(r,20))));
+test(async () => {
+const box=(html)=>{document.body.innerHTML=html; return document.body.querySelector('.cb')};
+const rel=(e,cb)=>{const r=e.getBoundingClientRect(),c=cb.getBoundingClientRect();return [r.x-c.x-cb.clientLeft,r.y-c.y-cb.clientTop,r.width,r.height].map((v)=>Math.round(v*100)/100).join(' ')};
+const one=(name,as,style,content='',cbs='')=>{const cb=box(`<div class=cb style="${cbs}"><div class=a style="${as}"></div><div class=p style="${style}">${content}</div></div>`);const p=cb.querySelector('.p');out(name+': '+rel(p,cb));return p;};
+const places={mid:'',tl:'left:0;top:0',br:'left:150px;top:80px',tr:'left:150px;top:0',bl:'left:0;top:80px',top:'top:0',bottom:'top:80px',big:'left:10px;top:10px;width:180px;height:80px'};
+for (const [pn,ps] of Object.entries(places)) {
+  for (const area of ['top','bottom','left','right','top left','bottom right','bottom span-right','top span-left','span-all left'])
+    for (const f of ['flip-block','flip-inline','flip-block, flip-inline, flip-block flip-inline','flip-start','--right, --low','--wide, flip-block'])
+      one(`${pn} ${area}; ${f}`,ps,`position-area:${area};position-try-fallbacks:${f}`);
+  for (const f of ['flip-block','flip-inline','flip-start','flip-block flip-inline','--right flip-inline','--low flip-block','left, right','top, bottom','flip-x','flip-y','--none, flip-block'])
+    one(`${pn} anchor(); ${f}`,ps,`bottom:anchor(top);left:anchor(right);margin:1px 2px 3px 4px;position-try-fallbacks:${f}`);
+}
+for (const o of ['most-width','most-height','most-inline-size','most-block-size','normal']) for (const pn of ['mid','tl','br','top']) one(`order ${o} ${pn}`,places[pn],`width:auto;height:auto;position-area:top left;position-try:${o} bottom right, top right, bottom left`,'A');
+one('size flips','left:150px;top:80px','top:anchor(bottom);left:anchor(right);width:anchor-size(width);height:5px;position-try-fallbacks:flip-start, flip-block flip-inline');
+one('no fit','left:10px;top:10px;width:180px;height:80px','position-area:bottom;position-try-fallbacks:flip-block;height:50px');
+one('no area','top:80px','position-area:bottom;justify-self:end;position-try-fallbacks:flip-block;margin:1px 2px 3px 4px'); one('align','top:80px','position-area:bottom;position-try-fallbacks:--center flip-block');
+one('percent','top:80px','position-area:bottom;height:50%;width:50%;position-try-fallbacks:flip-block'); one('min','top:80px','position-area:bottom;height:auto;min-height:8px;position-try-fallbacks:flip-block','A'); one('auto height','top:80px','position-area:bottom;height:auto;width:auto;position-try-fallbacks:flip-block','AA AA AA');
+one('vertical','top:80px','position-area:bottom;position-try-fallbacks:flip-inline','','writing-mode:vertical-rl'); one('vertical 2','top:80px','position-area:bottom;position-try-fallbacks:flip-block','','writing-mode:vertical-rl'); one('vertical 3','top:80px','position-area:bottom;position-try-fallbacks:flip-y;','','writing-mode:vertical-rl');
+one('inset','top:70px','position-area:bottom;top:8px;position-try-fallbacks:flip-block'); one('without an anchor','top:70px','left:190px;top:5px;position-anchor:none;position-try-fallbacks:flip-inline');
+{ const p=one('computed','top:80px','position-area:bottom;position-try-fallbacks:flip-block;margin-top:3px'); const c=getComputedStyle(p); out([c.positionArea,c.marginTop,c.marginBottom,c.top,c.bottom,c.width].join()); const q=one('computed 2','top:80px','top:anchor(bottom);left:3px;position-try-fallbacks:flip-block;margin-top:3px'); const d=getComputedStyle(q); out([d.positionArea,d.marginTop,d.marginBottom,d.top,d.bottom,d.left].join()); }
+// The option that fits stays, until it does not fit.
+{ const p=one('keep','top:80px','position-area:bottom;position-try-fallbacks:flip-block'); const cb=p.parentNode,a=cb.firstChild; await wait(); a.style.top='40px'; out('room on both sides: '+rel(p,cb)); await wait(); out('later: '+rel(p,cb)); a.style.top='3px'; out('no room above: '+rel(p,cb)); await wait(); a.style.top='40px'; out('again: '+rel(p,cb)); p.style.positionTryFallbacks='flip-block, left'; out('new list: '+rel(p,cb)); }
+// The scroll offset of a container between the anchor and the box.
+{ const cb=box('<div class=cb style="height:150px"><div id=s style="overflow:auto;width:150px;height:100px"><div style="width:400px;height:400px;position:relative"><div class=a></div></div></div><div class=p id=p style="position-area:bottom"></div><div class=p id=q style="left:anchor(right);top:anchor(bottom)"></div><div class=p id=r style="left:anchor(--a right);top:anchor(--a bottom);position-anchor:none"></div><div class=p id=t style="top:anchor(top);left:0"></div><div class=p id=u style="position-area:bottom;position-try-fallbacks:flip-block"></div><div class=p id=v style="position-area:bottom;position-visibility:always"></div></div>');
+  const all=async(n)=>{await wait();out(n+' '+['p','q','r','t','u','v'].map((i)=>rel(document.getElementById(i),cb)).join('; ')+' '+['p','q','v'].map((i)=>document.getElementById(i).checkVisibility({visibilityProperty:true,opacityProperty:true})).join())};
+  await all('scroll 0'); s.scrollTo(0,10); await all('scroll 10'); s.scrollTo(20,30); await all('scroll 30'); s.scrollTo(0,70); await all('scroll 70'); s.scrollTo(0,150); await all('scroll 150'); s.scrollTo(0,0); await all('scroll back'); }
+// A box in the scroll container, and a box whose containing block is the scroll container.
+{ const cb=box('<div class=cb><div id=s style="overflow:auto;width:150px;height:100px;position:relative"><div style="width:400px;height:400px"><div class=a style="position:relative"></div></div><div class=p id=p style="position-area:bottom"></div><div class=p id=q style="position-area:bottom;position-try-fallbacks:flip-block"></div></div></div>');
+  s.scrollTo(0,30); await wait(); out('in the container '+rel(p,cb)+'; '+rel(q,cb)); s.scrollTo(0,60); await wait(); out('in the container 60 '+rel(p,cb)+'; '+rel(q,cb)); }
+// Popovers.
+const pop=(name,attrs,style,after='')=>{document.body.innerHTML=`<div style="height:30px"></div><button id=b style="margin-left:100px" popovertarget=o></button><div id=o popover ${attrs} style="${style}"></div>${after}`;};
+for (const st of ['','position-area:bottom span-right','position-area:top','position-area:bottom;margin:auto','left:anchor(right);top:anchor(top)','left:anchor(right);top:anchor(top);position-anchor:auto','position-anchor:auto;position-area:right','justify-self:anchor-center;top:anchor(bottom)','justify-self:anchor-center;position-anchor:auto;top:anchor(bottom)','width:anchor-size(width);position-anchor:auto']) { pop('',' ',st); b.click(); out('popover '+st+': '+rect(o)); o.hidePopover(); o.showPopover(); out('   no source: '+rect(o)); o.hidePopover(); o.showPopover({source:b}); out('   source: '+rect(o)); }
+pop('','','position-area:bottom;position-anchor:auto;position-try-fallbacks:flip-block','<div style="height:2000px"></div>'); b.click(); out('page '+rect(o)); scrollTo(0,20); await wait(); out('page 20 '+rect(o)+' '+rect(b)); scrollTo(0,300); await wait(); out('page 300 '+rect(o)+' '+rect(b)); scrollTo(0,0); await wait(); out('page 0 '+rect(o)); 
+pop('','','position-area:bottom;position-anchor:auto;position-try-fallbacks:flip-block','<div style="height:2000px"></div>'); b.previousSibling.style.height='590px'; b.click(); out('end '+rect(o)+' '+rect(b)); scrollTo(0,100); await wait(); out('end 100 '+rect(o)+' '+rect(b)); scrollTo(0,0); await wait(); out('end 0 '+rect(o)+' '+rect(b));
+pop('','','position-area:bottom;width:100px'); o.innerHTML='<button id=c style="margin:2px" popovertarget=n>A</button><div popover id=n style="position-area:right span-bottom"></div>'; b.click(); c.click(); out('sub menu '+rect(o)+' '+rect(n));
+pop('','','position-area:bottom'); b.style.position='fixed'; b.style.top='50px'; b.after(Object.assign(document.createElement('div'),{style:'height:2000px'})); b.click(); scrollTo(0,40); await wait(); out('fixed anchor '+rect(o)+' '+rect(b)); scrollTo(0,0);
+pop('','','position-area:bottom;position:absolute','<div style="height:2000px"></div>'); b.click(); scrollTo(0,10); await wait(); out('absolute popover '+rect(o)+' '+rect(b)); scrollTo(0,0);
+});
+</script>

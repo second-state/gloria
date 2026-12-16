@@ -199,7 +199,7 @@ pub struct LayoutBox {
     pub style: Rc<ComputedStyle>,
     pub node: Option<NodeId>,
     pub kind: BoxKind,
-    pub children: Vec<LayoutBox>,
+    pub children: Kids,
     pub control: Option<Control>,
     pub fieldset: Fieldset,
     /// `colspan` and `rowspan` of a table cell; the `span` of a column. A `rowspan` of 0 is a cell that grows
@@ -222,21 +222,106 @@ pub struct LayoutBox {
     pub empty: Option<Box<LayoutBox>>,
 }
 
+/// The children of a box. The boxes that the layout makes for the position options of an anchored box share the list
+/// (`super::anchor`).
+#[derive(Debug)]
+pub enum Kids {
+    Own(Vec<LayoutBox>),
+    Shared(Rc<Vec<LayoutBox>>),
+}
+
+impl Kids {
+    /// The children, if no other box has them.
+    pub fn take(&mut self) -> Vec<LayoutBox> {
+        match std::mem::replace(self, Kids::Own(Vec::new())) {
+            Kids::Own(list) => list,
+            Kids::Shared(list) => Rc::try_unwrap(list).unwrap_or_default(),
+        }
+    }
+
+    /// Puts the list into a form that another box can have too.
+    fn share(&mut self) {
+        *self = Kids::Shared(Rc::new(self.take()));
+    }
+}
+
+impl From<Vec<LayoutBox>> for Kids {
+    fn from(list: Vec<LayoutBox>) -> Kids {
+        Kids::Own(list)
+    }
+}
+
+impl std::ops::Deref for Kids {
+    type Target = Vec<LayoutBox>;
+    fn deref(&self) -> &Vec<LayoutBox> {
+        match self {
+            Kids::Own(list) => list,
+            Kids::Shared(list) => list,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Kids {
+    fn deref_mut(&mut self) -> &mut Vec<LayoutBox> {
+        match self {
+            Kids::Own(list) => list,
+            Kids::Shared(list) => Rc::get_mut(list).expect("only the builder changes the list, and it makes no copy"),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Kids {
+    type Item = &'a LayoutBox;
+    type IntoIter = std::slice::Iter<'a, LayoutBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Kids {
+    type Item = &'a mut LayoutBox;
+    type IntoIter = std::slice::IterMut<'a, LayoutBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 impl Drop for LayoutBox {
     /// Free the descendants with a list of work, not with recursion (see `Fragment`).
     fn drop(&mut self) {
         super::meter::sub(self.own_bytes());
-        let mut work = std::mem::take(&mut self.children);
+        if matches!(&self.children, Kids::Own(list) if list.is_empty()) {
+            return;
+        }
+        let mut work = self.children.take();
         while let Some(mut b) = work.pop() {
-            work.append(&mut b.children);
+            work.append(&mut b.children.take());
         }
     }
 }
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0, line: None, empty: None };
+        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0, line: None, empty: None };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
+        super::meter::add(b.own_bytes());
+        b
+    }
+
+    /// The same box with another style. `None`: the children are not in a form that two boxes can have.
+    pub(super) fn with_style(&self, style: Rc<ComputedStyle>, children: Option<Kids>) -> Option<LayoutBox> {
+        let children = match (children, &self.children) {
+            (Some(children), _) => children,
+            (None, Kids::Shared(list)) => Kids::Shared(list.clone()),
+            (None, Kids::Own(list)) => return list.is_empty().then(|| self.copy(style, Vec::new().into())),
+        };
+        Some(self.copy(style, children))
+    }
+
+    fn copy(&self, style: Rc<ComputedStyle>, children: Kids) -> LayoutBox {
+        let empty = self.empty.as_ref().map(|e| Box::new(e.copy(style.clone(), Vec::new().into())));
+        let (line, control) = (self.line.clone(), self.control.clone());
+        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, cjk: self.cjk, order: self.order, line, empty };
         super::meter::add(b.own_bytes());
         b
     }
@@ -369,11 +454,13 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     let mode = crate::direction::principal_mode(dom);
     modes(&mut root, mode, Some(mode));
     number(&mut root, 0);
+    share(&mut root);
     let mut top = builder.top_layer();
     let mut next = TOP_ORDER;
     for b in &mut top {
         modes(b, mode, None);
         next = number(b, next);
+        share(b);
     }
     Some(Boxes { root, top, derived: builder.derived.into_inner() })
 }
@@ -466,7 +553,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
             super::meter::add(super::meter::STYLE);
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
-            inner.children = std::mem::take(&mut b.children);
+            inner.children = b.children.take().into();
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
             facade.children.push(inner);
             b.children.push(facade);
@@ -489,6 +576,24 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
         for c in &mut b.children {
             work.push((c, own, None));
         }
+    }
+}
+
+/// Lets the layout copy the boxes that can have position options (`super::anchor`).
+fn share(root: &mut LayoutBox) {
+    if !crate::css::math::has_anchor_functions() {
+        return;
+    }
+    let mut work = vec![root];
+    while let Some(b) = work.pop() {
+        if super::anchor::is_anchored(b) {
+            if let (BoxKind::Orthogonal, Some(inner)) = (&b.kind, b.children.first_mut()) {
+                inner.children.share();
+            } else {
+                b.children.share();
+            }
+        }
+        work.extend(&mut b.children);
     }
 }
 
@@ -1189,7 +1294,7 @@ impl Builder<'_> {
             }
             return self.split_inline(b, children);
         }
-        b.children = self.fix_children(&b, children);
+        b.children = self.fix_children(&b, children).into();
         self.mark_first_line(node, &mut b);
         vec![b]
     }
@@ -1251,8 +1356,8 @@ impl Builder<'_> {
         if legend.kind == BoxKind::Inline {
             // The rendered legend is a block.
             legend.kind = BoxKind::Block;
-            let parts = std::mem::take(&mut legend.children);
-            legend.children = self.fix_children(&legend, parts);
+            let parts = legend.children.take();
+            legend.children = self.fix_children(&legend, parts).into();
         }
         let display = match b.kind {
             BoxKind::Flex => Display::Flex,
@@ -1261,10 +1366,10 @@ impl Builder<'_> {
         };
         let mut content = LayoutBox::new(self.derive(&b.style, display, None, DerivedPart::Fieldset), None, b.kind.clone());
         let children = self.ruby_parts(&content, children);
-        content.children = self.fix_children(&content, children);
+        content.children = self.fix_children(&content, children).into();
         b.kind = BoxKind::Block;
         b.fieldset = Fieldset::Legend;
-        b.children = vec![legend, content];
+        b.children = vec![legend, content].into();
     }
 
     /// Puts the ruby boxes of the children of a box into pairs (`super::ruby`).
@@ -1277,7 +1382,7 @@ impl Builder<'_> {
                 let ruby = self.anonymous(style, Display::Ruby);
                 let marker = children.first().is_some_and(|c| matches!(c.kind, BoxKind::Marker(_))).then(|| children.remove(0));
                 let mut inner = LayoutBox::new(ruby.clone(), None, BoxKind::Inline);
-                inner.children = super::ruby::pairs(&ruby, self.wrap_table_parts(style, children), &anonymous);
+                inner.children = super::ruby::pairs(&ruby, self.wrap_table_parts(style, children), &anonymous).into();
                 marker.into_iter().chain([inner]).collect()
             }
             // The parent of the container makes the pairs.
@@ -1290,7 +1395,7 @@ impl Builder<'_> {
     fn split_inline(&self, mut b: LayoutBox, children: Vec<LayoutBox>) -> Vec<LayoutBox> {
         let is_block = |c: &LayoutBox| !c.is_inline_level() && !c.is_out_of_flow() && !c.is_floating();
         if !children.iter().any(is_block) {
-            b.children = children;
+            b.children = children.into();
             return vec![b];
         }
         let mut out = Vec::new();
@@ -1299,7 +1404,7 @@ impl Builder<'_> {
             if !run.is_empty() {
                 let mut part = LayoutBox::new(b.style.clone(), b.node, BoxKind::Inline);
                 part.set_line(b.line.as_deref().cloned());
-                part.children = std::mem::take(run);
+                part.children = std::mem::take(run).into();
                 out.push(part);
             }
         };
@@ -1342,8 +1447,8 @@ impl Builder<'_> {
                         }
                     }
                 }
-                let parts = std::mem::take(&mut b.children);
-                b.children = self.fix_children(&b, parts);
+                let parts = b.children.take();
+                b.children = self.fix_children(&b, parts).into();
                 out.push(b);
             }
         }
@@ -1421,7 +1526,7 @@ impl Builder<'_> {
             let mut button = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
             button.control = Some(Control::Button);
             let label = if self.dom.attr(node, "multiple").is_some() { "Choose Files" } else { "Choose File" };
-            button.children = self.fix_children(&button, vec![self.text_box(ps, None, label)]);
+            button.children = self.fix_children(&button, vec![self.text_box(ps, None, label)]).into();
             parts.push(button);
         }
         let label = match crate::dom::files(self.dom, node) {
@@ -1430,7 +1535,7 @@ impl Builder<'_> {
             files => format!("{} files", files.len()),
         };
         parts.push(self.text_box(style, None, &label));
-        b.children = self.fix_children(&b, parts);
+        b.children = self.fix_children(&b, parts).into();
         b
     }
 
@@ -1589,7 +1694,7 @@ impl Builder<'_> {
                     };
                     let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
                     b.control = Some(Control::Select { options, rows });
-                    b.children = self.children(node, style);
+                    b.children = self.children(node, style).into();
                     return Some(b);
                 }
                 let shown = dom.selected_index(node).and_then(|i| options.get(i).cloned()).unwrap_or_default();
@@ -1624,7 +1729,7 @@ impl Builder<'_> {
                 let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
                     if run.iter().any(|c| !c.is_collapsible_space()) {
                         let mut anon = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
-                        anon.children = std::mem::take(run);
+                        anon.children = std::mem::take(run).into();
                         out.push(anon);
                     }
                     run.clear();
@@ -1663,7 +1768,7 @@ impl Builder<'_> {
             if run.iter().any(|c| !c.is_collapsible_space()) {
                 let mut anon = LayoutBox::new(self.anonymous(style, display), None, kind.clone());
                 let kids = std::mem::take(run);
-                anon.children = self.fix_children(&anon, kids);
+                anon.children = self.fix_children(&anon, kids).into();
                 out.push(anon);
             }
             run.clear();
@@ -1695,7 +1800,7 @@ impl Builder<'_> {
             if !run.is_empty() {
                 let mut table = LayoutBox::new(self.anonymous(style, Display::Table), None, BoxKind::Table);
                 let kids = std::mem::take(run);
-                table.children = self.fix_children(&table, kids);
+                table.children = self.fix_children(&table, kids).into();
                 out.push(table);
             }
         };
@@ -1724,7 +1829,7 @@ impl Builder<'_> {
         let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
             if run.iter().any(|c| !c.is_collapsible_space() && !neutral(c)) {
                 let mut anon = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
-                anon.children = std::mem::take(run);
+                anon.children = std::mem::take(run).into();
                 out.push(anon);
             } else {
                 // Only white space, floats, and positioned boxes: they stay as block-level children.

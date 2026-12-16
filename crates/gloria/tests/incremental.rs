@@ -308,6 +308,16 @@ const CASES: &[(&str, &str)] = &[
          const r = new Range(); r.setStart(e.firstChild, j % 3); r.setEnd(e, e.childNodes.length); return r; }))));</script>",
     ),
     (
+        "anchors",
+        "<style>.a { anchor-name: --a } .b { anchor-name: --b, --a; transform: translateX(9px) } .on { position: absolute; position-anchor: --a; position-area: bottom right; position-try-fallbacks: flip-block, --t, left }
+         .hl { position: fixed; top: anchor(--b bottom); left: anchor(--a right, 30px); width: anchor-size(--a width, 40px) } span { position: absolute; position-anchor: --b; position-area: top span-all; position-visibility: no-overflow }
+         @position-try --t { position-area: center right; width: 60px } .on:hover { position-area: left } section { overflow: scroll; height: 60px; position: relative; anchor-scope: --b }
+         .s { position: absolute; inset: 0; align-self: center; justify-self: anchor-center } div:hover { anchor-name: --a }</style>
+         <section><p>one</p><p class=a>two</p><p>three</p><div class=on>four <span>five</span></div><p class=b>six</p></section><div class=a>seven</div><div class=hl>eight <i class=on>nine</i></div>
+         <p class=on>ten <b class=s>eleven</b></p><button popovertarget=x>open</button><div id=x popover style='position-area:bottom;margin:0'>menu <span class=a>item</span></div><p class=b>twelve</p>
+         <script>document.querySelector('section').scrollTop = 15</script>",
+    ),
+    (
         "display none",
         "<style>.a { display: none } .on > * { display: none } .b { display: contents } [hidden] + p { color: red } .hl { display: inline-block; transition: opacity 1s } div div { animation: k 1s infinite }
          @keyframes k { from { margin-left: 0 } to { margin-left: 30px } }</style>

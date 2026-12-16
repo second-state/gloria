@@ -1,18 +1,28 @@
 //! Pages whose scripts write lines about the layout and the styles. `tests/chrome/NAME.txt` has the lines of Chrome 159,
-//! and `tests/chrome/chrome.py` writes them.
+//! and `tests/chrome/chrome.py` writes them. A page that waits for frames needs real time in Chrome and the steps of the
+//! clock here: `anchor-2.txt` comes from Chrome without a virtual time.
 //!
 //! The text has the font "Gloria Blocks": `A` and `B` are 1 em wide, a space is 0.5 em wide, and a line is 1 em high.
 
-use gloria::host::{StdClock, TestEntropy};
+use gloria::host::{ManualClock, TestEntropy};
 use gloria::page::{Hosts, Page, Viewport};
 use gloria_ref::{load_page, CosmicText, FileNetwork, SharedText};
 use std::path::{Path, PathBuf};
 
 fn lines_of(path: &Path) -> String {
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
+    let clock = ManualClock::new();
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(clock.clone()), Box::new(TestEntropy::new()));
     let mut page = Page::new(hosts, Viewport { width: 800.0, height: 600.0, device_pixel_ratio: 1.0 });
     load_page(&mut page, &std::fs::read_to_string(path).unwrap(), &format!("file://{}", path.display()));
+    // The frames of a page that waits for them.
+    for _ in 0..400 {
+        if page.eval("document.getElementById('out') ? 'yes' : ''").is_ok_and(|v| v == "yes") {
+            break;
+        }
+        clock.advance(20.0);
+        page.pump();
+    }
     page.check_incremental().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     page.eval("document.getElementById('out').textContent").unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }

@@ -1,5 +1,6 @@
 //! Layout: from the box tree to the fragment tree.
 
+pub mod anchor;
 pub mod block;
 pub mod boxes;
 mod clamp;
@@ -190,6 +191,12 @@ pub struct LayoutCx<'a> {
     plain: Option<Rc<ComputedStyle>>,
     /// The box of the root element. A filter on it does not make a containing block. The pointer is only an identity.
     root: *const LayoutBox,
+    /// What the page gives for the boxes with an anchor, the end of the list of their position options, and the work that
+    /// the layout can do for them (`anchor`).
+    anchors: &'a anchor::AnchorInput<'a>,
+    alts: &'a anchor::Alts,
+    anchor_walk: usize,
+    option_room: usize,
 }
 
 /// The properties that select a font: the address of the family list, the weight, the style, and the address of the
@@ -207,8 +214,9 @@ type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport. `direction` is the principal direction of the
 /// document (`crate::direction::principal`): the direction of the viewport and of the initial containing block.
-/// `top_layer` has the boxes of the top layer (`tree::Boxes`).
-pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction) -> Fragment {
+/// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor.
+pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction, anchors: &anchor::AnchorInput) -> Fragment {
+    let alts = anchor::Alts::default();
     let mut cx = LayoutCx {
         text,
         viewport,
@@ -231,6 +239,10 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         spanners: None,
         plain: None,
         root: root as *const LayoutBox,
+        anchors,
+        alts: &alts,
+        anchor_walk: anchor::ROOM.0,
+        option_room: anchor::ROOM.1,
     };
     // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
     let mode = root.style.space;
@@ -1448,9 +1460,19 @@ impl<'a> LayoutCx<'a> {
     /// A box with `position: fixed` waits for the viewport or for a box with a transform or a filter (`all` is
     /// true there).
     pub fn resolve_abs(&mut self, mark: usize, frag: &mut Fragment, cb_rect: Rect, all: bool) {
+        if self.abs.len() > mark {
+            let page = frag.as_box().is_some_and(|b| b.role == "viewport");
+            self.resolve_abs_in(mark, frag, cb_rect, all, anchor::Index::default(), page);
+        }
+    }
+
+    /// `resolve_abs` with the anchors that are not in `frag`. `page`: the viewport scrolls the fragments in `frag`.
+    fn resolve_abs_in(&mut self, mark: usize, frag: &mut Fragment, cb_rect: Rect, all: bool, mut index: anchor::Index, page: bool) {
         let pending: Vec<AbsPending<'a>> = self.abs.drain(mark..).collect();
         let mut keep = Vec::new();
-        let cb_rtl = frag.as_box().is_some_and(|b| b.style.direction == Direction::Rtl);
+        let direction = frag.as_box().map_or(Direction::Ltr, |b| b.style.direction);
+        let cb_rtl = direction == Direction::Rtl;
+        let rect_in_frag = cb_rect;
         // The space of `frag` and of `cb_rect`: the logical space of the writing mode of the box.
         let space = frag.as_box().map_or(Mode::Htb, |b| b.style.space);
         let outer = GSize::new(frag.rect.width, frag.rect.height);
@@ -1465,13 +1487,24 @@ impl<'a> LayoutCx<'a> {
             let own = entry.b.style.space;
             let outer_own = own.size(space.size(outer));
             let (cb_rect, pos) = (flip::rerect(cb_rect, space, own, outer), flip::repoint(entry.pos, space, own, outer));
-            let mut child = self.layout_absolute(entry.b, cb_rect, cb_rtl && own == space, pos, entry.anchor);
+            let scrolls = page && entry.b.style.position != Position::Fixed;
+            let mut child = if anchor::is_anchored(entry.b) {
+                self.layout_anchored(&entry, frag, &mut index, rect_in_frag, scrolls)
+            } else {
+                let place = anchor::plain(entry.b, space, direction).map(|align| anchor::Placement { align, limit: cb_rect });
+                self.layout_absolute(entry.b, cb_rect, cb_rtl && own == space, pos, entry.anchor, place).0
+            };
             if all {
                 // This is the viewport or a box with a transform or a filter: it is also the containing block of the fixed boxes
                 // inside `child`.
                 // Their fragments are children of `child`, so that they paint in its stacking context.
                 let rect = Rect::new(cb_rect.x - child.rect.x, cb_rect.y - child.rect.y, cb_rect.width, cb_rect.height);
-                self.resolve_abs(inner_mark, &mut child, rect, true);
+                let mut inner = anchor::Index::default();
+                if own == space && self.abs[inner_mark..].iter().any(|e| anchor::is_anchored(e.b)) {
+                    self.index(&mut index, frag);
+                    inner = index.around(Point::new(child.rect.x, child.rect.y));
+                }
+                self.resolve_abs_in(inner_mark, &mut child, rect, true, inner, scrolls);
             } else {
                 // A fixed box inside `child` stays in the list for the viewport. Its position was relative to `child`.
                 let (dx, dy) = (child.rect.x, child.rect.y);
@@ -1490,11 +1523,17 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// Lays out one absolutely positioned box in a containing block that its parent knows (a grid area).
-    /// `cb_rect` and the result are relative to the border box of the fragment of the parent. `rtl` is true if
-    /// the parent is from right to left. `static_pos` and `anchor` are the static position (`AbsPending`).
-    pub fn layout_abs_in(&mut self, b: &'a LayoutBox, cb_rect: Rect, static_pos: Point, anchor: (f32, f32), rtl: bool) -> Fragment {
+    /// `cb_rect` and the result are relative to the border box of `frag`, the fragment of the parent.
+    /// `static_pos` and `anchor` are the static position (`AbsPending`).
+    pub fn layout_abs_in(&mut self, b: &'a LayoutBox, frag: &Fragment, cb_rect: Rect, static_pos: Point, anchor: (f32, f32)) -> Fragment {
         let inner_mark = self.abs.len();
-        let mut child = self.layout_absolute(b, cb_rect, rtl, static_pos, anchor);
+        let mut child = if anchor::is_anchored(b) {
+            self.layout_anchored(&AbsPending { b, pos: static_pos, anchor }, frag, &mut anchor::Index::default(), cb_rect, false)
+        } else {
+            let (space, direction) = frag.as_box().map_or((Mode::Htb, Direction::Ltr), |b| (b.style.space, b.style.direction));
+            let place = anchor::plain(b, space, direction).map(|align| anchor::Placement { align, limit: cb_rect });
+            self.layout_absolute(b, cb_rect, direction == Direction::Rtl, static_pos, anchor, place).0
+        };
         let (dx, dy) = (child.rect.x, child.rect.y);
         self.shift_abs(inner_mark, dx, dy);
         child.compute_overflow();
@@ -1502,8 +1541,9 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// Lays out one absolutely positioned box (CSS 2.2 sections 10.3.7 and 10.6.4). `cb_rtl` is true if the
-    /// containing block is from right to left. `anchor` is the point of the margin box at `static_pos`.
-    fn layout_absolute(&mut self, b: &'a LayoutBox, cb_rect: Rect, cb_rtl: bool, static_pos: Point, anchor: (f32, f32)) -> Fragment {
+    /// containing block is from right to left. `anchor` is the point of the margin box at `static_pos`. `place` is
+    /// the self-alignment of the box. The second result is the space between the insets.
+    fn layout_absolute(&mut self, b: &'a LayoutBox, cb_rect: Rect, cb_rtl: bool, static_pos: Point, anchor: (f32, f32), place: Option<anchor::Placement>) -> (Fragment, Rect) {
         let style = &b.style;
         let cb = Cb { width: cb_rect.width, height: Some(cb_rect.height) };
         let dims = self.dims(style, cb.width);
@@ -1512,6 +1552,9 @@ impl<'a> LayoutCx<'a> {
         let top = style.top.resolve(cb.height);
         let bottom = style.bottom.resolve(cb.height);
         let margin_h = dims.margin.horizontal();
+        // The self-alignment of an axis needs two insets. The box has the size of its content then.
+        let aligned = |axis: usize, sides: [Option<f32>; 2]| place.map(|p| p.align[axis]).filter(|a| *a != anchor::Align::Fill && sides.iter().all(Option::is_some));
+        let (align_x, align_y) = (aligned(0, [left, right]), aligned(1, [top, bottom]));
 
         // The width.
         let width = match &b.kind {
@@ -1526,7 +1569,7 @@ impl<'a> LayoutCx<'a> {
             }
             BoxKind::Replaced(r) => self.replaced_size(b, r, cb, &dims).width,
             _ => match (style.width.of_auto(), left, right) {
-                (Some(calc), Some(l), Some(r)) if self.control_size(b).0.is_none() && b.kind != BoxKind::Table => {
+                (Some(calc), Some(l), Some(r)) if align_x.is_none() && self.control_size(b).0.is_none() && b.kind != BoxKind::Table => {
                     let w = cb.width - l - r - margin_h - dims.bp_h();
                     let w = calc.used(w.max(0.0), Some(cb.width), dims.bp_h(), style.box_sizing);
                     let w = if style.width.is_auto() { self.limit_by_ratio(style, w, cb.height, &dims) } else { w };
@@ -1553,7 +1596,7 @@ impl<'a> LayoutCx<'a> {
         };
         // The height, if the offsets give it.
         let forced_h = match (style.height.of_auto(), top, bottom) {
-            (Some(calc), Some(t), Some(bt)) if !matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Table) => {
+            (Some(calc), Some(t), Some(bt)) if align_y.is_none() && !matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Table) => {
                 let h = cb_rect.height - t - bt - dims.margin.vertical() - dims.bp_v();
                 let h = calc.used(h.max(0.0), cb.height, dims.bp_v(), style.box_sizing);
                 Some(self.clamp_height(style, h, cb.height, &dims))
@@ -1565,7 +1608,15 @@ impl<'a> LayoutCx<'a> {
 
         // The horizontal position.
         let mut margin = dims.margin;
+        let limit = place.map_or(cb_rect, |p| p.limit).translate(-cb_rect.x, -cb_rect.y);
+        // An `auto` margin wins over the alignment.
+        let align_x = align_x.filter(|_| !style.margin_left.is_auto() && !style.margin_right.is_auto());
+        let align_y = align_y.filter(|_| !style.margin_top.is_auto() && !style.margin_bottom.is_auto());
         let x = match (left, right) {
+            (Some(l), Some(r)) if align_x.is_some() => {
+                let align = align_x.unwrap_or(anchor::Align::Fill);
+                margin.left + align.place((l, cb.width - r), bw + margin.horizontal(), (limit.x, limit.right()), cb_rtl)
+            }
             (Some(l), Some(r)) => {
                 let free = cb.width - l - r - bw;
                 let (ml, mr) = (style.margin_left.is_auto(), style.margin_right.is_auto());
@@ -1593,6 +1644,10 @@ impl<'a> LayoutCx<'a> {
             (None, None) => static_pos.x - cb_rect.x + dims.margin.left - anchor.0 * (bw + dims.margin.horizontal()),
         };
         let y = match (top, bottom) {
+            (Some(t), Some(bt)) if align_y.is_some() => {
+                let align = align_y.unwrap_or(anchor::Align::Fill);
+                margin.top + align.place((t, cb_rect.height - bt), bh + margin.vertical(), (limit.y, limit.bottom()), false)
+            }
             (Some(t), Some(bt)) => {
                 let free = cb_rect.height - t - bt - bh;
                 let (mt, mb) = (style.margin_top.is_auto(), style.margin_bottom.is_auto());
@@ -1624,7 +1679,8 @@ impl<'a> LayoutCx<'a> {
                 left: left.unwrap_or(x - margin.left),
             };
         }
-        frag
+        let [left, right, top, bottom] = [left, right, top, bottom].map(|v| v.unwrap_or(0.0));
+        (frag, Rect::new(cb_rect.x + left, cb_rect.y + top, cb_rect.width - left - right, cb_rect.height - top - bottom))
     }
 
     /// `relative_offset` for the fragment of the box. The fragment gets the used values of its offsets.

@@ -9,10 +9,12 @@ pub use crate::shape::ShapeValue;
 pub use crate::paint::BorderStyle;
 use std::rc::Rc;
 
+mod anchor;
 mod font;
 mod text;
 mod ui;
 
+pub use anchor::*;
 pub use font::*;
 pub use text::*;
 pub use ui::*;
@@ -216,16 +218,18 @@ keywords!(JustifyItems {
     End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
 });
 keywords!(JustifySelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start",
-    End = "end" | "self-end" | "flex-end", Left = "left", Right = "right", Center = "center", Baseline = "baseline",
+    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start", SelfStart = "self-start", FlexStart = "flex-start",
+    End = "end", SelfEnd = "self-end", FlexEnd = "flex-end", Left = "left", Right = "right", Center = "center",
+    Baseline = "baseline", AnchorCenter = "anchor-center",
 });
 keywords!(AlignItems {
     Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
     FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
 });
 keywords!(AlignSelf {
-    Auto = "auto", Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
-    FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
+    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start", SelfStart = "self-start", FlexStart = "flex-start",
+    End = "end", SelfEnd = "self-end", FlexEnd = "flex-end", Center = "center", Baseline = "baseline",
+    AnchorCenter = "anchor-center",
 });
 keywords!(AlignContent {
     Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
@@ -1946,6 +1950,8 @@ pub struct InheritedStyle {
     /// Not a property: the product of the `zoom` of the element and of the elements around it. The lengths of the
     /// style have this factor (`crate::zoom`).
     pub used_zoom: f32,
+    /// Not a property: the elements with `anchor-scope`.
+    pub anchor_scopes: Option<Rc<ScopeLink>>,
 }
 
 /// The properties of `ComputedStyle` that few elements set. No property of this group is inherited.
@@ -2058,6 +2064,7 @@ pub struct RarerStyle {
     pub container_type: ContainerType,
     /// `container-name`. An empty list is `none`.
     pub container_name: Rc<[Rc<str>]>,
+    pub anchor: Shared<AnchorStyle>,
     /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
     /// The times are in milliseconds.
     pub transition_property: Layers<TransitionProperty>,
@@ -2267,6 +2274,7 @@ impl RarerStyle {
             + layers_bytes(&self.animation_direction)
             + layers_bytes(&self.animation_fill_mode)
             + layers_bytes(&self.animation_play_state)
+            + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
     }
 }
@@ -2365,6 +2373,7 @@ impl ComputedStyle {
             counter_set: Rc::from(Vec::new()),
             container_type: ContainerType::Normal,
             container_name: Rc::from(Vec::new()),
+            anchor: Shared::new(AnchorStyle::initial()),
             transition_property: Layers::one(TransitionProperty::All),
             transition_duration: Layers::one(0.0),
             transition_delay: Layers::one(0.0),
@@ -2465,6 +2474,7 @@ impl ComputedStyle {
         let inherited = InheritedStyle {
             color_wide: None,
             used_zoom: 1.0,
+            anchor_scopes: None,
             text_fill_color: CssColor::Current,
             accent_color: None,
             image_orientation: ImageOrientation::FromImage,
@@ -2906,6 +2916,15 @@ impl ComputedStyle {
     /// True if the box does not show its content: `content-visibility: hidden`.
     pub(crate) fn skips_content(&self, inline: bool) -> bool {
         self.content_visibility == ContentVisibility::Hidden && self.containment(inline).has(Contain::SIZE)
+    }
+
+    /// True if the two styles give a box the same transforms. The transforms move an anchor.
+    pub(crate) fn same_transforms(&self, other: &ComputedStyle) -> bool {
+        self.transform == other.transform
+            && self.translate == other.translate
+            && self.rotate == other.rotate
+            && self.scale == other.scale
+            && self.transform_origin == other.transform_origin
     }
 
     /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.

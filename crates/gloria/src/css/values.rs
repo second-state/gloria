@@ -3,7 +3,7 @@
 use super::math::{is_math, Calc, Kind, Percent, Step};
 use cssparser::{Parser, Token};
 
-pub use super::math::dimension;
+pub use super::math::{dimension, AnchorUse};
 
 /// The result of a value parser. An error has no data: the declaration is dropped.
 pub type PR<T> = Result<T, ()>;
@@ -304,6 +304,14 @@ pub fn parse_len(input: &mut Parser, percent: bool, quirk: bool) -> PR<Len> {
         }
         _ => Err(()),
     }
+}
+
+/// Parses a length with `anchor()` or `anchor-size()`.
+pub fn parse_anchor_len(input: &mut Parser, anchor: AnchorUse, non_negative: bool) -> PR<Len> {
+    let name = input.expect_function().map_err(|_| ())?.clone();
+    let (mut calc, _) = Calc::parse_with(&name, input, Percent::OfLength, &[Kind::Length], anchor)?;
+    calc.non_negative = non_negative;
+    Ok(Len::Calc(Box::new(calc)))
 }
 
 /// Parses a length that is not negative. A negative result of a math function is zero.

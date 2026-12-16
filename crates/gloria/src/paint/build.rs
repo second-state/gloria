@@ -1163,6 +1163,9 @@ impl<'a> Builder<'a> {
         for c in children {
             match c.as_box() {
                 Some(b) if is_separate(b) => {
+                    if b.sticky.is_hidden() {
+                        continue;
+                    }
                     // A fixed box does not scroll with the viewport.
                     let fixed = viewport && b.style.position == Position::Fixed;
                     let off = if fixed { pos } else { child_off };

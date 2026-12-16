@@ -880,6 +880,8 @@ frame_core! {
     list: DisplayList = DisplayList::default(),
     content: Size = Size::default(),
     has_sticky: bool = false,
+    anchors: crate::layout::anchor::States = Default::default(),
+    new_anchors: Option<crate::layout::anchor::States> = None,
     scroll: Point = Point::default(),
     scroll_range: crate::paint::build::ScrollRange = Default::default(),
     scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
@@ -1254,6 +1256,10 @@ pub(crate) struct Core {
     pub(crate) content: Size,
     /// True if the fragment tree has a box with `position: sticky`.
     has_sticky: bool,
+    /// The position options of the boxes with an anchor (`layout::anchor`): the ones of the last frame, and the ones of
+    /// the last layout before a frame showed them.
+    anchors: crate::layout::anchor::States,
+    new_anchors: Option<crate::layout::anchor::States>,
     pub(crate) scroll: Point,
     /// The range of the scroll offset of the viewport.
     pub(crate) scroll_range: crate::paint::build::ScrollRange,
@@ -2574,6 +2580,8 @@ impl Core {
 
     /// Makes the fragment tree for the styles of now. Returns false if it is current.
     fn layout_pass(&mut self, dom: &mut Dom, rules: &RuleSet, foreign: bool) -> bool {
+        // A scroll can take away the room of a position option.
+        self.layout_dirty |= self.has_anchors() && self.move_boxes(dom).1;
         let laid_out = self.layout_dirty;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
         for _ in 0..3 {
@@ -2588,7 +2596,14 @@ impl Core {
             let size = Size::new(self.viewport.width, self.viewport.height);
             let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
-            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.as_mut(), size, direction));
+            let dom_now: &Dom = dom;
+            let anchors = crate::layout::anchor::AnchorInput {
+                scroll: self.scroll,
+                scroll_of: &|n| dom_now.scroll_offset(n),
+                states: &self.anchors,
+                sources: if crate::css::math::has_anchor_functions() { dom.document_data().top.sources() } else { Vec::new() },
+            };
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.as_mut(), size, direction, &anchors));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
             let derived = boxes.map(|b| b.derived);
             let (bytes, over) = crate::layout::meter::end();
@@ -2606,6 +2621,8 @@ impl Core {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
                 self.has_sticky = crate::layout::sticky::any(f);
+                let states = crate::layout::anchor::states(f);
+                self.new_anchors = Some(states).filter(|s| !s.is_empty() || !self.anchors.is_empty());
             }
             self.load_used_fonts();
         }
@@ -2646,6 +2663,7 @@ impl Core {
                 (Some(old), Some(new))
                     if !c.pseudo
                         && old.same_layout(&new)
+                        && (!self.has_anchors() || old.same_transforms(&new))
                         && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
                 {
                     c.pseudo_paint.push((old, new));
@@ -2766,12 +2784,26 @@ impl Core {
     /// Makes the offsets of the boxes with `position: sticky` current for the scroll offsets of now.
     /// Returns the sum of the sticky offsets that move each node. Paint and each read of a box position call it.
     pub(crate) fn update_sticky(&self, dom: &Dom) -> HashMap<NodeId, Point> {
+        self.move_boxes(dom).0
+    }
+
+    fn has_anchors(&self) -> bool {
+        self.new_anchors.is_some() || !self.anchors.is_empty()
+    }
+
+    /// The style of the position option of an element.
+    pub(crate) fn option_style(&self, n: NodeId) -> Option<Rc<crate::style::ComputedStyle>> {
+        self.new_anchors.as_ref().unwrap_or(&self.anchors).get(&n)?.style.clone()
+    }
+
+    /// `layout::sticky::update` for the fragments of now.
+    fn move_boxes(&self, dom: &Dom) -> (HashMap<NodeId, Point>, bool) {
         match self.current_fragment(dom) {
             Some(f) if self.has_sticky => {
                 let size = Size::new(self.viewport.width, self.viewport.height);
-                crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n))
+                crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n), self.new_anchors.is_some())
             }
-            _ => HashMap::new(),
+            _ => Default::default(),
         }
     }
 
@@ -3232,6 +3264,8 @@ impl Page {
             list: DisplayList::default(),
             content: Size::default(),
             has_sticky: false,
+            anchors: Default::default(),
+            new_anchors: None,
             scroll: Point::default(),
             scroll_range: Default::default(),
             scroll_areas: HashMap::new(),
@@ -4938,6 +4972,9 @@ impl Page {
         self.c.layout_retry = true;
         self.c.update_layout(&mut self.dom);
         self.c.layout_retry = false;
+        if let Some(anchors) = self.c.new_anchors.take() {
+            self.c.anchors = anchors;
+        }
         self.flush_requests();
         if old_title != self.c.title {
             self.events.push(PageEvent::TitleChanged { title: self.c.title.clone() });

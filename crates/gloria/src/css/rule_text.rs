@@ -251,7 +251,7 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
             return Err(error);
         }
         if self.place == Place::Style && !nests {
-            self.misplaced |= matches!(&*name, "import" | "namespace" | "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style");
+            self.misplaced |= matches!(&*name, "import" | "namespace" | "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" | "position-try");
             return Err(error);
         }
         if self.place == Place::Page || MARGINS.contains(&&*name) {
@@ -300,6 +300,7 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
                 };
                 ("keyframes", vec![Some(identifier(&name)), Some(name)])
             }
+            "position-try" => ("position-try", vec![crate::style::parse_dashed(input).ok().map(|n| identifier(&n))]),
             "page" => ("page", vec![page_selector(input)]),
             "property" | "counter-style" => {
                 // The parser of the sheets reads the rule (`$.propertyRule`, `$.counterRule`).

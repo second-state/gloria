@@ -5,6 +5,9 @@ Usage: CHROME=/path/to/chrome python3 crates/gloria-ref/tests/chrome/chrome.py [
 
 Each page has a script that writes lines of text (`lib.js`). `NAME.txt` has the lines of Chrome, and
 `chrome_pages.rs` compares the lines of Gloria with them.
+
+`anchor-2.html` waits for real frames, and the virtual time of this script gives it none: open the page in Chrome and
+copy its lines.
 """
 import glob, html, os, re, subprocess, sys, tempfile
 
@@ -22,7 +25,8 @@ def lines_of(page):
 
 
 def main():
-    for page in sys.argv[1:] or sorted(glob.glob(os.path.join(HERE, '*.html'))):
+    pages = [p for p in sorted(glob.glob(os.path.join(HERE, '*.html'))) if not p.endswith('anchor-2.html')]
+    for page in sys.argv[1:] or pages:
         page = os.path.abspath(page)
         with open(page[:-5] + '.txt', 'w') as f:
             f.write(lines_of(page) + '\n')

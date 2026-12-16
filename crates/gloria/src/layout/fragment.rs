@@ -2,7 +2,6 @@
 
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::{Edges, Point, Rect};
-use std::cell::Cell;
 use crate::host::FontId;
 use crate::matrix::Matrix4;
 use crate::paint::ImageId;
@@ -122,8 +121,9 @@ pub struct BoxFrag {
     pub last_baseline: Option<f32>,
     /// The scrollable overflow rectangle, relative to the border box of this fragment.
     pub overflow: Rect,
-    /// The offset of a box with `position: sticky` for the current scroll offsets. `layout::sticky::update` sets it.
-    pub sticky: Cell<Point>,
+    /// The offset of a box with `position: sticky`, or of a box with an anchor, for the current scroll offsets.
+    /// `layout::sticky::update` sets it.
+    pub sticky: super::anchor::Moves,
     /// The writing mode of the content of the box. `None` is `horizontal-tb`, and it is the value during the
     /// layout: `super::flip` sets the mode when the fragment goes into the physical space.
     pub flow: Option<crate::writing::Mode>,
@@ -180,11 +180,30 @@ impl Fragment {
             + match &self.kind {
                 FragKind::Box(b) => {
                     let slice = b.slice.as_ref().map_or(0, |_| std::mem::size_of::<Slice>() + BLOCK);
-                    std::mem::size_of::<BoxFrag>() + BLOCK + slice
+                    std::mem::size_of::<BoxFrag>() + BLOCK + slice + b.sticky.bytes()
                 }
                 FragKind::Line => 0,
                 FragKind::Text(t) => std::mem::size_of::<TextFrag>() + 2 * BLOCK + t.text.capacity(),
             }
+    }
+
+    /// Gives a box fragment the data of its anchor.
+    pub(super) fn set_anchor(&mut self, data: super::anchor::AnchorFrag) {
+        super::meter::sub(self.own_bytes());
+        if let Some(b) = self.as_box_mut() {
+            b.sticky.anchor = Some(Box::new(data));
+        }
+        super::meter::add(self.own_bytes());
+    }
+
+    /// The number of fragments in the tree.
+    pub(super) fn count(&self) -> usize {
+        let (mut n, mut work) = (0, vec![self]);
+        while let Some(f) = work.pop() {
+            n += 1;
+            work.extend(&f.children);
+        }
+        n
     }
 
     /// The position of the fragment in the border box of its parent, with the offset of `position: sticky`.

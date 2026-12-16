@@ -37,6 +37,8 @@ pub enum BlockKind {
     /// The properties of a keyframe: no `!important`, and no property of an animation but its timing function
     /// (CSS Animations 1, section 4).
     Keyframe,
+    /// The properties of an `@position-try` rule.
+    PositionTry,
 }
 
 impl BlockKind {
@@ -45,6 +47,7 @@ impl BlockKind {
         match kind {
             "font-face" => BlockKind::FontFace,
             "keyframe" => BlockKind::Keyframe,
+            "position-try" => BlockKind::PositionTry,
             _ => BlockKind::Style,
         }
     }
@@ -184,6 +187,9 @@ impl Block {
         }
         if self.kind == BlockKind::FontFace {
             return Some(vec![(name.to_string(), Value::Text(super::rule_text::descriptor_value(name, value)?))]);
+        }
+        if self.kind == BlockKind::PositionTry && !super::properties::position_try_property(name) {
+            return None;
         }
         let mut list = expand(name, value)?;
         if self.kind == BlockKind::Keyframe {

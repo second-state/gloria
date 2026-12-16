@@ -2251,6 +2251,52 @@ rendered legend is the first `legend` child that does not float and is in the fl
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
   (CSS Sizing 3, section 2.1).
 
+### Anchor positioning
+
+The values are in `style/anchor.rs`, and the layout is in `layout/anchor.rs` (CSS Anchor Positioning 1). The pages
+`anchor.html` and `anchor-2.html` of `crates/gloria-ref/tests/chrome` have the rectangles of Chrome. The lines of
+`anchor-2.html` need real frames in Chrome, because a frame records the last successful option: `chrome.py` does not
+write that file. The other tests are in `crates/gloria/tests/anchor.rs`.
+
+**The properties.** `anchor-name`, `anchor-scope`, `position-anchor`, `position-area`, `position-try` with its two
+longhands, and `position-visibility` are in `AnchorStyle`, a block that only a style with one of them has. `anchor()` and
+`anchor-size()` are in the formula of a length (`math::AnchorFn`). The cascade keeps them, because only the layout knows
+the anchors. For a box that is not absolutely positioned, the cascade replaces each function with its fallback
+(`cascade::finish_anchors`). Without a fallback, the property has its initial value.
+
+**The anchor.** The positioned boxes of a containing block get their places after the layout of its content
+(`LayoutCx::resolve_abs_in`). `anchor::Index` then finds the fragments with a name below the containing block. The last
+fragment with the name counts, as in Chrome. A positioned box is an anchor only for the boxes after it. The implicit
+anchor is the element that opened the popover. An inline element has the rectangle around its fragments, and the
+transforms between the anchor and the containing block count.
+
+**The place.** `position-area` gives the cell of the grid that the edges of the containing block and of the anchor make.
+The insets and the `auto` margins apply in this cell, and the self-alignment puts the box beside the anchor
+(`anchor::Align`). The box moves to stay in the containing block. `align-self` and `justify-self` also apply to a box
+without an anchor if it has the two insets of the axis. `anchor-center` is a value of these two properties.
+
+**The options.** Each item of `position-try-fallbacks` is a copy of the box with another style (`anchor::Alts`): the layout
+keeps its results for the address of a box. The copies share their children (`tree::Kids`). The first option that does
+not leave its cell wins. If no option fits, the box has its own style. `getComputedStyle` gives the values of the option.
+The state of a box (`AnchorState`) is in `page::Core`. The option of the last frame stays while it fits.
+
+**The scroll offsets.** A scroll makes no layout. The fragment has the list of the scroll containers between the box and
+its default anchor (`AnchorFrag`), and `layout::sticky::update` moves the box with the code that moves a sticky box. If
+the option does not fit at the new place, the next update makes a layout. `position-visibility` is in the same function:
+the paint and the hit test do not see a hidden box.
+
+**The limits for input that is not trusted.** A box has at most 64 options. The options of one layout make at most
+1 Mi fragments, and the search for the anchors visits at most 1 Mi fragments. After that, a box has its own style or no
+anchor. At most 64 scroll containers and 64 scopes of `anchor-scope` count.
+
+**Not implemented, and differences.**
+
+- `safe` and `unsafe` in the alignment, and `anchor-size()` in `calc-size()`.
+- `CSSPositionTryDescriptors`: the `style` of a `CSSPositionTryRule` is a `CSSStyleDeclaration`.
+- Only the default anchor moves the box when a container scrolls. A box that names two anchors follows the default one.
+- A pseudo-element with an anchor does not keep its last option.
+- A transform of an anchor in vertical writing does not count.
+
 ### The content keywords of a size
 
 `width`, `min-width`, `max-width`, and `flex-basis` take `min-content`, `max-content`, `fit-content`, and
@@ -6672,7 +6718,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
@@ -6771,10 +6817,8 @@ press on its button does not. A dialog with `closedby=any` closes in the same wa
 `close`, `request-close`, and for a name that starts with `--` (only the event). A button of a form with a command and
 without a `type` does nothing, as in Chrome.
 
-Not implemented: CSS Anchor Positioning (`anchor-name`, `position-anchor`, `anchor()`, `anchor-size()`, `position-area`,
-`position-try-fallbacks`). `CSS.supports` is false for each of them, so a page uses its script. A part of it is worse than
-nothing: a popover is in the top layer and its anchor scrolls with the document, so the place of the popover must follow
-the scroll offset without a layout, and the fallbacks are selected again when the space changes.
+**The implicit anchor.** The element that opened a popover (the button, or `source` of `showPopover`) is the implicit
+anchor of the popover (section 6, "Anchor positioning").
 
 Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
 the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`

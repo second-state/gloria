@@ -861,6 +861,11 @@ try {
   com.click();
   say('dialog ' + mod.returnValue + ' ' + mod.open + ' ' + pop3.matches(':popover-open'));
   say(new CommandEvent('command', D({ command: '--x', source: com })).command + new ToggleEvent('toggle', D({ newState: 'open', source: com })).source.id);
+  const tries = own(new CSSStyleSheet());
+  tries.replaceSync('@position-try --t { top: anchor(bottom); position-area: top }');
+  const option = own(tries.cssRules[0]);
+  own(option.style).left = 'anchor(left)';
+  say(option.name + ' ' + option.cssText + ' ' + option.style.positionArea);
   const watch = own(new CloseWatcher(D({ signal: new AbortController().signal })));
   watch.oncancel = P((e) => say('watcher cancel ' + e.cancelable));
   watch.onclose = P(() => say('watcher close'));

@@ -627,6 +627,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria-ref/tests/chrome`). A paragraph with it has two sets of units. A new kind of unit that is not text must be
   the same in the two sets, because `first::resume` counts them, and a new unit that keeps the result of a layout goes into `first::Rest`.
   A new property that applies to the line goes into `first_line_takes`.
+- Anchor positioning is done (`crates/gloria/src/style/anchor.rs`, `layout/anchor.rs`; `docs/browser-design.md`, section 6,
+  "Anchor positioning"; tests: `crates/gloria/tests/anchor.rs`, `anchor*.html` of `crates/gloria-ref/tests/chrome`). A
+  length of a style can have an `anchor()` function until the layout (`LP::has_anchor`): a new longhand that accepts one
+  goes into `ComputedStyle::place_anchors`. Each positioned box goes through `LayoutCx::layout_abs_in`. A box moves with
+  its anchor in `layout::sticky::update`, so a scroll makes no layout. The children of a box can have two parents
+  (`tree::Kids`): change them only while the box tree is made.
 - Multi-column layout is done (`crates/gloria/src/layout/multicol.rs`; `docs/browser-design.md`, section 6,
   "Multi-column layout", has the rules and the limits). The container lays out its content one time as a strip with
   the width of a column, finds the places where the strip can break (`collect`: atoms, slices, margins), puts the

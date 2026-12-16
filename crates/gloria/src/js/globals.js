@@ -670,7 +670,7 @@
         // A `CSSNestedDeclarations` object without declarations has no text.
         const lines = (first) => `${first}${childRules(r).map(ruleShow).filter((text) => text !== '').map((text) => `  ${text}\n`).join('')}}`;
         switch (r.#kind) {
-          case 'style': case 'keyframe': case 'font-face': case 'page': case 'margin': {
+          case 'style': case 'keyframe': case 'font-face': case 'page': case 'margin': case 'position-try': {
             const text = $.blockText(block(r), r.#kind);
             if (r.#kind === 'page') return [`${ruleHead(r)} {`, ...[text].filter((t) => t !== ''), ...childRules(r).map(ruleShow), '}'].join(' ');
             if (childRules(r).length > 0) return lines(`${ruleHead(r)} {\n${text === '' ? '' : `  ${text}\n`}`);
@@ -904,6 +904,12 @@
     get style() { return ruleStyle(asRule(this, 'font-face')); }
     set style(v) { $.setStyleText(ruleStyle(asRule(this, 'font-face')), str(v)); }
   }
+  // `@position-try` (CSS Anchor Positioning, section 6.5).
+  class CSSPositionTryRule extends CSSRule {
+    get name() { return rulePart(asRule(this, 'position-try'), 0); }
+    get style() { return ruleStyle(asRule(this, 'position-try')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'position-try')), str(v)); }
+  }
   // `@page` (CSSOM, section 6.4.6). The engine does not print: the rule changes nothing.
   class CSSPageRule extends CSSGroupingRule {
     get selectorText() { return rulePart(asRule(this, 'page'), 0); }
@@ -989,7 +995,7 @@
     style: CSSStyleRule, nested: CSSNestedDeclarations, media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule,
     layer: CSSLayerBlockRule, layers: CSSLayerStatementRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule,
     keyframes: CSSKeyframesRule, keyframe: CSSKeyframeRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, margin: CSSMarginRule,
-    namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, other: CSSRule,
+    namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, 'position-try': CSSPositionTryRule, other: CSSRule,
   };
   // The object of an entry of `$.ruleList`, or `null` if the parser of the sheets drops the rule.
   const makeRule = (entry, sheet, parent) => {
@@ -1293,7 +1299,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

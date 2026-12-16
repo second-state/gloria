@@ -645,6 +645,7 @@ fn dashed(name: &str) -> String {
 fn member_name(kind: &Kind, name: &str) -> Option<String> {
     match kind {
         Kind::RuleStyle(BlockKind::FontFace) => Some(dashed(name)).filter(|n| crate::css::declarations::is_descriptor(n)),
+        Kind::RuleStyle(BlockKind::PositionTry) => css_name(name).filter(|n| crate::css::properties::position_try_property(n)),
         _ => css_name(name),
     }
 }
@@ -1272,6 +1273,18 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
     let Some(mut style) = style else { return String::new() };
     // The used values are the values of the box of the element (`USED`).
     let slot = style.clone();
+    // The values of a box with an anchor are the ones of its position option.
+    if of == StyleOf::Element && crate::css::properties::position_try_property(name) {
+        if let Some(option) = with_core(vm, |_, core| core.option_style(el)).flatten() {
+            style = option;
+        }
+        if style.has_anchor_lengths() {
+            // No layout has the box: the functions have no anchor.
+            let mut own = (*style).clone();
+            own.place_anchors(&mut |_, _| None);
+            style = std::rc::Rc::new(own);
+        }
+    }
     let owner = if of == StyleOf::Element { Owner::Element(el) } else { Owner::Pseudo(&slot) };
     if style.used_zoom() != 1.0 {
         style = std::rc::Rc::new(style.without_zoom());

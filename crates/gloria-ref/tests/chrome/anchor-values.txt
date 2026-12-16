@@ -1,0 +1,17 @@
+b minWidth 40px
+b maxHeight 20px
+b marginLeft 20px
+b left 48px
+b top 29px
+b width 40px
+c maxHeight none
+c marginLeft 0px
+c left 2px
+c top 7px
+c width 30px
+d minWidth 9px
+d maxHeight none
+d marginLeft 0px
+d left auto
+d top auto
+d width 30px

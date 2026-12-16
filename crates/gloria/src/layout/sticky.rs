@@ -1,39 +1,42 @@
-//! `position: sticky`: the offset of each sticky box for the current scroll offsets.
+//! `position: sticky`: the offset of each sticky box for the current scroll offsets. The offset of a box that follows its
+//! anchor (`super::anchor`) comes from the same walk.
 //!
 //! A sticky box stays in flow. Layout does not move it. After each change of a scroll offset, `update` finds the
 //! offset that keeps the box in the scrollport of its nearest scroll container, and it writes the offset into the
 //! fragment. Paint, the hit test, and the rectangles that scripts read add the offset (`Fragment::origin`).
 
+use super::anchor::Moving;
 use super::fragment::{BoxFrag, Fragment};
 use crate::dom::NodeId;
 use crate::geom::{Point, Rect, Size};
 use crate::style::Position;
 use std::collections::HashMap;
 
-/// True if a box below `f` has `position: sticky`.
+/// True if a box below `f` has `position: sticky` or an anchor.
 pub fn any(f: &Fragment) -> bool {
     if crate::guard::stack_low() {
         return false;
     }
-    f.as_box().is_some_and(|b| b.style.position == Position::Sticky) || f.children.iter().any(any)
+    f.as_box().is_some_and(|b| b.style.position == Position::Sticky || b.sticky.anchor.is_some()) || f.children.iter().any(any)
 }
 
 struct Walk<'a> {
-    scroll: Point,
     viewport: Size,
-    scroll_of: &'a dyn Fn(NodeId) -> Point,
+    moving: Moving<'a>,
     shifts: HashMap<NodeId, Point>,
 }
 
 /// Sets the offset of each sticky box below `root`, the fragment of the viewport. `scroll` is the scroll offset of
 /// the viewport, and `scroll_of` gives the scroll offset of a scroll container.
 /// Returns the sum of the sticky offsets that move each node: its own offset and the offsets of its ancestors.
-/// A node that does not move is not in the map.
-pub fn update(root: &Fragment, viewport: Size, scroll: Point, scroll_of: &dyn Fn(NodeId) -> Point) -> HashMap<NodeId, Point> {
-    let mut walk = Walk { scroll, viewport, scroll_of, shifts: HashMap::new() };
+/// A node that does not move is not in the map. The second result is true if a position option of a box with an anchor does
+/// not fit at its offset. `fresh` is true while no frame showed the options.
+pub fn update(root: &Fragment, viewport: Size, scroll: Point, scroll_of: &dyn Fn(NodeId) -> Point, fresh: bool) -> (HashMap<NodeId, Point>, bool) {
+    let moving = Moving { scroll, scroll_of, moved: HashMap::new(), fresh, misfit: false };
+    let mut walk = Walk { viewport, moving, shifts: HashMap::new() };
     let port = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     walk.fragment(root, Point::default(), port, port, Point::default(), true);
-    walk.shifts
+    (walk.shifts, walk.moving.misfit)
 }
 
 /// The offset of one sticky box (CSS Positioned Layout Level 3, section 3.4). `rect` is the border box, `port` is
@@ -89,6 +92,12 @@ impl Walk<'_> {
         if b.style.position == Position::Sticky {
             own = offset(b, Rect::new(pos.x, pos.y, f.rect.width, f.rect.height), port, cb);
         }
+        if let Some(a) = &b.sticky.anchor {
+            own = self.moving.offset(a);
+        }
+        if let Some(n) = b.node.filter(|_| own != Point::default() || b.sticky.is_hidden()) {
+            self.moving.moved.entry(n).or_insert((own, b.sticky.is_hidden()));
+        }
         b.sticky.set(own);
         pos = Point::new(pos.x + own.x, pos.y + own.y);
         shift = Point::new(shift.x + own.x, shift.y + own.y);
@@ -104,8 +113,8 @@ impl Walk<'_> {
         let viewport = b.role == "viewport";
         let clips = b.style.scrolls() && !b.inline;
         let scroll = match b.node {
-            _ if viewport => self.scroll,
-            Some(n) => (self.scroll_of)(n),
+            _ if viewport => self.moving.scroll,
+            Some(n) => (self.moving.scroll_of)(n),
             None => Point::default(),
         };
         let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
