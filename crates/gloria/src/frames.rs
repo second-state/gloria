@@ -631,6 +631,19 @@ impl Page {
         Some(out)
     }
 
+    /// True if the `iframe` element of the current frame, or of a frame around it, is in no document now.
+    pub(crate) fn frame_left(&self) -> bool {
+        let mut id = self.frame;
+        // The tree of the frames has no circle, and each step goes to the parent.
+        while id != 0 {
+            match self.c.frames.iter().find(|f| f.id == id) {
+                Some(f) if self.dom.is_connected(f.element) => id = f.parent,
+                _ => return true,
+            }
+        }
+        false
+    }
+
     /// The ids of the frames that show a document, the frame of the page first. A parent comes before its children.
     pub(crate) fn frame_ids(&self) -> Vec<u32> {
         let mut ids = vec![0];

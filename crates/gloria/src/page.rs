@@ -4641,6 +4641,10 @@ impl Page {
     pub(crate) fn run_timers(&mut self) {
         let now = self.c.clock_now();
         for id in self.due_timers(now) {
+            // A callback can remove the frame of its document. The page unloads the document later.
+            if self.frame_left() {
+                break;
+            }
             let Some(nesting) = self.take_timer(id, now) else { continue };
             self.c.timer_nesting = nesting;
             self.task(move |vm| {
