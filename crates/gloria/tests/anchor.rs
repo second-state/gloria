@@ -144,3 +144,25 @@ fn many_anchors_and_many_options_have_a_limit() {
     h.page.check_incremental().unwrap();
     assert!(start.elapsed() < limit(60), "{:?}", start.elapsed());
 }
+
+/// A box takes its second position option. A script replaces the content, the collector frees the old nodes, and the
+/// script reads the new layout in one task.
+#[test]
+fn the_nodes_of_an_old_layout_can_be_collected() {
+    let h = harness(
+        "<!doctype html><body></body><script>
+        const content = `<div style='position:relative;width:200px;height:100px'><div style='position:absolute;left:60px;top:80px;width:50px;height:20px;anchor-name:--a'></div>
+            <div id=p style='position:absolute;position-anchor:--a;width:30px;height:10px;position-area:bottom;position-try-fallbacks:flip-block'></div></div>`;
+        const places = new Set();
+        for (let i = 0; i < 10; i++) {
+            document.body.innerHTML = content;
+            let junk;
+            for (let k = 0; k < 20000; k++) junk = { k };
+            const r = p.getBoundingClientRect();
+            places.add(r.x + ' ' + r.y);
+        }
+        document.title = [...places].join();
+        </script>",
+    );
+    assert_eq!(h.page.title(), "78 78");
+}
