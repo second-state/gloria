@@ -9,6 +9,7 @@ use crate::geom::Color;
 use crate::shape::{Form, PathCommand, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
+use std::collections::HashMap;
 
 /// A number with six digits, as Chrome writes it: a large and a small number have an exponent.
 pub fn number(v: f32) -> String {
@@ -716,7 +717,8 @@ pub(super) fn len_text(l: &Len) -> String {
 }
 
 fn percent(v: f32) -> String {
-    format!("{}%", number((f64::from(v) * 1.0e8).round() as f32 / 1.0e6))
+    // An infinite percentage of a calculation shows as the largest number.
+    format!("{}%", number(((f64::from(v) * 1.0e8).round() as f32 / 1.0e6).clamp(f32::MIN, f32::MAX)))
 }
 
 /// The longhands of `border-image` with the texts of their initial values.
@@ -731,20 +733,52 @@ fn border_image_text(text: &str) -> String {
     if fill.is_empty() { edges } else { edges + " fill" }
 }
 
+/// The texts of the components of a declaration. A value takes the last text that gave it.
+struct Texts {
+    list: super::properties::Sources,
+    /// For a long list: the place of the last text of each value, for each of `SIDES`.
+    places: HashMap<String, [Option<usize>; 3]>,
+}
+
+impl Texts {
+    /// `left top` has one value for the two axes: each axis takes the text without a side of the other axis.
+    const SIDES: [&'static [&'static str]; 3] = [&[], &["top", "bottom"], &["left", "right"]];
+
+    fn new(list: super::properties::Sources) -> Texts {
+        let mut places: HashMap<String, [Option<usize>; 3]> = HashMap::new();
+        if list.len() > 64 {
+            for (i, (value, text)) in list.iter().enumerate() {
+                let known = places.entry(format!("{value:?}")).or_default();
+                for (place, sides) in known.iter_mut().zip(Self::SIDES) {
+                    if !sides.iter().any(|s| text.starts_with(s)) {
+                        *place = Some(i);
+                    }
+                }
+            }
+        }
+        Texts { list, places }
+    }
+
+    /// The text of a value that begins with no word of `SIDES[sides]`.
+    fn find(&self, value: &Sv, sides: usize) -> Option<&str> {
+        if !self.places.is_empty() {
+            return self.places.get(&format!("{value:?}"))?[sides].map(|i| &*self.list[i].1);
+        }
+        let own = |text: &str| !Self::SIDES[sides].iter().any(|s| text.starts_with(s));
+        self.list.iter().rev().find(|(v, text)| v == value && own(text)).map(|(_, text)| &**text)
+    }
+}
+
 /// The texts of the longhands of a declaration without `var()`: each longhand with its specified value.
 /// `None` if the value is not valid for the property.
 pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
     use super::properties::PValue;
     let (values, sources) = super::properties::parse_with_sources(name, text)?;
-    let source = |value: &Sv| sources.iter().rev().find(|(v, _)| v == value).map(|(_, text)| text.as_str());
-    // `left top` has one value for the two axes: each axis takes the text with a side of its own.
-    let on_axis = |value: &Sv, others: [&str; 2]| {
-        let own = |text: &str| !others.iter().any(|o| text.starts_with(o));
-        sources.iter().rev().find(|(v, text)| v == value && own(text)).map(|(_, text)| text.as_str())
-    };
+    let sources = Texts::new(sources);
+    let source = |value: &Sv| sources.find(value, 0);
     let one = |prop: Prop, value: &Sv| match match prop.syntax() {
-        Syn::Layers(LayerSyn::Axis(false)) => on_axis(value, ["top", "bottom"]),
-        Syn::Layers(LayerSyn::Axis(true)) => on_axis(value, ["left", "right"]),
+        Syn::Layers(LayerSyn::Axis(false)) => sources.find(value, 1),
+        Syn::Layers(LayerSyn::Axis(true)) => sources.find(value, 2),
         _ => source(value),
     } {
         Some(text) => specified(prop.syntax(), value, text),
@@ -1732,6 +1766,8 @@ impl Computed<'_> {
         let text = svg_words(prop.name(), &normal(text, Rules { zero: Zero::Number, names: false }));
         let px = |text: &str| if text.parse::<f32>().is_ok() { format!("{text}px") } else { text.to_string() };
         match prop {
+            // These lengths are not negative: the result of a calculation moves into the range.
+            Prop::StrokeWidth | Prop::R | Prop::Rx | Prop::Ry if text.starts_with('-') && text.ends_with('%') => "0%".to_string(),
             Prop::FillOpacity | Prop::StrokeOpacity | Prop::StopOpacity | Prop::FloodOpacity => text.parse::<f32>().map_or(text, |v| number(v.clamp(0.0, 1.0))),
             Prop::StrokeWidth | Prop::StrokeDashoffset | Prop::BaselineShift if text == "baseline" => "0px".to_string(),
             Prop::StrokeWidth | Prop::StrokeDashoffset | Prop::BaselineShift | Prop::Cx | Prop::Cy | Prop::X | Prop::Y | Prop::R | Prop::Rx | Prop::Ry => px(&text),

@@ -2168,6 +2168,19 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64, impor
 const STEPS_PER_ANIMATION: u64 = 2000;
 const STEPS_PER_KEYFRAME: u64 = 8000;
 
+/// Asks for new styles for the children and the pseudo-elements that read a property of this element with `inherit`
+/// (`ComputedStyle::reads_parent`), after a change of a property that is not inherited.
+fn restyle_readers(dom: &mut Dom, node: NodeId) {
+    let reads = |s: Option<&Rc<ComputedStyle>>| s.is_some_and(|s| s.reads_parent);
+    if Pseudo::ALL.iter().any(|p| reads(dom.pseudo_style(node, *p))) {
+        return crate::dom::request_restyle(dom, node);
+    }
+    let readers: Vec<NodeId> = dom.flat_children(node).filter(|c| dom.is_element(*c) && reads(dom.style(*c))).collect();
+    for child in readers {
+        crate::dom::request_restyle(dom, child);
+    }
+}
+
 impl Animator {
     pub(crate) fn has(&self, node: Who) -> bool {
         self.elements.contains_key(&node) || self.targets.contains_key(&node)
@@ -3152,6 +3165,8 @@ impl Animator {
             // The content of a pseudo-element has the style of the pseudo-element: no other style reads it.
             if d == Damage::Inherit && node.part == Part::Element {
                 crate::dom::request_restyle(dom, node.node);
+            } else if node.part == Part::Element {
+                restyle_readers(dom, node.node);
             }
             // A filter that becomes `none`, or the reverse, changes the containing blocks: `same_layout` is false.
             // The box of a pseudo-element has no descendants that a transform can move.

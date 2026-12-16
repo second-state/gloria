@@ -3,7 +3,7 @@
 
 use super::{ComputedStyle, FromSv};
 use crate::css::properties::Sv;
-use crate::css::values::{Ctx, LP};
+use crate::css::values::{limit_px, Ctx, LP};
 use crate::geom::Rect;
 use crate::svg::path::{self, Seg};
 use crate::svg::Measured;
@@ -59,22 +59,37 @@ impl MotionPath {
         Rc::new(MotionPath { text, line: OnceCell::new() })
     }
 
-    /// The bytes that the path owns.
+    /// The bytes that the path owns. The lines have many more bytes than the text, and the paint makes them after the
+    /// count of the bytes of the style: this function makes them now.
     pub(crate) fn bytes(&self) -> usize {
-        self.text.len() + self.line.get().map_or(0, |l| l.measured.bytes())
+        self.text.len() + self.line().measured.bytes()
+    }
+
+    fn line(&self) -> &Line {
+        self.line.get_or_init(|| {
+            let segments = path::parse_path(path::path_string(&self.text).unwrap_or_default(), MAX_POINTS);
+            // The direction needs more lines than the point. A path with very many curves gets fewer lines for each
+            // curve: it does not end before its last point.
+            let mut tolerance = 0.0005;
+            let subs = loop {
+                let mut budget = MAX_POINTS;
+                let subs = path::flatten(&segments, tolerance, &mut budget);
+                crate::css::select::use_steps(8 * (MAX_POINTS - budget) as u64);
+                if budget > 0 || tolerance > 1e9 {
+                    break subs;
+                }
+                tolerance *= 64.0;
+            };
+            let start = subs.first().and_then(|s| s.pts.first().copied()).unwrap_or_default();
+            Line { measured: Measured::new(&subs), start, closed: matches!(segments.last(), Some(Seg::Close)) }
+        })
     }
 
     /// The point at a distance, and the direction of the path there in degrees. `distance` gets the length of the path.
     fn at(&self, distance: impl Fn(f32) -> f32) -> (f32, f32, f32) {
-        let line = self.line.get_or_init(|| {
-            let segments = path::parse_path(path::path_string(&self.text).unwrap_or_default(), MAX_POINTS);
-            // The direction needs more lines than the point.
-            let subs = path::flatten(&segments, 0.0005, &mut { MAX_POINTS });
-            let start = subs.first().and_then(|s| s.pts.first().copied()).unwrap_or_default();
-            Line { measured: Measured::new(&subs), start, closed: matches!(segments.last(), Some(Seg::Close)) }
-        });
+        let line = self.line();
         let length = line.measured.length;
-        let mut at = distance(length);
+        let mut at = distance(length).clamp(f32::MIN, f32::MAX);
         if line.closed && length > 0.0 {
             at = at.rem_euclid(length);
         }
@@ -124,7 +139,9 @@ impl ComputedStyle {
         let path = motion.path.0.as_ref()?;
         let zoom = self.used_zoom();
         let (x, y, direction) = path.at(|length| motion.distance.resolve(length * zoom) / zoom);
-        Some((x * zoom, y * zoom, motion.rotate.angle + if motion.rotate.auto { direction } else { 0.0 }))
+        // The numbers of a path have no limit, and the products of infinite numbers are not numbers.
+        let angle = motion.rotate.angle + if motion.rotate.auto { direction } else { 0.0 };
+        Some((limit_px(x * zoom), limit_px(y * zoom), if angle.is_finite() { angle } else { 0.0 }))
     }
 
     /// The transform of the motion path for a box with the size of `rect`: the translation, the angle in degrees, and

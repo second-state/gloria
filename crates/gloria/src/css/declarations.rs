@@ -353,6 +353,7 @@ impl Block {
         let names = self.longhands(name);
         let before = self.items.len();
         self.items.retain(|i| match &names {
+            _ if name == "all" => i.name != "all" && !is_in_all(&i.name),
             Some(names) => !names.contains(&i.name.as_str()),
             None => i.name != name,
         });
