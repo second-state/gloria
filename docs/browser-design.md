@@ -3608,6 +3608,8 @@ impl Page {
     pub fn undo(&mut self) -> bool; pub fn redo(&mut self) -> bool;         // false: the history has no edit
     pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
     pub fn validation_message(&self) -> Option<(NodeId, &str)>;
+    pub fn set_picked_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool;   // the files of a picker of the host
+    pub fn cancel_picker(&mut self, node: NodeId) -> bool;                              // the user selected no file
     pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool;   // the value of a picker of the host
     // Navigation.
     pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
@@ -3649,7 +3651,7 @@ pub enum PageEvent {
     OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },   // the first problem of the control
-    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color
+    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color, Files { multiple, accept }
 }
 ```
 
@@ -5384,7 +5386,7 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
   `--touch` states a touch screen before the load.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
@@ -5628,7 +5630,7 @@ Implemented:
   text controls of the page have no target ranges.
 - The network interfaces (`js/net.js`, `js/net.rs`; the tests are `tests/dom_url.rs`, `tests/net_fetch.rs`,
   `tests/net_fetch_rules.rs`, `tests/net_xhr.rs`):
-  - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`,
+  - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileList`, `FileReader`, `TextEncoder`, `TextDecoder`,
     `URL.createObjectURL`.
   - `fetch`, `Request`, `Response`, `Headers`, the body functions (`text`, `json`, `arrayBuffer`, `bytes`, `blob`,
     `formData`), `body` as a `ReadableStream`, a `ReadableStream` as the body of a new `Response`, an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
@@ -6166,8 +6168,6 @@ Not implemented:
 
 - The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
-- A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
-  empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
@@ -6175,25 +6175,31 @@ Not implemented:
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.
 
-### The files of a file control: a proposal
+### The files of a file control
 
-Not implemented. This is the design that fits the picker request, for a decision of the owner.
+`crates/gloria/src/input/picker.rs`, `dom::ControlFile`, and `S.files` of `js/net.js`; tests:
+`crates/gloria/tests/file_control.rs`. The page has no picker and reads no file: the host does both.
 
-- The request: `PageEvent::PickerRequested` with the new kind `PickerKind::Files { multiple: bool, accept: String }`,
-  after a user activation of the control.
-- The answer: `Page::set_picked_files(node, files: Vec<PickedFile>) -> bool`, with
-  `PickedFile { name: String, mime_type: String, last_modified: f64, bytes: Vec<u8> }`. The host reads the files. The
-  engine gets bytes, and it never gets a path.
-- What a script sees: `input.files` (a `FileList` of `File` objects), `input.value` as `C:\fakepath\name`, and the
-  `input` and `change` events. `name` must be a file name without a directory: the page removes each part before
-  the last `/` or `\`. No interface gives a script a path of the device.
-- Memory: the bytes belong to the budget of the Blob objects of the document (`budget.rs`), so a foreign document
-  holds at most its half. A call above the budget returns false.
-- The entry list gives each file as a file entry; `multipart/form-data` sends the bytes. The other encoding types
-  send the name.
-- The work that this needs: the `FileList` interface, the files in `dom::ElementData` with a `budget::Charge`,
-  the entries of `forms::entry_list`, a reset that clears the files, and an attack test that no member gives a path.
-  The size of this work is the reason why it is not in this round.
+- The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
+  of the document, so `input.click()` opens a picker only in or after an event of the user. The control can be hidden:
+  then `rect` is empty.
+- The answer: `Page::set_picked_files(node, files)`, or `Page::cancel_picker(node)` for the `cancel` event. The files
+  replace the old ones. The `accept` attribute is a hint for the picker: the page does not compare the files with it, as
+  in other browsers.
+- **No path.** The engine gets bytes and a name. The page removes each part of the name before the last `/` or `\`.
+  `input.value` is `C:\fakepath\name`, and `webkitRelativePath` is empty.
+- **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
+  `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
+  makes the only copy: the body of the request. The entry list names the control and the index of the file
+  (`FormFile::selected`).
+- **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
+  document has at most one half. They also count for the heap limit. A selection above a limit changes nothing.
+- A script can set `input.files` to a `FileList` (of another control, or of a `DataTransfer`), and `input.value` to the
+  empty text. These changes give no event.
+- The control shows a button and the name of the file, or the number of the files.
+
+Not implemented: `capture`, `webkitdirectory`, `webkitEntries`, `showPicker()`, `::file-selector-button`, and the event
+`formdata`.
 
 ## 13. Open choices
 

@@ -409,16 +409,29 @@ pub(crate) struct Derived {
     style: Rc<ComputedStyle>,
     /// For the style of a marker box: the style of `::marker`, if the list item has one.
     marker: Option<Option<Rc<ComputedStyle>>>,
-    /// True for the box of the content of a `fieldset`.
-    fieldset: bool,
+    part: DerivedPart,
+}
+
+/// What a box without an element is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DerivedPart {
+    /// A box with only the inherited properties.
+    Anonymous,
+    /// The box of the content of a `fieldset`.
+    Fieldset,
+    /// The button of a file control.
+    FileButton,
 }
 
 impl Derived {
-    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> ComputedStyle {
-        if fieldset {
+    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> ComputedStyle {
+        if part == DerivedPart::Fieldset {
             return ComputedStyle::fieldset_content(from, display);
         }
         let mut s = ComputedStyle::anonymous(from, display);
+        if part == DerivedPart::FileButton {
+            s.file_button();
+        }
         // The marker box has no box properties of its own in this implementation: only the text properties count.
         if let Some(Some(ms)) = marker {
             s.color = ms.color;
@@ -448,7 +461,7 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
         *found = true;
         let from = pair.1.clone();
-        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.fieldset));
+        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.part));
         let old = std::mem::replace(&mut d.style, style.clone());
         d.from = from;
         map.insert(Rc::as_ptr(&old), ((old, style), true));
@@ -722,7 +735,7 @@ impl Builder<'_> {
     fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>, bool)> {
         let mut spaced = false;
         let own = self.dom.pseudo_style(node, Pseudo::Marker);
-        let marker_style = self.derive(style, Display::Block, Some(own.cloned()), false);
+        let marker_style = self.derive(style, Display::Block, Some(own.cloned()), DerivedPart::Anonymous);
         let marker = match own.map(|ms| &ms.content) {
             Some(Content::None) => return None,
             Some(Content::Items(items)) => {
@@ -841,19 +854,19 @@ impl Builder<'_> {
     }
 
     /// Makes the style of a box without an element from the style `from`, and records it for `patch_styles`.
-    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> Rc<ComputedStyle> {
-        let style = Rc::new(Derived::make(from, display, &marker, fieldset));
+    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> Rc<ComputedStyle> {
+        let style = Rc::new(Derived::make(from, display, &marker, part));
         // The page keeps the style and its record with the fragment tree.
         // The style has the groups of `from`, and the box of a `fieldset` has copies of them.
-        let groups = if fieldset { style.group_bytes() } else { 0 };
+        let groups = if part != DerivedPart::Anonymous { style.group_bytes() } else { 0 };
         super::meter::add(super::meter::STYLE + std::mem::size_of::<Derived>() + groups);
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, fieldset });
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part });
         style
     }
 
     /// The style of an anonymous box that has a box with the style `from` as its parent.
     fn anonymous(&self, from: &Rc<ComputedStyle>, display: Display) -> Rc<ComputedStyle> {
-        self.derive(from, display, None, false)
+        self.derive(from, display, None, DerivedPart::Anonymous)
     }
 
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
@@ -1073,7 +1086,7 @@ impl Builder<'_> {
             BoxKind::Grid => Display::Grid,
             _ => Display::FlowRoot,
         };
-        let mut content = LayoutBox::new(self.derive(&b.style, display, None, true), None, b.kind.clone());
+        let mut content = LayoutBox::new(self.derive(&b.style, display, None, DerivedPart::Fieldset), None, b.kind.clone());
         let children = self.ruby_parts(&content, children);
         content.children = self.fix_children(&content, children);
         b.kind = BoxKind::Block;
@@ -1306,7 +1319,21 @@ impl Builder<'_> {
                         let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
                         replaced(Replaced::Image { info, density: 1.0 })
                     }
-                    "file" => block_with_text("Choose File", Control::Button, style),
+                    "file" => {
+                        let files = crate::dom::files(dom, node);
+                        let label = match files {
+                            [] => "No file chosen".to_string(),
+                            [one] => one.name.clone(),
+                            _ => format!("{} files", files.len()),
+                        };
+                        let button_style = self.derive(style, Display::InlineBlock, None, DerivedPart::FileButton);
+                        let mut button = LayoutBox::new(button_style.clone(), None, BoxKind::Block);
+                        let text = if dom.has_attr(node, "multiple") { "Choose Files" } else { "Choose File" };
+                        button.children.push(self.text_box(&button_style, None, text));
+                        let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+                        b.children = vec![button, self.text_box(style, None, &format!(" {label}"))];
+                        Some(b)
+                    }
                     "range" => replaced(Replaced::Control(129.0, 16.0)),
                     "color" => replaced(Replaced::Control(44.0, 23.0)),
                     _ => {

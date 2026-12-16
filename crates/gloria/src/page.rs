@@ -2818,6 +2818,8 @@ pub struct Page {
     pub(crate) frame_stack: Vec<(u32, u16, usize)>,
     /// The interaction state and the navigation state of the frames that are not the current frame.
     pub(crate) sides: HashMap<u32, (InputState, NavState)>,
+    /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
+    pub(crate) file_requests: Vec<(NodeId, u64)>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
     pub(crate) frame_loaded: Vec<u32>,
     /// The frames that the page must unload because their navigation went to a document that they must not show:
@@ -3022,6 +3024,7 @@ impl Page {
             nav_policy: None,
             frame: 0,
             frame_stack: Vec::new(),
+            file_requests: Vec::new(),
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),

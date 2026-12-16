@@ -856,7 +856,7 @@ or a suggestion of the keyboard. Select the word first. The scripts get input ev
 ```rust
 impl Page { pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool; }
 
-pub enum PickerKind { Date, Month, Week, Time, DateTimeLocal, Color }
+pub enum PickerKind { Date, Month, Week, Time, DateTimeLocal, Color, Files { multiple: bool, accept: String } }
 ```
 
 The page has no picker of its own. A date or time control is a text field: the user can type `2024-02-29` or
@@ -877,8 +877,32 @@ How to show a picker:
 A date or time control also gives a `TextInputState` of the kind `Text` while it has the focus. A host that shows
 a picker for it can leave its keyboard hidden for that control.
 
-A file control is not connected to the host: the page has no files (docs/browser-design.md, section 12, has the
-proposal).
+### 4.6 The files of a file control
+
+```rust
+impl Page {
+    pub fn set_picked_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool;
+    pub fn cancel_picker(&mut self, node: NodeId) -> bool;
+}
+
+pub struct PickedFile { pub name: String, pub mime_type: String, pub last_modified: f64, pub bytes: Vec<u8> }
+```
+
+A click on `<input type=file>` gives `PickerRequested` with the kind `Files { multiple, accept }`. A host without files
+ignores the event: the control then stays empty.
+
+1. Show the file picker of the host. `accept` is the text of the attribute, for example `.pdf,image/*`: use it as a filter.
+   `rect` is empty if the page hides its control.
+2. Read the files that the user selected. Give each one as a `PickedFile`: the name, the MIME type (empty if it is not
+   known), the time in milliseconds since 1970, and the bytes. **Do not give a path**: the page keeps only the part of the
+   name after the last `/` or `\`.
+3. Call `page.set_picked_files(node, files)`. The page owns the bytes and makes no copy. Without `multiple`, give one file.
+4. The result is false, and nothing changes, if the document of the control went away, if the control is disabled, if the list has too many files, or
+   if the page has no memory: the bytes count in `Page::set_blob_limit` (default 256 MiB; a frame of another origin has at
+   most one half). Compare the size of the files with that limit before you read them.
+5. When the user closes the picker without a selection, call `page.cancel_picker(node)`: the page fires `cancel`.
+
+The scripts of the page can read the bytes after this call. Thus give only files that the user selected.
 
 ## 5. Scrolling
 
@@ -943,7 +967,7 @@ impl Page {
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder (`replacement`, `x-user-defined`). The page read it as windows-1252. GBK, Big5, Shift_JIS, and the other encodings of the Encoding Standard have a decoder. | Nothing. |
 | `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
 | `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
-| `PickerRequested { node, kind, value, rect }` | The user activated a date field or a color well. `kind` is `Date`, `Month`, `Week`, `Time`, `DateTimeLocal`, or `Color`; `value` is the value of the control; `rect` is its border box in the viewport. | Section 4.5, or nothing. |
+| `PickerRequested { node, kind, value, rect }` | The user activated a date field or a color well. `kind` is `Date`, `Month`, `Week`, `Time`, `DateTimeLocal`, `Color`, or `Files { multiple, accept }`; `value` is the value of the control; `rect` is its border box in the viewport. | Section 4.5, section 4.6, or nothing. |
 
 <!-- minimal_host: events -->
 ```rust
@@ -1308,6 +1332,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `take_dirty` | Expected to change: it will give a smaller region. |
 | `InputEvent`, `Key`, `Modifiers` | Expected to stay. New variants can come. |
 | `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
+| `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |

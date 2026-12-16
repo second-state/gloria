@@ -925,15 +925,27 @@
     switch (inputType(el)) {
       case 'checkbox': case 'radio': return $.attr(el, 'value') ?? 'on';
       case 'hidden': case 'submit': case 'image': case 'reset': case 'button': return $.attr(el, 'value') ?? '';
-      case 'file': return '';
+      case 'file': { const files = $.files(el); return files.length === 0 ? '' : 'C:\\fakepath\\' + S.files.native([files[0]])[0][1]; }
       default: return $.control(el, 'value');
     }
   };
+  // The `FileList` of a file control: the same object while the files are the same.
+  const fileLists = new WeakMap();
+  const filesOf = (el) => {
+    const files = $.files(el), list = fileLists.get(el);
+    const old = list === undefined ? null : S.files.of(list);
+    if (old !== null && old.length === files.length && old.every((f, i) => f === files[i])) return list;
+    const made = S.files.list(files);
+    fileLists.set(el, made);
+    return made;
+  };
+  // The user selected files with the picker of the host.
+  hooks.pickedFiles = (el, files) => { $.setFiles(el, S.files.native(files.map((f) => S.files.fromHost(...f)))); };
   // `v` is a string that the caller converted.
   const setInputValue = (el, v) => {
     switch (inputType(el)) {
       case 'checkbox': case 'radio': case 'hidden': case 'submit': case 'image': case 'reset': case 'button': $.setAttr(el, 'value', v); break;
-      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); break;
+      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); $.setFiles(el, []); break;
       // The page runs the value sanitization algorithm of the type (`forms::sanitize`).
       default: $.setControl(el, 'value', v);
     }
@@ -1174,7 +1186,17 @@
     },
     get indeterminate() { return $.slot(this, 9) === true; },
     set indeterminate(v) { $.attr(this, 'id'); $.setSlot(this, 9, Boolean(v)); },
-    get files() { $.attr(this, 'id'); return null; },
+    get files() { return inputType(this) === 'file' ? filesOf(this) : null; },
+    set files(v) {
+      const type = inputType(this);
+      if (v === null || v === undefined) return;
+      const list = S.files.of(v);
+      if (list === null) throw new TypeError('The value is not a FileList');
+      if (type !== 'file') return;
+      $.setFiles(this, S.files.native(list));
+      // The control keeps the object of the script, as in Chrome.
+      fileLists.set(this, v);
+    },
   });
   mix(P('HTMLTextAreaElement'), {
     get type() { $.attr(this, 'id'); return 'textarea'; },

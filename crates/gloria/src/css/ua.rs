@@ -148,6 +148,7 @@ input[type=range i], input[type=color i], input[type=file i], input[type=image i
 input:disabled, select:disabled, textarea:disabled, button:disabled { color: #808080; background-color: #f4f4f4;
   border-color: #c4c4c4; }
 input:is([type=checkbox i], [type=radio i]):disabled { background-color: #e6e6e6; }
+input[type=file i] { background-color: transparent; }
 input:is([type=range i], [type=color i]) { cursor: default; }
 input:is([type=range i], [type=color i]):disabled { background-color: transparent; }
 :focus-visible { outline: 2px solid #1a73e8; outline-offset: 0; }

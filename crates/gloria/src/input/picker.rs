@@ -12,9 +12,13 @@ use crate::geom::Rect;
 use crate::microsyntax as m;
 use crate::navigate::PageEvent;
 use crate::page::{DomEvent, Page, ACTIVATION_MS};
+use gloria_js::{JsResult, Value, Vm};
+
+/// The largest number of requests for files that the page remembers.
+const MAX_FILE_REQUESTS: usize = 16;
 
 /// The kind of picker that a control asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickerKind {
     /// A date: `2024-02-29`.
     Date,
@@ -28,6 +32,22 @@ pub enum PickerKind {
     DateTimeLocal,
     /// A color: `#rrggbb`.
     Color,
+    /// One or more files. The host answers with `Page::set_picked_files`. `accept` is the text of the `accept`
+    /// attribute: a list of MIME types and of suffixes with commas between them, as a hint for the picker. The host can give
+    /// other files too. Without `multiple`, the control takes one file.
+    Files { multiple: bool, accept: String },
+}
+
+/// A file that the user selected (`Page::set_picked_files`). The page has no path of the file: the host reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PickedFile {
+    /// The name of the file. The page removes each part before the last `/` or `\`.
+    pub name: String,
+    /// The MIME type, or an empty text if the host does not know it.
+    pub mime_type: String,
+    /// The time of the last change, in milliseconds since 1970.
+    pub last_modified: f64,
+    pub bytes: Vec<u8>,
 }
 
 /// The kind of picker of an `input` type.
@@ -137,6 +157,19 @@ fn step_part(ty: &str, value: &str, at: usize, up: bool) -> Option<String> {
     Some(out)
 }
 
+/// The files of the host as a list for the bindings: `[name, type, time, buffer]` for each file. The buffers own the
+/// bytes of the host.
+pub(crate) fn host_files(vm: &mut Vm, files: Vec<PickedFile>) -> JsResult<Value> {
+    let mut list = Vec::new();
+    for f in files {
+        let name = f.name.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        let buffer = Value::obj(vm.new_array_buffer_from(f.bytes)?);
+        let parts = vec![vm.str(&name), vm.str(&f.mime_type), Value::num(f.last_modified), buffer];
+        list.push(Value::obj(vm.new_array(parts)));
+    }
+    Ok(Value::obj(vm.new_array(list)))
+}
+
 impl Page {
     /// The default action of the Up key and of the Down key in a date field: the part of the value at the caret
     /// steps by one. Returns false if the control is not a date field with a valid value that the user can change.
@@ -201,15 +234,89 @@ impl Page {
             return false;
         }
         let ty = forms::input_type(&self.dom, n);
-        let Some(kind) = picker_kind(&ty) else { return false };
+        let kind = match ty.as_str() {
+            "file" => PickerKind::Files {
+                multiple: self.dom.has_attr(n, "multiple"),
+                accept: self.dom.attr(n, "accept").unwrap_or("").to_string(),
+            },
+            _ => match picker_kind(&ty) {
+                Some(kind) => kind,
+                None => return false,
+            },
+        };
+        let files = matches!(kind, PickerKind::Files { .. });
         let active = self.c.hosts.clock.now() - self.c.activated <= ACTIVATION_MS;
-        if !active || forms::is_disabled(&self.dom, n) || (kind != PickerKind::Color && self.dom.has_attr(n, "readonly")) {
+        if !active || forms::is_disabled(&self.dom, n) || (kind != PickerKind::Color && !files && self.dom.has_attr(n, "readonly")) {
             return true;
         }
         let value = forms::value(&self.dom, n);
-        if let Some(rect) = self.rect_in_page(n) {
+        // A page often hides its file control and calls `click()` from a button. Then the rectangle is empty.
+        if let Some(rect) = self.rect_in_page(n).or(files.then(Rect::default)) {
+            if files {
+                self.file_requests.retain(|(node, _)| *node != n);
+                self.file_requests.truncate(MAX_FILE_REQUESTS - 1);
+                self.file_requests.insert(0, (n, self.c.doc_id));
+            }
             self.events.push(PageEvent::PickerRequested { node: n, kind, value, rect });
         }
+        true
+    }
+
+    /// Gives a file control the files that the user selected (`PickerKind::Files`). The files replace the old ones, and
+    /// the `input` and `change` events fire. An empty list clears the control. The page owns the bytes
+    /// after the call. Returns false, and changes nothing, if the control went away or is disabled, if it takes one
+    /// file and the list has more, or if the page has no memory for the bytes (`Page::set_blob_limit`; the old files
+    /// of the control count until the new ones are there).
+    pub fn set_picked_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool {
+        self.with_file_control(node, |page| page.take_files(node, files)).unwrap_or(false)
+    }
+
+    /// Tells a file control that the user closed the picker without a selection: the `cancel` event fires, and the files
+    /// stay. Returns false if the control went away.
+    pub fn cancel_picker(&mut self, node: NodeId) -> bool {
+        self.with_file_control(node, |page| page.dispatch_event(node, DomEvent::new("cancel", true, false))).is_some()
+    }
+
+    /// Runs `f` with the document of a file control as the current document. A new document can have a node with the
+    /// same id: the answer to the request of an old document must not go to it.
+    fn with_file_control<T>(&mut self, node: NodeId, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        if !self.dom.is_html(node, "input") || !self.dom.is_connected(node) || forms::input_type(&self.dom, node) != "file" {
+            return None;
+        }
+        let document = self.dom.document_of(node);
+        let id = crate::frames::frame_of_document(&self.dom, &self.c, document)?;
+        if id != self.frame {
+            return self.in_frame(id, |page| page.with_file_control(node, f))?;
+        }
+        let asked = self.file_requests.iter().find(|(n, _)| *n == node);
+        asked.is_none_or(|(_, doc)| *doc == self.c.doc_id).then(|| f(self))
+    }
+
+    /// Collects the heap if the budget of the Blob objects has no room for the files of the host: the files that the
+    /// scripts dropped give their bytes back.
+    pub(crate) fn make_blob_room(&mut self, size: usize) {
+        if size > self.c.blob_held.room(crate::frames::foreign_document(&self.dom)) {
+            self.gc();
+        }
+    }
+
+    /// Puts files into a file control of the current document.
+    pub(crate) fn take_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool {
+        if forms::is_disabled(&self.dom, node) || (files.len() > 1 && !self.dom.has_attr(node, "multiple")) {
+            return false;
+        }
+        if files.is_empty() && crate::dom::files(&self.dom, node).is_empty() {
+            return true;
+        }
+        self.make_blob_room(files.iter().map(|f| f.bytes.len()).sum());
+        let taken = self.task(move |vm| {
+            let files = host_files(vm, files)?;
+            crate::js::hook(vm, "pickedFiles", &[node.value(), files])
+        });
+        if taken.is_none() {
+            return false;
+        }
+        self.fire_input_change(node);
         true
     }
 

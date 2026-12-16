@@ -363,6 +363,17 @@ pub fn alloc_buffer(vm: &mut Vm, proto: ObjId, len: f64, max: Option<f64>, share
     Ok(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d))))
 }
 
+/// A new ArrayBuffer of fixed length with the default prototype. It owns the bytes.
+pub fn buffer_from(vm: &mut Vm, data: Vec<u8>) -> JsResult<ObjId> {
+    if data.len() as f64 > MAX_BYTES {
+        return vm.range_err("Array buffer allocation failed");
+    }
+    vm.heap_room(data.len(), "Array buffer allocation failed")?;
+    let proto = vm.realm.intrinsics["ArrayBufferPrototype"];
+    let d = BufferData { data, max_len: None, detached: false, shared: false, block: None, immutable: false };
+    Ok(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d))))
+}
+
 /// A new ArrayBuffer of fixed length with the default prototype.
 pub fn new_plain_buffer(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
     let proto = vm.realm.intrinsics["ArrayBufferPrototype"];

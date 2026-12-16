@@ -43,7 +43,7 @@ const FUNCTIONS: &str = "
     FontFace FontFaceSet FontFaceSetLoadEvent document.fonts.add document.fonts.check document.fonts.load
     DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
     document.createElement('canvas').getContext document.createElement('canvas').toDataURL document.createElement('canvas').toBlob
-    URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
+    URL URLSearchParams FormData Blob File FileList FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
     ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter
     WritableStreamDefaultController TransformStream TransformStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy
     ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest

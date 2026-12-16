@@ -31,7 +31,7 @@ mod slider;
 pub(crate) mod touch;
 
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
-pub use picker::PickerKind;
+pub use picker::{PickedFile, PickerKind};
 
 use crate::dom::{DomTree, Dom, NodeId};
 use crate::geom::{Edges, Point, Rect};

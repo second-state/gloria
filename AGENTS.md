@@ -430,8 +430,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
     A new kind of picker must need the user activation, as `request_picker` does.
-  - `input type=file` selects no file. The design has the proposal for the host interface ("The files of a file
-    control: a proposal"): a script must never read a path.
+  - `input type=file` takes the files that the host gives (`Page::set_picked_files`; `docs/browser-design.md`,
+    section 12, "The files of a file control"; `docs/embedding.md`, section 4.6; tests: `tests/file_control.rs`). A script
+    must never read a path: a new way for a file into the page goes through `picker::host_files`, which keeps only the
+    name. The bytes are one time in the heap, in a buffer that no script gets (`dom::ControlFile`), and in the Blob
+    budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list.
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
   - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).

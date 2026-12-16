@@ -711,6 +711,17 @@ try {
     g.querySelector('g').ownerSVGElement.nodeName + ' ' + g1.tabIndex + ' ' + g.querySelector('select').tabIndex);
   g.querySelector('dialog').showModal();
   g.querySelector('dialog').close('v');
+  // The files of a file control.
+  const picker = own(document.createElement('input'));
+  picker.type = 'file';
+  picker.name = 'file';
+  const upload = document.createElement('form');
+  upload.append(picker);
+  say('files ' + picker.files.length + ' ' + picker.value + ' ' + picker.files.item(0) + ' ' + new FormData(upload).get('file').size);
+  picker.files = picker.files;
+  picker.value = '';
+  let names = 0;
+  for (const f of structuredClone(picker.files)) names++;
   // The popovers, the commands of the buttons, the dialogs, and the close watchers.
   const top = document.createElement('div');
   top.innerHTML = '<div id=pop popover><button popovertarget=pop2>in</button><input autofocus></div><div id=pop2 popover>2</div><div id=pop3 popover=hint>3</div>' +

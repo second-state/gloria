@@ -2224,6 +2224,21 @@ impl ComputedStyle {
         s
     }
 
+    /// Gives an anonymous box the look of the button of a file control.
+    pub(crate) fn file_button(&mut self) {
+        (self.border_top_width, self.border_right_width, self.border_bottom_width, self.border_left_width) = (1.0, 1.0, 1.0, 1.0);
+        let solid = BorderStyle::Solid;
+        (self.border_top_style, self.border_right_style, self.border_bottom_style, self.border_left_style) = (solid, solid, solid, solid);
+        let gray = CssColor::Rgba(Color::rgb(0x76, 0x76, 0x76));
+        self.border_top_color = gray.clone();
+        self.border_right_color = gray.clone();
+        self.border_bottom_color = gray.clone();
+        self.border_left_color = gray;
+        self.background_color = CssColor::Rgba(Color::rgb(0xef, 0xef, 0xef));
+        (self.padding_top, self.padding_bottom) = (LP::px(1.0), LP::px(1.0));
+        (self.padding_left, self.padding_right) = (LP::px(6.0), LP::px(6.0));
+    }
+
     /// The style of the anonymous box for the content of a `fieldset` with a rendered legend: it has the properties
     /// that lay out the content (HTML Standard, section 15.3.13). The box of the `fieldset` keeps the padding and
     /// the overflow.

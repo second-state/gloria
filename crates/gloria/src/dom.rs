@@ -187,6 +187,8 @@ pub struct ElementData {
     /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
     /// that the rules started from, and the rules now.
     sheet_rules: Option<(String, SharedRules)>,
+    /// The selected files of a file control.
+    files: Vec<ControlFile>,
     /// The scroll offset of a scroll container.
     scroll: Point,
     /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
@@ -194,6 +196,39 @@ pub struct ElementData {
     source_line: u32,
     /// The facts for the security policies of the document.
     pub(crate) policy: ElementPolicy,
+}
+
+/// A selected file of a file control. The bytes are only in the buffer, which the `File` object uses too. No script
+/// gets the buffer, and no part of the page has a path of the file.
+#[derive(Clone, Debug)]
+pub(crate) struct ControlFile {
+    /// The `File` object of the bindings.
+    pub object: Value,
+    /// The name without a directory.
+    pub name: String,
+    pub content_type: String,
+    /// The ArrayBuffer with the bytes.
+    pub buffer: Value,
+}
+
+/// The selected files of a file control. The list is empty for each other element.
+pub(crate) fn files(vm: &Vm, n: NodeId) -> &[ControlFile] {
+    match &node(vm, n).data {
+        NodeData::Element(e) => &e.files,
+        _ => &[],
+    }
+}
+
+/// Replaces the selected files of a file control.
+pub(crate) fn set_files(vm: &mut Vm, n: NodeId, list: Vec<ControlFile>) {
+    let NodeData::Element(e) = &mut node_mut(vm, n).data else { return };
+    if e.files.is_empty() && list.is_empty() {
+        return;
+    }
+    let bytes = list.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.len() + f.content_type.len()).sum();
+    e.files = list;
+    vm.note_host_bytes(bytes);
+    note(vm, Change::Value(n));
 }
 
 /// What the security policies of the document must know about an element (`crate::policy`).
@@ -805,6 +840,7 @@ impl Node {
                     + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.sheet_rules.as_ref().map_or(0, |(source, _)| text(source))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
+                    + e.files.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.capacity() + f.content_type.capacity()).sum::<usize>()
             }
             NodeData::Document(d) => {
                 let ids: usize = Table::ALL
@@ -842,6 +878,10 @@ impl HostObject for Node {
                 tracer.mark(opt_value(e.custom.as_ref().and_then(|c| c.anchor)));
                 for n in e.assigned.iter().chain(&e.manual) {
                     tracer.mark(n.value());
+                }
+                for f in &e.files {
+                    tracer.mark(f.object);
+                    tracer.mark(f.buffer);
                 }
             }
             NodeData::Fragment(Some(s)) => {
@@ -2650,7 +2690,8 @@ pub trait DomTree {
         let Some(e) = self.element_mut(n) else { return };
         let dirty = std::mem::take(&mut e.checked_dirty);
         let (input, checked) = (e.is_html("input"), e.attr("checked").is_some());
-        if e.value.take().is_some() | e.selected.take().is_some() | dirty {
+        let files = !std::mem::take(&mut e.files).is_empty();
+        if e.value.take().is_some() | e.selected.take().is_some() | dirty | files {
             note(self.vm_mut(), Change::Value(n));
         }
         // A button that its group unchecked is not dirty, so the checkedness can be different without a flag.
@@ -2782,6 +2823,7 @@ pub trait DomTree {
             custom: None,
             is_value,
             sheet_rules: None,
+            files: Vec::new(),
             scroll: Point::default(),
             source_line: 0,
             policy: ElementPolicy::default(),
@@ -2914,13 +2956,15 @@ pub trait DomTree {
         };
         match source {
             Source::Element => {
-                let (name, attrs, value, dirty, selected, state, is_value, policy) = {
+                let (name, attrs, value, dirty, selected, state, is_value, policy, files) = {
                     let e = self.element(n).expect("an element");
-                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone())
+                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone(), e.files.clone())
                 };
                 let copy = self.create_element_in(doc, name, attrs);
                 if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
                     c.value = value;
+                    // As in Chrome, the copy of a file control has its files.
+                    c.files = files;
                     c.checked_dirty = dirty;
                     c.selected = selected;
                     // The copy has the "is value" of the node, not the value of the `is` attribute now.

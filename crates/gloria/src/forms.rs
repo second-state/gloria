@@ -13,7 +13,7 @@ use crate::page::{DomEvent, EventField};
 use crate::dom::{DomTree, Dom, ElementState, FormValue, NodeId, Table};
 use crate::input::edit::utf16_len;
 use crate::navigate::{NavRequest, PageEvent};
-use crate::net::form::{build_submission, generate_boundary, Entry, FormEnctype, FormMethod};
+use crate::net::form::{build_submission_with, generate_boundary, Entry, EntryValue, FormEnctype, FormFile, FormMethod};
 use crate::net::url::{serialize_urlencoded, Url};
 use crate::page::Page;
 
@@ -313,13 +313,27 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>, point: (i3
         } else if is_checkbox(dom, n) || is_radio(dom, n) {
             out.push(Entry::text(name, dom.attr(n, "value").unwrap_or("on")));
         } else if is_input_of(dom, n, &["file"]) {
-            // No file is selected: the entry is an empty file.
-            out.push(Entry::file(name, "", "application/octet-stream", &[]));
+            for (i, f) in crate::dom::files(dom, n).iter().enumerate() {
+                let file = FormFile { name: f.name.clone(), content_type: f.content_type.clone(), bytes: Vec::new(), selected: Some((n, i)) };
+                out.push(Entry { name: name.to_string(), value: EntryValue::File(file) });
+            }
+            if crate::dom::files(dom, n).is_empty() {
+                // No file is selected: the entry is an empty file.
+                out.push(Entry::file(name, "", "application/octet-stream", &[]));
+            }
         } else {
             out.push(Entry::text(name, &value(dom, n)));
         }
     }
     out
+}
+
+/// The bytes of a file of an entry list. The bytes of a selected file are in the heap.
+pub(crate) fn selected_bytes<'a>(dom: &'a Dom, file: &'a FormFile) -> &'a [u8] {
+    match file.selected {
+        Some((n, i)) => crate::dom::files(dom, n).get(i).and_then(|f| dom.array_buffer_slice(f.buffer)).unwrap_or_default(),
+        None => &file.bytes,
+    }
 }
 
 /// Why a control does not satisfy its constraints.
@@ -344,6 +358,10 @@ pub enum ValidationProblem {
 /// result of the value sanitization algorithm of its type (HTML Standard, section 4.10.5). The text that the user
 /// edits can be different: a number control keeps the text that the user typed, also if it is not a number.
 pub fn value(dom: &Dom, n: NodeId) -> String {
+    if is_input_of(dom, n, &["file"]) {
+        // The mode "filename". A page never gets a path: the directory is always the same.
+        return crate::dom::files(dom, n).first().map(|f| format!("C:\\fakepath\\{}", f.name)).unwrap_or_default();
+    }
     let raw = dom.control_value(n);
     if dom.is_html(n, "input") { sanitize(dom, n, &raw) } else { raw }
 }
@@ -478,6 +496,7 @@ pub(crate) fn type_changed(dom: &mut Dom, n: NodeId, old: Option<&str>) {
         return;
     }
     let (was, now) = (value_mode(&from), value_mode(&to));
+    crate::dom::set_files(dom, n, Vec::new());
     if was == ValueMode::Value && matches!(now, ValueMode::Default | ValueMode::DefaultOn) {
         // The value of the element goes into the `value` attribute, if it is not empty.
         let value = if dom.has_changed_value(n) {
@@ -666,8 +685,14 @@ pub fn problems(dom: &Dom, n: NodeId) -> Vec<(ValidationProblem, String)> {
             }
             return out;
         }
+        "file" => {
+            if required && crate::dom::files(dom, n).is_empty() {
+                out.push((V::ValueMissing, "Select a file.".to_string()));
+            }
+            return out;
+        }
         // A range control and a color control always have a valid value.
-        "file" | "range" | "color" | "submit" | "image" => return out,
+        "range" | "color" | "submit" | "image" => return out,
         _ => {}
     }
     let value = value(dom, n);
@@ -929,7 +954,7 @@ impl Page {
         let mut request = match Url::parse(&action, None) {
             Ok(url) => {
                 let boundary = generate_boundary(&mut || self.c.random());
-                let mut submission = build_submission(&url, method, enctype, &entries, &boundary);
+                let mut submission = build_submission_with(&url, method, enctype, &entries, &boundary, &|file| selected_bytes(dom, file));
                 // A document in a legacy encoding submits its entries in that encoding. `multipart/form-data` and
                 // `text/plain` stay UTF-8.
                 let pairs = crate::net::form::name_value_pairs(&entries);
