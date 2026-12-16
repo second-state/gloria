@@ -102,7 +102,7 @@ impl<L> PathCommand<L> {
 
 impl<L> Form<L> {
     /// The form with each length changed by `f`, in a fixed order.
-    fn map<M>(&self, f: &mut dyn FnMut(&L) -> Option<M>) -> Option<Form<M>> {
+    pub(crate) fn map<M>(&self, f: &mut dyn FnMut(&L) -> Option<M>) -> Option<Form<M>> {
         fn radius<L, M>(r: &ShapeRadius<L>, f: &mut dyn FnMut(&L) -> Option<M>) -> Option<ShapeRadius<M>> {
             Some(match r {
                 ShapeRadius::ClosestSide => ShapeRadius::ClosestSide,

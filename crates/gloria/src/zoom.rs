@@ -1,0 +1,300 @@
+//! The property `zoom` (CSS Viewport 1, section 5). The cascade computes a style without the zoom, and then it
+//! multiplies each length of the style by the zoom of the element and of the elements around it. Thus the layout and
+//! the paint read lengths that have the zoom. `getComputedStyle` divides the lengths again.
+
+use crate::css::grid::{Breadth, TrackEntry, TrackSize};
+use crate::css::properties::Sv;
+use crate::css::values::{Ctx, LP};
+use crate::geom::Edges;
+use crate::layout::boxes::ElementBox;
+use crate::style::*;
+use std::rc::Rc;
+
+/// The limits of the zoom that an element uses: the product of many factors stays a finite number.
+const LIMITS: (f32, f32) = (1e-4, 1e4);
+
+/// The value of `zoom`. Zero is 1, as in Chrome.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom(pub f32);
+
+impl FromSv for Zoom {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Zoom> {
+        let factor = match sv {
+            Sv::Num(n) => *n,
+            Sv::Len(l) => l.to_lp(ctx).percent,
+            Sv::Kw(_) => 1.0,
+            _ => return None,
+        };
+        Some(Zoom(if factor == 0.0 { 1.0 } else { factor }))
+    }
+}
+
+impl Zoom {
+    /// The zoom that an element uses, from the one of its parent.
+    pub(crate) fn used(self, parent: f32) -> f32 {
+        if self.0 == 1.0 { parent } else { (self.0 * parent).clamp(LIMITS.0, LIMITS.1) }
+    }
+}
+
+/// A value with lengths that a factor changes. A percentage stays.
+pub(crate) trait Scale {
+    fn scale(&mut self, f: f32);
+}
+
+impl Scale for f32 {
+    fn scale(&mut self, f: f32) {
+        *self *= f;
+    }
+}
+
+impl Scale for LP {
+    fn scale(&mut self, f: f32) {
+        self.px *= f;
+        self.lo *= f;
+        self.hi *= f;
+    }
+}
+
+impl<T: Scale> Scale for Option<T> {
+    fn scale(&mut self, f: f32) {
+        self.iter_mut().for_each(|v| v.scale(f));
+    }
+}
+
+impl<T: Scale, const N: usize> Scale for [T; N] {
+    fn scale(&mut self, f: f32) {
+        self.iter_mut().for_each(|v| v.scale(f));
+    }
+}
+
+/// A list that is empty stays shared.
+impl<T: Scale + Clone> Scale for Rc<[T]> {
+    fn scale(&mut self, f: f32) {
+        if !self.is_empty() {
+            Rc::make_mut(self).iter_mut().for_each(|v| v.scale(f));
+        }
+    }
+}
+
+impl<T: Scale + Clone> Scale for Layers<T> {
+    fn scale(&mut self, f: f32) {
+        self.0.scale(f);
+    }
+}
+
+impl Scale for Size {
+    fn scale(&mut self, f: f32) {
+        match self {
+            Size::Lp(l) | Size::FitContentFn(l) => l.scale(f),
+            Size::Calc(c) => c.add.scale(f),
+            Size::Auto | Size::MinContent | Size::MaxContent | Size::FitContent | Size::Stretch => {}
+        }
+    }
+}
+
+impl Scale for LineHeight {
+    fn scale(&mut self, f: f32) {
+        if let LineHeight::Px(v) = self {
+            v.scale(f);
+        }
+    }
+}
+
+impl Scale for VerticalAlign {
+    fn scale(&mut self, f: f32) {
+        if let VerticalAlign::Length(v) = self {
+            v.scale(f);
+        }
+    }
+}
+
+impl Scale for BgSize {
+    fn scale(&mut self, f: f32) {
+        if let BgSize::Explicit(w, h) = self {
+            w.scale(f);
+            h.scale(f);
+        }
+    }
+}
+
+impl Scale for BorderImageEdge {
+    fn scale(&mut self, f: f32) {
+        if let BorderImageEdge::Lp(v) = self {
+            v.scale(f);
+        }
+    }
+}
+
+impl Scale for Shadow {
+    fn scale(&mut self, f: f32) {
+        for v in [&mut self.x, &mut self.y, &mut self.blur, &mut self.spread] {
+            v.scale(f);
+        }
+    }
+}
+
+impl Scale for FilterFn<f32> {
+    fn scale(&mut self, f: f32) {
+        match self {
+            FilterFn::Blur(r) => r.scale(f),
+            FilterFn::DropShadow(x, y, blur, _) => [x, y, blur].into_iter().for_each(|v| v.scale(f)),
+            _ => {}
+        }
+    }
+}
+
+impl Scale for TransformOp<LP> {
+    fn scale(&mut self, f: f32) {
+        match self {
+            TransformOp::Translate(x, y) => [x, y].into_iter().for_each(|v| v.scale(f)),
+            TransformOp::Translate3(x, y, z) => [x, y, z].into_iter().for_each(|v| v.scale(f)),
+            TransformOp::Matrix(m) => m[4..].iter_mut().for_each(|v| v.scale(f)),
+            TransformOp::Matrix3(m) => {
+                m[12..15].iter_mut().for_each(|v| v.scale(f));
+                // The perspective: one divided by a length.
+                [3, 7, 11].into_iter().for_each(|i| m[i] /= f);
+            }
+            TransformOp::Perspective(d) => d.scale(f),
+            TransformOp::Scale(..) | TransformOp::Rotate(_) | TransformOp::Skew(..) | TransformOp::Scale3(_) | TransformOp::Rotate3(..) => {}
+        }
+    }
+}
+
+impl Scale for Breadth<LP> {
+    fn scale(&mut self, f: f32) {
+        if let Breadth::Len(v) | Breadth::FitContent(v) = self {
+            v.scale(f);
+        }
+    }
+}
+
+impl Scale for TrackSize<LP> {
+    fn scale(&mut self, f: f32) {
+        self.min.scale(f);
+        self.max.scale(f);
+    }
+}
+
+impl Scale for TrackEntry<LP> {
+    fn scale(&mut self, f: f32) {
+        match self {
+            TrackEntry::Track(t) => t.scale(f),
+            // The entries of a repetition are names and tracks: they have no repetition in them.
+            TrackEntry::Repeat { entries, .. } => entries.iter_mut().for_each(|e| if let TrackEntry::Track(t) = e { t.scale(f) }),
+            TrackEntry::Names(_) | TrackEntry::Subgrid | TrackEntry::NameRepeat(_) => {}
+        }
+    }
+}
+
+impl Scale for Rc<Vec<TrackEntry<LP>>> {
+    fn scale(&mut self, f: f32) {
+        if !self.is_empty() {
+            Rc::make_mut(self).iter_mut().for_each(|e| e.scale(f));
+        }
+    }
+}
+
+impl Scale for Rc<crate::shape::Shape<LP>> {
+    fn scale(&mut self, f: f32) {
+        let form = self.form.map(&mut |l: &LP| {
+            let mut l = *l;
+            l.scale(f);
+            Some(l)
+        });
+        if let Some(form) = form {
+            *self = Rc::new(crate::shape::Shape { form, area: self.area });
+        }
+    }
+}
+
+impl Scale for IntrinsicSize {
+    fn scale(&mut self, f: f32) {
+        self.length.scale(f);
+    }
+}
+
+impl Scale for ClipMargin {
+    fn scale(&mut self, f: f32) {
+        self.distance.scale(f);
+    }
+}
+
+impl Scale for Edges {
+    fn scale(&mut self, f: f32) {
+        [&mut self.top, &mut self.right, &mut self.bottom, &mut self.left].into_iter().for_each(|v| v.scale(f));
+    }
+}
+
+impl Scale for ElementBox {
+    fn scale(&mut self, f: f32) {
+        let r = &mut self.rect;
+        [&mut r.x, &mut r.y, &mut r.width, &mut r.height].into_iter().for_each(|v| v.scale(f));
+        [&mut self.border, &mut self.padding, &mut self.margin, &mut self.inset].into_iter().for_each(|e| e.scale(f));
+    }
+}
+
+macro_rules! scale {
+    ($style:expr, $f:expr; $($field:ident)*) => { $($style.$field.scale($f);)* };
+}
+
+impl ComputedStyle {
+    /// The factor of the lengths of this style: the product of the `zoom` of the element and of the elements around it.
+    pub fn used_zoom(&self) -> f32 {
+        self.inherited.used_zoom
+    }
+
+    /// The font size without the zoom. For the root element, it is the length `rem`.
+    pub(crate) fn rem(&self) -> f32 {
+        self.font_size / self.used_zoom()
+    }
+
+    /// This style with each length as the style sheet gives it, without the zoom.
+    pub(crate) fn without_zoom(&self) -> ComputedStyle {
+        let mut s = self.clone();
+        if self.used_zoom() != 1.0 {
+            s.scale_lengths(1.0 / self.used_zoom());
+            s.inherited.used_zoom = 1.0;
+        }
+        s
+    }
+
+    /// Gives the zoom `zoom` to a style without one.
+    pub(crate) fn apply_zoom(&mut self, zoom: f32) {
+        if zoom != 1.0 {
+            self.scale_lengths(zoom);
+            self.inherited.used_zoom = zoom;
+        }
+    }
+
+    /// Multiplies each length of the style by `f`. A new property with a length must be in one of the lists. A group
+    /// with the initial values stays shared: its lengths have no effect.
+    fn scale_lengths(&mut self, f: f32) {
+        scale!(self, f;
+            top right bottom left width height min_width min_height max_width max_height
+            margin_top margin_right margin_bottom margin_left padding_top padding_right padding_bottom padding_left
+            border_top_width border_right_width border_bottom_width border_left_width
+            vertical_align text_shadow font_size line_height letter_spacing word_spacing text_indent border_spacing
+        );
+        if self.has_initial_rare() {
+            return;
+        }
+        let initial_rarer = self.has_initial_rarer();
+        let rare = &mut *self.rare;
+        scale!(rare, f;
+            border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
+            background_position background_size flex_basis row_gap column_gap outline_width outline_offset box_shadow
+            filter backdrop_filter transform transform_origin translate rotate scale object_position
+        );
+        if initial_rarer {
+            return;
+        }
+        let rarer = &mut *rare.rarer;
+        scale!(rarer, f;
+            border_image_width border_image_outset mask_position mask_size column_width column_rule_width
+            grid_template_columns grid_template_rows grid_auto_columns grid_auto_rows clip_path shape_outside shape_margin clip
+            perspective perspective_origin scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left
+            scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left
+            contain_intrinsic_width contain_intrinsic_height overflow_clip_margin
+        );
+    }
+}

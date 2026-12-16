@@ -246,6 +246,7 @@ pub enum Syn {
     IntrinsicSize,
     ClipMargin,
     WillChange,
+    Zoom,
     /// `ruby-position`: `alternate || [over | under]`.
     RubyPosition,
     /// `text-emphasis-style`.
@@ -575,6 +576,7 @@ properties! {
     ContainIntrinsicHeight, "contain-intrinsic-height", contain_intrinsic_height, false, Syn::IntrinsicSize;
     WillChange, "will-change", will_change, false, Syn::WillChange;
     OverflowClipMargin, "overflow-clip-margin", overflow_clip_margin, false, Syn::ClipMargin;
+    Zoom, "zoom", zoom, false, Syn::Zoom;
     Fill, "fill", inherited.fill, true, Syn::Svg("fill");
     Stroke, "stroke", inherited.stroke, true, Syn::Svg("stroke");
     FillOpacity, "fill-opacity", inherited.fill_opacity, true, Syn::Svg("fill-opacity");
@@ -1392,6 +1394,17 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                     return Ok(Sv::Names(Rc::from(names)));
                 }
             }
+        }
+        Syn::Zoom => {
+            if let Ok(s) = ident_in(input, |s| s == "normal") {
+                return Ok(Sv::Kw(s));
+            }
+            let percent = input.try_parse(|i| i.expect_percentage()).ok();
+            let value = if let Some(p) = percent { p } else { parse_number(input)? };
+            if value < 0.0 {
+                return Err(());
+            }
+            Ok(if percent.is_some() { Sv::Len(Len::Pct(value)) } else { Sv::Num(value) })
         }
         Syn::TouchAction => {
             use crate::style::TouchAction as T;

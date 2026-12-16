@@ -747,7 +747,7 @@ impl RuleSet {
         let mut order: Vec<(usize, NodeId)> = map.keys().map(|n| (depth(*n), *n)).collect();
         order.sort_unstable();
         let mut cx = self.context(dom, scopes, animator, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
-        cx.ctx.rem = dom.style(root).map_or(16.0, |s| s.font_size);
+        cx.ctx.rem = dom.style(root).map_or(16.0, |s| s.rem());
         let initial = Rc::new(ComputedStyle::initial());
         for (_, node) in order {
             if cx.partial.as_ref().is_some_and(|p| p.done.contains(&node)) {
@@ -893,7 +893,7 @@ impl<'a> Cx<'a> {
         let mut style = self.compute(&decls, parent, is_root);
         self.recycle(decls);
         if is_root {
-            self.ctx.rem = style.font_size;
+            self.ctx.rem = style.rem();
         }
         fix_display(&mut style, is_root, parent_display);
         style.note_parent(parent);
@@ -925,7 +925,7 @@ impl<'a> Cx<'a> {
             }
             self.animator = Some(animator);
             if is_root {
-                self.ctx.rem = style.font_size;
+                self.ctx.rem = style.rem();
             }
         }
         let old = dom.style(node).cloned();
@@ -1239,7 +1239,24 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn compute(
+    /// The style of an element or of a pseudo-element from its declarations. In a `zoom`, the style comes from the
+    /// style of the parent without the zoom, and then it gets its own zoom (`crate::zoom`).
+    fn compute(&self, decls: &[(Key, Found<Declaration>)], parent: &ComputedStyle, is_root: bool) -> ComputedStyle {
+        let around = parent.used_zoom();
+        let mut style = if around == 1.0 { self.compute_plain(decls, parent, is_root) } else { self.compute_plain(decls, &parent.without_zoom(), is_root) };
+        let zoom = style.zoom.used(around);
+        if zoom != 1.0 {
+            style.apply_zoom(zoom);
+            if style.inherited == parent.inherited {
+                // The styles share the group, as the styles without a zoom do.
+                style.inherited = parent.inherited.clone();
+            }
+        }
+        style
+    }
+
+    #[inline(never)]
+    fn compute_plain(
         &self,
         decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
@@ -1489,9 +1506,16 @@ impl KeyframeSource for Cx<'_> {
     }
 
     fn keyframe_style(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> (ComputedStyle, Vec<Prop>) {
-        let mut style = base.clone();
         let mut props = Vec::new();
-        self.apply_declarations(&mut style, decls, parent, false, Some(&mut props));
+        let zoom = base.used_zoom();
+        if zoom == 1.0 && parent.used_zoom() == 1.0 {
+            let mut style = base.clone();
+            self.apply_declarations(&mut style, decls, parent, false, Some(&mut props));
+            return (style, props);
+        }
+        let mut style = base.without_zoom();
+        self.apply_declarations(&mut style, decls, &parent.without_zoom(), false, Some(&mut props));
+        style.apply_zoom(zoom);
         (style, props)
     }
 }

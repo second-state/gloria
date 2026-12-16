@@ -748,7 +748,9 @@ fn length_context(vm: &mut Vm, this: Value) -> (crate::css::values::Ctx, Rc<crat
     with_core(vm, |vm, core| core.update_layout(vm));
     // An element that is not in a document that the page shows has no computed style.
     let style = canvas.filter(|n| vm.is_connected(*n)).and_then(|n| vm.style(n)).cloned().unwrap_or_else(|| Rc::new(detached_style(10.0, 400)));
-    let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
+    // The bitmap has no zoom.
+    let style = if style.used_zoom() == 1.0 { style } else { Rc::new(style.without_zoom()) };
+    let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.rem());
     let (vw, vh) = core(vm).map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
     (crate::css::values::Ctx { em: style.font_size, rem, vw, vh, dppx: 1.0 }, style)
 }

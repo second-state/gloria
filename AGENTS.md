@@ -608,6 +608,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   the size in place of the content. New code that finds a size from the content reads `contained`. New code that asks
   for a scroll container uses `ComputedStyle::scrolls`; `clips_overflow` is true for `overflow: clip` too.
   `content-visibility: auto` never skips the content.
+- `zoom` is done (`crates/gloria/src/zoom.rs`; `docs/browser-design.md`, section 5, "Zoom"; tests:
+  `crates/gloria/tests/zoom.rs`). The lengths of a computed style have the zoom, so the layout and the paint do not
+  know it. A new property with a length must be in `scale_lengths`. New code that gives a length of a style or of a
+  box to a script divides it by `ComputedStyle::used_zoom`, and new code that uses a natural size multiplies it.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the

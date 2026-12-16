@@ -897,10 +897,21 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
             width
         }
     };
+    // The lengths of the result have no zoom: the caller gives the style without it.
+    let zoom = el.and_then(|el| vm.style(el)).map_or(1.0, |s| s.used_zoom());
     let boxes = match (el, dom::state(vm).page.as_deref()) {
         (Some(el), Some(core)) if USED.contains(&name) => core.boxes(vm).map_or(&[][..], |b| b.of(el)),
         _ => &[],
     };
+    let mut plain = Vec::new();
+    let boxes = if zoom == 1.0 {
+        boxes
+    } else {
+        plain.extend_from_slice(boxes);
+        plain.iter_mut().for_each(|b| crate::zoom::Scale::scale(b, 1.0 / zoom));
+        &plain[..]
+    };
+    let size_of = |el: NodeId| vm.layout_rect(el).map(|r| (r.width / zoom, r.height / zoom));
     let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };
     Some(match name {
         "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
@@ -1068,12 +1079,12 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "flex-basis" => size(s.flex_basis),
         "box-shadow" => shadows_text(&s.box_shadow, true, s),
         "text-shadow" => shadows_text(&s.text_shadow, false, s),
-        "transform" => transform_text(&s.transform, el.and_then(|el| vm.layout_rect(el)).map(|r| (r.width, r.height))),
+        "transform" => transform_text(&s.transform, el.and_then(size_of)),
         // The resolved value of an origin is the used value, if the element has a box (CSSOM, section 9).
         "transform-origin" | "perspective-origin" => {
             let origin = if name == "transform-origin" { [s.transform_origin[0], s.transform_origin[1]] } else { s.perspective_origin };
-            let [x, y] = match el.and_then(|el| vm.layout_rect(el)) {
-                Some(r) => [px(origin[0].resolve(r.width)), px(origin[1].resolve(r.height))],
+            let [x, y] = match el.and_then(size_of) {
+                Some((w, h)) => [px(origin[0].resolve(w)), px(origin[1].resolve(h))],
                 None => origin.map(lp_text),
             };
             match s.transform_origin[2] {
@@ -1116,6 +1127,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
             if v.auto { format!("auto {length}") } else { length }
         }
         "will-change" => crate::css::serialize::names_text(&s.will_change.names),
+        "zoom" => s.zoom.0.to_string(),
         "overflow-clip-margin" => {
             let m = s.overflow_clip_margin;
             match (m.edge, m.distance) {
@@ -1138,7 +1150,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
 /// The computed value of a longhand that `crate::css::serialize` writes.
 fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
     let core = dom::state(vm).page.as_deref();
-    let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
+    let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.rem());
     let (vw, vh) = core.map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
     let ctx = crate::css::values::Ctx { em: s.font_size, rem, vw, vh, dppx: 1.0 };
     let url = |url: &str| match core {
@@ -1167,7 +1179,10 @@ fn computed_value(vm: &mut Vm, el: NodeId, pseudo: Option<crate::dom::Pseudo>, n
         // A pseudo-element without a box has no style.
         Some(pseudo) => vm.pseudo_style(el, pseudo).cloned(),
     };
-    let Some(style) = style else { return String::new() };
+    let Some(mut style) = style else { return String::new() };
+    if style.used_zoom() != 1.0 {
+        style = std::rc::Rc::new(style.without_zoom());
+    }
     // The used values are the values of the box of the element (`USED`).
     let node = pseudo.is_none().then_some(el);
     // A flow-relative name has the value of the physical side for the writing mode and the direction.

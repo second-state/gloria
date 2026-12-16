@@ -339,9 +339,10 @@ pub(super) fn rect_list(vm: &mut Vm, list: Vec<Rect>) -> R {
 }
 
 /// `$.rect(el)`: the box of an element. The result is `[x, y, width, height, pageX, pageY, box, left, top, boundsWidth,
-/// boundsHeight]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
+/// boundsHeight, zoom]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
 /// transforms, the offset of the first fragment from the page, the kind of the box (0: no box, 1: a box, 2: an
-/// inline box), and the bounds with the transforms. An element without a box gives zeros.
+/// inline box), the bounds with the transforms, and the zoom of the element. `width` and `height` have no zoom.
+/// An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let v = match client_rects(vm, el)? {
@@ -349,9 +350,10 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let r = around(c.page.iter().map(|r| c.scrolled(r)));
             let b = around(c.page.iter().map(|r| c.place.bounds(c.scrolled(r))));
             let kind = if c.inline { 2.0 } else { 1.0 };
-            [r.x, r.y, r.width, r.height, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height]
+            let zoom = zoom_of(vm, el);
+            [r.x, r.y, r.width / zoom, r.height / zoom, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height, zoom]
         }
-        None => [0.0; 11],
+        None => [0.0; 12],
     };
     Ok(numbers(vm, &v))
 }
@@ -401,8 +403,8 @@ fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     // A layout can move the offset: the range changes, and a container stays at its snap areas.
     with_core(vm, |vm, c| c.update_layout(vm));
-    let s = vm.scroll_offset(el);
-    Ok(numbers(vm, &[s.x, s.y]))
+    let (s, zoom) = (vm.scroll_offset(el), zoom_of(vm, el));
+    Ok(numbers(vm, &[s.x / zoom, s.y / zoom]))
 }
 
 /// `$.scrollArea(el)`: the width and the height of the scrollable overflow of an element that is not in its
@@ -414,7 +416,14 @@ fn scroll_area(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         c.scroll_area(el).size()
     })
     .unwrap_or_default();
-    Ok(numbers(vm, &[size.x, size.y]))
+    let zoom = zoom_of(vm, el);
+    Ok(numbers(vm, &[size.x / zoom, size.y / zoom]))
+}
+
+/// The zoom that an element uses. `offsetWidth`, `clientWidth`, `scrollTop`, and the others like them are in the
+/// lengths of the element, without its zoom.
+fn zoom_of(vm: &Vm, el: NodeId) -> f32 {
+    vm.style(el).map_or(1.0, |s| s.used_zoom())
 }
 
 /// One axis of `scrollIntoView`: the new scroll offset. `start` and `size` give the place of the element in the
@@ -509,7 +518,8 @@ fn set_scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         // An element that is not a scroll container keeps the offset zero.
         let steps = with_core(vm, |vm, c| {
             c.update_layout(vm);
-            if vm.style(el).is_some_and(|s| s.scrolls()) { c.move_scroll(vm, Some(el), Point::new(x, y), behavior, intent) } else { 0 }
+            let zoom = zoom_of(vm, el);
+            if vm.style(el).is_some_and(|s| s.scrolls()) { c.move_scroll(vm, Some(el), Point::new(x * zoom, y * zoom), behavior, intent) } else { 0 }
         });
         vm.tick(steps.unwrap_or(0))?;
     }

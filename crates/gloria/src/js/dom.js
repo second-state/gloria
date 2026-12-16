@@ -466,6 +466,14 @@
     while (p && p !== doc.body && computed(p, 'position') === 'static' && !$.containsFixed(p) && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
     return p;
   };
+  // The distance from the edge of the padding box of the offset parent, in the lengths of the element: `r[11]` is the
+  // zoom of the element.
+  const offsetOf = (el, i, border) => {
+    const r = $.rect(el), p = offsetParent(el, r);
+    if (p === null) return Math.round(r[i] / (r[11] || 1));
+    const q = $.rect(p);
+    return Math.round((r[i] - q[i] - px(p, border) * (q[11] || 1)) / r[11]);
+  };
   // The arguments of `scrollTo` and of the functions like it: two numbers, or `ScrollToOptions`. A member that
   // is not there stays `undefined`.
   // The place and the behavior of the arguments of a scroll function: 0 for `auto`, 1 for `instant`, 2 for `smooth`.
@@ -544,8 +552,8 @@
     get offsetParent() { return offsetParent(this, $.rect(this)); },
     get offsetWidth() { return Math.round($.rect(this)[2]); },
     get offsetHeight() { return Math.round($.rect(this)[3]); },
-    get offsetLeft() { const r = $.rect(this), p = offsetParent(this, r); return Math.round(r[4] - (p ? $.rect(p)[4] + px(p, 'border-left-width') : 0)); },
-    get offsetTop() { const r = $.rect(this), p = offsetParent(this, r); return Math.round(r[5] - (p ? $.rect(p)[5] + px(p, 'border-top-width') : 0)); },
+    get offsetLeft() { return offsetOf(this, 4, 'border-left-width'); },
+    get offsetTop() { return offsetOf(this, 5, 'border-top-width'); },
   });
 
   // ---- Element ----

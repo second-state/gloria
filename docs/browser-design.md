@@ -713,7 +713,7 @@ Round 1 (this round):
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `scroll-behavior`, `overscroll-behavior`, `scroll-snap-type`, `scroll-snap-align`,
 `scroll-snap-stop`, `scroll-padding`, `scroll-margin` (section 6, "Scroll snapping and smooth scrolling"), `contain`, `content-visibility`,
-`contain-intrinsic-width`, `contain-intrinsic-height`, `will-change`, `overflow-clip-margin` (section 6, "Containment"), `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`contain-intrinsic-width`, `contain-intrinsic-height`, `will-change`, `overflow-clip-margin` (section 6, "Containment"), `zoom` ("Zoom" below), `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -828,6 +828,27 @@ of the rule, and then the text of the sheet (`hooks.setRuleBlock`). The rules in
 declarations. `selectorText` has a setter; text that is not a selector list changes nothing.
 
 The tests are `crates/gloria/tests/cssom_style.rs`.
+
+### Zoom
+
+`zoom` (CSS Viewport 1, section 5) makes each length of an element and of its descendants larger. `crates/gloria/src/zoom.rs`
+has the code.
+
+- **The cascade.** `Cx::compute` takes the zoom out of the style of the parent (`ComputedStyle::without_zoom`), computes
+  the style with the lengths of the style sheet, and multiplies each length by the zoom (`apply_zoom`). Thus `em`, `rem`,
+  the viewport units, `inherit`, and the keywords have the correct factor. `ComputedStyle::used_zoom` is the product of the
+  zooms, from 0.0001 to 10000. A page without `zoom` does one comparison for each style.
+- **The list of the lengths** is in `scale_lengths`. A new property with a length must be in it.
+- **The layout and the paint** read lengths that have the zoom. Only a natural size of an image, of a `canvas`, and of
+  a form control, and a length in a gradient get the factor there. A drawing of an inline `svg` element gets the zoom as
+  one: the styles in it have none.
+- **Scripts.** `getComputedStyle`, `offset*`, `client*`, `scroll*`, and `ResizeObserver` give the lengths without the zoom
+  of the element. `getBoundingClientRect`, `getClientRects`, and the coordinates of the events are in the pixels of the
+  viewport. `getComputedStyle(el).zoom` is the value of the element.
+- **Limits.** The content of an `iframe` in a zoom keeps its size: the box is larger, and the document in it has more
+  space. An SVG file without a `viewBox` does not scale. A keyframe or a transition cannot change `zoom`.
+
+The tests are `crates/gloria/tests/zoom.rs`.
 
 ### `CSS.supports` and `@supports`
 

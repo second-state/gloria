@@ -1811,6 +1811,9 @@ pub struct InheritedStyle {
     pub stroke_dashoffset: SvgValue,
     pub fill_rule: SvgValue,
     pub clip_rule: SvgValue,
+    /// Not a property: the product of the `zoom` of the element and of the elements around it. The lengths of the
+    /// style have this factor (`crate::zoom`).
+    pub used_zoom: f32,
 }
 
 /// The properties of `ComputedStyle` that few elements set. No property of this group is inherited.
@@ -1968,6 +1971,7 @@ pub struct RarerStyle {
     pub contain_intrinsic_height: IntrinsicSize,
     pub will_change: WillChange,
     pub overflow_clip_margin: ClipMargin,
+    pub zoom: crate::zoom::Zoom,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -2154,6 +2158,16 @@ impl ComputedStyle {
         INITIAL.with(ComputedStyle::clone)
     }
 
+    /// True if the style shares the initial group of the rare properties.
+    pub(crate) fn has_initial_rare(&self) -> bool {
+        INITIAL.with(|i| Rc::ptr_eq(&self.rare.0, &i.rare.0))
+    }
+
+    /// True if the style shares the initial group `RarerStyle`.
+    pub(crate) fn has_initial_rarer(&self) -> bool {
+        INITIAL.with(|i| Rc::ptr_eq(&self.rarer.0, &i.rarer.0))
+    }
+
     fn new_initial() -> ComputedStyle {
         let rarer = RarerStyle {
             border_image_source: BgImage::None,
@@ -2232,6 +2246,7 @@ impl ComputedStyle {
             contain_intrinsic_height: IntrinsicSize { auto: false, length: None },
             will_change: WillChange::new(Rc::from(Vec::new())),
             overflow_clip_margin: ClipMargin { edge: BgBox::PaddingBox, distance: 0.0 },
+            zoom: crate::zoom::Zoom(1.0),
         };
         let rare = RareStyle {
             border_top_left_radius: [LP::ZERO; 2],
@@ -2280,6 +2295,7 @@ impl ComputedStyle {
         };
         let inherited = InheritedStyle {
             color_wide: None,
+            used_zoom: 1.0,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: CssColor::Current,
             text_fill_color: CssColor::Current,

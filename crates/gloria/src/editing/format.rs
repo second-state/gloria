@@ -334,7 +334,7 @@ pub(crate) fn value_of(dom: &Dom, n: NodeId, what: Valued) -> String {
             "rgba(0, 0, 0, 0)".to_string()
         }
         Valued::FontName => style.font_family.first().cloned().unwrap_or_default(),
-        Valued::FontSize => font_size_number(style.font_size).to_string(),
+        Valued::FontSize => font_size_number(style.rem()).to_string(),
     }
 }
 

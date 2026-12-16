@@ -904,7 +904,7 @@ impl Builder<'_> {
             }
         } else if crate::svg::inline::is_svg(dom, node, "svg") {
             // The outermost `svg` element is a replaced element. Its descendants make no boxes.
-            let (width, height, ratio) = crate::svg::inline::intrinsic(dom, node, style.font_size);
+            let (width, height, ratio) = crate::svg::inline::intrinsic(dom, node, style.rem());
             return Start::Done(vec![LayoutBox::new(style.clone(), Some(node), BoxKind::Replaced(Replaced::Svg { width, height, ratio }))]);
         }
         if style.display == Display::Contents {

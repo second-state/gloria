@@ -494,7 +494,7 @@ impl<'a> LayoutCx<'a> {
                     run_frag(self, last.unwrap_or_default())
                 }
                 Marker::Image(info) => {
-                    let (w, h) = (info.width as f32, info.height as f32);
+                    let (w, h) = (info.width as f32 * style.used_zoom(), info.height as f32 * style.used_zoom());
                     let gap = style.font_size * 0.3;
                     let mut image = Fragment::new_box(
                         Rect::new(side(w, gap), baseline - h, w, h),

@@ -1609,7 +1609,7 @@ impl<'a> Builder<'a> {
             }
             BoxContent::Image(id, density) => {
                 let Some((iw, ih)) = (self.input.image_size)(*id) else { return };
-                self.replaced_image(*id, (iw as f32, ih as f32), *density, style, content_box, radii.shrink(&b.border).shrink(&b.padding));
+                self.replaced_image(*id, (iw as f32, ih as f32), *density / style.used_zoom(), style, content_box, radii.shrink(&b.border).shrink(&b.padding));
             }
             BoxContent::Svg => {
                 let drawing = b.node.filter(|_| !content_box.is_empty()).and_then(|n| (self.input.svg)(crate::svg::inline::Source::Element(n), content_box.width, content_box.height));
@@ -2021,7 +2021,7 @@ impl<'a> Builder<'a> {
     fn background_layer(&mut self, source: Tile, style: &ComputedStyle, layer: Layer, area: Rect, clip: Rect, clip_radii: Radii) {
         // The natural size of an image. A gradient has no natural size and no ratio.
         let natural = match source {
-            Tile::Image(info, density) => Some((info.width as f32 / density, info.height as f32 / density)),
+            Tile::Image(info, density) => Some((info.width as f32 / density * style.used_zoom(), info.height as f32 / density * style.used_zoom())),
             Tile::Gradient(_) => None,
         };
         let size = layer.size;
@@ -2332,8 +2332,11 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 /// (one tile of the background).
 fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::Gradient {
     let (w, h) = (rect.width, rect.height);
-    let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0, dppx: 1.0 };
-    let center = |at: &[crate::css::values::Len; 2]| Point::new(rect.x + at[0].to_px(&ctx, w), rect.y + at[1].to_px(&ctx, h));
+    let (em, zoom) = (style.rem(), style.used_zoom());
+    let ctx = crate::css::values::Ctx { em, rem: em, vw: 0.0, vh: 0.0, dppx: 1.0 };
+    // A length of the gradient. A percentage is a fraction of `base`, which has the zoom already.
+    let to_px = |l: &crate::css::values::Len, base: f32| l.to_px(&ctx, base / zoom) * zoom;
+    let center = |at: &[crate::css::values::Len; 2]| Point::new(rect.x + to_px(&at[0], w), rect.y + to_px(&at[1], h));
     // The shape, and the length that is the base of a stop position with a length.
     let (shape, length) = match &g.kind {
         GradientKind::Linear(angle) => {
@@ -2372,8 +2375,8 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
             let (near_x, far_x, near_y, far_y) = (left.min(right), left.max(right), top.min(bottom), top.max(bottom));
             let circle = |r: f32| (r, r);
             let (rx, ry) = match (size, *ellipse) {
-                (RadialSize::Circle(r), _) => circle(r.to_px(&ctx, 0.0)),
-                (RadialSize::Ellipse(a, b), _) => (a.to_px(&ctx, w), b.to_px(&ctx, h)),
+                (RadialSize::Circle(r), _) => circle(to_px(r, 0.0)),
+                (RadialSize::Ellipse(a, b), _) => (to_px(a, w), to_px(b, h)),
                 (RadialSize::ClosestSide, true) => (near_x, near_y),
                 (RadialSize::FarthestSide, true) => (far_x, far_y),
                 // The ellipse through a corner has the ratio of the ellipse that touches the sides.
@@ -2392,7 +2395,7 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
     };
 
     // The positions as parts of the length. An item without a color is a color hint.
-    let part = |l: &crate::css::values::Len| if length > 0.0 { l.to_px(&ctx, length) / length } else { 0.0 };
+    let part = |l: &crate::css::values::Len| if length > 0.0 { to_px(l, length) / length } else { 0.0 };
     let mut items: Vec<(Option<Color>, Option<f32>)> = g
         .stops
         .iter()

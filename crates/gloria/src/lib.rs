@@ -54,3 +54,4 @@ pub mod writing;
 #[doc(hidden)]
 pub mod work;
 pub mod xml;
+pub mod zoom;

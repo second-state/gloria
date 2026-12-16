@@ -104,7 +104,8 @@ fn spec_of(dom: &Dom, node: NodeId, el: &ElementData, root: bool) -> Spec {
         spec.visible = Some(s.visibility == Visibility::Visible);
     }
     if parent.is_none_or(|p| p.font_size != s.font_size) {
-        spec.font_size = Some(s.font_size);
+        // The zoom of the page applies to the drawing as one (`Store::request`).
+        spec.font_size = Some(s.rem());
     }
     if let Some(value) = &s.stop_color.0 {
         spec.set("stop-color", value);
@@ -201,7 +202,7 @@ pub fn document(dom: &Dom, root: NodeId, ids: &mut Ids) -> Option<Document> {
         }
     }
     let style = dom.style(root)?;
-    Some(Document::new(tree, false, style.color, style.font_size))
+    Some(Document::new(tree, false, style.color, style.rem()))
 }
 
 /// What a drawing shows: an SVG file by the id of its image, or an `svg` element.
@@ -362,7 +363,9 @@ impl Store {
         self.pixels.insert(id, count);
         self.held += count;
         let color = if let Source::Mask(_, color) = source { Some(color) } else { None };
-        self.waiting.push((id, document, width, height, w, h, color));
+        // A `zoom` makes the units of the drawing larger.
+        let zoom = if let Source::Element(node) = source { dom.style(node).map_or(1.0, |s| s.used_zoom()) } else { 1.0 };
+        self.waiting.push((id, document, width / zoom, height / zoom, w, h, color));
         Some(Some((ImageId(id), w, h)))
     }
 

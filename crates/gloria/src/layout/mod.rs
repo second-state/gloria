@@ -637,6 +637,7 @@ impl<'a> LayoutCx<'a> {
     /// vertical formatting context, the width of that space is the height of the picture.
     fn replaced_intrinsic(&self, b: &LayoutBox, r: &Replaced) -> (f32, f32) {
         let (w, h) = self.replaced_physical(r);
+        let (w, h) = (w * b.style.used_zoom(), h * b.style.used_zoom());
         let (w, h) = if b.style.space.is_vertical() { (h, w) } else { (w, h) };
         let contained = self.contained(b);
         (contained.0.unwrap_or(w), contained.1.unwrap_or(h))
