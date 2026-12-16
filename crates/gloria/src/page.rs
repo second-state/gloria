@@ -384,6 +384,8 @@ pub(crate) enum Pending {
     /// The font file of a face of the document: of an `@font-face` rule, or of a `FontFace` of a script
     /// (`crate::font`).
     Font(crate::font::FaceId),
+    /// An icon of the page that the host asked for (`Page::request_icon`), with the size that it wants.
+    Icon(u32),
 }
 
 /// The files of the modules of all documents of a page. The module loader of the engine and the page share it.
@@ -508,7 +510,7 @@ impl Pending {
         match self {
             Pending::Document => ResourceKind::Document,
             Pending::Sheet { .. } => ResourceKind::StyleSheet,
-            Pending::Image => ResourceKind::Image,
+            Pending::Image | Pending::Icon(_) => ResourceKind::Image,
             Pending::Script(_) | Pending::Module(_) => ResourceKind::Script,
             Pending::Font(_) => ResourceKind::Font,
         }
@@ -1400,6 +1402,10 @@ pub(crate) struct Core {
     /// The number of the fragment trees of the document that the page made or freed. A search of the text (`crate::find`)
     /// reads it to know if its result is old.
     pub(crate) layout_count: u64,
+    /// The elements of the document of the page with an icon, a theme color, or a manifest, and the number of the walks
+    /// that found them.
+    pub(crate) icon_items: crate::icons::Items,
+    pub(crate) icon_version: u64,
     /// The text search in this document.
     pub(crate) find: Option<Box<crate::find::FrameFind>>,
     /// The number of changes of the ranges that the last update saw.
@@ -1686,7 +1692,7 @@ impl Core {
             Pending::Sheet { depth: 0, .. } => "link",
             Pending::Sheet { .. } | Pending::Font(_) => "css",
             Pending::Image => "img",
-            Pending::Document => "other",
+            Pending::Document | Pending::Icon(_) => "other",
         };
         // A font file and the file of a module have CORS mode without an attribute. `flush_requests` knows if a script
         // is a module.
@@ -1731,7 +1737,7 @@ impl Core {
         use crate::csp::Kind;
         let kind = match load.what {
             Pending::Sheet { .. } => Kind::Style,
-            Pending::Image => Kind::Image,
+            Pending::Image | Pending::Icon(_) => Kind::Image,
             Pending::Font(_) => Kind::Font,
             Pending::Script(_) | Pending::Module(_) => Kind::Script,
             Pending::Document => return Ok(None),
@@ -1740,7 +1746,7 @@ impl Core {
     }
 
     /// True if the document can use a resource with a `data:` URL.
-    fn admit_data(&mut self, kind: crate::csp::Kind, url: &str, options: &LoadOptions) -> bool {
+    pub(crate) fn admit_data(&mut self, kind: crate::csp::Kind, url: &str, options: &LoadOptions) -> bool {
         self.admit(&crate::policy::Ask { nonce: &options.nonce, integrity: &options.integrity, parser_inserted: options.parser_inserted, ..crate::policy::Ask::new(kind, url) }, None).is_ok()
     }
 
@@ -1768,6 +1774,11 @@ impl Core {
             return false;
         }
         true
+    }
+
+    /// True if the document has all its resources. The icons that the host asked for are not resources of the document.
+    pub(crate) fn loads_done(&self) -> bool {
+        self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)))
     }
 
     fn cancel_loads(&mut self) {
@@ -1995,7 +2006,7 @@ impl Core {
                 let ok = ok && !(400..600).contains(&load.status);
                 self.install_font(id, ok.then_some(&load.data[..]), &load.url);
             }
-            Pending::Document | Pending::Script(_) | Pending::Module(_) => {}
+            Pending::Document | Pending::Script(_) | Pending::Module(_) | Pending::Icon(_) => {}
         }
     }
 
@@ -2284,8 +2295,13 @@ impl Core {
         };
         let mut has_title = false;
         self.schemes = schemes_of(dom, &nodes);
+        self.icon_items.clear();
+        self.icon_version += 1;
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
+            if self.frame_id == 0 && scope.is_none() && (dom.is_html(n, "link") || dom.is_html(n, "meta")) {
+                self.icon_items.read(dom, n);
+            }
             if dom.is_html(n, "title") && !has_title && scope.is_none() {
                 has_title = true;
                 self.title = dom.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" ");
@@ -3442,6 +3458,8 @@ pub struct Page {
     pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
     /// The drag and drop operation that runs now (`crate::input::drag`).
     pub(crate) dnd: Option<crate::input::drag::Operation>,
+    /// The icons of the page (`crate::icons`).
+    pub(crate) icons: crate::icons::Icons,
     /// The text search of the host (`crate::find`).
     pub(crate) find: Option<crate::find::Find>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
@@ -3613,6 +3631,8 @@ impl Page {
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
             highlights: None,
             layout_count: 0,
+            icon_items: Default::default(),
+            icon_version: 0,
             find: None,
             highlight_edits: 0,
             hidden_styles: Default::default(),
@@ -3681,6 +3701,7 @@ impl Page {
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
             dnd: None,
+            icons: Default::default(),
             find: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
@@ -4403,6 +4424,7 @@ impl Page {
         core.seen_tree = None;
         core.find = None;
         self.find = None;
+        self.icons.forget();
         core.control_items.clear();
         core.animator = Default::default();
         core.timers.clear();
@@ -4739,7 +4761,7 @@ impl Page {
                     // The `iframe` elements of the document get their frames: the `load` event waits for them.
                     self.sync_frames();
                     self.resource_events();
-                    if !self.c.loads.is_empty() || self.child_frames_load() {
+                    if !self.c.loads_done() || self.child_frames_load() {
                         return;
                     }
                     self.c.phase = Phase::Complete;
@@ -4790,6 +4812,10 @@ impl Page {
                 self.task(|vm| vm.continue_module_loads());
                 // The frames have one module map: a module of another frame can wait for the same file.
                 self.modules_came = !self.c.frames.is_empty();
+            }
+            Pending::Icon(size) => {
+                let ok = ok && !(400..600).contains(&load.status);
+                self.icon_done(&load.url, size, ok.then_some(&load.data[..]));
             }
             Pending::Sheet { .. } | Pending::Image | Pending::Font(_) => self.c.finish(load, ok),
         }
@@ -4896,6 +4922,7 @@ impl Page {
             }
             needs_paint |= self.update();
         }
+        self.update_page_info();
         if self.find.is_some() {
             self.pump_find();
             needs_paint |= self.update();
@@ -4978,7 +5005,7 @@ impl Page {
                         }
                         load.status = status;
                         // The URL after redirects is the base of the resource. Images keep the URL that the page asked for.
-                        if !matches!(load.what, Pending::Image) && !url.is_empty() {
+                        if !matches!(load.what, Pending::Image | Pending::Icon(_)) && !url.is_empty() {
                             load.url = url;
                         }
                         if !(200..300).contains(&status) && status != 0 {
@@ -4996,8 +5023,13 @@ impl Page {
                         if let Some(t) = &mut load.timing {
                             t.data(bytes.len());
                         }
-                        // A font file that is too large stops here: the page does not keep the rest.
-                        if matches!(load.what, Pending::Font(_)) && load.data.len() > crate::font::MAX_FONT_FILE_BYTES {
+                        // A file that is too large stops here: the page does not keep the rest.
+                        if matches!(load.what, Pending::Icon(_)) && load.data.len() > crate::icons::MAX_FILE_BYTES {
+                            self.c.hosts.network.cancel(id);
+                            if let Some(load) = self.c.loads.remove(&id) {
+                                self.finish(load, false);
+                            }
+                        } else if matches!(load.what, Pending::Font(_)) && load.data.len() > crate::font::MAX_FONT_FILE_BYTES {
                             self.c.hosts.network.cancel(id);
                             if let Some(load) = self.c.loads.remove(&id) {
                                 self.c.finish(load, true);

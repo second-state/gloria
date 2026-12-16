@@ -352,7 +352,7 @@ outlines of the text, and no new kind of item. An underline has gaps where an ou
   the forward, and the text of each canvas is then absent. `gloria_ref::CosmicText::outline` is the example.
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
-premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, WebP, and the first frame of a GIF or of an animated WebP; the Exif
+premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, ICO, WebP, and the first frame of a GIF or of an animated WebP; the Exif
 orientation of a JPEG is already applied to the pixels. Gloria draws SVG itself: an SVG picture is an `Image` item
 whose image has the size of its `rect` in device pixels. When the size of the box changes, the item names another
 image, and Gloria frees the old one; the id of a freed image can name a new image later. A host that keeps its own
@@ -1045,6 +1045,8 @@ impl Page {
 | `LoadFinished { url }` | The document, its style sheets, its images, and its scripts are complete. | End the progress. Run the connectivity probe (section 7). |
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
+| `PageInfoChanged` | The icons, the theme color, or the manifest of the page changed. | Call `page_info` (section 6.2). |
+| `IconLoaded { url, ok }` | The load of an icon ended. | Call `take_icon` if `ok` is true (section 6.2). |
 | `FindUpdated(result)` | The result of the text search changed in a `pump`. | Show the numbers (section 6.1). |
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
 | `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), the response forbids a frame (`X-Frame-Options`, `frame-ancestors`), or the document around the frame does not permit the URL (`frame-src` of its `Content-Security-Policy`, or a URL without TLS in a document with HTTPS). The frame is an empty box. A sandboxed frame without `allow-popups-to-escape-sandbox` called `window.open(url)`: the page does not give the host a view that must keep the sandbox, and the frame keeps its document. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
@@ -1105,6 +1107,25 @@ page.end_find(true);               // ends the search and selects the active mat
 5. Call `end_find` when the user closes the find bar. A new document of the page ends the search too: `find_result` is then `None`.
 
 The numbers include the frames of other origins. Do not give them to a script.
+
+### 6.2 The icons, the theme color, and the manifest
+
+`Page::page_info() -> PageInfo` has three fields:
+
+- `icons: Vec<PageIcon>`: the kind (`Icon` or `AppleTouch`), the URL, `sizes`, `any_size`, and `mime_type`. A page without
+  an icon has `/favicon.ico` of its server: this file can be missing.
+- `theme_color: Option<Color>`: the color for the frame of the browser.
+- `manifest: Option<String>`: the URL of the web app manifest. The host loads and reads it.
+
+To show an icon:
+
+1. Read `page_info` after `PageEvent::PageInfoChanged`.
+2. Select one icon. A good choice for a tab is the first `Icon` whose `sizes` has the wanted size, or `any_size`.
+3. Call `request_icon(&url, size)`. `size` is the width in pixels on the device. The page sends the request through `Network`.
+4. Wait for `PageEvent::IconLoaded { url, ok }`.
+5. Call `take_icon(&url) -> Option<Image>`. The image has RGBA pixels that are not premultiplied. Scale it to the size of the place.
+
+A new document ends the load of an icon without an event.
 
 ## 7. How to know that a network login is done
 
@@ -1477,6 +1498,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
 | `drag_over`, `drag_leave`, `drop_content`, `DragContent`, `DropEffect` | New. An event for a drag that leaves the page can come. |
 | `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
+| `page_info`, `request_icon`, `take_icon`, `PageInfo`, `PageIcon`, `IconKind` | New. The structures can get fields. |
 | `find`, `find_next`, `find_result`, `end_find`, `FindOptions`, `FindResult` | New. The two structures can get fields. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |

@@ -18,6 +18,8 @@
 //!   (`Page::set_picked_files`). Without a path, the user closed the picker.
 //! - `find TEXT`: starts a text search (`Page::find`) and prints its result. `findnext` and `findprev` go to the next
 //!   match and to the match before, and `findend` ends the search and selects the active match.
+//! - `info`: prints the icons, the theme color, and the manifest (`Page::page_info`).
+//! - `icon N SIZE FILE.png`: loads the icon with the number N of `info` (the first one is 1) and writes it to a file.
 //! - `wheel X,Y DY`: the wheel at a place. A positive number scrolls down.
 //! - `wait MS`: moves the clock.
 //! - `back`, `forward`, `reload`: the session history.
@@ -31,7 +33,7 @@ use gloria::input::{parse_key, DragContent, DropEffect, PickedFile, PickerKind};
 use gloria::navigate::PageEvent;
 use gloria::page::{InputEvent, Page, PointerButton, TouchPhase};
 
-use crate::{render_page, save_png, SharedText};
+use crate::{render_page, save_image, save_png, SharedText};
 
 /// Pumps a page until no request is open, the display list is current, and no task of a worker is suspended.
 pub fn settle(page: &mut Page) {
@@ -210,6 +212,29 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 print_find(page);
             }
             "findend" => page.end_find(true),
+            "info" => {
+                let info = page.page_info();
+                for (i, icon) in info.icons.iter().enumerate() {
+                    println!("icon {}: {icon:?}", i + 1);
+                }
+                println!("theme color: {:?}", info.theme_color);
+                println!("manifest: {:?}", info.manifest);
+            }
+            "icon" => {
+                let n = number(words.next(), step)? as usize;
+                let size = number(words.next(), step)? as u32;
+                let file = words.next().ok_or_else(|| format!("`{step}` needs a file"))?;
+                let icon = page.page_info().icons.into_iter().nth(n.wrapping_sub(1)).ok_or_else(|| format!("`{step}`: the page has no icon with this number"))?;
+                page.request_icon(&icon.url, size);
+                for _ in 0..1000 {
+                    if !page.pump().loading {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let image = page.take_icon(&icon.url).ok_or_else(|| format!("{}: the icon did not load", icon.url))?;
+                save_image(&image, Path::new(file)).map_err(|error| format!("{file}: {error}"))?;
+            }
             "wait" => clock.advance(number(words.next(), step)?),
             "back" => page.go_back(),
             "forward" => page.go_forward(),

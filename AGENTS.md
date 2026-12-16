@@ -650,6 +650,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "The highlights of scripts"; tests: `crates/gloria/tests/highlights.rs`). A highlight has no style slot:
   `RuleSet::highlight` computes its style for the paint. New code that changes a style, a layout, or a range without
   a restyle or a layout calls `Core::highlights_changed`.
+- The icons, the theme color, and the manifest URL of a page are done for the host (`Page::page_info`, `request_icon`;
+  `crates/gloria/src/icons.rs`; `docs/browser-design.md`, section 12, "The icons and the theme color"; tests:
+  `crates/gloria/tests/icons.rs`). Code that asks if a document has all its resources calls `Core::loads_done`.
 - The text search of the host is done (`Page::find`; `crates/gloria/src/find.rs`; `docs/browser-design.md`, section 12, "The
   text search"; tests: `crates/gloria/tests/find.rs`). A new element that is one piece, or a new control that shows text, must
   be in `FrameFind::node`. A change of a text that a control shows without a layout must count in `DocumentData::shown_values`.
@@ -841,7 +844,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   scripts for the text of its canvases, and `Page::worker_fonts` calls `hooks.fontsUpdate` in a task of the worker. `crates/gloria-ref/pages/blocks.ttf` is a font of this
   repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file, `crates/gloria/tests/fonts.rs`, and `crates/gloria/tests/font_loading.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
-  the first frame of a GIF with its own decoder. AVIF and the ICO format are not decoded: no `zune-*` crate does it.
+  the first frame of a GIF with its own decoder. AVIF is not decoded: no `zune-*` crate does it.
+  ICO has a decoder of this repository (`ico.rs`).
   WebP has a decoder of this repository (`webp.rs` and `webp/`: lossy, lossless, the alpha plane, and the first
   frame of an animation; `docs/browser-design.md`, section 6, "Images", has the limits for input that is not
   trusted). A lossy picture has the same pixels as `dwebp -nodither` gives. The test files of

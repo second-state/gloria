@@ -36,6 +36,8 @@ fn a_click_on_a_link_navigates_and_reports_the_events() {
             PageEvent::UrlChanged { url: url("/") },
             PageEvent::TitleChanged { title: "Start".to_string() },
             PageEvent::LoadFinished { url: url("/") },
+            // The default icon of the server.
+            PageEvent::PageInfoChanged,
         ]
     );
     h.net.take_requests();

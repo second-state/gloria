@@ -2550,8 +2550,16 @@ patterns of the MIME Sniffing standard say. The URL and the `Content-Type` heade
 | GIF | `image.rs` | The first frame only, on the logical screen, with the transparent color and with interlacing. |
 | WebP | `webp.rs` | Lossy, lossless, and the extended format with an alpha plane. An animation shows its first frame on a transparent canvas. |
 
-No published `zune-*` crate decodes AVIF or the ICO format, so the engine does not decode them. An image of
-such a format is an image that failed. An SVG file is an image: the engine draws it (see "SVG" below).
+| ICO, CUR | `ico.rs` | An `img` element shows the largest image of the file; of two images with one size, the one with more bits. |
+
+No published `zune-*` crate decodes AVIF, so the engine does not decode it. An image of such a format is an image that
+failed. An SVG file is an image: the engine draws it (see "SVG" below).
+
+**ICO.** The decoder is code of this repository. An entry is a PNG file, or a BMP image without its file header with 1, 4, 8,
+16, 24, or 32 bits. The mask of the entry gives the transparent pixels, except in an image with 32 bits that has alpha values.
+An entry with another compression does not decode. The decoder reads at most 256 entries, and it tries at most 4: the best one
+first. The size of an image has the limit of `image.rs` before the decoder allocates. The files of `crates/gloria/tests/ico/`
+come from `make.py` of that directory, and the pixels of the test come from Chrome 159 (`crates/gloria/tests/icons.rs`).
 
 **WebP.** No published `zune-*` crate decodes WebP, so the decoder is code of this repository (`webp.rs`,
 `webp/vp8.rs`, `webp/vp8l.rs`, `webp/tables.rs`), as the decoders of GIF, Brotli, and WOFF 2 are.
@@ -4702,6 +4710,8 @@ pub enum PageEvent {
     LoadFinished { url: String },
     LoadFailed { url: String, error: String },
     UnsupportedContent { url: String, content_type: String },    // the host can download the URL
+    PageInfoChanged,                                             // read `page_info` again: the icons, the theme color, the manifest
+    IconLoaded { url: String, ok: bool },                        // the end of `request_icon`
     FindUpdated(FindResult),                                     // the result of the text search changed (section 12, "The text search")
     OpenUrlRequest { url: String },                              // a scheme that the page does not load, for example `mailto:`
     FrameBlocked { url: String, reason: String },                // a frame did not load a document (section 9, "Frames")
@@ -6728,7 +6738,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   block in normal flow.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (`foreignObject`, for example); animated images (a GIF,
-  an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
+  an animated PNG, and an animated WebP show one frame); AVIF (no published `zune-*` crate decodes it); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
 - Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
@@ -7350,6 +7360,26 @@ in each worker, as it did for `digest`: the first use is the login page of a net
 
 The tests are the unit tests of `crypto/*.rs` (the official vectors, with their sources), `tests/subtle.rs`, the
 attack tests of `tests/subtle_security.rs`, and the tests of an independent review (`tests/subtle_review.rs`).
+
+### The icons and the theme color
+
+`Page::page_info` gives a host what the document of the top frame says about its look in the frame of a browser
+(`crates/gloria/src/icons.rs`; tests: `crates/gloria/tests/icons.rs`).
+
+- `Core::collect` reads the `link` and `meta` elements of the document in its walk. The elements of a shadow tree and of a
+  frame do not count. `PageEvent::PageInfoChanged` comes when the result is different, also after a change of the device.
+- **The icons.** `rel` has `icon` (also in `shortcut icon`), `apple-touch-icon`, or `apple-touch-icon-precomposed`. An icon
+  is not in the list if its `media` does not match, or if its `type` is a type that the engine does not decode. A page
+  with the scheme `http:` or `https:` and without `rel=icon` has `/favicon.ico` of its server. The host selects the icon.
+- **The theme color** is the first `<meta name=theme-color>` with a color whose `media` matches.
+- **The manifest** is the URL of the first `<link rel=manifest>`. The page does not read the file.
+- **The load.** The page loads an icon only after `Page::request_icon`. The request is the request of an `img` element: the
+  directive `img-src`, mixed content, the blocked ports, the cookies with their `SameSite` rules, `crossorigin`,
+  `referrerpolicy`, the HTTP cache, and the headers are the same. The load does not hold the `load` event, and it has no
+  entry in the performance timeline, so no script sees it.
+- **The image.** An ICO file gives the smallest image that has the wanted size, or its largest image. An SVG file gives a
+  drawing with the wanted size. `decode_icon` refuses a file above 4 MiB and an image above 1024 pixels for each side.
+- **The limits.** The page reads 64 elements with 1 MiB of text. At most 16 icons load or wait for `take_icon`.
 
 ### The text search
 

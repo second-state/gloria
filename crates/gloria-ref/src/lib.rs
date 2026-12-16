@@ -54,6 +54,15 @@ pub fn save_png(pixmap: &tiny_skia::Pixmap, path: &Path) -> std::io::Result<()> 
     std::fs::write(path, bytes)
 }
 
+/// Writes an image of the page to a PNG file.
+pub fn save_image(image: &gloria::paint::Image, path: &Path) -> std::io::Result<()> {
+    let mut pixmap = tiny_skia::Pixmap::new(image.width, image.height).ok_or_else(|| std::io::Error::other("the image is empty"))?;
+    for (to, p) in pixmap.pixels_mut().iter_mut().zip(image.rgba.as_chunks::<4>().0) {
+        *to = tiny_skia::ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
+    }
+    save_png(&pixmap, path)
+}
+
 /// A `CosmicText` that the page and the rasterizer share. The font ids of the display list come from this instance.
 #[derive(Clone)]
 pub struct SharedText(Rc<RefCell<CosmicText>>);

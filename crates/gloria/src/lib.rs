@@ -27,6 +27,8 @@ pub mod geom;
 mod highlight;
 pub mod host;
 pub mod html;
+mod ico;
+pub mod icons;
 pub mod idb;
 pub mod image;
 pub mod js;

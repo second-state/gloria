@@ -46,6 +46,10 @@ pub enum PageEvent {
     LoadFailed { url: String, error: String },
     /// The response is not a document that the page can show. The host can save it.
     UnsupportedContent { url: String, content_type: String },
+    /// The icons, the theme color, or the manifest of the page changed (`Page::page_info`).
+    PageInfoChanged,
+    /// The load of an icon ended (`Page::request_icon`). `ok`: `Page::take_icon` gives its image.
+    IconLoaded { url: String, ok: bool },
     /// The result of the text search changed (`Page::find`): the search read more of the page, or the page changed. A call of
     /// `find` or of `find_next` gives its result to the caller, and it gives no event.
     FindUpdated(crate::find::FindResult),
@@ -1726,11 +1730,11 @@ impl Page {
         if let Some(to) = self.nav.restore_scroll {
             self.c.scroll_to(to.x, to.y);
             // An image that loads later can make the page longer: the offset stays until the load is complete.
-            if self.c.loads.is_empty() {
+            if self.c.loads_done() {
                 self.nav.restore_scroll = None;
             }
         }
-        if self.nav.finish && self.c.loads.is_empty() && self.nav.pending.is_none() {
+        if self.nav.finish && self.c.loads_done() && self.nav.pending.is_none() {
             self.nav.finish = false;
             self.events.push(PageEvent::LoadFinished { url: self.c.url.clone() });
         }
