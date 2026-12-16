@@ -973,6 +973,7 @@ impl RuleSet {
 
     /// The style of `::highlight(name)` for the text of an element, or `None` if no rule gives it one. `known` has the
     /// answers for the elements that the caller asked for, and this function adds the elements around them.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn highlight(
         &self,
         dom: &Dom,

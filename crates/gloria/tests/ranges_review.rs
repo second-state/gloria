@@ -177,6 +177,20 @@ var OPS = {
   range() { if (ranges.length < 12) ranges.push(fresh()); else ranges[rnd(12)] = fresh(); },
   deleteContents() { const r = pick(ranges); if (!r) return; mDelete(r); r.real.deleteContents(); },
   extract() { const r = pick(ranges); if (!r) return; mDelete(r); know(r.real.extractContents()); },
+  surround() {
+    const r = pick(ranges), n = document.createElement('u'), outer = (m) => (isText(m) ? up.get(m) : m);
+    if (!r || r.s[0].nodeType === 8 || !outer(r.s[0]) || outer(r.s[0]) !== outer(r.e[0])) return;
+    mDelete(r);
+    r.real.surroundContents(n);
+    kids.set(n, []);
+    const [s, so] = r.s;
+    let ref = isText(s) ? n.nextSibling : kids.get(s)[so] ?? null;
+    const p = outer(s);
+    if (isText(s)) mSplit(s, so, ref);
+    mInsert(p, n, ref);
+    know(n);
+    r.s = [p, index(n)]; r.e = [p, index(n) + 1];
+  },
   insertNode() {
     const r = pick(ranges), n = make();
     if (!r || r.s[0].nodeType === 8) return;
