@@ -10,19 +10,26 @@ use crate::shape::{Form, PathCommand, ShapeBox, ShapePath, ShapeRadius, ShapeVal
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
 
-/// A number with at most 6 digits after the point. There is no negative zero.
+/// A number with six digits, as Chrome writes it: a large and a small number have an exponent.
 pub fn number(v: f32) -> String {
+    number64(f64::from(v))
+}
+
+pub fn number64(v: f64) -> String {
     if !v.is_finite() {
         return if v > 0.0 { "infinite".to_string() } else { "0".to_string() };
     }
-    // The shortest text that gives the same `f32`: `0.1`, not `0.10000000149`.
-    let text = v.to_string();
-    let digits = text.split_once('.').map_or(0, |(_, d)| d.len());
-    if digits <= 6 {
-        return if v == 0.0 { "0".to_string() } else { text };
+    if v == 0.0 {
+        return "0".to_string();
     }
-    let r = (f64::from(v) * 1.0e6).round() / 1.0e6;
-    (r + 0.0).to_string()
+    let text = format!("{v:.5e}");
+    let Some((digits, exponent)) = text.split_once('e') else { return text };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let trim = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() };
+    if (-4..6).contains(&exponent) {
+        return trim(&format!("{v:.*}", (5 - exponent) as usize));
+    }
+    format!("{}e{}{:02}", trim(digits), if exponent < 0 { '-' } else { '+' }, exponent.abs())
 }
 
 // ---- Specified values ----
@@ -313,6 +320,8 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
                 (None, None) => "0px".to_string(),
             }
         }
+        // The computed value has the name `flow-start` for `flex-start`.
+        Syn::Align(_) => text.trim_start_matches("first ").to_string(),
         Syn::SnapType => text.strip_suffix(" proximity").unwrap_or(&text).to_string(),
         _ => text,
     }
@@ -387,6 +396,7 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Quotes(pairs) => quotes_text(pairs),
         Sv::Anchor(value) => value.text(),
+        Sv::Align(a) if a.kind == AlignKind::Start => a.text(),
         Sv::Tracks(list) if list.is_empty() => "none".to_string(),
         _ => return None,
     })
@@ -1067,7 +1077,7 @@ fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String 
 
 /// A computed length with a percentage.
 pub fn lp(v: &LP) -> String {
-    let px = |v: f32| format!("{}px", number((v * 1000.0).round() / 1000.0));
+    let px = |v: f32| format!("{}px", number(v));
     if let Some(f) = v.as_formula() {
         return f.text();
     }
@@ -1347,8 +1357,8 @@ impl Computed<'_> {
             },
             P::Resize => kw(&s.resize),
             P::FieldSizing => kw(&s.field_sizing),
-            P::AlignSelf => kw(&s.align_self),
-            P::AlignContent => kw(&s.align_content),
+            P::AlignSelf => s.align_self.text(),
+            P::AlignContent => s.align_content.text(),
             P::BreakBefore => kw(&s.break_before),
             P::BreakAfter => kw(&s.break_after),
             P::HangingPunctuation => s.inherited.text.hanging.text(),
@@ -1365,8 +1375,8 @@ impl Computed<'_> {
             .to_string(),
             P::Orphans => s.inherited.text.orphans.0.to_string(),
             P::Widows => s.inherited.text.widows.0.to_string(),
-            P::JustifyItems => kw(&s.justify_items),
-            P::JustifySelf => kw(&s.justify_self),
+            P::JustifyItems => s.justify_items.text(),
+            P::JustifySelf => s.justify_self.text(),
             P::GridTemplateColumns => tracks_text(&s.grid_template_columns, &|l| lp(l)),
             P::GridTemplateRows => tracks_text(&s.grid_template_rows, &|l| lp(l)),
             P::GridTemplateAreas => areas_text(&s.grid_template_areas),

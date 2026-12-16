@@ -1858,6 +1858,21 @@ A line in a float, a flex container, a table, or another formatting context does
   The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
   `crates/gloria-ref/pages/bidi.html`.
 
+### The alignment keywords
+
+One type has the values of the six properties of CSS Box Alignment: `style::align::Alignment`, a keyword with `safe`,
+`unsafe`, or `legacy`. The layout reads the keyword with these rules. They are the rules of Chrome
+(`crates/gloria-ref/tests/chrome/alignment.html`).
+
+- `start` and `end` are sides of the container. `flex-start` and `flex-end` are sides of the flex container, so
+  `wrap-reverse` and the reverse directions change them; a grid has no difference between the two. The computed value
+  has the names `flow-start` and `flow-end`. `self-start` and `self-end` are sides of the item.
+- `left` and `right` are values of the inline axis only. In a column flex container they are `start`.
+- With `safe`, an item that is larger than its space is at `start`. Without a keyword it overflows on the two sides.
+  `space-around` and `space-evenly` without free space are `start`, and `space-between` is `flow-start`.
+- `last baseline` aligns the last baselines of the items of a line or of a row, and puts the group at the end.
+- `align-content` has no effect on a block container.
+
 ### Flex layout
 
 The algorithm of CSS Flexible Box Layout Level 1 section 9, in full: `order`, flex base sizes, hypothetical main sizes,
@@ -2390,7 +2405,7 @@ number (`anchor_walk`). After that, a box has its own style or no anchor. At mos
 
 **Not implemented, and differences.**
 
-- `safe` and `unsafe` in the alignment, and `anchor-size()` in `calc-size()`.
+- `anchor-size()` in `calc-size()`.
 - `CSSPositionTryDescriptors`: the `style` of a `CSSPositionTryRule` is a `CSSStyleDeclaration`.
 - Only the default anchor moves the box when a container scrolls. A box that names two anchors follows the default one.
 - A pseudo-element with an anchor does not keep its last option.

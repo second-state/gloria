@@ -9,11 +9,13 @@ pub use crate::shape::ShapeValue;
 pub use crate::paint::BorderStyle;
 use std::rc::Rc;
 
+mod align;
 mod anchor;
 mod font;
 mod text;
 mod ui;
 
+pub use align::*;
 pub use anchor::*;
 pub use font::*;
 pub use text::*;
@@ -207,36 +209,6 @@ impl FromSv for ListStyleType {
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
 keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
-keywords!(JustifyContent {
-    FlexStart = "flex-start" | "start" | "left", FlexEnd = "flex-end" | "end" | "right",
-    Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
-    // A flex container reads these two as `flex-start`. A grid container stretches its `auto` tracks.
-    Normal = "normal", Stretch = "stretch",
-});
-keywords!(JustifyItems {
-    Normal = "normal" | "legacy", Stretch = "stretch", Start = "start" | "self-start" | "flex-start" | "left",
-    End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
-});
-keywords!(JustifySelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start", SelfStart = "self-start", FlexStart = "flex-start",
-    End = "end", SelfEnd = "self-end", FlexEnd = "flex-end", Left = "left", Right = "right", Center = "center",
-    Baseline = "baseline", AnchorCenter = "anchor-center",
-});
-keywords!(AlignItems {
-    // `AlignSelf::item` reads `normal` as `stretch`.
-    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start" | "self-start",
-    FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
-});
-keywords!(AlignSelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start", SelfStart = "self-start", FlexStart = "flex-start",
-    End = "end", SelfEnd = "self-end", FlexEnd = "flex-end", Center = "center", Baseline = "baseline",
-    AnchorCenter = "anchor-center",
-});
-keywords!(AlignContent {
-    // The layout reads the first two as `stretch`.
-    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
-    Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
-});
 keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
 keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
 keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
@@ -2051,15 +2023,15 @@ pub struct RareStyle {
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Size,
-    pub justify_content: JustifyContent,
-    pub align_items: AlignItems,
-    pub align_self: AlignSelf,
-    pub align_content: AlignContent,
+    pub justify_content: Alignment,
+    pub align_items: Alignment,
+    pub align_self: Alignment,
+    pub align_content: Alignment,
     pub row_gap: LP,
     pub column_gap: LP,
     pub order: i32,
-    pub justify_items: JustifyItems,
-    pub justify_self: JustifySelf,
+    pub justify_items: Alignment,
+    pub justify_self: Alignment,
     pub outline_width: f32,
     pub outline_style: BorderStyle,
     pub outline_color: CssColor,
@@ -2546,15 +2518,15 @@ impl ComputedStyle {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Size::Auto,
-            justify_content: JustifyContent::Normal,
-            align_items: AlignItems::Normal,
-            align_self: AlignSelf::Auto,
-            align_content: AlignContent::Normal,
+            justify_content: Alignment::NORMAL,
+            align_items: Alignment::NORMAL,
+            align_self: Alignment::AUTO,
+            align_content: Alignment::NORMAL,
             row_gap: LP::NORMAL,
             column_gap: LP::NORMAL,
             order: 0,
-            justify_items: JustifyItems::Normal,
-            justify_self: JustifySelf::Auto,
+            justify_items: Alignment::NORMAL,
+            justify_self: Alignment::AUTO,
             outline_width: 3.0,
             outline_style: BorderStyle::None,
             outline_color: CssColor::Current,

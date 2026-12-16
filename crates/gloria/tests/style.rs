@@ -323,7 +323,7 @@ fn grid_properties_parse_to_computed_values() {
     assert_eq!(g.grid_template_areas.areas[0].columns, (0, 2));
     assert_eq!(g.grid_auto_flow, GridAutoFlow { column: true, dense: true });
     assert_eq!(g.grid_auto_rows.len(), 2);
-    assert_eq!((g.align_items, g.justify_items), (AlignItems::Center, JustifyItems::End));
+    assert_eq!((g.align_items.kind, g.justify_items.kind), (AlignKind::Center, AlignKind::End));
     // A grid item is a block box.
     let i = style(&dom, "i");
     assert_eq!(i.display, Display::Block);

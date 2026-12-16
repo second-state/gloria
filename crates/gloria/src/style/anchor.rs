@@ -5,7 +5,7 @@ use crate::css::properties::Sv;
 use crate::css::math::AnchorFn;
 use crate::css::values::{Ctx, PR};
 use crate::dom::NodeId;
-use crate::style::{AlignItems, AlignSelf, ComputedStyle, Direction, JustifySelf, Size};
+use crate::style::{ComputedStyle, Direction, Size};
 use crate::writing::{physical_side, Mode};
 use cssparser::{Parser, Token};
 use std::rc::Rc;
@@ -704,8 +704,8 @@ pub fn apply_tactics(style: &mut ComputedStyle, tactics: &[Option<Tactic>; 5], f
             std::mem::swap(&mut s.width, &mut s.height);
             std::mem::swap(&mut s.min_width, &mut s.min_height);
             std::mem::swap(&mut s.max_width, &mut s.max_height);
-            s.rare.align_self = justify.to_align(flows.outer.1);
-            s.rare.justify_self = align.to_justify();
+            s.rare.align_self = justify.to_block_axis(flows.outer.1);
+            s.rare.justify_self = align;
             if !s.anchor.area.is_none() {
                 s.anchor.area = s.anchor.area.swapped(flows);
             }
@@ -723,95 +723,6 @@ pub fn apply_tactics(style: &mut ComputedStyle, tactics: &[Option<Tactic>; 5], f
         }
     }
     from
-}
-
-impl AlignSelf {
-    /// The alignment of an item of a flex container or of a grid. `items` is the `align-items` of the container. The
-    /// result is never `AlignItems::Normal`.
-    pub fn item(self, items: AlignItems) -> AlignItems {
-        use AlignSelf as A;
-        match self {
-            A::Auto if items != AlignItems::Normal => items,
-            A::Auto | A::Normal | A::Stretch => AlignItems::Stretch,
-            A::FlexStart | A::Start | A::SelfStart => AlignItems::FlexStart,
-            A::FlexEnd | A::End | A::SelfEnd => AlignItems::FlexEnd,
-            A::Center | A::AnchorCenter => AlignItems::Center,
-            A::Baseline => AlignItems::Baseline,
-        }
-    }
-
-    fn flipped(self) -> AlignSelf {
-        use AlignSelf as A;
-        match self {
-            A::FlexStart => A::FlexEnd,
-            A::FlexEnd => A::FlexStart,
-            A::Start => A::End,
-            A::End => A::Start,
-            A::SelfStart => A::SelfEnd,
-            A::SelfEnd => A::SelfStart,
-            other => other,
-        }
-    }
-
-    fn to_justify(self) -> JustifySelf {
-        use {AlignSelf as A, JustifySelf as J};
-        match self {
-            A::Auto => J::Auto,
-            A::Normal => J::Normal,
-            A::Stretch => J::Stretch,
-            A::FlexStart => J::FlexStart,
-            A::FlexEnd => J::FlexEnd,
-            A::Start => J::Start,
-            A::End => J::End,
-            A::SelfStart => J::SelfStart,
-            A::SelfEnd => J::SelfEnd,
-            A::Center => J::Center,
-            A::Baseline => J::Baseline,
-            A::AnchorCenter => J::AnchorCenter,
-        }
-    }
-}
-
-impl JustifySelf {
-    fn flipped(self) -> JustifySelf {
-        use JustifySelf as J;
-        match self {
-            J::FlexStart => J::FlexEnd,
-            J::FlexEnd => J::FlexStart,
-            J::Start => J::End,
-            J::End => J::Start,
-            J::SelfStart => J::SelfEnd,
-            J::SelfEnd => J::SelfStart,
-            J::Left => J::Right,
-            J::Right => J::Left,
-            other => other,
-        }
-    }
-
-    fn to_align(self, direction: Direction) -> AlignSelf {
-        use {AlignSelf as A, JustifySelf as J};
-        match self {
-            J::Auto => A::Auto,
-            J::Normal => A::Normal,
-            J::Stretch => A::Stretch,
-            J::FlexStart => A::FlexStart,
-            J::FlexEnd => A::FlexEnd,
-            J::Start => A::Start,
-            J::End => A::End,
-            J::SelfStart => A::SelfStart,
-            J::SelfEnd => A::SelfEnd,
-            J::Center => A::Center,
-            J::Baseline => A::Baseline,
-            J::AnchorCenter => A::AnchorCenter,
-            J::Left | J::Right => {
-                if (self == J::Left) == (direction == Direction::Ltr) {
-                    A::Start
-                } else {
-                    A::End
-                }
-            }
-        }
-    }
 }
 
 fn name_text(name: &str) -> String {

@@ -1062,10 +1062,11 @@ enum Distribution {
 }
 
 /// The start and the size of each track in the content box of the container.
-fn positions(tracks: &[Track], size: f32, d: Distribution) -> Vec<(f32, f32)> {
+fn positions(tracks: &[Track], size: f32, d: Distribution, safe: bool) -> Vec<(f32, f32)> {
     let n = tracks.iter().filter(|t| !t.collapsed).count() as f32;
     let free = size - total(tracks);
     let (mut pos, between) = match d {
+        _ if safe && free < 0.0 => (0.0, 0.0),
         Distribution::End => (free, 0.0),
         Distribution::Center => (free / 2.0, 0.0),
         Distribution::Between if free > 0.0 && n > 1.0 => (0.0, free / (n - 1.0)),
@@ -1103,6 +1104,7 @@ enum Align {
     Center,
     Stretch,
     Baseline,
+    LastBaseline,
 }
 
 fn is_replaced(b: &LayoutBox) -> bool {
@@ -1113,8 +1115,8 @@ fn is_replaced(b: &LayoutBox) -> bool {
 fn replaced_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, b: &'a LayoutBox, r: &Replaced, cb: Cb, dims: &Dims) -> GSize {
     let s = &b.style;
     let across = s.width.is_auto() && !s.margin_left.is_auto() && !s.margin_right.is_auto()
-        && matches!((s.justify_self, container.justify_items), (JustifySelf::Stretch, _) | (JustifySelf::Auto, JustifyItems::Stretch));
-    let down = s.height.is_auto() && !s.margin_top.is_auto() && !s.margin_bottom.is_auto() && s.align_self.item(AlignItems::Center) == AlignItems::Stretch;
+        && s.justify_self.or_items(container.justify_items).kind == AlignKind::Stretch;
+    let down = s.height.is_auto() && !s.margin_top.is_auto() && !s.margin_bottom.is_auto() && matches!(s.align_self.kind, AlignKind::Normal | AlignKind::Stretch);
     let fill = (cb.width - dims.margin.horizontal() - dims.bp_h()).max(0.0);
     let w = if across { Some(fill) } else { cx.definite_width(s, cb.width, dims) };
     let h = match cb.height {
@@ -1124,24 +1126,39 @@ fn replaced_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, b: &'a La
     cx.replaced_size_of(b, r, cb, dims, fill, (w, h), (true, true))
 }
 
-/// The alignment of an item on the inline axis. `normal` is `stretch`, and `start` for a replaced element.
-fn justify_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
-    let from_items = match container.justify_items {
-        JustifyItems::Normal => JustifySelf::Normal,
-        JustifyItems::Stretch => JustifySelf::Stretch,
-        JustifyItems::Start => JustifySelf::Start,
-        JustifyItems::End => JustifySelf::End,
-        JustifyItems::Center => JustifySelf::Center,
-        JustifyItems::Baseline => JustifySelf::Baseline,
-    };
-    let v = if b.style.justify_self == JustifySelf::Auto { from_items } else { b.style.justify_self };
-    match v {
-        JustifySelf::Normal | JustifySelf::Stretch | JustifySelf::Auto if is_replaced(b) => Align::Start,
-        JustifySelf::Normal | JustifySelf::Stretch | JustifySelf::Auto => Align::Stretch,
-        JustifySelf::Start | JustifySelf::SelfStart | JustifySelf::FlexStart | JustifySelf::Left | JustifySelf::Baseline => Align::Start,
-        JustifySelf::End | JustifySelf::SelfEnd | JustifySelf::FlexEnd | JustifySelf::Right => Align::End,
-        JustifySelf::Center | JustifySelf::AnchorCenter => Align::Center,
+/// The side that an alignment names. `forward` is true if the axis of the item has the direction of the container, and
+/// `ltr` is true if the start is the left side.
+fn side_of(kind: AlignKind, forward: bool, ltr: bool) -> Align {
+    use AlignKind as K;
+    let side = |start: bool| if start { Align::Start } else { Align::End };
+    match kind {
+        K::Start | K::FlowStart => Align::Start,
+        K::End | K::FlowEnd => Align::End,
+        K::SelfStart => side(forward),
+        K::SelfEnd => side(!forward),
+        K::Left => side(ltr),
+        K::Right => side(!ltr),
+        K::Center | K::AnchorCenter => Align::Center,
+        K::Baseline => Align::Baseline,
+        K::LastBaseline => Align::LastBaseline,
+        K::Auto | K::Normal | K::Stretch | K::SpaceBetween | K::SpaceAround | K::SpaceEvenly => Align::Stretch,
     }
+}
+
+/// The alignment of an item with the free space `free` on the inline axis. `normal` is `stretch`, and `start` for a
+/// replaced element.
+fn justify_in(container: &ComputedStyle, b: &LayoutBox, free: f32) -> Align {
+    let v = b.style.justify_self.or_items(container.justify_items).used(free);
+    match side_of(v, b.style.direction == container.direction, container.direction == Direction::Ltr) {
+        Align::Stretch if is_replaced(b) => Align::Start,
+        Align::Baseline => Align::Start,
+        Align::LastBaseline => Align::End,
+        other => other,
+    }
+}
+
+fn justify_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
+    justify_in(container, b, 0.0)
 }
 
 /// True for a box whose width comes from its height through `aspect-ratio`, because its width does not stretch.
@@ -1151,20 +1168,20 @@ fn width_from_height(container: &ComputedStyle, b: &LayoutBox) -> bool {
     !is_replaced(b) && s.aspect_ratio.ratio.is_some() && s.width.is_auto() && (auto_h || justify_of(container, b) != Align::Stretch)
 }
 
-/// The alignment of an item on the block axis.
-fn align_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
-    let v = b.style.align_self.item(container.align_items);
-    match v {
-        AlignItems::Stretch if is_replaced(b) => Align::Start,
+/// The alignment of an item with the free space `free` on the block axis.
+fn align_in(container: &ComputedStyle, b: &LayoutBox, free: f32) -> Align {
+    let v = b.style.align_self.or_items(container.align_items);
+    match side_of(v.used(free), true, true) {
+        Align::Stretch if is_replaced(b) => Align::Start,
         // `normal` is `start` for a box with a ratio whose width is known: the ratio gives the height (section 6.2).
         // `align-items: stretch` of the container has the same value as `normal` here.
-        AlignItems::Stretch if b.style.align_self == AlignSelf::Auto && b.style.aspect_ratio.ratio.is_some() && !width_from_height(container, b) => Align::Start,
-        AlignItems::Normal | AlignItems::Stretch => Align::Stretch,
-        AlignItems::FlexStart => Align::Start,
-        AlignItems::FlexEnd => Align::End,
-        AlignItems::Center => Align::Center,
-        AlignItems::Baseline => Align::Baseline,
+        Align::Stretch if b.style.align_self.kind == AlignKind::Auto && b.style.aspect_ratio.ratio.is_some() && !width_from_height(container, b) => Align::Start,
+        other => other,
     }
+}
+
+fn align_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
+    align_in(container, b, 0.0)
 }
 
 /// The alignment of a box out of flow in the area of its static position (`AbsPending::anchor`).
@@ -1172,7 +1189,7 @@ fn anchor_of(container: &ComputedStyle, b: &LayoutBox, rtl: bool) -> (f32, f32) 
     let part = |a: Align| match a {
         Align::Start | Align::Stretch | Align::Baseline => 0.0,
         Align::Center => 0.5,
-        Align::End => 1.0,
+        Align::End | Align::LastBaseline => 1.0,
     };
     let x = part(justify_of(container, b));
     (if rtl { 1.0 - x } else { x }, part(align_of(container, b)))
@@ -1244,13 +1261,13 @@ fn column_spans<'a>(cx: &mut LayoutCx<'a>, grid: &Grid<'a>, tracks: &[Track], ma
 fn own_columns<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, content_w: f32) -> AxisGeom {
     let style = &b.style;
     let gap = style.column_gap.resolve_positive(content_w);
-    let (distribution, stretch) = distribution_of_columns(style.justify_content);
+    let (distribution, stretch) = distribution_of(style.justify_content, style.direction == Direction::Ltr);
     let defs = grid.defs(style, COL);
     let mut cols = make_tracks(&defs, &grid.collapsed[COL], Some(content_w), gap);
     let mut spans = Vec::new();
     column_spans(cx, grid, &cols, Map::root(grid.count[COL], gap), &mut spans);
     size_tracks(&mut cols, &spans, Avail::Definite(content_w), stretch);
-    AxisGeom::own(positions(&cols, content_w, distribution), gap)
+    AxisGeom::own(positions(&cols, content_w, distribution, style.justify_content.safe == Some(true)), gap)
 }
 
 /// The columns of a grid: the columns of the parent for a subgrid, or the columns that the grid sizes.
@@ -1285,10 +1302,8 @@ fn set_area_heights<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, grid: 
         let stretches = s.height.is_auto()
             && !s.margin_top.is_auto()
             && !s.margin_bottom.is_auto()
-            && match s.align_self {
-                AlignSelf::Auto => matches!(container.align_items, AlignItems::Normal | AlignItems::Stretch) && !is_replaced(item.b),
-                v => v.item(AlignItems::Center) == AlignItems::Stretch,
-            };
+            && matches!(s.align_self.or_items(container.align_items).kind, AlignKind::Normal | AlignKind::Stretch)
+            && (s.align_self.kind != AlignKind::Auto || !is_replaced(item.b));
         if (ratio && (percent || stretches)) || ((percent || stretches) && cx.reads_height(item.b)) {
             let (_, h) = area(rows, item.span[ROW]);
             let dims = cx.dims(s, 0.0);
@@ -1415,28 +1430,20 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
     item.dims = dims;
 }
 
-fn distribution_of_columns(v: JustifyContent) -> (Distribution, bool) {
-    match v {
-        JustifyContent::Normal | JustifyContent::Stretch => (Distribution::Start, true),
-        JustifyContent::FlexStart => (Distribution::Start, false),
-        JustifyContent::FlexEnd => (Distribution::End, false),
-        JustifyContent::Center => (Distribution::Center, false),
-        JustifyContent::SpaceBetween => (Distribution::Between, false),
-        JustifyContent::SpaceAround => (Distribution::Around, false),
-        JustifyContent::SpaceEvenly => (Distribution::Evenly, false),
-    }
-}
-
-fn distribution_of_rows(v: AlignContent) -> (Distribution, bool) {
-    match v {
-        AlignContent::Normal | AlignContent::Stretch => (Distribution::Start, true),
-        AlignContent::FlexStart => (Distribution::Start, false),
-        AlignContent::FlexEnd => (Distribution::End, false),
-        AlignContent::Center => (Distribution::Center, false),
-        AlignContent::SpaceBetween => (Distribution::Between, false),
-        AlignContent::SpaceAround => (Distribution::Around, false),
-        AlignContent::SpaceEvenly => (Distribution::Evenly, false),
-    }
+/// The distribution of the tracks, and true if the `auto` tracks stretch. `ltr` is true if the start is the left side.
+fn distribution_of(v: Alignment, ltr: bool) -> (Distribution, bool) {
+    use AlignKind as K;
+    let distribution = match v.kind {
+        K::SpaceBetween => Distribution::Between,
+        K::SpaceAround => Distribution::Around,
+        K::SpaceEvenly => Distribution::Evenly,
+        kind => match side_of(kind, true, ltr) {
+            Align::End | Align::LastBaseline => Distribution::End,
+            Align::Center => Distribution::Center,
+            Align::Start | Align::Stretch | Align::Baseline => Distribution::Start,
+        },
+    };
+    (distribution, matches!(v.kind, K::Normal | K::Stretch))
 }
 
 /// The min-content and max-content widths of a grid container.
@@ -1477,27 +1484,32 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
     let row_gap = style.row_gap.resolve_positive(height.base(definite_h).unwrap_or(0.0));
     // Each item gets its fragment at the width of its columns. The height of the fragment sizes the rows.
     first_layouts(cx, b, grid, cols);
-    // The items of one row with `baseline` alignment move down to the baseline that is the lowest.
-    let baseline_of = |item: &Item| {
-        let frag = item.frag.as_ref();
-        item.dims.margin.top + frag.and_then(|f| f.as_box()).and_then(|bf| bf.first_baseline).unwrap_or(frag.map_or(0.0, |f| f.rect.height))
-    };
-    let on_baseline =
-        |item: &Item| align_of(style, item.b) == Align::Baseline && item.span[ROW].1 - item.span[ROW].0 == 1 && !item.sub[ROW];
-    let mut row_baseline: HashMap<usize, f32> = HashMap::new();
-    for item in grid.items.iter().filter(|i| on_baseline(i)) {
-        let e = row_baseline.entry(item.span[ROW].0).or_insert(0.0);
-        *e = e.max(baseline_of(item));
-    }
-    for item in grid.items.iter_mut() {
-        if on_baseline(item) {
-            item.shim = row_baseline[&item.span[ROW].0] - baseline_of(item);
+    // The items of one row with `baseline` alignment move down to the baseline that is the lowest. The items with `last
+    // baseline` move up from the end of the row to the last baseline that is the highest.
+    for align in [Align::Baseline, Align::LastBaseline] {
+        let distance = |item: &Item| {
+            let frag = item.frag.as_ref();
+            let height = frag.map_or(0.0, |f| f.rect.height);
+            let boxed = frag.and_then(|f| f.as_box());
+            match align {
+                Align::Baseline => item.dims.margin.top + boxed.and_then(|bf| bf.first_baseline).unwrap_or(height),
+                _ => item.dims.margin.bottom + height - boxed.and_then(|bf| bf.last_baseline).unwrap_or(height),
+            }
+        };
+        let takes_part = |item: &Item| align_of(style, item.b) == align && item.span[ROW].1 - item.span[ROW].0 == 1 && !item.sub[ROW];
+        let mut row_baseline: HashMap<usize, f32> = HashMap::new();
+        for item in grid.items.iter().filter(|i| takes_part(i)) {
+            let e = row_baseline.entry(item.span[ROW].0).or_insert(0.0);
+            *e = e.max(distance(item));
+        }
+        for item in grid.items.iter_mut().filter(|i| takes_part(i)) {
+            item.shim = row_baseline[&item.span[ROW].0] - distance(item);
         }
     }
 
     // The rows. A contribution reads only the sizing functions of the tracks, so one list is correct for
     // each run of the track sizing.
-    let (row_distribution, row_stretch) = distribution_of_rows(style.align_content);
+    let (row_distribution, row_stretch) = distribution_of(style.align_content, true);
     let row_defs = grid.defs(style, ROW);
     let mut spans = Vec::new();
     let probe = make_tracks(&row_defs, &grid.collapsed[ROW], height.base(definite_h), row_gap);
@@ -1530,7 +1542,7 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
         rows = make_tracks(&row_defs, &grid.collapsed[ROW], Some(content_h), row_gap);
         size_tracks(&mut rows, &spans, Avail::Definite(content_h), row_stretch);
     }
-    (AxisGeom::own(positions(&rows, content_h, row_distribution), row_gap), content_h)
+    (AxisGeom::own(positions(&rows, content_h, row_distribution, style.align_content.safe == Some(true)), row_gap), content_h)
 }
 
 pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
@@ -1651,12 +1663,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let Some(mut f) = item.frag.take() else { continue };
         let cs = &item.b.style;
         let m = item.dims.margin;
-        let place = |free: f32, auto_start: bool, auto_end: bool, margin_start: f32, align: Align| match (auto_start, auto_end) {
+        let place = |free: f32, auto_start: bool, auto_end: bool, margin_start: f32, align: &dyn Fn(f32) -> Align| match (auto_start, auto_end) {
             (true, true) => free.max(0.0) / 2.0,
             (true, false) => free.max(0.0),
             (false, true) => margin_start,
-            (false, false) => match align {
-                Align::End => free + margin_start,
+            (false, false) => match align(free) {
+                Align::End | Align::LastBaseline => free + margin_start,
                 Align::Center => free / 2.0 + margin_start,
                 _ => margin_start,
             },
@@ -1667,19 +1679,20 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 cs.margin_right.is_auto(),
                 cs.margin_left.is_auto(),
                 m.right,
-                justify_of(style, item.b),
+                &|free| justify_in(style, item.b, free),
             );
             aw - f.rect.width - from_right
         } else {
-            place(aw - f.rect.width - m.horizontal(), cs.margin_left.is_auto(), cs.margin_right.is_auto(), m.left, justify_of(style, item.b))
+            place(aw - f.rect.width - m.horizontal(), cs.margin_left.is_auto(), cs.margin_right.is_auto(), m.left, &|free| justify_in(style, item.b, free))
         };
-        let y = item.shim
+        let shim = if align_of(style, item.b) == Align::LastBaseline { -item.shim } else { item.shim };
+        let y = shim
             + place(
                 ah - f.rect.height - m.vertical(),
                 cs.margin_top.is_auto(),
                 cs.margin_bottom.is_auto(),
                 m.top,
-                align_of(style, item.b),
+                &|free| align_in(style, item.b, free),
             );
         let (w, h) = (f.rect.width, f.rect.height);
         if let Some(bf) = f.as_box_mut() {

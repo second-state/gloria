@@ -56,6 +56,7 @@ pub enum Sv {
     Quotes(Vec<(String, String)>),
     /// A property of CSS Anchor Positioning.
     Anchor(AnchorValue),
+    Align(Alignment),
     /// `aspect-ratio`: the `auto` keyword and the ratio.
     Ratio(bool, Option<f32>),
     /// `background-repeat` of one layer: the modes of the two axes.
@@ -216,6 +217,8 @@ pub enum Syn {
     Margin,
     /// The syntax of `Margin`, and `anchor()`.
     Inset,
+    /// A property of CSS Box Alignment.
+    Align(AlignUse),
     /// A property of CSS Anchor Positioning.
     Anchor(AnchorSyn),
     Color,
@@ -536,10 +539,10 @@ properties! {
     FlexGrow, "flex-grow", flex_grow, false, Syn::NumNN;
     FlexShrink, "flex-shrink", flex_shrink, false, Syn::NumNN;
     FlexBasis, "flex-basis", flex_basis, false, Syn::Size;
-    JustifyContent, "justify-content", justify_content, false, kw!(JustifyContent);
-    AlignItems, "align-items", align_items, false, kw!(AlignItems);
-    AlignSelf, "align-self", align_self, false, kw!(AlignSelf);
-    AlignContent, "align-content", align_content, false, kw!(AlignContent);
+    JustifyContent, "justify-content", justify_content, false, Syn::Align(AlignUse::Content { inline: true });
+    AlignItems, "align-items", align_items, false, Syn::Align(AlignUse::Items { inline: false });
+    AlignSelf, "align-self", align_self, false, Syn::Align(AlignUse::Own { inline: false });
+    AlignContent, "align-content", align_content, false, Syn::Align(AlignUse::Content { inline: false });
     RowGap, "row-gap", row_gap, false, Syn::Gap;
     ColumnGap, "column-gap", column_gap, false, Syn::Gap;
     ColumnCount, "column-count", column_count, false, Syn::ColumnCount;
@@ -555,8 +558,8 @@ properties! {
     Orphans, "orphans", inherited.text.orphans, true, Syn::Lines;
     Widows, "widows", inherited.text.widows, true, Syn::Lines;
     Order, "order", order, false, Syn::Int;
-    JustifyItems, "justify-items", justify_items, false, kw!(JustifyItems);
-    JustifySelf, "justify-self", justify_self, false, kw!(JustifySelf);
+    JustifyItems, "justify-items", justify_items, false, Syn::Align(AlignUse::Items { inline: true });
+    JustifySelf, "justify-self", justify_self, false, Syn::Align(AlignUse::Own { inline: true });
     GridTemplateColumns, "grid-template-columns", grid_template_columns, false, Syn::Tracks;
     GridTemplateRows, "grid-template-rows", grid_template_rows, false, Syn::Tracks;
     GridTemplateAreas, "grid-template-areas", grid_template_areas, false, Syn::Areas;
@@ -1317,6 +1320,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 parse_anchor_len(input, if matches!(syn, Syn::Inset) { AnchorUse::Inset } else { AnchorUse::Size }, false).map(Sv::Len)
             })
         }
+        Syn::Align(of) => Alignment::parse(of, input).map(Sv::Align),
         Syn::Anchor(syn) => crate::style::parse_anchor(syn, input).map(Sv::Anchor),
         Syn::Color => parse_color(input).map(Sv::Color),
         Syn::ColorScheme => parse_color_scheme(input).map(Sv::Kw),
@@ -3131,7 +3135,16 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         }
         "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
         "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),
-        "place-content" => two(input, P::AlignContent, P::JustifyContent, out),
+        "place-content" => {
+            let align = parse_longhand(P::AlignContent.syntax(), input, quirk)?;
+            let justify = input.try_parse(|i| parse_longhand(P::JustifyContent.syntax(), i, quirk));
+            // `justify-content` has no baseline.
+            let baseline = matches!(&align, Sv::Align(a) if matches!(a.kind, AlignKind::Baseline | AlignKind::LastBaseline));
+            let justify = justify.unwrap_or(if baseline { Sv::Align(Alignment::new(AlignKind::Start)) } else { align.clone() });
+            out.push((P::AlignContent, align));
+            out.push((P::JustifyContent, justify));
+            Ok(())
+        }
         "grid-row" | "grid-column" | "grid-area" => {
             // An omitted line is the name of the line before it, or `auto`.
             let mut lines = vec![grid::parse_grid_line(input)?];

@@ -737,8 +737,7 @@ fn kebab(debug: &str) -> String {
 }
 
 fn px(v: f32) -> String {
-    let r = (v * 1000.0).round() / 1000.0;
-    format!("{r}px")
+    format!("{}px", number_text(v))
 }
 
 /// The value of `color` and its serialization. A color that is not an sRGB color of the old forms keeps its
@@ -783,7 +782,7 @@ fn filters_text(list: &[crate::style::FilterFn<f32>], s: &ComputedStyle) -> Stri
     if list.is_empty() {
         return "none".to_string();
     }
-    let num = |v: f32| ((v * 1000.0).round() / 1000.0).to_string();
+    let num = number_text;
     let parts: Vec<String> = list
         .iter()
         .map(|f| match f {
@@ -804,8 +803,7 @@ fn filters_text(list: &[crate::style::FilterFn<f32>], s: &ComputedStyle) -> Stri
 }
 
 fn number_text(v: f32) -> String {
-    // The sum with zero makes a negative zero positive.
-    (((v as f64) * 10000.0).round() / 10000.0 + 0.0).to_string()
+    crate::css::serialize::number(v)
 }
 
 fn lp_text(l: &crate::css::values::LP) -> String {
@@ -859,7 +857,7 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
     if list.is_empty() {
         return "none".to_string();
     }
-    let matrix = |m: &[f32; 6]| format!("matrix({})", m.map(number_text).join(", "));
+    let matrix = |m: &[f32; 6]| format!("matrix({})", m.map(|v| six_digits(v.into())).join(", "));
     let matrix3 = |m: [f64; 16]| format!("matrix3d({})", m.map(six_digits).join(", "));
     if let Some((w, h)) = border_box {
         if list.iter().any(T::is_3d) {
@@ -895,14 +893,9 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
     parts.join(" ")
 }
 
-/// A number with six digits, as browsers write the numbers of `matrix3d()`.
+/// A number of a matrix. A value that is only an error of the calculation is zero.
 fn six_digits(v: f64) -> String {
-    if v.abs() < 1e-10 || !v.is_finite() {
-        return "0".to_string();
-    }
-    let places = (5 - v.abs().log10().floor() as i32).clamp(0, 16);
-    let text = format!("{v:.*}", places as usize);
-    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
+    crate::css::serialize::number64(if v.abs() < 1e-10 { 0.0 } else { v })
 }
 
 /// The computed value of `translate`, `rotate`, or `scale` as text: the shortest form.
@@ -1040,8 +1033,8 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "font-style" => return kw(&s.font_style),
         "flex-direction" => return kw(&s.flex_direction),
         "flex-wrap" => return kw(&s.flex_wrap),
-        "justify-content" => return kw(&s.justify_content),
-        "align-items" => return kw(&s.align_items),
+        "justify-content" => return Some(s.justify_content.text()),
+        "align-items" => return Some(s.align_items.text()),
         "border-collapse" => return kw(&s.border_collapse),
         "table-layout" => return kw(&s.table_layout),
         "list-style-type" => match &s.list_style_type {
@@ -1079,15 +1072,15 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
             LineHeight::Number(n) => px(n * s.font_size),
             LineHeight::Px(p) => px(p),
         },
-        "opacity" => s.opacity.to_string(),
+        "opacity" => number_text(s.opacity),
         "filter" => filters_text(&s.filter, s),
         "backdrop-filter" => filters_text(&s.backdrop_filter, s),
         "mix-blend-mode" => s.mix_blend_mode.name().to_string(),
         "isolation" => return kw(&s.isolation),
         "interpolate-size" => return kw(&s.interpolate_size),
         "z-index" => s.z_index.map_or("auto".to_string(), |z| z.to_string()),
-        "flex-grow" => s.flex_grow.to_string(),
-        "flex-shrink" => s.flex_shrink.to_string(),
+        "flex-grow" => number_text(s.flex_grow),
+        "flex-shrink" => number_text(s.flex_shrink),
         "order" => s.order.to_string(),
         "column-count" => s.column_count.map_or("auto".to_string(), |n| n.to_string()),
         "column-width" => size(&s.column_width),
