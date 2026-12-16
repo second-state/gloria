@@ -859,6 +859,7 @@ impl RuleSet {
             matched: Vec::new(),
             partial,
             scope_roots: ScopeRoots::default(),
+            reads_parent: Cell::new(false),
         }
     }
 
@@ -1105,6 +1106,17 @@ impl RuleSet {
     }
 }
 
+/// The children of an element that need a new style after the element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Children {
+    /// All descendants.
+    All,
+    /// All children: an inherited property changed.
+    Direct,
+    /// The children that read a property that is not inherited (`Cx::reads_all`).
+    Readers,
+}
+
 /// The selectors of the rule set of the document that can match one element (`RuleSet::candidates`). The element and
 /// its pseudo-elements use the same list.
 #[derive(Default)]
@@ -1185,6 +1197,8 @@ struct Cx<'a> {
     /// `None` in a pass for the full document.
     partial: Option<Partial>,
     scope_roots: ScopeRoots,
+    /// `ComputedStyle::reads_parent` of the style that `compute_with` makes now.
+    reads_parent: Cell<bool>,
 }
 
 /// True if the selector of a rule matches the element.
@@ -1410,7 +1424,7 @@ impl<'a> Cx<'a> {
     }
 
     fn style_tree(&mut self, dom: &mut Dom, node: NodeId, parent: &Rc<ComputedStyle>, parent_display: Option<Display>, all: bool) {
-        let Some((style, all)) = self.style_self(dom, node, parent, parent_display, all) else {
+        let Some((style, children)) = self.style_self(dom, node, parent, parent_display, all) else {
             return;
         };
         // The stack is low (`gloria_js::guard`): the descendants get no style, and thus no box.
@@ -1418,9 +1432,10 @@ impl<'a> Cx<'a> {
             self.clear(dom, node, false);
             return;
         }
+        let all = children == Children::All;
         let children: Vec<NodeId> = dom
             .flat_children(node)
-            .filter(|c| dom.kind(*c) == NodeKind::Element)
+            .filter(|c| dom.kind(*c) == NodeKind::Element && (children != Children::Readers || self.reads_all(dom, *c)))
             .collect();
         if self.shadow {
             self.clear_outside(dom, node);
@@ -1435,8 +1450,14 @@ impl<'a> Cx<'a> {
         self.matcher.leave(dom, node);
     }
 
-    /// Computes the style of one element and of its pseudo-elements. Returns the style and the new value of
-    /// `all` if the pass must continue with the children.
+    /// True if a change of a property of the parent that is not inherited can change the style of an element.
+    fn reads_all(&self, dom: &Dom, node: NodeId) -> bool {
+        // The keyframes and the `@position-try` rules have declarations of their own.
+        dom.style(node).is_none_or(|s| s.reads_parent || s.has_effects() || !s.anchor.tries.0.is_empty()) || self.animator.as_ref().is_some_and(|a| a.has(Who::element(node)))
+    }
+
+    /// Computes the style of one element and of its pseudo-elements. Returns the style and the children that need a new
+    /// style if the pass must continue with the children.
     /// This is a separate function, not inlined: it has large local values, and `style_element` calls itself
     /// for each level of the tree. Thus one level of the tree uses little stack.
     #[inline(never)]
@@ -1447,7 +1468,8 @@ impl<'a> Cx<'a> {
         parent: &Rc<ComputedStyle>,
         parent_display: Option<Display>,
         all: bool,
-    ) -> Option<(Rc<ComputedStyle>, bool)> {
+    ) -> Option<(Rc<ComputedStyle>, Children)> {
+        crate::work::style();
         let is_root = parent_display.is_none();
         // `all`: the pass computes the styles of all descendants.
         let mut all = all;
@@ -1719,7 +1741,7 @@ impl<'a> Cx<'a> {
         }
         if let Some(p) = &mut self.partial {
             if changed || pseudo_changed || !pseudo_paint.is_empty() {
-                p.changed.push(Restyled { node, old, new: Some(style.clone()), pseudo: pseudo_changed, pseudo_paint });
+                p.changed.push(Restyled { node, old: old.clone(), new: Some(style.clone()), pseudo: pseudo_changed, pseudo_paint });
             }
         }
 
@@ -1733,7 +1755,8 @@ impl<'a> Cx<'a> {
             // The children of an element with `display: contents` also read the `display` of the box above it.
             return None;
         }
-        Some((style, all))
+        let narrow = !all && !line_changed && style.display != Display::Contents && old.is_some_and(|o| o.same_for_children(&style));
+        Some((style, if all { Children::All } else if narrow { Children::Readers } else { Children::Direct }))
     }
 
     /// The end of the style of a box on a thread that has anchors (CSS Anchor Positioning): the values that do not come
@@ -2227,7 +2250,9 @@ impl<'a> Cx<'a> {
             &bare
         };
         let mut style = ComputedStyle::inherit(plain);
+        self.reads_parent.set(false);
         let propagates = self.compute_plain(&mut style, decls, plain, is_root, effects);
+        style.reads_parent = self.reads_parent.get();
         style.share_svg();
         let zoom = style.zoom.used(around);
         if zoom != 1.0 {
@@ -2661,7 +2686,10 @@ impl<'a> Cx<'a> {
         }
         match v {
             PValue::Value(sv) => p.apply(style, sv, ctx),
-            PValue::Inherit => p.copy(style, parent),
+            PValue::Inherit => {
+                self.reads_parent.set(self.reads_parent.get() || !p.inherited());
+                p.copy(style, parent)
+            }
             PValue::Initial => p.copy(style, &self.initial),
             // `revert` and `revert-layer` remain only where the cascade has nothing to roll back to, and in a
             // keyframe: there they act as `unset`.

@@ -722,6 +722,11 @@ constraint validation or the groups changed (`type`, `name`, `form`, `disabled`,
 in a document that has an element with a `form` attribute, or in a `select`; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
 changed. A change of the font size of the root element computes the styles of all its descendants.
 
+If a style is different only in properties that a child does not inherit (`ComputedStyle::same_for_children`), only
+the children that can read such a property get new styles (`Cx::reads_all`): a child with an explicit `inherit` of
+such a property (`ComputedStyle::reads_parent`), with an effect, or with a `position-try` fallback. A new place that
+gives a child a value of its parent must be in one of these two functions.
+
 A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
 the effects of an element only when the element has no box or is not in the document.
 

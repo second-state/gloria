@@ -1831,6 +1831,9 @@ pub struct ComputedStyle {
     /// True if `display` was inline-level before the box became a block (CSS 2.2 section 9.7).
     /// The static position of such a box is in the line.
     pub was_inline: bool,
+    /// True if a declaration with `inherit` gave a property that is not inherited the value of the parent: the style can
+    /// change with each property of the parent (`RuleSet::restyle`).
+    pub reads_parent: bool,
     pub position: Position,
     pub float: Float,
     pub clear: Clear,
@@ -2594,6 +2597,7 @@ impl ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
             was_inline: false,
+            reads_parent: false,
             position: Position::Static,
             float: Float::None,
             clear: Clear::None,
@@ -2746,6 +2750,14 @@ impl ComputedStyle {
         }
     }
 
+    /// True if this style and the style `new` give the same styles to children that do not read a property with `inherit`
+    /// (`reads_parent`): the inherited properties, and the properties of the parent that `note_parent` and the change of
+    /// `display` of a child read, are the same.
+    pub(crate) fn same_for_children(&self, new: &ComputedStyle) -> bool {
+        let same = self.display == new.display && self.in_space == new.in_space && self.makes_space() == new.makes_space() && self.inherited == new.inherited;
+        same && ComputedStyle::inherit(self) == ComputedStyle::inherit(new)
+    }
+
     /// True if a box with the style `new` has the same layout as a box with this style: the two styles are equal,
     /// or they are different only in properties that paint reads and layout does not read. A property that is not
     /// in the list of this function counts as a property that layout reads.
@@ -2767,7 +2779,7 @@ impl ComputedStyle {
             color visibility cursor pointer_events user_select touch_action opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color background_color
             text_decoration_line text_decoration_color decorations text_underline_position
-            appearance text_shadow interpolate_size image_rendering
+            appearance text_shadow interpolate_size image_rendering reads_parent
         );
         // The layout reads the groups `font` and `text`. The other properties of this group are properties of paint.
         // The zoom is in the lengths, and it gives the natural size of an image too.

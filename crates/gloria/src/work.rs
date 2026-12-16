@@ -7,6 +7,7 @@ use std::cell::Cell;
 thread_local! {
     static NODES: Cell<u64> = const { Cell::new(0) };
     static BOXES: Cell<u64> = const { Cell::new(0) };
+    static STYLES: Cell<u64> = const { Cell::new(0) };
     static ITEMS: Cell<u64> = const { Cell::new(0) };
     static WORKER_STEPS: Cell<u64> = const { Cell::new(0) };
 }
@@ -32,6 +33,12 @@ pub(crate) fn layout_box() {
     BOXES.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
+/// The cascade computes the style of an element.
+#[inline]
+pub(crate) fn style() {
+    STYLES.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
 /// A loop of Rust code over data of a script did `n` units of work: the messages that a queue reads, the bytes
 /// that a search compares, or the units of work of a draw on a canvas (`canvas::paint::Work`).
 #[inline]
@@ -54,6 +61,11 @@ pub fn nodes() -> u64 {
 /// the intrinsic widths of a box.
 pub fn boxes() -> u64 {
     BOXES.with(Cell::get)
+}
+
+/// The number of the styles of elements that the cascade computed on this thread.
+pub fn styles() -> u64 {
+    STYLES.with(Cell::get)
 }
 
 /// The units of work of the loops that call `items` on this thread.
