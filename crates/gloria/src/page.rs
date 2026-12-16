@@ -4944,6 +4944,8 @@ impl Page {
             ScriptState::Loading | ScriptState::Done => return,
         };
         self.upgrade_custom_elements();
+        // The script can read the URL of a link: a `base` element can be in the part of the document that is new.
+        self.c.refresh_base(&self.dom);
         self.dom.engine().set_script_origin(&url, line, 0);
         self.dom.document_data_mut().current_script = if module { None } else { Some(node) };
         // `document.write` of a script of the parser adds text at the place where the parser reads next.
@@ -4959,7 +4961,6 @@ impl Page {
             let url = if external {
                 url
             } else {
-                self.c.refresh_base(&self.dom);
                 self.c.base_url.clone()
             };
             self.note_nonce(node, &url);

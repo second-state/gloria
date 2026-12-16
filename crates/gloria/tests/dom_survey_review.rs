@@ -183,3 +183,21 @@ fn the_old_names_of_a_selection_check_the_object() {
         } out.join()";
     assert_eq!(h.page.eval(code).unwrap(), "TypeError,p,TypeError,0,TypeError,p,TypeError,1");
 }
+
+/// The old child went away before the check of the new child failed: the document had no root element.
+#[test]
+fn a_replacement_that_fails_keeps_the_old_child() {
+    let mut h = harness("<!doctype html><p>a");
+    let code = "const out = []; const root = document.documentElement;
+        for (const f of [() => { root.outerText = 'a'; }, () => document.replaceChild(document.createTextNode('a'), root), () => root.replaceWith('a', 'b')])
+          try { f(); out.push('done'); } catch (e) { out.push(e.name); }
+        out.push(document.documentElement === root, document.childNodes.length); out.join()";
+    assert_eq!(h.page.eval(code).unwrap(), "HierarchyRequestError,HierarchyRequestError,HierarchyRequestError,true,2");
+}
+
+/// The page read the `base` element only before a script with `src` and before a layout.
+#[test]
+fn an_inline_script_of_the_parser_knows_the_base_element() {
+    let mut h = harness("<!doctype html><base href='http://x.test/dir/'><a id=a href=q></a><script>globalThis.out = [a.href, a.origin, document.baseURI].join()</script>");
+    assert_eq!(h.page.eval("out").unwrap(), "http://x.test/dir/q,http://x.test,http://x.test/dir/");
+}
