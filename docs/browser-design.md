@@ -872,8 +872,8 @@ product of `translate`, `rotate`, `scale`, and the list of `transform`, in this 
 A percentage in a translation and in `transform-origin` is a part of the border box.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, and `::-webkit-scrollbar` (only to
-hide the scroll bars of a box). The cascade computes the style of a
+`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::file-selector-button`
+(section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
@@ -5707,7 +5707,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- `::first-line`. `::marker` uses only the color, the font properties, and `content`.
+- `::first-line` and `::highlight()` (`CSS.supports` is false for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
@@ -6358,6 +6358,10 @@ Not implemented:
 
 - The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
+- A file control has a button and the text "No file chosen" (`Builder::file_control`; tests:
+  `crates/gloria/tests/file_button.rs`). `::file-selector-button` (also `::-webkit-file-upload-button`) gives the style of
+  the button, and `getComputedStyle` reads it. The width is 34 characters, as in Chrome. Limits: a state after the
+  pseudo-element (`::file-selector-button:hover`) does not parse, and the button has no transitions and no animations.
 - A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
   empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator

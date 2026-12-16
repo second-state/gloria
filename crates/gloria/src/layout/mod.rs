@@ -772,6 +772,8 @@ impl<'a> LayoutCx<'a> {
                 let pad = if *rows > 1 { 4.0 } else { 0.0 };
                 (Some(w.ceil() + pad), Some(*rows as f32 * line))
             }
+            // The width of 34 characters, as in Chrome.
+            Some(Control::File) => (Some(34.0 * self.measure(style, "0")), None),
             Some(Control::Button) => (None, None),
             None => (None, None),
         }

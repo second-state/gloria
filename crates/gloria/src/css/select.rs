@@ -213,6 +213,7 @@ pub enum PseudoElement {
     Selection,
     FirstLetter,
     Scrollbar,
+    FileSelectorButton,
     Other,
 }
 
@@ -354,7 +355,8 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "selection" | "-moz-selection" => PseudoElement::Selection,
             "first-letter" => PseudoElement::FirstLetter,
             "-webkit-scrollbar" => PseudoElement::Scrollbar,
-            "first-line" | "backdrop" | "file-selector-button" => PseudoElement::Other,
+            "file-selector-button" | "-webkit-file-upload-button" => PseudoElement::FileSelectorButton,
+            "first-line" | "backdrop" => PseudoElement::Other,
             n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
                 PseudoElement::Other
             }
@@ -823,6 +825,7 @@ pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
         PseudoElement::Selection => Pseudo::Selection,
         PseudoElement::FirstLetter => Pseudo::FirstLetter,
         PseudoElement::Scrollbar => Pseudo::Scrollbar,
+        PseudoElement::FileSelectorButton => Pseudo::FileButton,
         PseudoElement::Other => return None,
     })
 }

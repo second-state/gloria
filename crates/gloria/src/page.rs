@@ -4874,8 +4874,8 @@ impl Page {
     /// from nothing, and compares them with the state that the page has. Returns the first difference.
     #[doc(hidden)]
     pub fn check_incremental(&mut self) -> Result<(), String> {
-        const PSEUDOS: [Pseudo; 7] =
-            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
+        const PSEUDOS: [Pseudo; Pseudo::COUNT] =
+            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar, Pseudo::FileButton];
         type Styles = Vec<(NodeId, Vec<Option<Rc<crate::style::ComputedStyle>>>)>;
         fn fragment_styles(f: &Fragment, out: &mut Vec<Rc<crate::style::ComputedStyle>>) {
             if crate::guard::stack_low() {

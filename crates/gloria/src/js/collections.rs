@@ -1426,6 +1426,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "computed" => Kind::Computed(None),
         "computed::marker" => Kind::Computed(Some(crate::dom::Pseudo::Marker)),
         "computed::before" => Kind::Computed(Some(crate::dom::Pseudo::Before)),
+        "computed::file" => Kind::Computed(Some(crate::dom::Pseudo::FileButton)),
         "computed::after" => Kind::Computed(Some(crate::dom::Pseudo::After)),
         "rel" => Kind::Tokens("rel"),
         "sandbox" => Kind::Tokens("sandbox"),

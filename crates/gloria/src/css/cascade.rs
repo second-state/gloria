@@ -1252,6 +1252,7 @@ impl<'a> Cx<'a> {
             Pseudo::Selection,
             Pseudo::FirstLetter,
             Pseudo::Scrollbar,
+            Pseudo::FileButton,
         ] {
             // Each pseudo-element has a style only on the boxes that use it.
             let wanted = self.has_pseudo[pseudo as usize]
@@ -1263,6 +1264,7 @@ impl<'a> Cx<'a> {
                     Pseudo::Selection => true,
                     Pseudo::FirstLetter => block_container,
                     Pseudo::Scrollbar => scrolls,
+                    Pseudo::FileButton => text_control && dom.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("file")),
                 };
             let mut slot = None;
             let mut decls = Vec::new();
@@ -1286,6 +1288,16 @@ impl<'a> Cx<'a> {
                                 fix_display(&mut ps, false, Some(style.display));
                             }
                             slot = Some(Rc::new(ps));
+                        }
+                        Pseudo::FileButton => {
+                            // The button is never an inline box.
+                            if ps.display == Display::Inline {
+                                ps.display = Display::InlineBlock;
+                            }
+                            if ps.display != Display::None {
+                                fix_display(&mut ps, false, Some(style.display));
+                                slot = Some(Rc::new(ps));
+                            }
                         }
                         _ => slot = Some(Rc::new(ps)),
                     }

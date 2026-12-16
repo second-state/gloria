@@ -430,7 +430,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
     A new kind of picker must need the user activation, as `request_picker` does.
-  - `input type=file` selects no file. The design has the proposal for the host interface ("The files of a file
+  - The button of a file control is a box with the style of `::file-selector-button` (`Pseudo::FileButton`,
+    `Builder::file_control` in `layout/tree.rs`; tests: `tests/file_button.rs`).
+    `input type=file` selects no file. The design has the proposal for the host interface ("The files of a file
     control: a proposal"): a script must never read a path.
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).

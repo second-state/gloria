@@ -79,6 +79,8 @@ pub enum Control {
         rows: u32,
     },
     Button,
+    /// `input type=file`: a button and a text.
+    File,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -917,7 +919,7 @@ impl Builder<'_> {
         let Some(style) = dom.style(node).cloned() else { return Start::Done(Vec::new()) };
         // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
         const PSEUDOS: [Pseudo; Pseudo::COUNT] =
-            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
+            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar, Pseudo::FileButton];
         let pseudos: usize =
             PSEUDOS.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
         super::meter::add(super::meter::STYLE + style.list_bytes() + pseudos);
@@ -1176,6 +1178,23 @@ impl Builder<'_> {
         out
     }
 
+    /// The box of a file control: the button (`::file-selector-button`), and the text that says that no file is selected.
+    fn file_control(&self, node: NodeId, style: &Rc<ComputedStyle>) -> LayoutBox {
+        let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+        b.control = Some(Control::File);
+        let mut parts = Vec::new();
+        if let Some(ps) = self.dom.pseudo_style(node, Pseudo::FileButton) {
+            let mut button = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
+            button.control = Some(Control::Button);
+            let label = if self.dom.attr(node, "multiple").is_some() { "Choose Files" } else { "Choose File" };
+            button.children = self.fix_children(&button, vec![self.text_box(ps, None, label)]);
+            parts.push(button);
+        }
+        parts.push(self.text_box(style, None, "No file chosen"));
+        b.children = self.fix_children(&b, parts);
+        b
+    }
+
     /// The elements of HTML that do not make boxes from their children: replaced elements and form controls.
     fn special(&self, node: NodeId, name: &str, style: &Rc<ComputedStyle>) -> Option<LayoutBox> {
         let dom = self.dom;
@@ -1278,7 +1297,7 @@ impl Builder<'_> {
                         let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
                         replaced(Replaced::Image { info, density: 1.0 })
                     }
-                    "file" => block_with_text("Choose File", Control::Button, style),
+                    "file" => Some(self.file_control(node, style)),
                     "range" => replaced(Replaced::Control(129.0, 16.0)),
                     "color" => replaced(Replaced::Control(44.0, 23.0)),
                     _ => {

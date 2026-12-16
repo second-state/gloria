@@ -121,10 +121,12 @@ pub enum Pseudo {
     FirstLetter,
     /// `::-webkit-scrollbar`: a page hides the scroll bars of a box with it.
     Scrollbar,
+    /// `::file-selector-button`: the button of a file control.
+    FileButton,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 }
 
 #[derive(Debug)]
