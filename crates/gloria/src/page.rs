@@ -5649,6 +5649,7 @@ impl Page {
     }
 
     /// The viewport that the host set.
+    #[allow(clippy::misnamed_getters)]
     pub fn viewport(&self) -> Viewport {
         self.c.screen
     }

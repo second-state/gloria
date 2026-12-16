@@ -790,7 +790,9 @@ impl Page {
   knows the speed of the finger and the frame rate of the display, and the page does not.
 - A host that sends a finger as `PointerDown` and `PointerUp`, and its drag as `PointerCancel` and `Wheel`, still
   works. Its pages get the events of a mouse.
-- There is no event for a long press, and there is no pinch zoom.
+- **The long press, the double tap, and the pinch** are in section 4.8. The page needs its `pump` at
+  `Pump::next_timer` for the first two. Give the page the events of the screen before you call `pump`: a late `End` is a
+  long press.
 
 <!-- minimal_host: input -->
 ```rust
@@ -877,10 +879,12 @@ How to drive an on-screen keyboard:
    Put the label of `state.enter_key_hint` on the Enter key.
 3. `Some(state)` and the keyboard shows: change the layout if `kind` changed.
 4. `None`: hide the keyboard.
-5. When the keyboard covers a part of the screen, call `Page::set_viewport` with the height that stays visible.
-   The next `pump` scrolls the page so that the control with the focus shows. Set the old height when the
-   keyboard hides. The scripts get `resize` at the window and at `visualViewport`, and `visualViewport.height` is the
-   new height.
+5. When the keyboard covers a part of the screen, do one of the two. The next `pump` moves the page so that the control
+   with the focus shows.
+   - Call `Page::set_keyboard_height` with the height of the keyboard, and with 0 when it hides. The layout does not
+     change, as in Chrome on Android. The scripts get `resize` at `visualViewport`.
+   - Call `Page::set_viewport` with the height that stays visible, and with the old height when the keyboard hides. The
+     page gets a new layout. The scripts get `resize` at the window and at `visualViewport`.
 6. A character key sends `InputEvent::Text`. Backspace sends `KeyDown` and `KeyUp` with `Key::Backspace`.
    The Enter key sends `Key::Enter`: the page submits the form or adds a line. A "next" key sends `Key::Tab`.
 7. A "hide keyboard" key calls `page.focus_element(None, false)`: the control loses the focus, and the state
@@ -988,6 +992,63 @@ pub enum DropEffect { None, Copy, Link, Move }
 Do not send pointer events for such a drag. A host without drag and drop does not call these functions. The page does not
 tell the host about a drag that goes out of the page.
 
+### 4.8 Zoom, the context menu, and the handles of a selection
+
+```rust
+pub struct VisualViewport {
+    pub scale: f32,                      // pixels of the screen for one pixel of the page
+    pub offset: Point,                   // of the visible part, in the layout viewport
+    pub size: Size,                      // of the visible part, in pixels of the page
+    pub layout_size: Size,               // of the layout viewport
+    pub min_scale: f32, pub max_scale: f32,
+}
+impl Page {
+    pub fn visual_viewport(&self) -> VisualViewport;
+    pub fn set_page_scale(&mut self, scale: f32, x: f32, y: f32);
+    pub fn set_keyboard_height(&mut self, height: f32);  // section 4.4
+    pub fn set_wide_fallback(&mut self, on: bool);       // false at the start
+    pub fn selection_ends(&mut self) -> Option<SelectionEnds>;   // { start: Rect, end: Rect }
+    pub fn move_selection_end(&mut self, end: SelectionEnd, x: f32, y: f32) -> Option<SelectionEnd>;
+}
+```
+
+**The zoom.** `Touch` events are sufficient: two fingers zoom, and a double tap zooms a page that is wider than the
+screen. A host that recognizes the gestures itself calls `set_page_scale`: the point (`x`, `y`) of the screen stays at its
+place, and the page applies the limits. `scroll_by` moves a page with a zoom.
+
+- The host draws no differently: the display list has one `PushTransform` around all its items. Apply the transform to
+  the size of the font before you rasterize a glyph. Do not scale a bitmap of the text.
+- All places between the host and the page are on the screen, in the units of `set_viewport`: the input events,
+  `hit_test`, the rectangles of `TextInputState` and of `PickerRequested`, and the places of this section.
+- `<meta name=viewport>` gives the width of the layout and the limits of the scale. `Page::viewport()` stays the size that
+  the host set. A page with the tag `width=800` on a screen of 400 pixels starts with the scale 0.5.
+- `set_wide_fallback(true)` gives a page without the tag a layout width of 980 pixels, as a phone does. Without it, such a
+  page has the size of the screen.
+
+**The context menu.** A long press of 500 ms, a press of `PointerButton::Secondary`, and the key
+`Key::Other("ContextMenu")` give `PageEvent::ContextMenu`, if no script cancels it:
+
+```rust
+pub struct ContextMenu {
+    pub source: MenuSource,              // Touch, Mouse, Keyboard
+    pub x: f32, pub y: f32,
+    pub link_url: Option<String>, pub link_text: String,
+    pub image_url: Option<String>,
+    pub selected_text: String,
+    pub editable: bool,                  // `paste` and `cut` work
+    pub password: bool,
+}
+```
+
+- The page draws no menu. The commands are functions of `Page`: `copy`, `cut`, `paste`, `select_all`.
+- The link can be in a frame of any site. Show the URL before you open it, and do not open a `javascript:` URL.
+- For a long press on text, the page selected the word already. With `source` `Touch`, at least one of the facts is there.
+
+**The handles.** After each `pump` that asks for paint, read `selection_ends()`. Draw a handle below each rectangle. While
+a finger drags a handle, do not send its `Touch` events: call `move_selection_end` with the place of the finger minus the
+distance from the middle of the line to the finger. The result is the end that the finger holds now: an end that goes
+over the other one becomes the other one. A rectangle can be outside of the screen: draw no handle there.
+
 ## 5. Scrolling
 
 ```rust
@@ -1009,16 +1070,16 @@ impl Page {
   `overflow: hidden`.
 - The drag of a finger scrolls with the same rules (section 4.1). It moves on one axis, and it keeps its scroll
   container until the finger leaves the screen. The host does the inertia with `Wheel` events.
-- `scroll_to` and `scroll_by` move only the viewport. The next `pump` dispatches `scroll` and
+- `scroll_to` moves only the layout viewport. `scroll_by` moves the visual viewport first, by pixels of the screen
+  (section 4.8). The next `pump` dispatches `scroll` and
   `scrollend`, one time for all scrolls since the last one.
 - A document can have snap positions (`scroll-snap-type`). 150 ms after the last wheel, finger, or `scroll_to`, the
   page moves the container to one of them in some frames: `Pump::next_timer` asks for these frames, also for a smooth
   scroll of a script. Thus a host that does the inertia sends its events without a longer pause.
 - The scroll origin is the start of the content, as in CSSOM View. In a document from left to right the range of
-  `x` is from 0 to `content_size().width - viewport().width`. In a document from right to left (`direction: rtl`
+  `x` is from 0 to `content_size().width - visual_viewport().layout_size.width`. In a document from right to left (`direction: rtl`
   on the `body` element, or on the root element if there is no `body` element) the content overflows to the left:
-  `scroll_offset().x` is 0 at the start, and it goes down to `viewport().width - content_size().width`, which is
-  negative. `scroll_range` gives the two ends for each document, so a host needs no rule of its own: the place of
+  `scroll_offset().x` is 0 at the start, and it goes down to a negative number. `scroll_range` gives the two ends for each document, so a host needs no rule of its own: the place of
   the thumb of a horizontal scroll bar is `(scroll_offset().x - min.x) / (max.x - min.x)`. A negative `dx` of a
   wheel event moves to the left in each document. The `y` axis does not change.
   A document with `writing-mode: vertical-rl` overflows to the left too, also from left to right. In a vertical
@@ -1056,6 +1117,7 @@ impl Page {
 | `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
 | `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
 | `PickerRequested { node, kind, value, rect }` | The user activated a date field or a color well. `kind` is `Date`, `Month`, `Week`, `Time`, `DateTimeLocal`, `Color`, or `Files { multiple, accept }`; `value` is the value of the control; `rect` is its border box in the viewport. | Section 4.5, section 4.6, or nothing. |
+| `ContextMenu(menu)` | A long press, the secondary button, or the context-menu key asked for a menu. | Section 4.8, or nothing. |
 
 <!-- minimal_host: events -->
 ```rust

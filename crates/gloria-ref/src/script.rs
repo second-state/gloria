@@ -8,7 +8,11 @@
 //! - `dropfile X,Y PATH...`, `droptext X,Y TEXT`: a drop of local files or of text from outside of the page
 //!   (`Page::drop_content`).
 //! - `tap X,Y`: a finger touches the screen and leaves it at one place.
+//! - `doubletap X,Y`: two fast taps. `longpress X,Y`: a finger that stays for 600 ms.
+//! - `rightclick X,Y`: the secondary button of the pointer.
 //! - `swipe X,Y X,Y`: a finger moves from the first place to the second place in five steps.
+//! - `pinch X,Y FACTOR`: two fingers with their middle at the place change their distance by the factor. The
+//!   scale changes less: the first part of the move is the slop of the gesture.
 //! - `touch ID start|move|end|cancel X,Y`: one event of a finger, for more than one finger.
 //! - `type TEXT`: committed text. The text is the rest of the step, so it cannot contain `;`.
 //! - `compose TEXT`: the text that an input method composes. `compose` without text ends the composition.
@@ -121,6 +125,48 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 for phase in [TouchPhase::Start, TouchPhase::End] {
                     page.handle_event(InputEvent::Touch { id: 0, x, y, phase });
                     settle(page);
+                }
+            }
+            "doubletap" => {
+                let (x, y) = point(words.next(), step)?;
+                for phase in [TouchPhase::Start, TouchPhase::End, TouchPhase::Start, TouchPhase::End] {
+                    page.handle_event(InputEvent::Touch { id: 0, x, y, phase });
+                    settle(page);
+                }
+            }
+            "longpress" => {
+                let (x, y) = point(words.next(), step)?;
+                page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::Start });
+                settle(page);
+                clock.advance(600.0);
+                settle(page);
+                page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::End });
+            }
+            "rightclick" => {
+                let (x, y) = point(words.next(), step)?;
+                let button = PointerButton::Secondary;
+                page.handle_event(InputEvent::PointerDown { x, y, button });
+                page.handle_event(InputEvent::PointerUp { x, y, button });
+            }
+            "pinch" => {
+                let (x, y) = point(words.next(), step)?;
+                let factor = number(words.next(), step)? as f32;
+                if factor <= 0.0 {
+                    return Err(format!("`{step}` needs a factor that is more than 0"));
+                }
+                // The larger distance is 200 pixels, so that the fingers stay near the place.
+                let (from, to) = if factor > 1.0 { (100.0 / factor, 100.0) } else { (100.0, 100.0 * factor) };
+                for i in 0..=6 {
+                    let half = from + (to - from) * i.min(5) as f32 / 5.0;
+                    let phase = match i {
+                        0 => TouchPhase::Start,
+                        6 => TouchPhase::End,
+                        _ => TouchPhase::Move,
+                    };
+                    for (id, side) in [(0, -half), (1, half)] {
+                        page.handle_event(InputEvent::Touch { id, x: x + side, y, phase });
+                        settle(page);
+                    }
                 }
             }
             "swipe" => {

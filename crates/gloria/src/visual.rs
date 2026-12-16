@@ -65,7 +65,7 @@ impl View {
     /// The matrix of the display list. `None`: the pixels of the page are the pixels of the screen.
     pub fn matrix(&self) -> Option<[f32; 6]> {
         let (s, at) = (self.scale, self.offset());
-        (s != 1.0 || at != Point::default()).then(|| [s, 0.0, 0.0, s, 0.0 - at.x * s, 0.0 - at.y * s])
+        (s != 1.0 || at != Point::default()).then_some([s, 0.0, 0.0, s, 0.0 - at.x * s, 0.0 - at.y * s])
     }
 
     /// The place in the layout viewport of a point of the screen.
