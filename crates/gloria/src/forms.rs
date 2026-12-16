@@ -887,6 +887,12 @@ impl Page {
     /// `submitter` is the button that the user activated. If a control is not valid, the page does not navigate:
     /// the control gets the focus and `validation_message` gives the message.
     pub fn submit_form(&mut self, form: NodeId, submitter: Option<NodeId>) {
+        // A listener can remove the two elements, and the collector can run before the next step.
+        let nodes: Vec<NodeId> = submitter.into_iter().chain([form]).collect();
+        self.holding(&nodes, |page| page.validate_and_submit(form, submitter));
+    }
+
+    fn validate_and_submit(&mut self, form: NodeId, submitter: Option<NodeId>) {
         let dom = &self.dom;
         let no_validate = dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| dom.has_attr(s, "formnovalidate"));
         if !no_validate {
@@ -919,7 +925,8 @@ impl Page {
     /// Submits a form without validation and without a `submit` event: constructs the entry list and navigates
     /// the page. `form.submit()` of a script does this.
     pub(crate) fn submit_now(&mut self, form: NodeId, submitter: Option<NodeId>) {
-        self.send_form(form, submitter);
+        let nodes: Vec<NodeId> = submitter.into_iter().chain([form]).collect();
+        self.holding(&nodes, |page| page.send_form(form, submitter));
         self.dom.document_data_mut().form_files.clear();
     }
 

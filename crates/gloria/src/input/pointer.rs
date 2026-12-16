@@ -186,4 +186,18 @@ impl Page {
     pub(crate) fn hold(&mut self, nodes: &[NodeId]) {
         self.dom.document_data_mut().held.extend_from_slice(nodes);
     }
+
+    /// Runs `f` with nodes that are roots of the collector until `f` ends, also after the tasks and the actions in `f`.
+    pub(crate) fn holding<T>(&mut self, nodes: &[NodeId], f: impl FnOnce(&mut Page) -> T) -> T {
+        self.hold(nodes);
+        let out = f(self);
+        // The page can show another document now: its list does not have the nodes.
+        let held = &mut self.dom.document_data_mut().held;
+        for n in nodes {
+            if let Some(at) = held.iter().rposition(|h| h == n) {
+                held.remove(at);
+            }
+        }
+        out
+    }
 }

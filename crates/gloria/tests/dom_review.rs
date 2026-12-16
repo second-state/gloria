@@ -3,7 +3,11 @@
 
 mod common;
 
-use common::{harness, Harness};
+use common::{empty, harness, Harness, ORIGIN, PLAIN};
+use gloria::host::ScriptedResponse;
+use gloria::navigate::PageEvent;
+
+const B: &str = "http://b.test";
 
 fn js(h: &mut Harness, code: &str) -> String {
     h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"))
@@ -147,4 +151,197 @@ fn many_small_lists_and_texts_stay_below_the_heap_limit() {
     js(&mut h, "document.body.textContent = ''; { let at = document.body; for (let i = 0; i < 12000; i++) { at = at.appendChild(document.createElement('b')); at.append('x'); } at.append('y'.repeat(4000)); } 0");
     assert_eq!(js(&mut h, "error(() => run('id(//b)'))"), "RangeError");
     assert_eq!(js(&mut h, "error(() => document.evaluate('//b[position() < 20000] = //b/text()', document))"), "RangeError");
+}
+
+// ---- The resource entries ----
+
+fn settle(h: &mut Harness) {
+    for _ in 0..8 {
+        h.settle();
+    }
+}
+
+/// A page whose document is `html`. `prepare` sets the responses of the resources.
+fn open(html: &str, prepare: impl Fn(&Harness)) -> Harness {
+    let mut h = empty();
+    prepare(&h);
+    h.net.respond("GET", &format!("{ORIGIN}/"), ScriptedResponse::html(&format!("<!doctype html>{html}")));
+    h.page.navigate(&format!("{ORIGIN}/"));
+    settle(&mut h);
+    h
+}
+
+const NAMES: &str = "performance.getEntriesByType('resource').map((e) => e.name.replace(location.origin, '')).sort().join(' ')";
+
+/// The initial value of a registered property of a sheet of another origin is a text of that sheet.
+#[test]
+fn a_registered_property_of_a_closed_sheet_gives_no_entry() {
+    let css = "@property --p { syntax: '*'; inherits: false; initial-value: url(http://b.test/p.png) } div { background: var(--p) }";
+    let mut h = open(&format!("<link rel=stylesheet href={B}/a.css><div id=d>x</div>"), |h| {
+        h.net.respond("GET", &format!("{B}/a.css"), ScriptedResponse::new(200, "text/css", css.as_bytes()));
+    });
+    assert!(h.net.requests().iter().any(|r| r.url.ends_with("/p.png")), "the page loads the image");
+    assert_eq!(js(&mut h, NAMES), "http://b.test/a.css");
+}
+
+/// Fetch Standard, "TAO check": the header is a list with quoted strings ("get, decode, and split").
+#[test]
+fn a_quoted_text_of_timing_allow_origin_is_one_value() {
+    let mut h = open("<p>", |_| {});
+    let a = format!("{B}/a");
+    for (value, shown) in [("\"x, *, y\"", false), ("\"x\", *", true), ("*, \"x", true), ("\"*\"", false), (",*,", true), ("* *", false)] {
+        h.net.respond("GET", &a, ScriptedResponse::new(200, "text/plain", b"body").header("Access-Control-Allow-Origin", "*").header("Timing-Allow-Origin", value));
+        js(&mut h, &format!("performance.clearResourceTimings(); fetch('{a}').then((r) => r.text()); 0"));
+        settle(&mut h);
+        assert_eq!(js(&mut h, "performance.getEntriesByType('resource')[0].decodedBodySize"), if shown { "4" } else { "0" }, "{value}");
+    }
+}
+
+/// Each global scope has its own timeline, also for a script of another document of the origin.
+#[test]
+fn the_functions_of_a_frame_read_the_timeline_of_the_frame() {
+    let mut h = open("<iframe id=f src=/frame></iframe>", |h| {
+        h.net.respond("GET", &format!("{ORIGIN}/frame"), ScriptedResponse::html("<link rel=stylesheet href=/in.css>"));
+        h.net.respond("GET", &format!("{ORIGIN}/in.css"), ScriptedResponse::new(200, "text/css", b""));
+        h.net.respond("GET", &format!("{B}/next"), ScriptedResponse::html("<link rel=stylesheet href=/secret.css>"));
+        h.net.respond("GET", &format!("{B}/secret.css"), ScriptedResponse::new(200, "text/css", b""));
+    });
+    js(&mut h, "globalThis.w = f.contentWindow; globalThis.old = w.performance; globalThis.seen = []; new w.PerformanceObserver((l) => seen.push(...l.getEntries())).observe({ type: 'resource' }); 0");
+    assert_eq!(js(&mut h, &format!("old.getEntriesByType('resource').map((e) => e.name.replace(location.origin, '')) + ' ' + {NAMES}")), "/in.css /frame");
+    // The frame shows a document of another origin now. The old objects give nothing of it.
+    js(&mut h, "w.location = 'http://b.test/next'; 0");
+    settle(&mut h);
+    assert!(h.net.requests().iter().any(|r| r.url.ends_with("/secret.css")));
+    let code = "const names = (l) => l.map((e) => e.name.replace(location.origin, '')).join();
+        [names(old.getEntriesByType('resource')), names(seen), (() => { try { return f.contentWindow.performance; } catch (e) { return e.name; } })(), names(performance.getEntriesByType('resource'))].join(' ')";
+    assert_eq!(js(&mut h, code), "/in.css  SecurityError /frame");
+}
+
+// ---- showPicker ----
+
+/// A frame of another origin can open the picker of a file control. The control must not get another type before the
+/// page opens the picker.
+#[test]
+fn a_control_that_changes_its_type_opens_no_other_picker() {
+    for (frame, ty, want) in [("sandbox='allow-scripts'", "date", 0), ("sandbox='allow-scripts'", "file", 1), ("sandbox='allow-scripts'", "color", 1), ("", "date", 1)] {
+        let body = format!("<style>body{{margin:0}}</style><button style='width:100px;height:30px'>b</button><input id=i type=file><script>document.querySelector('button').onclick = () => {{ i.showPicker(); i.type = '{ty}'; i.getBoundingClientRect(); }}</script>");
+        let mut h = harness(&format!("<!doctype html>{PLAIN}<iframe {frame} style='position:absolute;left:0;top:0;border:0;width:200px;height:100px' srcdoc=\"{body}\"></iframe>"));
+        settle(&mut h);
+        h.click(10.0, 10.0);
+        settle(&mut h);
+        let asked = h.page.take_events().into_iter().filter(|e| matches!(e, PageEvent::PickerRequested { .. })).count();
+        assert_eq!(asked, want, "{frame} {ty}");
+    }
+}
+
+// ---- formdata ----
+
+/// A listener removes the form and submits another form, whose listener makes garbage. The page reads the first form
+/// after that: the collector must not free it before the submission ends.
+#[test]
+fn the_collector_does_not_free_a_form_during_its_submission() {
+    for (event, attr) in [("formdata", ""), ("submit", ""), ("invalid", "required")] {
+        let mut h = harness(&format!("<!doctype html>{PLAIN}<form id=f action=/n><input name=a {attr}></form><form id=g action=/g><input name=x></form>"));
+        js(&mut h, &format!("globalThis.log = []; globalThis.n = 0; globalThis.weak = new WeakRef(f);
+            f.addEventListener('{event}', () => {{ f.remove(); g.requestSubmit(); }}, true);
+            g.onsubmit = (e) => {{ e.preventDefault(); log.push(weak.deref() ? 'there' : 'gone'); for (let i = 0; i < 1e6; i++) ({{ a: [i] }}); if (n++ < 3) g.requestSubmit(); }}; 0"));
+        let form = h.id("f");
+        h.page.submit_form(form, None);
+        assert_eq!(js(&mut h, "log.join()"), "there,there,there,there", "{event}");
+        settle(&mut h);
+        assert_eq!(h.net.requests().len(), 0, "{event}");
+    }
+}
+
+/// Two forms whose listeners submit the other form. The page must not run the two listeners again and again.
+#[test]
+fn two_forms_that_submit_each_other_come_to_an_end() {
+    let mut h = harness(&format!("<!doctype html>{PLAIN}<form id=f action=/f></form><form id=g action=/g></form>"));
+    for name in ["f", "g"] {
+        h.net.respond("GET", &format!("{ORIGIN}/{name}?"), ScriptedResponse { status: 204, ..ScriptedResponse::html("") });
+    }
+    js(&mut h, "globalThis.n = 0; f.onformdata = () => { n++; g.submit(); }; g.onformdata = () => { n++; f.submit(); }; f.submit(); 0");
+    settle(&mut h);
+    let count: u32 = js(&mut h, "n").parse().unwrap_or(0);
+    assert!(count <= 1000, "{count}");
+}
+
+/// The listener changes the form before the request: the request has the values of the form after the event.
+#[test]
+fn the_listener_changes_the_form() {
+    let mut h = harness(&format!("<!doctype html>{PLAIN}<form id=f action=/n><input name=a value=1></form>"));
+    js(&mut h, "f.onformdata = (e) => { f.action = '/other'; e.formData.delete('a'); e.formData.append('b\\u0000', 'x'); location.hash = '#h'; }; f.submit(); 0");
+    settle(&mut h);
+    let urls: Vec<String> = h.net.requests().into_iter().map(|r| r.url).collect();
+    assert_eq!(urls, vec![format!("{ORIGIN}/other?b%00=x")]);
+}
+
+// ---- The properties that refer to elements ----
+
+#[test]
+fn a_reference_does_not_show_an_element_of_a_closed_tree_or_of_another_document() {
+    let mut h = harness("<!doctype html><div id=host></div><p id=p></p><iframe id=f srcdoc='<i id=in></i>'></iframe>");
+    settle(&mut h);
+    let code = "{
+        const root = host.attachShadow({ mode: 'closed' }), names = (l) => l === null ? null : l.map((e) => e.id).join('+');
+        root.innerHTML = '<b id=b><s id=s></s></b>';
+        const p = document.getElementById('p'), b = root.firstChild, s = b.firstChild, inner = f.contentDocument.getElementById('in'), out = [];
+        // The code of the tree sets its element. The code outside sees nothing, also with the functions of another realm.
+        p.ariaLabelledByElements = [b, host]; p.ariaActiveDescendantElement = s; p.ariaOwnsElements = [inner];
+        const get = Object.getOwnPropertyDescriptor(f.contentWindow.Element.prototype, 'ariaLabelledByElements').get;
+        out.push(names(p.ariaLabelledByElements), p.ariaActiveDescendantElement, names(p.ariaOwnsElements), names(get.call(p)), p.getAttribute('aria-labelledby') === '');
+        // An element in the tree can refer to the elements around it.
+        s.ariaLabelledByElements = [b, p, host, inner]; out.push(names(s.ariaLabelledByElements));
+        // The reference follows the element.
+        host.after(b); out.push(names(p.ariaLabelledByElements), p.ariaActiveDescendantElement.id, names(s.ariaLabelledByElements));
+        // The element goes to the document of the frame, and the one of the frame comes here.
+        f.contentDocument.body.append(b); document.body.append(inner);
+        out.push(names(p.ariaLabelledByElements), p.ariaActiveDescendantElement, names(p.ariaOwnsElements), names(s.ariaLabelledByElements));
+        // A copy has no elements, and each write of the attribute removes them.
+        const copy = p.cloneNode(); document.body.append(copy); out.push(names(copy.ariaOwnsElements), copy.getAttribute('aria-owns') === '');
+        for (const change of [() => p.setAttribute('aria-owns', ''), () => p.setAttributeNS(null, 'aria-owns', ''), () => { p.getAttributeNode('aria-owns').value = ''; }, () => p.toggleAttribute('aria-owns'), () => p.removeAttribute('aria-owns'), () => { p.ariaOwnsElements = null; }]) {
+            p.ariaOwnsElements = [inner]; out.push(names(p.ariaOwnsElements)); change(); out.push(p.ariaOwnsElements === null ? 'null' : names(p.ariaOwnsElements) || 'none');
+        }
+        out.join();
+    }";
+    assert_eq!(js(&mut h, code), "host,,,host,true,b+p+host,b+host,s,b+p+host,host,,in,b,,true,in,none,in,none,in,none,in,null,in,null,in,null");
+}
+
+/// A reference is weak in the standard ("explicitly set attr-elements"): an element that went away does not stay.
+#[test]
+fn a_reference_that_no_script_can_read_again_is_not_a_leak_of_steps() {
+    let mut h = harness(DOC);
+    js(&mut h, "flat(3000); const el = document.body.firstChild, all = [...document.body.children]; 0");
+    // The walk of each element to its root is work: the list has 3000 elements.
+    stops(&mut h, "the list", "el.ariaOwnsElements = all; for (let i = 0; i < 1000; i++) el.ariaOwnsElements");
+    js(&mut h, "deep(3000); const low = [...document.querySelectorAll('b')]; const top = low[0]; 0");
+    stops(&mut h, "the depth", "top.ariaOwnsElements = low; for (let i = 0; i < 5; i++) top.ariaOwnsElements");
+}
+
+// ---- elementsFromPoint ----
+
+#[test]
+fn a_closed_tree_does_not_show_in_the_hit_list() {
+    let mut h = harness("<!doctype html><style>body{margin:0}div{width:50px;height:50px}</style><div id=host></div><div id=two></div>");
+    let code = "{
+        const make = (host, html) => { const r = host.attachShadow({ mode: 'closed' }); r.innerHTML = html; return r; };
+        const root = make(host, `<style>i{display:block;width:50px;height:50px;position:relative}i::after{content:'';position:absolute;inset:0}</style><i id=i><svg id=s width=50 height=50 style='display:block'><rect id=r width=50 height=50 /></svg></i>`);
+        const other = make(two, '<u id=u style=\"display:block;height:50px\">text</u>');
+        const at = (r, x, y) => r.elementsFromPoint(x, y).map((e) => e.id || e.localName).join('+');
+        // The tree of `two` is not around the tree of `host`: it sees the host.
+        [at(document, 5, 5), at(root, 5, 5), at(other, 5, 5), at(document, 5, 55), at(root, 5, 55), at(other, 5, 55), document.elementFromPoint(5, 5).id, other.elementFromPoint(5, 5).id, root.elementFromPoint(5, 55).id].join();
+    }";
+    assert_eq!(js(&mut h, code), "host+body+html,i+r+s+i+host+body+html,host+body+html,two+body+html,two+body+html,u+two+body+html,host,host,two");
+}
+
+/// A change of the style before each call makes a layout for each call. The layout counts as steps.
+#[test]
+fn a_layout_for_each_hit_test_counts_as_steps() {
+    let mut h = harness(DOC);
+    js(&mut h, "flat(5000); document.body.style.display = 'grid'; const el = document.body.firstChild; 0");
+    h.page.set_step_budget(20_000_000);
+    for name in ["elementsFromPoint", "elementFromPoint"] {
+        let got = h.page.eval(&format!("for (let i = 0; i < 3000; i++) {{ el.style.width = i % 9 + 1 + 'px'; document.{name}(1, 1); }}"));
+        assert!(got.is_err(), "{name}: {got:?}");
+    }
 }
