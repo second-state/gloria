@@ -59,11 +59,13 @@ pub(crate) enum Kind {
 }
 
 /// The element or the pseudo-element of a computed style.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum StyleOf {
     Element,
     /// `None`: a pseudo-element whose style the engine does not keep. It has only the inherited values.
     Pseudo(Option<crate::dom::Pseudo>),
+    /// `::highlight(name)`.
+    Highlight(std::rc::Rc<str>),
     /// The text is not a pseudo-element: the style has no property.
     Nothing,
 }
@@ -78,7 +80,10 @@ impl StyleOf {
         if text.ends_with([' ', '\t', '\n', '\r', '\x0C']) {
             return StyleOf::Nothing;
         }
-        crate::css::select::parse_pseudo(old.as_deref().unwrap_or(text)).map_or(StyleOf::Nothing, |p| StyleOf::Pseudo(crate::css::select::pseudo_slot(p)))
+        crate::css::select::parse_pseudo(old.as_deref().unwrap_or(text)).map_or(StyleOf::Nothing, |p| match &p {
+            crate::css::select::PseudoElement::Highlight(name) => StyleOf::Highlight((*name.0).into()),
+            _ => StyleOf::Pseudo(crate::css::select::pseudo_slot(&p)),
+        })
     }
 }
 
@@ -1261,6 +1266,7 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
     let style = match of {
         StyleOf::Element => vm.style(el).cloned(),
         StyleOf::Pseudo(pseudo) => with_core(vm, |vm, core| core.pseudo_style(vm, el, pseudo)).flatten(),
+        StyleOf::Highlight(ref name) => with_core(vm, |vm, core| core.highlight_style(vm, el, name)).flatten(),
         StyleOf::Nothing => None,
     };
     let Some(mut style) = style else { return String::new() };
@@ -1343,7 +1349,7 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         }
         (Kind::Computed(_), PropKey::Index(i)) => read_only(vm.str(computed_names(c).get(i as usize)?)),
         (Kind::Computed(pseudo), PropKey::Atom(_)) => {
-            let pseudo = *pseudo;
+            let pseudo = pseudo.clone();
             let name = css_name(&key_name(vm, key)?)?;
             let el = root_node(vm, c)?;
             let v = computed_value(vm, el, pseudo, &name);
@@ -1627,7 +1633,7 @@ fn this_style(vm: &mut Vm, this: Value) -> JsResult<ThisStyle> {
     let c = data(vm, o).expect("a collection");
     match (&c.kind, root_node(vm, c)) {
         (Kind::Style, Some(_)) | (Kind::RuleStyle(_), _) => Ok((o, None)),
-        (Kind::Computed(pseudo), Some(el)) => Ok((o, Some((el, *pseudo)))),
+        (Kind::Computed(pseudo), Some(el)) => Ok((o, Some((el, pseudo.clone())))),
         _ => vm.type_err("Illegal invocation"),
     }
 }

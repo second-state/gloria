@@ -343,6 +343,8 @@ impl Vm {
   cycle between nodes and JavaScript objects, and it keeps each node that a live node or a live script value refers to.
 - `host_data` is a safe downcast (`Any`). It gives `None` for a value that is not a host object of the type `T`.
 - The sweep phase drops the host data. `Drop` cannot touch the heap. It can release resources of the host.
+- `Vm::new_weak` makes a weak reference that host data can hold, and `Vm::weak_target` reads it: a list of live
+  objects does not keep them (the live ranges of a document).
 - A host object has ordinary properties too (an expando property of a script).
 
 ### Host classes

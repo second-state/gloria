@@ -300,6 +300,14 @@ const CASES: &[(&str, &str)] = &[
          <p class='a b' style='width:90px'>stra\u{df}e <ruby>base<rt>note</rt></ruby> <span style='display:inline-block'>block</span> <input> end of the text</p>",
     ),
     (
+        "highlights",
+        "<style>::highlight(a) { background: yellow } p::highlight(b) { color: red; text-decoration: underline } .a::highlight(a) { color: blue } .on ::highlight(b) { text-shadow: 1px 1px lime }
+         .hl:hover::highlight(a) { background: pink } span::highlight(c) { color: var(--c, navy) } .b { --c: teal; text-emphasis: dot } div:hover::highlight(c) { text-decoration: line-through }</style>
+         <div><p>one <span>two <b>three</b></span></p><p class=a>four</p></div><div class=on><p class=b>five <i>six <span>seven</span></i></p></div><p class=hl>eight</p>
+         <script>const list = [...document.querySelectorAll('p, span')]; ['a', 'b', 'c'].forEach((name, i) => CSS.highlights.set(name, new Highlight(...list.filter((_, j) => j % 3 !== i).map((e, j) => {
+         const r = new Range(); r.setStart(e.firstChild, j % 3); r.setEnd(e, e.childNodes.length); return r; }))));</script>",
+    ),
+    (
         "display none",
         "<style>.a { display: none } .on > * { display: none } .b { display: contents } [hidden] + p { color: red } .hl { display: inline-block; transition: opacity 1s } div div { animation: k 1s infinite }
          @keyframes k { from { margin-left: 0 } to { margin-left: 30px } }</style>

@@ -915,7 +915,7 @@ A percentage in a translation and in `transform-origin` is a part of the border 
 has the rules for the third dimension.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::first-line` ("The first line" below), `::file-selector-button`
+`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::first-line` ("The first line" below), `::highlight(name)` (section 7, "The highlights of scripts"), `::file-selector-button`
 (section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
@@ -3737,6 +3737,34 @@ One object holds at most 16 Mi characters of text and 1024 items (a file of the 
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
 
+### The highlights of scripts
+
+The CSS Custom Highlight API is done: `Highlight`, `HighlightRegistry`, `CSS.highlights`, and `::highlight(name)`
+(`crates/gloria/src/highlight.rs`, `js/highlight.js`, `js/highlight.rs`; tests: `crates/gloria/tests/highlights.rs`,
+`highlights.html` of `crates/gloria-ref/tests/chrome`).
+
+- The objects of the script have the ranges and the priorities. A change sets a mark in Rust. Before the next paint,
+  `Page::pump` calls `hooks.syncHighlights`, and the bindings give all highlights to `DocumentData::highlights`. A change of
+  a range by a script changes `DomState::range_edits`, and the page paints again.
+- A highlight changes no layout, and the cascade gives it no style slot. `highlight::show` finds the fragments of the
+  text of each range with `Map::covered`. `RuleSet::highlight` computes the style of a highlight only for the elements of that
+  text. The page keeps the result for one layout and one set of styles (`Core::highlights`), and its bytes count for the
+  layout limit.
+- A highlight inherits each of its properties from the same highlight of the parent element. These properties apply:
+  `color`, `-webkit-text-fill-color`, `background-color`, `text-decoration` and its longhands, `text-underline-offset`, and
+  `text-shadow`. Without a color, the text keeps the color below the highlight.
+- The order of the layers is the priority, and then the order of the registry. The builder paints the backgrounds of
+  all layers, the shadows, the text, and the decoration lines of the layers. It draws each part of the text one time, in
+  a clip, with the color of the top layer that has a color. The decoration lines and the emphasis marks of the text take
+  this color too. The selection is above the highlights.
+- A range does not show if it is collapsed, if a node of it is outside of the document, or if an offset of a
+  `StaticRange` is larger than its node.
+- Limits for input that is not trusted: the work of one paint has a limit (`highlight::MAX_WORK`), and the ranges after the
+  limit do not show. A name with more than 1024 units matches no rule.
+- `highlightsFromPoint()` gives the highlights at a point, the top one first. It reads the text of a shadow tree only
+  if the option `shadowRoots` has its root.
+- Not done: `text-emphasis-color` and `stroke` of a highlight, and the text of a text control. `Highlight.type` has no effect.
+
 ### Drag and drop
 
 `crates/gloria/src/input/drag.rs`, `js/drag.rs`, and `js/transfer.js` (HTML Standard, section 6.11); tests:
@@ -6252,7 +6280,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
   `caret-color` and `scrollbar-color` have no transition.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- `::highlight()` (`CSS.supports` is false for it). `::marker` uses only the color, the font properties, and `content`.
+- `::target-text`, `::spelling-error`, `::grammar-error`, and `::search-text` parse and have no effect (`CSS.supports` is false
+  for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
@@ -6507,8 +6536,11 @@ Not implemented:
 - `adoptNode` of an `Attr` object of an element does not change its node document: the node document of such an
   object is the node document of its element. A type selector matches an XHTML element of an XML document without regard to the case of its name.
   The entities of the internal subset of a document type declaration are not defined.
-- `Range` is not live: a change of the tree does not move the boundary points of a range that exists, except
-  the changes that the range makes. The box of a range has the full box of each text node that the range
+- `Range` is live (`crates/gloria/src/dom/ranges.rs`): a change of the tree or of a text moves its boundary points
+  (DOM Standard, sections 4.2.3, 4.10, and 4.11). The boundary points of `Range` and `StaticRange` are host data. The
+  document has a weak list of its live ranges. A boundary point in an element keeps the child before it, so an
+  insertion does not change the range: the offset comes from a cache for one version of the tree. A removal reads each
+  live range one time, and the page counts this work as steps of the task. The box of a range has the full box of each text node that the range
   touches: the offsets in a text node do not make it smaller.
 - `Selection`: the selection has at most one range. The selection of a text control stays separate
   (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is in section 7.
@@ -6639,7 +6671,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |

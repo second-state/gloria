@@ -1332,6 +1332,11 @@ pub(crate) struct Core {
     /// The number of bytes that the results of the layout of the documents hold (`Page::set_layout_limit`): the
     /// fragment trees with their styles, and the display lists.
     pub(crate) layout_held: Rc<crate::budget::Budget>,
+    /// The highlighted parts of the text (`crate::highlight`) for the layout and the styles of now. `None`: the next
+    /// paint makes them.
+    highlights: Option<(crate::highlight::Shown, crate::budget::Charge)>,
+    /// The number of changes of the ranges that the last update saw.
+    pub(crate) highlight_edits: u64,
     /// True while `Page::update` runs: a layout pass that the page refused can run again. A native function
     /// that reads the layout in the same task does not start the pass again.
     pub(crate) layout_retry: bool,
@@ -2537,6 +2542,7 @@ impl Core {
             if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
             }
+            self.highlights_changed(!dom.document_data().highlights.list.is_empty());
         }
         self.load_style_images(dom, &styled);
         let mut laid_out = self.layout_pass(dom, &rules, foreign);
@@ -2553,6 +2559,7 @@ impl Core {
             if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
             }
+            self.highlights_changed(!dom.document_data().highlights.list.is_empty());
             self.load_style_images(dom, &styled);
             laid_out |= self.layout_pass(dom, &rules, foreign);
         }
@@ -2710,6 +2717,7 @@ impl Core {
         self.fragment = None;
         self.derived = Vec::new();
         self.layout_charge = None;
+        self.highlights = None;
         self.boxes.take();
     }
 
@@ -2791,6 +2799,49 @@ impl Core {
         rules.pseudo_style(dom, &self.scope_rules, &mut self.containers, node, pseudo).map(Rc::new)
     }
 
+    /// The style of `::highlight(name)` for a script. Without a rule, it has the inherited values of the element.
+    pub(crate) fn highlight_style(&mut self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::style::ComputedStyle>> {
+        let rules = self.rules.clone()?;
+        let own = rules.highlight(dom, &self.scope_rules, &mut self.containers, node, name, &mut crate::highlight::Known { work: usize::MAX, ..Default::default() });
+        own.map(|h| h.style.clone()).or_else(|| self.pseudo_style(dom, node, None))
+    }
+
+    /// The highlighted parts of the text are old. `paint`: they can show.
+    pub(crate) fn highlights_changed(&mut self, paint: bool) {
+        self.highlights = None;
+        self.paint_dirty |= paint;
+    }
+
+    /// Makes the highlighted parts of the text current, for the paint.
+    fn show_highlights(&mut self, dom: &Dom) {
+        let all = &dom.document_data().highlights;
+        if all.list.is_empty() || self.highlights.is_some() {
+            return;
+        }
+        let Some(rules) = self.rules.clone().filter(|r| r.has_highlight(&self.scope_rules)) else { return };
+        let Some(map) = self.current_fragment(dom).map(|root| crate::editing::geom::Map::build(dom, root, self.scroll)) else { return };
+        let (scopes, containers) = (&self.scope_rules, &mut self.containers);
+        let mut known: HashMap<usize, crate::highlight::Known> = HashMap::new();
+        let shown = crate::highlight::show(dom, &map, self.hosts.text.as_mut(), all, &mut |at, element, work| {
+            let known = known.entry(at).or_default();
+            known.work = *work;
+            let style = rules.highlight(dom, scopes, containers, element, &all.list[at].name, known);
+            *work = known.work;
+            style
+        });
+        let charge = crate::budget::Charge::force(&self.layout_held, shown.bytes, crate::frames::foreign_core(dom, self));
+        self.highlights = Some((shown, charge));
+    }
+
+    /// The highlights at a point of the viewport (`highlight::at_point`). `roots` has the trees whose text counts.
+    pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> Vec<(usize, Vec<usize>)> {
+        self.update_sticky(dom);
+        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        let map = crate::editing::geom::Map::build(dom, root, self.scroll);
+        let in_roots = |n: NodeId| roots.contains(&dom.root_of(n));
+        crate::highlight::at_point(dom, &map, self.hosts.text.as_mut(), &dom.document_data().highlights, (x, y), &in_roots)
+    }
+
     /// The fragments of the elements and of the text nodes, for the current layout.
     pub(crate) fn boxes(&self, dom: &Dom) -> Option<&crate::layout::boxes::Boxes> {
         let root = self.current_fragment(dom)?;
@@ -2821,6 +2872,7 @@ impl Core {
             frames: &HashMap::new(),
             scrollbars,
             selection: &Default::default(),
+            highlights: None,
         };
         Some(f(root, &input))
     }
@@ -3223,6 +3275,8 @@ impl Page {
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
             history_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_HISTORY_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
+            highlights: None,
+            highlight_edits: 0,
             layout_retry: false,
             layout_ends: Vec::new(),
             blob_collect_over: (crate::budget::DEFAULT_BLOB_BYTES / 2, crate::budget::DEFAULT_BLOB_BYTES / 4),
@@ -4904,6 +4958,7 @@ impl Page {
         self.c.update_sticky(&self.dom);
         self.c.control_items = self.paint_controls();
         let selection = self.paint_selection();
+        self.c.show_highlights(&self.dom);
         let frames = self.child_lists();
         let top = self.frame == 0;
         // The items of this document are in the list of this frame, in the copy that the frame of the parent
@@ -4949,6 +5004,7 @@ impl Page {
                     frames: &frames,
                     scrollbars: core.scrollbars,
                     selection: &selection,
+                    highlights: core.highlights.as_ref().map(|h| &h.0),
                 };
                 match build_within(f, &input, room) {
                     Some((mut list, bytes)) => {

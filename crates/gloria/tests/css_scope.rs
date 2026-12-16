@@ -201,7 +201,7 @@ fn a_selector_in_a_condition() {
         ("selector(:is(:foo))", false),
         // These selectors parse, and no element matches them.
         ("selector(::-webkit-foo)", false),
-        ("selector(a::highlight(b))", false),
+        ("selector(a::highlight(b))", true),
         ("selector(:not(:indeterminate))", false),
         ("selector(&)", true),
         ("font-tech(color-COLRv1)", false),

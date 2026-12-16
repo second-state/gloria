@@ -289,3 +289,42 @@ fn the_running_script_sees_the_nodes_of_document_write() {
         r#"[["one","b","two","inner",true,false,"outer","i",false,false,"late:false:false","next:true"],"script a b script i rest script after tail end script"]"#
     );
 }
+
+/// A range follows the changes of the tree (DOM Standard, section 5.3). `live-ranges.html` of `gloria-ref/tests/chrome`
+/// compares each kind of change with Chrome.
+#[test]
+fn many_live_ranges_and_their_end() {
+    let mut h = harness("<!DOCTYPE html><p id=p>one<b>two</b>three</p>");
+    let out = h.page.eval(
+        "const p = document.getElementById('p'), kept = [];
+         for (let i = 0; i < 3000; i++) { const r = document.createRange(); r.setStart(p, i % 3); r.setEnd(p, 3); if (i % 100 === 0) kept.push(r); }
+         p.prepend('x');
+         p.childNodes[2].remove();
+         [kept.length, kept.slice(0, 3).map((r) => r.startOffset + '-' + r.endOffset).join(' '), kept.every((r) => r.startContainer === p)].join()",
+    );
+    assert_eq!(out.unwrap(), "30,0-3 2-3 2-3,true");
+    // The ranges without a holder go away, and the others stay correct after a collection.
+    let out = h.page.eval(
+        "for (let i = 0; i < 300000; i++) ({ i });
+         for (let i = 0; i < 3000; i++) document.createRange();
+         p.firstChild.remove();
+         kept.slice(0, 3).map((r) => r.startOffset + '-' + r.endOffset).join(' ')",
+    );
+    assert_eq!(out.unwrap(), "0-2 1-2 1-2");
+}
+
+/// A change of the tree moves the selection and its Range object together: the direction stays.
+#[test]
+fn the_range_of_the_selection_keeps_the_direction() {
+    let mut h = harness("<!DOCTYPE html><p id=p>one<b>two</b>three</p>");
+    let out = h.page.eval(
+        "const p = document.getElementById('p'), s = getSelection();
+         s.setBaseAndExtent(p.lastChild, 3, p.firstChild, 1);
+         const r = s.getRangeAt(0), state = () => [s.direction, r.startOffset, r.endOffset, s.anchorOffset, s.focusOffset].join();
+         const out = [state()];
+         p.firstChild.insertData(0, 'zz'); out.push(state());
+         r.setStart(p.firstChild, 2); out.push(state());
+         out.join(' ')",
+    );
+    assert_eq!(out.unwrap(), "backward,1,3,3,1 backward,3,3,3,3 forward,2,3,2,3");
+}

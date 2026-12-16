@@ -615,6 +615,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`LayoutCx::set_subgrid`). A new use of the tracks of a grid must read `AxisGeom`: `pos` has the areas of the items,
   and `raw` has the tracks for a subgrid. The tests are `tests/pages/grid-subgrid*.html` and
   `crates/gloria-ref/pages/subgrid.html`.
+- `Range` is live (`crates/gloria/src/dom/ranges.rs`): the boundary points are host data, and the tree moves them. New code
+  that changes the text of a node calls `DomTree::edit_text` with the `TextEdit`, and code that splits or joins text
+  nodes calls `ranges::after_split` or `ranges::before_join`.
+- The Custom Highlight API is done (`crates/gloria/src/highlight.rs`, `js/highlight.js`; `docs/browser-design.md`, section 7,
+  "The highlights of scripts"; tests: `crates/gloria/tests/highlights.rs`). A highlight has no style slot:
+  `RuleSet::highlight` computes its style for the paint. New code that changes a style, a layout, or a range without
+  a restyle or a layout calls `Core::highlights_changed`.
 - `::first-line` is done (`cascade::first_line`, `Builder::mark_first_line`, `layout/inline/first.rs`; `docs/browser-design.md`,
   sections 5 and 6, "The first line"; tests: `crates/gloria/tests/first_line.rs`, `first-line*.html` of
   `crates/gloria-ref/tests/chrome`). A paragraph with it has two sets of units. A new kind of unit that is not text must be

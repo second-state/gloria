@@ -1,0 +1,78 @@
+Object.getOwnPropertyNames(Highlight.prototype).sort().join() => add,clear,constructor,delete,entries,forEach,has,keys,priority,size,type,values
+Object.getOwnPropertyNames(HighlightRegistry.prototype).sort().join() => clear,constructor,delete,entries,forEach,get,has,highlightsFromPoint,keys,set,size,values
+Highlight.length => 0
+new HighlightRegistry() !! TypeError
+Highlight(r) !! TypeError
+new Highlight(1) !! TypeError
+new Highlight(document.body) !! TypeError
+h.size => 1
+h.priority => 0
+h.type => highlight
+{h.type='spelling-error';return h.type} => spelling-error
+{h.type='foo';return h.type} => spelling-error
+{h.priority='7.8';return h.priority} => 7
+{h.priority=2**31;return h.priority} => -2147483648
+h.add(r)===h => true
+h.has(r) => true
+h.has(1) !! TypeError
+h.delete(1) !! TypeError
+h.add(1) !! TypeError
+[...h.entries()].length => 1
+h[Symbol.iterator]===h.values => true
+h.keys===h.values => false
+h.forEach.length => 1
+h.clear() => undefined
+CSS.highlights => [object HighlightRegistry]
+CSS.highlights===CSS.highlights => true
+CSS.highlights.set('a',h)===CSS.highlights => true
+CSS.highlights.set('b',1) !! TypeError
+CSS.highlights.set('b') !! TypeError
+CSS.highlights.get('b') => undefined
+CSS.highlights.get('a')===h => true
+CSS.highlights.size => 1
+CSS.highlights[Symbol.iterator]===CSS.highlights.entries => true
+[...CSS.highlights].length => 1
+CSS.highlights.delete('zz') => false
+true,a,true,true
+{CSS.highlights.forEach(function(v,k,m){out([v===h,k,m===CSS.highlights,this===window].join())})} => undefined
+JSON.stringify(Object.getOwnPropertyDescriptor(CSS,'highlights')) => {"enumerable":true,"configurable":true}
+CSS.highlights.highlightsFromPoint.length => 2
+p::highlight(a) rgb(255, 0, 0); rgb(255, 255, 0); underline; solid; auto; none; 20px; 1; 0px; inline; auto
+s::highlight(a) rgb(255, 0, 0); rgb(255, 255, 0); underline; solid; auto; none; 20px; 1; 0px; inline; auto
+s::highlight(b) rgb(0, 0, 255); rgb(0, 255, 0); none; solid; auto; none; 20px; 1; 0px; inline; auto
+d::highlight(a) rgb(0, 0, 0); rgb(255, 255, 0); underline; solid; auto; rgb(255, 0, 0) 1px 1px 0px; 10px; 1; 0px; inline; auto
+e::highlight(a) rgb(0, 0, 0); rgb(255, 255, 0); underline; solid; auto; rgb(255, 0, 0) 1px 1px 0px; 10px; 1; 0px; inline; auto
+p::highlight(zz) rgb(0, 128, 0); rgba(0, 0, 0, 0); none; solid; auto; none; 20px; 1; 0px; inline; auto
+p::highlight() ; ; ; ; ; ; ; ; ; ; 
+p::highlight(a b) ; ; ; ; ; ; ; ; ; ; 
+p::highlight ; ; ; ; ; ; ; ; ; ; 
+p:highlight(a) ; ; ; ; ; ; ; ; ; ; 
+p::highlight(A) rgb(0, 128, 0); rgba(0, 0, 0, 0); none; solid; auto; none; 20px; 1; 0px; inline; auto
+p::HIGHLIGHT(a) rgb(255, 0, 0); rgb(255, 255, 0); underline; solid; auto; none; 20px; 1; 0px; inline; auto
+p::highlight( a ) rgb(255, 0, 0); rgb(255, 255, 0); underline; solid; auto; none; 20px; 1; 0px; inline; auto
+i::highlight(c) rgb(255, 0, 0); rgba(0, 0, 0, 0); none; solid; auto; none; 10px; 1; 0px; inline; auto
+v::highlight(d) rgb(18, 52, 86); rgb(18, 52, 86); none; solid; auto; none; 10px; 1; 0px; inline; auto
+w::highlight(d) rgb(18, 52, 86); rgb(18, 52, 86); line-through; wavy; 3px; none; 10px; 1; 0px; inline; auto
+::highlight(a) true
+::highlight() false
+::highlight false
+::highlight(a, b) false
+p::highlight(a):hover false
+::highlight(a)::before false
+::highlight("a") false
+::highlight(1) false
+::highlight(--x) true
+::highlight(inherit) true
+sh.cssRules[0].cssText => p::highlight(Ab) { color: red; }
+sh.cssRules[1].cssText => p::highlight(a\ b) { }
+5 h2:0 h1:1
+25 h2:0 h1:0+1
+45 h2:0 h1:0
+55 h2:0 h1:0
+80 h2:0 h1:0
+95 h2:0
+120 h2:0
+400 
+25 h1:0+1 h2:0
+25 h2:0 h1:0+1
+25 h1:0+1

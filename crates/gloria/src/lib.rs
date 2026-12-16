@@ -23,6 +23,7 @@ pub mod font;
 pub mod forms;
 pub mod frames;
 pub mod geom;
+mod highlight;
 pub mod host;
 pub mod html;
 pub mod idb;

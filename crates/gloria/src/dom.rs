@@ -5,6 +5,8 @@
 //! the trait `DomTree`. Style, layout, selector matching, paint, and the bindings use only these functions.
 //! The fields of a node are private.
 
+pub(crate) mod ranges;
+
 use crate::geom::{Point, Rect};
 use crate::js::sheets::SharedRules;
 use crate::net::form::{Entry, EntryValue};
@@ -146,10 +148,12 @@ pub enum Pseudo {
     LineBefore,
     LineAfter,
     LineLetter,
+    /// `::highlight(name)`. No element has a style in this slot: `RuleSet::highlight` computes the style for the paint.
+    Highlight,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
     pub const ALL: [Pseudo; Pseudo::COUNT] = [
         Pseudo::Before,
         Pseudo::After,
@@ -164,6 +168,7 @@ impl Pseudo {
         Pseudo::LineBefore,
         Pseudo::LineAfter,
         Pseudo::LineLetter,
+        Pseudo::Highlight,
     ];
 }
 
@@ -539,6 +544,8 @@ pub struct DocumentData {
     selection: Option<(Boundary, Boundary)>,
     /// The number of the changes of the selection. The page reads it for the `selectionchange` event and for paint.
     pub(crate) selection_epoch: u64,
+    /// The highlights of `CSS.highlights`.
+    pub(crate) highlights: crate::highlight::Highlights,
     /// A script has the Range object of the selection (`js/editing.rs`, `sel_watch`).
     pub(crate) selection_watch: bool,
     /// The histories of the editing hosts for undo and redo. The hosts are roots.
@@ -957,6 +964,9 @@ impl HostObject for Node {
                 for n in d.pointer_nodes() {
                     tracer.mark(n.value());
                 }
+                for range in d.highlights.ranges.iter().flatten() {
+                    tracer.mark(*range);
+                }
                 for n in d.edits.nodes().chain(d.top.nodes()) {
                     tracer.mark(n.value());
                 }
@@ -1027,6 +1037,9 @@ pub struct DomState {
     state_changes: u64,
     /// The number of insertions and removals of nodes.
     structure_version: u64,
+    /// The live ranges of the heap (`ranges`), and the number of changes that scripts made to them.
+    ranges: ranges::List,
+    pub(crate) range_edits: u64,
     /// A number that grows when the named elements of a document can be different (`names_after_move`).
     names_version: u64,
     /// True after the first element that can give a document a named property. While it is false, an
@@ -1078,6 +1091,7 @@ impl DocumentData {
             form_refs: std::collections::HashMap::new(),
             selection: None,
             selection_epoch: 0,
+            highlights: Default::default(),
             selection_watch: false,
             edits: Default::default(),
             design_mode: false,
@@ -1098,7 +1112,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, ranges: None, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -1295,15 +1309,12 @@ fn selection_after_remove(vm: &mut Vm, document: NodeId, n: NodeId, parent: Node
     }
 }
 
-/// The selection of a document after the text of `n` changed. The change is one replacement: the part between
-/// the longest common start and the longest common end of the two texts (DOM Standard, "replace data").
-fn selection_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str) {
-    let Some(document) = node(vm, n).document else { return };
-    let NodeData::Document(d) = &node(vm, document).data else { return };
-    let Some((anchor, focus)) = d.selection else { return };
-    if anchor.node() != n && focus.node() != n {
-        return;
-    }
+/// A change of a text: the byte offset of the change, the bytes that went away, and the new bytes.
+pub(crate) type TextEdit = (usize, usize, usize);
+
+/// The change between two texts as one replacement: the part between the longest common start and the longest
+/// common end.
+fn text_edit(old: &str, new: &str) -> TextEdit {
     let (a, b) = (old.as_bytes(), new.as_bytes());
     let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     while !old.is_char_boundary(start) {
@@ -1313,7 +1324,24 @@ fn selection_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str) {
     while !old.is_char_boundary(old.len() - tail) {
         tail -= 1;
     }
-    let (removed, added) = (old.len() - start - tail, new.len() - start - tail);
+    (start, old.len() - start - tail, new.len() - start - tail)
+}
+
+/// The selection of a document and the ranges after the text of `n` changed (DOM Standard, "replace data").
+/// Without `edit`, the change is the difference between the two texts.
+fn ranges_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str, edit: Option<TextEdit>) {
+    if ranges::touches(vm, n) {
+        let (start, removed, added) = edit.unwrap_or_else(|| text_edit(old, new));
+        let units = |text: &str| text.encode_utf16().count();
+        ranges::after_text(vm, n, (units(&old[..start]), units(&old[start..start + removed]), units(&new[start..start + added])));
+    }
+    let Some(document) = node(vm, n).document else { return };
+    let NodeData::Document(d) = &node(vm, document).data else { return };
+    let Some((anchor, focus)) = d.selection else { return };
+    if anchor.node() != n && focus.node() != n {
+        return;
+    }
+    let (start, removed, added) = edit.unwrap_or_else(|| text_edit(old, new));
     let fix = |b: Boundary| match b {
         Boundary::Data(node, offset) if node == n && offset > start => {
             Boundary::Data(node, if offset <= start + removed { start } else { offset - removed + added })
@@ -3112,11 +3140,16 @@ pub trait DomTree {
 
     /// Sets the text of a text node or of a comment.
     fn set_text(&mut self, n: NodeId, text: &str) {
+        self.edit_text(n, text, None);
+    }
+
+    /// The same, with the part of the text that changes. The ranges and the selection follow that change.
+    fn edit_text(&mut self, n: NodeId, text: &str, edit: Option<TextEdit>) {
         if let NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } = &mut node_mut(self.vm_mut(), n).data {
             let old = std::mem::replace(t, text.to_string());
             self.vm_mut().note_host_bytes(text.len());
             note(self.vm_mut(), Change::Text(n));
-            selection_after_text(self.vm_mut(), n, &old, text);
+            ranges_after_text(self.vm_mut(), n, &old, text, edit);
         }
     }
 
@@ -3217,6 +3250,7 @@ pub trait DomTree {
         let top = set_tree_flags(vm, n, false, false);
         if let Some(document) = document {
             selection_after_remove(vm, document, n, parent, prev);
+            ranges::after_remove(vm, n, parent, prev);
             crate::toplayer::after_remove(vm, document, top);
         }
         note(vm, Change::Remove { parent, element });

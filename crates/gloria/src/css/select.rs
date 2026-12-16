@@ -225,7 +225,7 @@ impl selectors::parser::NonTSPseudoClass for PseudoClass {
 }
 
 /// A pseudo-element in a selector. `Other` is a pseudo-element that parses and matches nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PseudoElement {
     Before,
     After,
@@ -237,15 +237,23 @@ pub enum PseudoElement {
     Scrollbar,
     Backdrop,
     FileSelectorButton,
-    /// These three parse and have no style: the page marks no text with them.
+    /// `::highlight(name)`.
+    Highlight(Ident),
+    /// These parse and have no style: the page marks no text with them.
     TargetText,
     SpellingError,
     GrammarError,
+    SearchText,
     Other,
 }
 
 impl ToCss for PseudoElement {
     fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        if let PseudoElement::Highlight(name) = self {
+            dest.write_str("::highlight(")?;
+            name.to_css(dest)?;
+            return dest.write_str(")");
+        }
         write!(dest, "::{}", kebab(self))
     }
 }
@@ -396,6 +404,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "target-text" => PseudoElement::TargetText,
             "spelling-error" => PseudoElement::SpellingError,
             "grammar-error" => PseudoElement::GrammarError,
+            "search-text" => PseudoElement::SearchText,
             "first-line" => PseudoElement::FirstLine,
             n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
                 PseudoElement::Other
@@ -406,6 +415,18 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
                 ))
             }
         })
+    }
+
+    fn parse_functional_pseudo_element<'t>(
+        &self,
+        name: CowRcStr<'i>,
+        arguments: &mut cssparser::Parser<'i, 't>,
+    ) -> Result<PseudoElement, ParseError<'i, Self::Error>> {
+        if name.eq_ignore_ascii_case("highlight") {
+            let name = arguments.expect_ident()?;
+            return Ok(PseudoElement::Highlight(Ident::from(&**name)));
+        }
+        Err(arguments.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)))
     }
 }
 
@@ -490,7 +511,7 @@ pub(crate) fn supports_selector(input: &mut cssparser::Parser) -> bool {
 fn has_effect(selector: &Selector<Impl>) -> bool {
     let all = |list: &SelectorList<Impl>| list.slice().iter().all(has_effect);
     selector.iter_raw_match_order().all(|component| match component {
-        Component::PseudoElement(p) => pseudo_slot(*p).is_some(),
+        Component::PseudoElement(p) => pseudo_slot(p).is_some(),
         Component::NonTSPseudoClass(pc) => match pc {
             PseudoClass::Visited | PseudoClass::Indeterminate | PseudoClass::Dir(None) => false,
             PseudoClass::HostContext(list) => all(&list.0),
@@ -892,7 +913,7 @@ fn language_matches(range: &str, tag: &str) -> bool {
 }
 
 /// The style slot of a pseudo-element.
-pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
+pub fn pseudo_slot(p: &PseudoElement) -> Option<Pseudo> {
     Some(match p {
         PseudoElement::Before => Pseudo::Before,
         PseudoElement::After => Pseudo::After,
@@ -904,7 +925,8 @@ pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
         PseudoElement::Scrollbar => Pseudo::Scrollbar,
         PseudoElement::Backdrop => Pseudo::Backdrop,
         PseudoElement::FileSelectorButton => Pseudo::FileButton,
-        PseudoElement::TargetText | PseudoElement::SpellingError | PseudoElement::GrammarError | PseudoElement::Other => return None,
+        PseudoElement::Highlight(_) => Pseudo::Highlight,
+        PseudoElement::TargetText | PseudoElement::SpellingError | PseudoElement::GrammarError | PseudoElement::SearchText | PseudoElement::Other => return None,
     })
 }
 
@@ -916,7 +938,7 @@ pub(crate) fn parse_pseudo(text: &str) -> Option<PseudoElement> {
     let [selector] = list.slice() else { return None };
     let pseudo = selector.pseudo_element()?;
     let alone = selector.iter_raw_match_order().all(|c| matches!(c, Component::PseudoElement(_) | Component::Combinator(selectors::parser::Combinator::PseudoElement)));
-    alone.then_some(*pseudo)
+    alone.then(|| pseudo.clone())
 }
 
 /// The state that one matching run keeps.
@@ -1067,7 +1089,7 @@ impl Matcher {
     ) -> bool {
         let wanted = match selector.pseudo_element() {
             None => None,
-            Some(p) => match pseudo_slot(*p) {
+            Some(p) => match pseudo_slot(p) {
                 Some(slot) => Some(slot),
                 None => return false,
             },

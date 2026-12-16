@@ -1,0 +1,33 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+p{color:green;font-size:20px} body::highlight(a){background-color:yellow;text-decoration:underline} p::highlight(a){color:red} span::highlight(b){color:blue;background-color:lime} div::highlight(a){text-shadow:1px 1px red}
+i::highlight(c){width:5px;opacity:.5;margin-left:4px;color:red} #v{--c:#123456} #v::highlight(d){color:var(--c);background:var(--c) url(x.png)} #w::highlight(d){text-decoration:line-through wavy 2px;text-underline-offset:3px}
+</style>
+<body><p id=p>AA <span id=s>AAA</span> AAAAA</p><div id=d>A<b id=e>A</b><i id=i>A</i></div><div id=v><u id=w>A</u></div></body>
+<script src=lib.js></script><script>
+test(() => {
+const t=(f)=>{try{const v=f();out(f.toString().slice(4)+' => '+(typeof v==='object'&&v!==null?Object.prototype.toString.call(v):String(v)))}catch(e){out(f.toString().slice(4)+' !! '+e.name)}};
+const r=new Range(); r.setStart(p.firstChild,1); r.setEnd(s.firstChild,2);
+const h=new Highlight(r);
+t(()=>Object.getOwnPropertyNames(Highlight.prototype).sort().join());
+t(()=>Object.getOwnPropertyNames(HighlightRegistry.prototype).sort().join());
+t(()=>Highlight.length);
+t(()=>new HighlightRegistry()); t(()=>Highlight(r)); t(()=>new Highlight(1)); t(()=>new Highlight(document.body));
+t(()=>h.size); t(()=>h.priority); t(()=>h.type); t(()=>{h.type='spelling-error';return h.type}); t(()=>{h.type='foo';return h.type}); t(()=>{h.priority='7.8';return h.priority}); t(()=>{h.priority=2**31;return h.priority});
+t(()=>h.add(r)===h); t(()=>h.has(r)); t(()=>h.has(1)); t(()=>h.delete(1)); t(()=>h.add(1)); t(()=>[...h.entries()].length); t(()=>h[Symbol.iterator]===h.values); t(()=>h.keys===h.values); t(()=>h.forEach.length); t(()=>h.clear());
+t(()=>CSS.highlights); t(()=>CSS.highlights===CSS.highlights); t(()=>CSS.highlights.set('a',h)===CSS.highlights); t(()=>CSS.highlights.set('b',1)); t(()=>CSS.highlights.set('b')); t(()=>CSS.highlights.get('b')); t(()=>CSS.highlights.get('a')===h); t(()=>CSS.highlights.size); t(()=>CSS.highlights[Symbol.iterator]===CSS.highlights.entries); t(()=>[...CSS.highlights].length); t(()=>CSS.highlights.delete('zz')); t(()=>{CSS.highlights.forEach(function(v,k,m){out([v===h,k,m===CSS.highlights,this===window].join())})});
+t(()=>JSON.stringify(Object.getOwnPropertyDescriptor(CSS,'highlights')));
+t(()=>CSS.highlights.highlightsFromPoint.length);
+for (const [el,ps] of [[p,'::highlight(a)'],[s,'::highlight(a)'],[s,'::highlight(b)'],[d,'::highlight(a)'],[e,'::highlight(a)'],[p,'::highlight(zz)'],[p,'::highlight()'],[p,'::highlight(a b)'],[p,'::highlight'],[p,':highlight(a)'],[p,'::highlight(A)'],[p,'::HIGHLIGHT(a)'],[p,'::highlight( a )'],[i,'::highlight(c)'],[v,'::highlight(d)'],[w,'::highlight(d)']]) { const c=getComputedStyle(el,ps); out(el.id+ps+' '+[c.color,c.backgroundColor,c.textDecorationLine,c.textDecorationStyle,c.textUnderlineOffset,c.textShadow,c.fontSize,c.opacity,c.marginLeft,c.display,c.width].join('; ')); }
+for (const x of ['::highlight(a)','::highlight()','::highlight','::highlight(a, b)','p::highlight(a):hover','::highlight(a)::before','::highlight("a")','::highlight(1)','::highlight(--x)','::highlight(inherit)']) out(x+' '+CSS.supports(`selector(${x})`));
+{const sh=new CSSStyleSheet(); sh.replaceSync('P::HighLight( Ab ){color:red} p::highlight(a\\ b){}'); t(()=>sh.cssRules[0].cssText); t(()=>sh.cssRules[1].cssText)}
+// The highlights at a point. A range with an offset after the last child does not show.
+CSS.highlights.clear();
+const R=(a,ao,b,bo)=>{const r=new Range(); r.setStart(a,ao); r.setEnd(b,bo); return r;};
+const h1=new Highlight(R(p.firstChild,1,s.firstChild,2),R(p.firstChild,0,p.firstChild,2)), h2=new Highlight(new StaticRange({startContainer:p,startOffset:0,endContainer:p,endOffset:3}));
+CSS.highlights.set('one',h1); CSS.highlights.set('two',h2);
+const q=p.getBoundingClientRect(); const at=(x)=>out(x+' '+CSS.highlights.highlightsFromPoint(q.x+x,q.y+10).map(({highlight,ranges})=>(highlight===h1?'h1':'h2')+':'+ranges.map((r)=>[...highlight].indexOf(r)).join('+')).join(' '));
+at(5); at(25); at(45); at(55); at(80); at(95); at(120); at(400); h1.priority=1; at(25); h2.priority=2; at(25);
+h2.clear(); h2.add(new StaticRange({startContainer:p,startOffset:0,endContainer:p,endOffset:9})); at(25);
+});
+</script>

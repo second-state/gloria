@@ -153,6 +153,20 @@ impl Vm {
         self.heap.add_prop(obj, k, ENUMERABLE | CONFIGURABLE | ACCESSOR, g, s);
     }
 
+    /// Makes a weak reference to an object. The GC does not keep the object for it. The host must keep the
+    /// reference itself: in the trace of a host object, or with a root.
+    pub fn new_weak(&mut self, target: Value) -> Value {
+        Value::obj(self.heap.alloc_object(Value::NULL, ObjectKind::WeakRef(target)))
+    }
+
+    /// The object of a weak reference. `None` if the GC freed it.
+    pub fn weak_target(&self, weak: Value) -> Option<Value> {
+        match &self.heap.obj(weak.as_obj()?).kind {
+            ObjectKind::WeakRef(target) if !target.is_undefined() => Some(*target),
+            _ => None,
+        }
+    }
+
     // ---- Host state ----
 
     /// Give the engine one value of the host. The native functions of the host get it with `host_state`.

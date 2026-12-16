@@ -14,6 +14,7 @@
 //! is below it. The rectangles of the map and of a `Place` are rectangles of the viewport.
 
 use super::{after, before, compare, is_atom};
+use crate::highlight::Covered;
 use crate::dom::{Dom, DomTree, NodeId, Pos};
 use crate::geom::{Point, Rect};
 use crate::host::{FontId, TextHost};
@@ -951,6 +952,32 @@ impl Map {
             out.push(mode.plane_out(Rect::new(r.x + a.min(b), r.y, (b - a).abs(), r.height)));
         }
         out
+    }
+
+    /// Gives each fragment of a part of a text node to `add`, with the part of the fragment. `part` has byte offsets of the
+    /// text. Each byte of the text of a fragment is a step of `work`.
+    pub(crate) fn covered(&self, dom: &Dom, host: &mut dyn TextHost, n: NodeId, part: (usize, usize), work: &mut usize, add: &mut dyn FnMut(Covered, &mut usize)) {
+        for at in self.by_node.get(&n).into_iter().flatten() {
+            if *work == 0 {
+                return;
+            }
+            *work -= 1;
+            let Some(t) = self.text_leaf(*at) else { continue };
+            let (from, to) = (part.0.max(t.src.0), part.1.min(t.src.1));
+            if from >= to {
+                continue;
+            }
+            *work = work.saturating_sub(16 + t.text.len());
+            let (da, db) = (t.to_display(dom, from), t.to_display(dom, to));
+            if da >= db {
+                continue;
+            }
+            let mode = self.lines[at.0].mode;
+            let r = mode.plane_in(self.leaf(*at).rect);
+            let x = (t.x_of(host, da, r.width), t.x_of(host, db, r.width));
+            let rect = mode.plane_out(Rect::new(r.x + x.0.min(x.1), r.y, (x.1 - x.0).abs(), r.height));
+            add(Covered { key: (t.node, t.src.0 as u32, t.src.1 as u32), x, rect }, work);
+        }
     }
 
     /// The key of the fragment of a text leaf for the paint.

@@ -4,6 +4,7 @@ use super::text_clip::Contours;
 use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
+use crate::highlight::Segment;
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
 use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use crate::layout::tree::ImageInfo;
@@ -45,6 +46,8 @@ pub struct PaintInput<'a> {
     pub scrollbars: bool,
     /// The selection of the document and its caret.
     pub selection: &'a SelectionPaint,
+    /// The text with the highlights of `CSS.highlights`.
+    pub(crate) highlights: Option<&'a crate::highlight::Shown>,
 }
 
 /// What the builder paints for the selection of the document. The page calculates it from the selection and
@@ -1319,6 +1322,18 @@ impl<'a> Builder<'a> {
             TextFlow::Upright | TextFlow::Sideways => Rect::new(pos.x, pos.y + a.min(b), w, (a - b).abs()),
             TextFlow::SidewaysLeft => Rect::new(pos.x, pos.y + h - a.max(b), w, (a - b).abs()),
         };
+        let lit: &[Segment] = match (self.input.highlights, t.node) {
+            (Some(h), Some(n)) => h.text.get(&(n, t.src.0, t.src.1)).map_or(&[], |s| s),
+            _ => &[],
+        };
+        for s in lit {
+            for layer in &s.layers {
+                let color = layer.style.background_color.resolve(layer.style.color);
+                if !color.is_transparent() {
+                    self.items.push(DisplayItem::Rect { rect: part(s.from, s.to), color, radii: Radii::ZERO });
+                }
+            }
+        }
         let selected = mark.and_then(|m| m.range).map(|(a, b, background, color)| (part(a, b), background, color));
         if let Some((rect, background, _)) = selected {
             self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
@@ -1340,30 +1355,26 @@ impl<'a> Builder<'a> {
         }
         // The first shadow of the list is the top shadow. All shadows are below the text.
         for s in style.text_shadow.iter().rev() {
-            let color = s.color.resolve(style.color);
-            if color.is_transparent() {
-                continue;
-            }
-            let at = Point::new(pos.x + s.x, pos.y + s.y);
-            let start = self.items.len();
-            if s.blur > 0.0 {
-                let bounds = Rect::new(at.x, at.y, f.rect.width, f.rect.height);
-                self.items.push(DisplayItem::PushBlur { radius: s.blur, bounds });
-            }
-            self.text_items(f, t, at, Some(color));
-            if s.blur > 0.0 {
-                if self.items.len() == start + 1 {
-                    self.items.pop();
-                } else {
-                    self.items.push(DisplayItem::PopBlur);
-                }
-            }
+            self.text_shadow(f, t, pos, s, style.color, None);
         }
-        self.text_items(f, t, pos, None);
+        if lit.is_empty() {
+            self.text_items(f, t, pos, None);
+        } else {
+            self.highlighted(f, t, pos, lit, &part);
+        }
         // The emphasis marks.
         for c in &f.children {
             if let FragKind::Text(m) = &c.kind {
-                self.text(c, m, Point::new(pos.x + c.rect.x, pos.y + c.rect.y));
+                let at = Point::new(pos.x + c.rect.x, pos.y + c.rect.y);
+                let middle = Point::new(at.x + c.rect.width / 2.0, at.y + c.rect.height / 2.0);
+                let on = |s: &&Segment| {
+                    let r = part(s.from, s.to);
+                    if t.flow.is_vertical() { (r.y..r.bottom()).contains(&middle.y) } else { (r.x..r.right()).contains(&middle.x) }
+                };
+                match lit.iter().find(on).and_then(Segment::color) {
+                    Some(color) => self.text_items(c, m, at, Some(color)),
+                    None => self.text(c, m, at),
+                }
             }
         }
         if let Some((a, b, color)) = mark.and_then(|m| m.underline) {
@@ -1392,8 +1403,97 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Paints one shadow of a text fragment. `clip` is the part of the text that has the shadow.
+    fn text_shadow(&mut self, f: &Fragment, t: &TextFrag, pos: Point, s: &Shadow, current: Color, clip: Option<Rect>) {
+        let color = s.color.resolve(current);
+        if color.is_transparent() {
+            return;
+        }
+        let at = Point::new(pos.x + s.x, pos.y + s.y);
+        let start = self.items.len();
+        if s.blur > 0.0 {
+            let bounds = Rect::new(at.x, at.y, f.rect.width, f.rect.height);
+            self.items.push(DisplayItem::PushBlur { radius: s.blur, bounds });
+        }
+        if let Some(r) = clip {
+            self.items.push(DisplayItem::PushClip { rect: Rect::new(r.x + s.x, r.y + s.y, r.width, r.height), radii: Radii::ZERO });
+        }
+        self.text_items(f, t, at, Some(color));
+        if clip.is_some() {
+            self.items.push(DisplayItem::PopClip);
+        }
+        if s.blur > 0.0 {
+            if self.items.len() == start + 1 {
+                self.items.pop();
+            } else {
+                self.items.push(DisplayItem::PopBlur);
+            }
+        }
+    }
+
+    /// Paints a text fragment with highlighted parts (CSS Pseudo-Elements 4, section 3.7). Each part of the text is drawn
+    /// one time, with the color of its top highlight, in a clip: two colors on one edge would mix. `part` gives the
+    /// rectangle between two distances on the line.
+    fn highlighted(&mut self, f: &Fragment, t: &TextFrag, pos: Point, lit: &[Segment], part: &dyn Fn(f32, f32) -> Rect) {
+        // A glyph can be larger than its line.
+        let room = t.style.font_size * 2.0;
+        let length = if t.flow.is_vertical() { f.rect.height } else { f.rect.width };
+        let across = |r: Rect| match t.flow.is_vertical() {
+            true => Rect::new(r.x - room, r.y, r.width + room * 2.0, r.height),
+            false => Rect::new(r.x, r.y - room, r.width, r.height + room * 2.0),
+        };
+        let clip = |from: f32, to: f32| {
+            let (from, to) = (if from <= 0.0 { -room } else { from }, if to >= length { length + room } else { to });
+            across(part(from, to))
+        };
+        for s in lit {
+            for layer in &s.layers {
+                for shadow in layer.style.text_shadow.iter().rev() {
+                    self.text_shadow(f, t, pos, shadow, layer.style.color, Some(clip(s.from, s.to)));
+                }
+            }
+        }
+        // The parts with their colors. Neighbors with one color are one part.
+        let mut runs: Vec<(f32, f32, Option<Color>)> = Vec::new();
+        let mut add = |from: f32, to: f32, color: Option<Color>| match runs.last_mut() {
+            Some(last) if last.2 == color => last.1 = to,
+            _ if to > from => runs.push((from, to, color)),
+            _ => {}
+        };
+        let mut at = 0.0;
+        for s in lit {
+            add(at, s.from, None);
+            add(s.from, s.to, s.color());
+            at = s.to;
+        }
+        add(at, length, None);
+        let whole = runs.len() == 1;
+        for (from, to, color) in runs {
+            if !whole {
+                self.items.push(DisplayItem::PushClip { rect: clip(from, to), radii: Radii::ZERO });
+            }
+            self.text_items(f, t, pos, color);
+            if !whole {
+                self.items.push(DisplayItem::PopClip);
+            }
+        }
+        for s in lit {
+            for layer in s.layers.iter().filter(|l| !l.style.decorations.is_empty()) {
+                let own = TextFrag { style: layer.style.clone(), ..t.clone() };
+                self.items.push(DisplayItem::PushClip { rect: across(part(s.from, s.to)), radii: Radii::ZERO });
+                self.text_part(f, &own, pos, None, false);
+                self.items.push(DisplayItem::PopClip);
+            }
+        }
+    }
+
     /// Makes the items of a text fragment and of its decoration lines. A shadow gives its color to all of them.
     fn text_items(&mut self, f: &Fragment, t: &TextFrag, pos: Point, shadow: Option<Color>) {
+        self.text_part(f, t, pos, shadow, true);
+    }
+
+    /// `text_items`, or only the decoration lines if `glyphs` is false.
+    fn text_part(&mut self, f: &Fragment, t: &TextFrag, pos: Point, shadow: Option<Color>, glyphs: bool) {
         let style = &t.style;
         let (w, h) = (f.rect.width, f.rect.height);
         // The origin of the item, and the place of the baseline on the axis across the line.
@@ -1426,7 +1526,7 @@ impl<'a> Builder<'a> {
             lines = decoration::items(t, Rect::new(pos.x, pos.y, w, h), baseline, shadow, &gaps);
         }
         self.items.append(&mut lines.below);
-        if !blank {
+        if !blank && glyphs {
             self.items.push(item);
         }
         self.items.append(&mut lines.above);
