@@ -10,11 +10,12 @@ use super::style::{apply_attributes, PRESENTATION};
 use super::{Document, Natural, Node, Tree};
 use crate::css::cascade::{Origin, RuleSet, Scopes, Sheets};
 use crate::css::container::Containers;
+use crate::css::math::without_anchors;
 use crate::css::select::{use_steps, with_steps};
 use crate::css::sheet::{parse_stylesheet, ColorScheme, Contrast, Device, MediaList, Stylesheet};
 use crate::css::ua;
 use crate::animate::Animator;
-use crate::dom::{new_dom, take_changes, Attr, Change, Dom, DomTree, NodeId};
+use crate::dom::{new_dom, take_changes, Attr, Change, Dom, DomTree, NodeId, Pseudo};
 use crate::geom::Color;
 use crate::layout::meter;
 use crate::layout::tree::transform_text;
@@ -121,7 +122,7 @@ impl Css {
             if !media.is_empty() {
                 look(&mut css, &format!("@media {media}"));
             }
-            let sheet = parse_stylesheet(&node.text, false);
+            let sheet = without_anchors(|| parse_stylesheet(&node.text, false));
             css.per_match = sheet.rules.iter().flat_map(|r| r.selectors.slice()).map(|s| 1 + s.to_css_string().len() as u64 / 8).fold(css.per_match, u64::max);
             css.sheets.push((MediaList::parse_str(media), Rc::new(sheet)));
         }
@@ -156,23 +157,24 @@ impl Css {
 
     /// Gives the nodes of a document their properties for a device. `work` is the number of steps that the matcher can
     /// still use. `times` has the time of the page at which the animations of the file started, and the time now. Without
-    /// it no animation runs. The result is there while an animation runs.
-    pub fn style(&self, document: &mut Document, device: Device, times: Option<(f64, f64)>, work: &mut u64) -> Option<Box<Styler>> {
+    /// it no animation runs. The result is there while an animation runs. The second result is the memory of the properties
+    /// and of the styles that stay, without the estimate of `styler_bytes`.
+    pub fn style(&self, document: &mut Document, device: Device, times: Option<(f64, f64)>, work: &mut u64) -> (Option<Box<Styler>>, usize) {
         let mut sheets: Sheets = vec![(Origin::UserAgent, ua::svg_sheet(), None)];
         sheets.extend(self.sheets.iter().filter(|s| s.0.matches(&device)).map(|s| (Origin::Author, s.1.clone(), None)));
         let fixed = STEPS_PER_DOCUMENT + 16 * self.size as u64 + STEPS_PER_STYLE * document.tree.nodes.len() as u64;
         if fixed >= *work {
             // Too many files with CSS in this file: the attributes give the properties.
             apply_attributes(&mut document.tree);
-            return None;
+            return (None, 0);
         }
-        let (mut styler, left) = with_steps((*work - fixed) / self.per_match, || {
+        let (mut styler, left) = with_steps((*work - fixed) / self.per_match, || without_anchors(|| {
             let mut styler = Styler::new(&document.tree, &sheets, device, times.map(|t| t.0));
             if let Some((_, now)) = times {
                 styler.tick(now);
             }
             styler
-        });
+        }));
         *work = left * self.per_match;
         styler.write(document);
         for (i, text) in &self.texts {
@@ -180,16 +182,18 @@ impl Css {
                 document.tree.nodes[*i as usize].text = transform_text(text, style.text_transform);
             }
         }
-        styler.next().is_some().then(|| Box::new(styler))
+        let moves = styler.next().is_some();
+        let bytes = styler.bytes(moves);
+        (moves.then(|| Box::new(styler)), bytes)
     }
 
     /// Moves the animations of a document to the time `now`. Returns true if a property changed.
     pub fn step(&self, styler: &mut Styler, document: &mut Document, now: f64, work: &mut u64) -> bool {
         let fixed = styler.animator.frame_steps() + styler.nodes.len() as u64;
-        let (_, left) = with_steps(work.saturating_sub(fixed) / self.per_match, || styler.tick(now));
+        let (_, left) = with_steps(work.saturating_sub(fixed) / self.per_match, || without_anchors(|| styler.tick(now)));
         *work = left * self.per_match;
         let written = styler.write(document);
-        *work = work.saturating_sub(STEPS_PER_STYLE * written);
+        *work = work.saturating_sub(written);
         written > 0
     }
 }
@@ -301,7 +305,7 @@ impl Styler {
 
     /// The time of the page at which a style changes again.
     pub fn next(&self) -> Option<f64> {
-        self.animator.next_wake()
+        self.animator.next_change()
     }
 
     /// The style of a node of the tree of the file. A text node has the style of its parent.
@@ -309,12 +313,24 @@ impl Styler {
         self.hidden.style(&self.dom, *self.nodes.get(index as usize)?)
     }
 
-    /// Gives the nodes of a document the properties of their styles. Returns the number of nodes that changed.
+    /// The memory of the lists and of the texts in the styles in bytes. The properties of a document have copies of them.
+    /// `kept`: the document keeps the styles too.
+    pub fn bytes(&self, kept: bool) -> usize {
+        let pseudo = |n: NodeId| Pseudo::ALL.iter().filter_map(move |p| self.dom.pseudo_style(n, *p));
+        let lists = |s: &Rc<ComputedStyle>| s.list_bytes();
+        let properties: usize = self.written.iter().flatten().map(lists).sum();
+        if !kept {
+            return properties;
+        }
+        2 * properties + self.nodes.iter().flat_map(|n| pseudo(*n)).map(|s| meter::STYLE + lists(s)).sum::<usize>() + self.animator.bytes()
+    }
+
+    /// Gives the nodes of a document the properties of their styles. Returns the steps of the nodes that changed.
     fn write(&mut self, document: &mut Document) -> u64 {
         // The first call writes each node.
         let first = std::mem::take(&mut self.first);
         let mut changed = vec![false; self.nodes.len()];
-        let mut count = 0;
+        let mut steps = 0;
         for (i, node) in document.tree.nodes.iter_mut().enumerate() {
             let Some(el) = self.dom.element(self.nodes[i]) else { continue };
             let style = self.style(i as u32).cloned();
@@ -322,7 +338,7 @@ impl Styler {
             // The properties are the differences from the parent.
             if first || changed[i] || changed.get(self.parents[i] as usize) == Some(&true) {
                 node.spec = spec_of(&self.dom, &self.hidden, self.nodes[i], el, false);
-                count += 1;
+                steps += STEPS_PER_STYLE + u64::from(document.costs[i]);
             }
             self.written[i] = style;
         }
@@ -330,7 +346,7 @@ impl Styler {
         document.tree.nodes[0].spec.hidden = None;
         document.tree.nodes[0].spec.outline = None;
         document.background = self.style(0).map_or(Color::TRANSPARENT, |s| s.background_color.resolve(s.color));
-        count
+        steps
     }
 }
 

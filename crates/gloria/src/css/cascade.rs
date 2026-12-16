@@ -1450,8 +1450,12 @@ impl<'a> Cx<'a> {
         self.matcher.leave(dom, node);
     }
 
-    /// True if a change of a property of the parent that is not inherited can change the style of an element.
+    /// True if an element needs a new style after a change of a property of its parent that is not inherited.
     fn reads_all(&self, dom: &Dom, node: NodeId) -> bool {
+        // A root gets its style here: the search for the rules around it has no second start.
+        if self.partial.as_ref().is_some_and(|p| p.roots.contains_key(&node)) {
+            return true;
+        }
         // The keyframes and the `@position-try` rules have declarations of their own.
         dom.style(node).is_none_or(|s| s.reads_parent || s.has_effects() || !s.anchor.tries.0.is_empty()) || self.animator.as_ref().is_some_and(|a| a.has(Who::element(node)))
     }
@@ -2214,6 +2218,7 @@ impl<'a> Cx<'a> {
                 matched.push(((HINT, 0, 0, 0, 0, 0, 0), Found::Made(Box::new(d))));
             }
             if let Some(text) = crate::policy::style_text(dom, node) {
+                select::use_steps(text.len() as u64 / 4);
                 // The declarations of the attribute have no layer.
                 for d in parse_style_attribute(text, self.quirks) {
                     let key = if d.important { (AUTHOR_IMPORTANT, 0, 1, 0, 0, 0, 0) } else { (AUTHOR, 0, 1, u32::MAX, 0, 0, 0) };
@@ -3005,12 +3010,14 @@ fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
             // A length of an attribute needs no unit.
             out.extend(parse_declaration(name, &format!("{}px", value.trim_ascii()), false).unwrap_or_default());
         } else if name == "transform" {
+            select::use_steps(value.len() as u64 / 4);
             // The attribute has a syntax of its own. `svg::inline::spec_of` finds out if the value comes from it.
             let t = parse_transform(value);
             if t != crate::svg::Tf::IDENTITY {
                 out.extend(parse_declaration(name, &format!("matrix({}, {}, {}, {}, {}, {})", t.a, t.b, t.c, t.d, t.e, t.f), false).unwrap_or_default());
             }
         } else if PRESENTATION.contains(&name) {
+            select::use_steps(value.len() as u64 / 4);
             out.extend(parse_declaration(name, value, false).unwrap_or_default());
         }
     }

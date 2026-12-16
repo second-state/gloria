@@ -807,3 +807,11 @@ fn filters_that_are_not_trusted() {
     draw(&format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2000 2000'><filter id='f'>{}</filter>{nested}</svg>", "<feMerge result='a'><feMergeNode/><feMergeNode in='a'/></feMerge>".repeat(30)), 2000, 2000);
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
+
+/// The tests run on threads of their own: no other sheet has an anchor.
+#[test]
+fn the_anchors_of_a_file_do_not_change_the_state_of_the_page() {
+    let file = "<svg xmlns='http://www.w3.org/2000/svg'><style>rect { left: anchor(--a left); anchor-name: --a }</style><rect style='width: anchor-size(--a width)'/></svg>";
+    assert!(Document::parse(file.as_bytes()).is_some_and(|d| d.css.0.is_some()));
+    assert!(!crate::css::math::has_anchor_functions());
+}

@@ -454,6 +454,14 @@ pub(crate) fn has_anchor_functions() -> bool {
     ANCHORS.get()
 }
 
+/// Runs the parser or the cascade for an SVG file: the anchors in it do not change the state of the page.
+pub(crate) fn without_anchors<T>(f: impl FnOnce() -> T) -> T {
+    let before = ANCHORS.get();
+    let out = f();
+    ANCHORS.set(before);
+    out
+}
+
 fn anchor_function(name: &str) -> Option<AnchorUse> {
     match name {
         n if n.eq_ignore_ascii_case("anchor") => Some(AnchorUse::Inset),

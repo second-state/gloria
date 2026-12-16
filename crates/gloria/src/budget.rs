@@ -45,6 +45,13 @@ pub struct Budget {
     peak: Cell<usize>,
 }
 
+/// A budget without room until the first `set_limit`.
+impl Default for Budget {
+    fn default() -> Budget {
+        Budget::new(0, usize::MAX)
+    }
+}
+
 impl Budget {
     /// A budget with the limit `limit`. A host can set a limit of at most `max`.
     pub fn new(limit: usize, max: usize) -> Budget {

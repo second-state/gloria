@@ -5436,7 +5436,8 @@ impl Page {
         if top {
             // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
             let core = &mut *self.c;
-            core.svgs.get_mut().sweep(&core.list, &mut core.images, &mut core.free_images);
+            let viewport = Size::new(core.viewport.width, core.viewport.height);
+            core.svgs.get_mut().sweep(&core.list, viewport, &mut core.images, &mut core.free_images);
         }
         self.c.dirty = true;
         true
@@ -5673,6 +5674,9 @@ impl Page {
             format!("{what} is different.\nincremental: {}\nfull:        {}", part(a), part(b))
         }
         crate::dom::check_tree_tables(&self.dom)?;
+        // The page did not paint the last picture of an animation that does not show.
+        let now = self.c.script_clock();
+        self.c.paint_dirty |= self.c.svgs.get_mut().is_late(self.frame, now);
         self.update();
         let dirty = self.c.dirty;
         let incremental = snapshot(self);
