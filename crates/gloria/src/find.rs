@@ -357,8 +357,10 @@ enum Step {
 pub(crate) struct Marks {
     /// The marks of the text fragments, with the keys of `paint::build::SelectionPaint`.
     pub text: HashMap<(NodeId, u32, u32), Vec<Mark>>,
-    /// The parts of the values of the text controls: two byte offsets, and the index of the match.
+    /// The parts of the values of the text controls in order: two byte offsets, and the index of the match.
     pub controls: HashMap<NodeId, Vec<(u32, u32, u32)>>,
+    /// The matches with marks.
+    range: std::ops::Range<usize>,
 }
 
 pub(crate) struct Mark {
@@ -420,19 +422,7 @@ impl FrameFind {
             *work -= 1;
             match step {
                 Step::Break => {
-                    if self.buffer.space && !self.buffer.text.is_empty() && self.buffer.text.len() > self.buffer.next {
-                        // The space at the end of a block takes no place.
-                        self.buffer.text.pop();
-                        if let Some(r) = self.buffer.runs.last_mut() {
-                            r.len -= 1;
-                            r.src_len -= 1;
-                            if r.len == 0 {
-                                self.buffer.runs.pop();
-                            }
-                        }
-                        self.buffer.space = false;
-                    }
-                    if !self.buffer.search(query, true, work, &mut self.found) {
+                    if !self.end_piece(query, work) {
                         self.steps.push(Step::Break);
                     }
                 }
@@ -445,6 +435,23 @@ impl FrameFind {
             self.steps = Vec::new();
             self.buffer = Buffer::default();
         }
+    }
+
+    /// The end of a piece of text. Returns false if the work is at its end: then the caller does it again.
+    fn end_piece(&mut self, query: &Query, work: &mut usize) -> bool {
+        if self.buffer.space && !self.buffer.text.is_empty() && self.buffer.text.len() > self.buffer.next {
+            // The space at the end of a block takes no place.
+            self.buffer.text.pop();
+            if let Some(r) = self.buffer.runs.last_mut() {
+                r.len -= 1;
+                r.src_len -= 1;
+                if r.len == 0 {
+                    self.buffer.runs.pop();
+                }
+            }
+            self.buffer.space = false;
+        }
+        self.buffer.search(query, true, work, &mut self.found)
     }
 
     fn node(&mut self, dom: &Dom, n: NodeId, inert: &mut crate::toplayer::InertNodes) {
@@ -511,15 +518,24 @@ impl FrameFind {
                     *place = Some(self.buffer.end());
                 }
             }
-            if *work == 0 || (c == '\n' && breaks) {
-                let from = if *work == 0 { i } else { i + 1 };
-                self.steps.push(Step::Text { node, parent, from });
-                if *work > 0 {
-                    self.steps.push(Step::Break);
-                }
+            if *work == 0 {
+                self.steps.push(Step::Text { node, parent, from: i });
                 return;
             }
             *work = work.saturating_sub(c.len_utf8());
+            if c == '\n' && breaks {
+                // The lines are in one step: the value of a control is a copy for each step.
+                inside = false;
+                if !self.end_piece(query, work) {
+                    self.steps.push(Step::Text { node, parent, from: i + 1 });
+                    self.steps.push(Step::Break);
+                    return;
+                }
+                if self.found.limited {
+                    return;
+                }
+                continue;
+            }
             let len = c.len_utf8();
             if !keeps && matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C') {
                 if !self.buffer.space {
@@ -601,8 +617,24 @@ impl Core {
         let mut marks = Marks::default();
         let mut work = MAX_MARK_WORK;
         let mut count = 0;
+        // The display list of the next paint has the items of the marks and one more copy of the text for each mark. The
+        // matches of a large page must not use the memory that the page needs to show.
+        let foreign = crate::frames::foreign_core(dom, self);
+        let room = self.layout_held.room(foreign) / 8;
         let host: &mut dyn TextHost = self.hosts.text.get_mut().as_mut();
-        for index in 0..find.found.matches.len() {
+        // The active match is the first one, then the matches around it: very many matches do not all get marks.
+        let (first, end) = (find.active.unwrap_or(0) as usize, find.found.matches.len());
+        let (mut from, mut to) = (first, first);
+        let bytes = |work: usize, count: usize| MAX_MARK_WORK - work + count * 4 * std::mem::size_of::<crate::paint::DisplayItem>();
+        while work > 0 && to - from < end && (count == 0 || bytes(work, count) < room) {
+            let index = if to < end && (from == 0 || to - first <= first - from) {
+                to += 1;
+                to - 1
+            } else {
+                from -= 1;
+                from
+            };
+            work -= 1;
             for &(node, from, to) in find.found.parts_of(index) {
                 if text_control_kind(dom, node).is_some() {
                     marks.controls.entry(node).or_default().push((from, to, index as u32));
@@ -614,11 +646,10 @@ impl Core {
                     count += 1;
                 });
             }
-            if work == 0 {
-                break;
-            }
         }
-        let charge = Charge::force(&self.layout_held, count * 64, crate::frames::foreign_core(dom, self));
+        marks.controls.values_mut().for_each(|m| m.sort_unstable());
+        marks.range = from..to;
+        let charge = Charge::force(&self.layout_held, count * 64, foreign);
         if let Some(find) = &mut self.find {
             find.marks = Some((marks, charge));
         }
@@ -691,6 +722,10 @@ impl Page {
     /// Ends the search and removes the highlights. `select`: the active match becomes the selection of its document, if
     /// it is not in a form control. A search does not change a selection before this call.
     pub fn end_find(&mut self, select: bool) {
+        if select && self.find.is_some() {
+            // The places of the matches must be places of the document of now.
+            self.find_now();
+        }
         let Some(find) = self.find.take() else { return };
         for id in self.frame_ids() {
             let place = find.active.filter(|a| select && a.0 == id).map(|a| a.1);
@@ -843,6 +878,10 @@ impl Page {
                 let active = place.map(|p| f.at(p) as u32);
                 core.paint_dirty |= f.active != active || (f.marks.is_none() && !f.found.matches.is_empty());
                 f.active = active;
+                // The marks of very many matches are around the active match of before.
+                if active.is_some_and(|a| f.marks.as_ref().is_some_and(|m| !m.0.range.contains(&(a as usize)))) {
+                    f.marks = None;
+                }
                 number = number.or(active.map(|a| before + a as usize + 1));
                 before += f.found.matches.len();
                 page.c.mark_matches(&page.dom);

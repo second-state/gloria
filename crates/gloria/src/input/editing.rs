@@ -678,7 +678,7 @@ impl Page {
             let composing = self.input.composition.as_ref().is_some_and(|c| c.node == n);
             let value = self.dom.control_value(n);
             let marks: Vec<_> = match self.c.find_marks(&self.dom) {
-                Some((all, active)) => all.controls.get(&n).into_iter().flatten().map(|m| (m.0 as usize, m.1 as usize, crate::find::colors(active == Some(m.2), style.inherited.dark))).collect(),
+                Some((all, active)) => all.controls.get(&n).into_iter().flatten().map(|m| (m.0 as usize, m.1 as usize, active == Some(m.2))).collect(),
                 None => Vec::new(),
             };
             let mut items = Vec::new();
@@ -711,7 +711,7 @@ impl Page {
                         height: content.height,
                     };
                     text::paint(host, &layout, &paint, &mut items);
-                    text::paint_marks(host, &layout, &paint, &marks, &mut items);
+                    text::paint_marks(host, &layout, &paint, &marks, style.inherited.dark, &mut items);
                 }
             }
             let Some((layout, caret)) = self.text_layout(n, &geom) else { continue };
@@ -743,7 +743,7 @@ impl Page {
             };
             text::paint(host, &layout, &paint, &mut items);
             if !value.is_empty() && !composing {
-                text::paint_marks(host, &layout, &paint, &marks, &mut items);
+                text::paint_marks(host, &layout, &paint, &marks, style.inherited.dark, &mut items);
             }
             out.insert(n, items);
         }

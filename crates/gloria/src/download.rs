@@ -19,13 +19,17 @@ pub(crate) const DEFAULT_LIMIT: u32 = 10;
 const MAX_NAME_BYTES: usize = 200;
 /// The longest end of a name that stays when the name becomes shorter.
 const MAX_EXTENSION_BYTES: usize = 16;
+/// The longest URL in `PageEvent::DownloadBlocked`, in characters.
+pub(crate) const MAX_SHOWN_URL: usize = 2048;
+/// The number of actions of a script above which a click does not keep the file of a `blob:` URL.
+pub(crate) const MAX_WAITING: usize = 256;
 /// The part of a header that the page reads, in characters.
 const MAX_HEADER_CHARS: usize = 4096;
 /// The largest response of a request that is not a GET request: the page keeps its bytes for the host.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 64 << 20;
 
-/// The bytes of a file. A clone shares them. The bytes of a `blob:` URL count in the Blob budget of the page
-/// (`Page::set_blob_limit`) until the host drops the last clone.
+/// The bytes of a file. A clone shares them. The bytes count in the Blob budget of the page (`Page::set_blob_limit`)
+/// until the host drops the last clone.
 #[derive(Clone)]
 pub struct FileData(Rc<(Vec<u8>, Option<Charge>)>);
 
@@ -197,12 +201,18 @@ fn extended_value(value: &str) -> Option<String> {
     }
 }
 
+/// The start and the end of a long name: the parts that `clean_name` reads. A script selects the length of a name, and
+/// it can ask for many files.
+pub(crate) fn short_name(name: &str) -> String {
+    let Some((start, _)) = name.char_indices().nth(MAX_NAME_BYTES) else { return name.to_string() };
+    let end = name[start..].char_indices().rev().nth(MAX_NAME_BYTES - 1).map_or(start, |(i, _)| start + i);
+    format!("{}{}", &name[..start], &name[end..])
+}
+
 /// Makes a name that is safe for a file of the host.
 fn clean_name(name: &str, mime_type: &str) -> String {
     let mut out = String::new();
-    // A long name keeps its start and its end.
-    let skip = name.chars().count().saturating_sub(2 * MAX_NAME_BYTES);
-    for (_, c) in name.chars().enumerate().filter(|(i, _)| *i < MAX_NAME_BYTES || *i >= MAX_NAME_BYTES + skip) {
+    for c in short_name(name).chars() {
         match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => out.push('_'),
             // Many spaces hide the end of a name.
@@ -242,14 +252,17 @@ fn clean_name(name: &str, mime_type: &str) -> String {
         let cut = out.floor_char_boundary(MAX_NAME_BYTES - end.len());
         out.truncate(cut);
         out.push_str(&end);
+        // The cut can be after a dot or a space.
+        out.truncate(out.trim_end_matches(['.', ' ']).len());
     }
     out
 }
 
-/// True for the name of a device of Windows (`CON`, `LPT1`).
+/// True for the name of a device of Windows (`CON`, `LPT1`). Windows reads a superscript digit as a digit.
 fn is_device(stem: &str) -> bool {
     let name = lowercase_text(stem.trim_end_matches(' '));
-    matches!(name.as_str(), "con" | "prn" | "aux" | "nul") || name.strip_prefix("com").or_else(|| name.strip_prefix("lpt")).is_some_and(|n| matches!(n.as_bytes(), [b'0'..=b'9']))
+    matches!(name.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        || name.strip_prefix("com").or_else(|| name.strip_prefix("lpt")).is_some_and(|n| n.chars().eq(n.chars().take(1)) && n.starts_with(|c| matches!(c, '0'..='9' | '\u{B9}' | '\u{B2}' | '\u{B3}')))
 }
 
 /// The extension for a name that has none.
@@ -306,7 +319,7 @@ impl Core {
         let url = crate::navigate::resolve(&self.base_url, crate::ascii::trim_c0_space(href));
         let key = url.split('#').next().unwrap_or("");
         let blob = self.blobs.get(key).filter(|b| b.origin.same(&self.origin))?;
-        Some(BlobFile { name: name.to_string(), mime_type: blob.content_type.clone(), data: blob.data.clone(), url })
+        Some(BlobFile { name: short_name(name), mime_type: blob.content_type.clone(), data: blob.data.clone(), url })
     }
 
     /// The origin of the document as text, for the host.
@@ -333,18 +346,37 @@ impl Page {
 
     /// Gives a file to the host, or says why not. `allowed`: the sandbox permits it.
     pub(crate) fn give_download(&mut self, download: Download, allowed: bool) {
-        let limit = if download.user_action { self.download_limit } else { self.download_limit.min(1) };
-        let reason = if !allowed {
-            "the sandbox attribute of the frame does not allow a download"
-        } else if self.downloads >= limit {
-            "the page asked for too many downloads after one action of the user"
-        } else {
-            self.downloads += 1;
-            return self.events.push(crate::navigate::PageEvent::Download(Box::new(download)));
-        };
-        let shown: String = download.url.chars().take(200).collect();
+        if let Some(reason) = self.refusal(download.user_action, allowed) {
+            return self.block_download(&download.url, reason);
+        }
+        self.downloads += 1;
+        self.events.push(crate::navigate::PageEvent::Download(Box::new(download)));
+    }
+
+    /// Why the page gives no file now.
+    fn refusal(&self, user_action: bool, allowed: bool) -> Option<&'static str> {
+        let limit = if user_action { self.download_limit } else { self.download_limit.min(1) };
+        match () {
+            _ if !allowed => Some("the sandbox attribute of the frame does not allow a download"),
+            _ if self.downloads >= limit => Some("the page asked for too many downloads after one action of the user"),
+            _ => None,
+        }
+    }
+
+    /// True if the current document gets no file now: the host gets the reason.
+    pub(crate) fn download_refused(&mut self, url: &str) -> bool {
+        let reason = self.refusal(self.user_active(), !self.c.sandbox.downloads);
+        if let Some(reason) = reason {
+            self.block_download(url, reason);
+        }
+        reason.is_some()
+    }
+
+    /// A script can ask in a loop, and a `data:` URL can be very long: the host gets the start of the URL.
+    fn block_download(&mut self, url: &str, reason: &str) {
+        let shown: String = url.chars().take(200).collect();
         self.c.log(LogLevel::Warn, format!("The page did not download {shown}: {reason}."));
-        self.events.push(crate::navigate::PageEvent::DownloadBlocked { url: download.url, reason: reason.to_string() });
+        self.events.push(crate::navigate::PageEvent::DownloadBlocked { url: url.chars().take(MAX_SHOWN_URL).collect(), reason: reason.to_string() });
     }
 
     /// Gives the file of a `blob:` URL to the host.
@@ -378,6 +410,10 @@ impl Page {
             }
             "data" => {
                 let Some(data) = crate::net::http::process_data_url(&target) else { return true };
+                let Some(charge) = Charge::take(&self.c.blob_held, data.body.len(), crate::frames::foreign_core(&self.dom, &self.c)) else {
+                    self.block_download(url, "the page has no memory for the file");
+                    return true;
+                };
                 let mime_type = data.mime_type.essence();
                 Download {
                     url: url.to_string(),
@@ -386,7 +422,7 @@ impl Page {
                     length: Some(data.body.len() as u64),
                     origin: self.c.origin_text(),
                     user_action: self.user_active(),
-                    data: Some(FileData::new(data.body, None)),
+                    data: Some(FileData::new(data.body, Some(charge))),
                     request: None,
                 }
             }

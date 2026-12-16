@@ -17,6 +17,8 @@ use crate::style::{ComputedStyle, Direction, OverflowWrap, TextAlign, TextWrapMo
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
+/// The bytes of text that `paint_marks` measures for one control.
+const MAX_MARK_WORK: usize = 1 << 20;
 
 /// The color of the selection in a control with the focus, and in a control without it.
 pub(crate) const SELECTION: Color = Color { r: 0xb3, g: 0xd4, b: 0xfc, a: 0xff };
@@ -593,26 +595,40 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
     }
 }
 
-/// Adds the matches of the text search to the items of `paint`: two byte offsets of the value, in order, and the colors of
-/// the background and of the text.
-pub(crate) fn paint_marks(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, marks: &[(usize, usize, (Color, Color))], out: &mut Vec<DisplayItem>) {
+/// Adds the matches of the text search to the items of `paint`: two byte offsets of the value, in order, and true
+/// for the active match.
+pub(crate) fn paint_marks(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, marks: &[(usize, usize, bool)], dark: bool, out: &mut Vec<DisplayItem>) {
+    let mut work = MAX_MARK_WORK;
     let top = (layout.line_height - layout.ascent - layout.descent) / 2.0 + layout.ascent;
     for (i, line) in layout.lines.iter().enumerate() {
         let y = line.y - p.scroll.y;
         if y >= p.height || y + layout.line_height <= 0.0 {
             continue;
         }
-        let first = marks.partition_point(|m| layout.to_display(m.1) <= line.start);
-        for &(from, to, (background, color)) in &marks[first..] {
+        // The part of the line that shows. A line with more than one run can have its parts in another order.
+        let (mut start, mut end) = (line.start, line.end);
+        if layout.runs[i].len() == 1 && !marks.is_empty() {
+            let (a, b) = (layout.display_in_line(host, i, p.scroll.x), layout.display_in_line(host, i, p.scroll.x + p.width));
+            start = edit::prev_boundary(&layout.display, a.min(b)).max(start);
+            end = edit::next_boundary(&layout.display, a.max(b)).min(end);
+        }
+        let first = marks.partition_point(|m| layout.to_display(m.1) <= start);
+        let last = marks.partition_point(|m| layout.to_display(m.0) < end);
+        let marks = &marks[first.min(last)..last];
+        // The active match is the first one: the work has a limit.
+        for &(from, to, active) in marks.iter().filter(|m| m.2).chain(marks.iter().filter(|m| !m.2)) {
+            let (background, color) = crate::find::colors(active, dark);
             let (from, to) = (layout.to_display(from), layout.to_display(to));
-            if from >= line.end {
-                break;
-            }
             for run in &layout.runs[i] {
+                if work == 0 {
+                    return;
+                }
+                work -= 1;
                 let (a, b) = (from.max(run.start).max(line.start), to.min(run.end).min(line.end));
                 if a >= b {
                     continue;
                 }
+                work = work.saturating_sub(a + b - 2 * run.start);
                 let xa = run.place(host, layout.font, layout.size, &layout.display, a);
                 let xb = run.place(host, layout.font, layout.size, &layout.display, b);
                 let (x, width) = (xa.min(xb) - p.scroll.x, (xa - xb).abs());

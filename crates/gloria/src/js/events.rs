@@ -476,7 +476,7 @@ fn remove_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 /// The event types whose handler attribute on `body` belongs to the window.
 const WINDOW_HANDLERS: &[&str] =
-    &["load", "unload", "beforeunload", "resize", "scroll", "scrollend", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "online", "offline", "storage"];
+    &["load", "unload", "beforeunload", "resize", "scroll", "scrollend", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "online", "offline", "storage", "beforeprint", "afterprint"];
 
 /// The source text of the handler attribute `on<kind>` of a target, and the element that has the attribute.
 fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)> {
@@ -1038,9 +1038,10 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                     super::toplayer::invoke_button(vm, a, path[0])?;
                     vm.document_data_mut().pinned.push(a);
                     // A script often revokes a `blob:` URL after `click()`: the page reads the file now.
-                    let file = crate::navigate::link_download(vm, a).map(|(href, name)| (href.to_string(), name.to_string()));
+                    // A longer URL is not a `blob:` URL of the page, or it has a long fragment.
+                    let file = crate::navigate::link_download(vm, a).filter(|l| l.0.len() <= 4096).map(|(href, name)| (href.to_string(), crate::download::short_name(name)));
                     if let Some(c) = core(vm) {
-                        let file = file.and_then(|(href, name)| c.blob_file(&href, &name));
+                        let file = file.filter(|_| c.actions.len() < crate::download::MAX_WAITING).and_then(|(href, name)| c.blob_file(&href, &name));
                         c.actions.push_back(file.map_or(crate::page::Action::Activate(a), |f| crate::page::Action::SaveBlob(Box::new(f))));
                     }
                 }

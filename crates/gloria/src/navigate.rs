@@ -1025,6 +1025,16 @@ impl Page {
     /// page has one view. A link with a `download` attribute gives a file to the host (`Page::download_link`).
     pub fn follow_link(&mut self, link: NodeId) {
         let Some(href) = link_href(&self.dom, link) else { return };
+        let href = crate::ascii::trim_c0_space(href);
+        if href.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) && self.dom.has_attr(link, "download") && !self.nav.unloading {
+            // The URL can have many megabytes, and a script can click in a loop: the page knows the answer before it
+            // parses the URL.
+            let start: String = href.chars().take(crate::download::MAX_SHOWN_URL).collect();
+            if self.download_refused(&start) {
+                return;
+            }
+        }
+        let Some(href) = link_href(&self.dom, link) else { return };
         let url = resolve(&self.c.base_url, crate::ascii::trim_c0_space(href));
         let target = self.dom.attr(link, "target").unwrap_or("").to_string();
         // `rel=noreferrer` and the `referrerpolicy` attribute give the policy of this navigation.
@@ -1558,7 +1568,11 @@ impl Page {
         let mime_type = pending.mime_type();
         let name = header(&pending.headers, "content-disposition").and_then(|h| Disposition::parse(h).file_name);
         let keep = !pending.too_large && (!network || !pending.request.method.eq_ignore_ascii_case("GET"));
-        let data = keep.then(|| FileData::new(std::mem::take(&mut pending.data), None));
+        let data = keep.then(|| {
+            // The page holds the bytes already, so it cannot refuse them.
+            let charge = Charge::force(&self.c.blob_held, pending.data.len(), crate::frames::foreign_core(&self.dom, &self.c));
+            FileData::new(std::mem::take(&mut pending.data), Some(charge))
+        });
         // The length of a response with `Content-Encoding` is not the length of the file.
         let length = header(&pending.headers, "content-length").filter(|_| header(&pending.headers, "content-encoding").is_none()).and_then(|l| l.trim_ascii().parse().ok());
         let origin = match Url::parse(&pending.initiator, None) {

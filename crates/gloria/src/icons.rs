@@ -144,14 +144,18 @@ impl Items {
 
     fn info(&self, device: &Device, base: &str, document: &str) -> PageInfo {
         let mut out = PageInfo::default();
+        // The host loads the manifest, and it can show or keep the URL of an icon: a page of the network gives no
+        // local file and no script.
+        let own = Url::parse(document, None).ok();
+        let usable = |u: &Url| matches!(u.scheme(), "http" | "https" | "data") || own.as_ref().is_some_and(|o| o.scheme() == u.scheme());
         for what in self.for_device(device) {
             match what {
                 What::Icon(kind, l) => {
-                    let Some(url) = Url::parse(&resolve(base, &l.href), None).ok() else { continue };
+                    let Some(url) = Url::parse(&resolve(base, &l.href), None).ok().filter(usable) else { continue };
                     let any_size = l.sizes.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("any"));
                     out.icons.push(PageIcon { kind: *kind, url: url.serialize(true), sizes: l.sizes.split_ascii_whitespace().filter_map(size).collect(), any_size, mime_type: l.mime_type.clone() });
                 }
-                What::Manifest(href) => out.manifest = out.manifest.or_else(|| Some(Url::parse(&resolve(base, href), None).ok()?.serialize(true))),
+                What::Manifest(href) => out.manifest = out.manifest.or_else(|| Some(Url::parse(&resolve(base, href), None).ok().filter(usable)?.serialize(true))),
                 What::Theme(color) => out.theme_color = out.theme_color.or(Some(*color)),
             }
         }
