@@ -85,9 +85,15 @@ impl Page {
 
     /// The caret of a text control in the viewport.
     pub(crate) fn caret_rect(&mut self, n: NodeId) -> Option<Rect> {
+        self.place_in_control(n, None)
+    }
+
+    /// The place of a byte offset of the value of a text control, as the rectangle of a caret. `None` is the caret.
+    pub(super) fn place_in_control(&mut self, n: NodeId, offset: Option<usize>) -> Option<Rect> {
         let geom = self.box_of(n)?;
         let (layout, caret) = self.text_layout(n, &geom)?;
-        let (line, x) = layout.place(self.c.hosts.text.get_mut().as_mut(), caret);
+        let at = offset.map_or(caret, |o| layout.to_display(o));
+        let (line, x) = layout.place(self.c.hosts.text.get_mut().as_mut(), at);
         let scroll = self.dom.scroll_offset(n);
         let content = geom.content();
         Some(Rect::new(content.x + x - scroll.x, content.y + layout.lines[line].y - scroll.y, 1.0, layout.line_height))

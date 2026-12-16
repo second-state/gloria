@@ -420,7 +420,7 @@ impl Page {
     }
 
     /// A point of the viewport of the page in the viewport of a frame.
-    fn point_in_frame(&mut self, id: u32, at: Point) -> Option<Point> {
+    pub(super) fn point_in_frame(&mut self, id: u32, at: Point) -> Option<Point> {
         let mut at = at;
         let mut id = id;
         while id != 0 {

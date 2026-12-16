@@ -25,6 +25,7 @@ pub(crate) mod editing;
 pub(crate) mod focus;
 pub(crate) mod gauge;
 mod gesture;
+mod handles;
 mod history;
 mod menu;
 mod parts;
@@ -38,6 +39,7 @@ pub(crate) mod touch;
 pub use drag::{DragContent, DropEffect};
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
 pub(crate) use picker::host_files;
+pub use handles::{SelectionEnd, SelectionEnds};
 pub use menu::{ContextMenu, MenuSource};
 pub use picker::{PickedFile, PickerKind};
 
