@@ -1344,6 +1344,7 @@ impl Page {
             self.c.activated = self.c.hosts.clock.now();
             self.c.picker_spent = false;
             self.downloads = 0;
+            self.print_spent = false;
         }
         match event {
             InputEvent::Touch { id, x, y, phase } => {

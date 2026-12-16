@@ -654,6 +654,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`crates/gloria/src/download.rs`; `docs/browser-design.md`, section 12, "Downloads"; tests: `crates/gloria/tests/downloads.rs`).
   Each file goes through `Page::give_download`: it checks the sandbox and the limit. A name for the host comes only
   from `download::name_for`. A new field of the document that asks for a navigation goes into `page::Initiator`.
+- `window.print()`, `beforeprint`, and `afterprint` are done (`Page::ask_print`, `begin_print`, `end_print`; `docs/browser-design.md`,
+  section 12, "Printing"; tests: `crates/gloria/tests/print.rs`). A new thing that one action of the user permits a limited
+  number of times has its count in `Page`, and each place that clears `Page::downloads` clears it.
 - The Fullscreen API is done (`crates/gloria/src/fullscreen.rs`; `docs/browser-design.md`, section 12, "The Fullscreen API"; tests:
   `crates/gloria/tests/fullscreen.rs`). The host must support it (`Page::set_fullscreen_supported`). The state of a node
   is `TopKind::Fullscreen`: a new kind of the top layer must be in `ElementState::IN_TOP`. A new path that ends a document

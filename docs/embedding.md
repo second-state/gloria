@@ -1047,6 +1047,7 @@ impl Page {
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `Download` and `NavigationAborted` follow. | Nothing, if the host handles `Download`. |
 | `Download(file)` | The page gives a file to the host. | Ask the user, then save the file (section 6.3). |
 | `DownloadBlocked { url, reason }` | The page gave no file: a sandboxed frame, or too many files. | Nothing, or tell the user. |
+| `PrintRequested { origin }` | A script of a document of `origin` called `window.print()`. | Show your print window (section 6.5), or ignore it. |
 | `FullscreenRequested { origin }` | A script of a document of `origin` asks for the full screen. | Answer with `set_fullscreen` (section 6.4). |
 | `FullscreenEnded` | The page left the full screen. | Show the usual window (section 6.4). |
 | `PageInfoChanged` | The icons, the theme color, or the manifest of the page changed. | Call `page_info` (section 6.2). |
@@ -1170,6 +1171,16 @@ The default is off: `document.fullscreenEnabled` is false, and each request of a
 Send the Escape key to the page as each other key: on the full screen the page leaves it and gives the script no `keydown`
 event. If the user closes the full screen in the window of the host, call `set_fullscreen(false)`; `FullscreenEnded` follows.
 `Page::is_fullscreen()` tells the state. While the page is on the full screen, a request for another element gives no event.
+
+### 6.5 Printing
+
+`PageEvent::PrintRequested { origin }` tells that a script called `window.print()`. Without a print function, ignore it.
+To print, for this event or for a command of your own:
+
+1. Call `Page::begin_print()`. The scripts get `beforeprint`.
+2. Call `pump`, then read the page: the engine has no pages of paper and no `@media print`, so the host paints the display
+   list.
+3. Call `Page::end_print()`, also if the user canceled. The scripts get `afterprint`.
 
 ## 7. How to know that a network login is done
 
@@ -1544,6 +1555,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
 | `Download`, `FileData`, `set_download_limit` | New. `Download` can get fields. |
 | `set_fullscreen_supported`, `set_fullscreen`, `is_fullscreen` | New. |
+| `begin_print`, `end_print` | New. A form with the size of the paper can come. |
 | `page_info`, `request_icon`, `take_icon`, `PageInfo`, `PageIcon`, `IconKind` | New. The structures can get fields. |
 | `find`, `find_next`, `find_result`, `end_find`, `FindOptions`, `FindResult` | New. The two structures can get fields. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |

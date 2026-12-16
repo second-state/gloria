@@ -102,7 +102,7 @@ fn make_room(c: &mut crate::page::Core, bytes: usize, foreign: bool, waiting: Op
 ///   HTML Standard serializes the state before it parses the URL.
 /// - `initial`: the state of the history entry of this document (JSON text), or null.
 /// - `referrer`, `visible`: `document.referrer` and the visibility of the page.
-/// - `open`, url: `window.open`. `close`: `window.close`. The page sends an event to the host after the task.
+/// - `open`, url: `window.open`. `close`: `window.close`. `print`: `window.print`. The page sends an event to the host after the task.
 fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let what = string(vm, arg(args, 0))?;
     match what.as_str() {
@@ -182,6 +182,14 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         "close" => {
             if let Some(c) = core(vm) {
                 c.actions.push_back(Action::Close);
+            }
+            Ok(Value::UNDEFINED)
+        }
+        "print" => {
+            // One request waits: a script can call the function in a loop.
+            if let Some(c) = core(vm).filter(|c| !c.print_asked) {
+                c.print_asked = true;
+                c.actions.push_back(Action::Print);
             }
             Ok(Value::UNDEFINED)
         }

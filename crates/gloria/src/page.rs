@@ -629,6 +629,8 @@ pub(crate) enum Action {
     NavigateFrame { frame: u32, url: String, replace: bool },
     /// `window.close()`.
     Close,
+    /// `window.print()`.
+    Print,
     /// `reportValidity()` of a control that is not valid: the page shows the message.
     ReportValidity(NodeId, String),
 }
@@ -885,6 +887,7 @@ frame_core! {
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
     clipboard_writes: u32 = 0,
+    print_asked: bool = false,
     constructing: Vec<(NodeId, u64)> = Vec::new(),
     task_number: u64 = 0,
     fallback_base: Option<String> = None,
@@ -1239,6 +1242,8 @@ pub(crate) struct Core {
     pub(crate) activated: f64,
     /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
     pub(crate) clipboard_writes: u32,
+    /// A script called `window.print()`, and the host did not get the request.
+    pub(crate) print_asked: bool,
     /// The forms whose `formdata` event runs now, with the number of the task (`js::net::constructing`).
     pub(crate) constructing: Vec<(NodeId, u64)>,
     /// The number of the tasks of this global scope until now. A task in slices is one task.
@@ -3468,6 +3473,10 @@ pub struct Page {
     /// The number of the downloads since the last action of the user, and the limit (`Page::set_download_limit`).
     pub(crate) downloads: u32,
     pub(crate) download_limit: u32,
+    /// The host got a request to print since the last action of the user.
+    pub(crate) print_spent: bool,
+    /// The host prints the page (`Page::begin_print`).
+    printing: bool,
     /// The record of the navigation that starts now, if the `src` attribute of a frame started it.
     pub(crate) frame_timing: Option<crate::navigate::FrameTiming>,
     /// The records of such navigations that ended (true: with an error). The documents around the frames get them
@@ -3554,6 +3563,7 @@ impl Page {
             revalidate: false,
             activated: f64::NEG_INFINITY,
             clipboard_writes: 0,
+            print_asked: false,
             constructing: Vec::new(),
             picker_spent: false,
             fullscreen: Default::default(),
@@ -3725,6 +3735,8 @@ impl Page {
             nav_initiator: None,
             downloads: 0,
             download_limit: crate::download::DEFAULT_LIMIT,
+            print_spent: false,
+            printing: false,
             frame_timing: None,
             frame_timings: Vec::new(),
             nav_policy: None,
@@ -4088,6 +4100,7 @@ impl Page {
                 Action::Open(url, name, entry) => self.open_window(url, &name, entry),
                 Action::NavigateFrame { frame, url, replace } => self.navigate_frame(frame, &url, replace),
                 Action::Close => self.events.push(PageEvent::CloseRequest),
+                Action::Print => self.ask_print(),
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
                 Action::Activate(n) => self.activate(n),
@@ -4136,6 +4149,8 @@ impl Page {
             older = older.saturating_sub(1);
             keep
         });
+        // A document that stays can ask again. Before the `load` event the request waits without an action.
+        self.c.print_asked &= self.c.phase != Phase::Complete || self.c.actions.iter().any(|a| matches!(a, Action::Print));
         canceled
     }
 
@@ -4267,6 +4282,38 @@ impl Page {
         self.dispatch_at(None, event)
     }
 
+    /// A script called `window.print()` (HTML Standard, "printing steps"). Before the `load` event the request waits.
+    /// One action of the user permits one request, so a page cannot open the print window again and again.
+    fn ask_print(&mut self) {
+        if self.c.phase != Phase::Complete || !std::mem::take(&mut self.c.print_asked) || self.nav.unloading || self.c.sandbox.modals || self.print_spent {
+            return;
+        }
+        self.print_spent = true;
+        self.events.push(PageEvent::PrintRequested { origin: self.c.origin_text() });
+    }
+
+    /// The host starts to print the page, because of `PageEvent::PrintRequested` or for its own command. Each
+    /// document gets the event `beforeprint`. Call `pump` before you read the display list: a script can change
+    /// the document for the paper.
+    pub fn begin_print(&mut self) {
+        if !std::mem::replace(&mut self.printing, true) {
+            self.print_event("beforeprint");
+        }
+    }
+
+    /// The print ended, or the user canceled it. Each document gets the event `afterprint`.
+    pub fn end_print(&mut self) {
+        if std::mem::take(&mut self.printing) {
+            self.print_event("afterprint");
+        }
+    }
+
+    fn print_event(&mut self, kind: &'static str) {
+        for id in self.frame_ids() {
+            self.in_frame(id, |page| page.dispatch_window_event(DomEvent::new(kind, false, false)));
+        }
+    }
+
     fn dispatch_at(&mut self, target: Option<NodeId>, event: DomEvent) -> bool {
         if let Some(n) = target {
             self.dom.document_data_mut().pinned.push(n);
@@ -4302,6 +4349,7 @@ impl Page {
     pub fn navigate(&mut self, url: &str) {
         // The user of the host asked.
         self.downloads = 0;
+        self.print_spent = false;
         self.start_navigation(NavRequest::get(url));
     }
 
@@ -4397,6 +4445,7 @@ impl Page {
         self.frame_loaded.clear();
         self.frame_blocked.clear();
         self.forget_fullscreen();
+        self.printing = false;
         self.repaint.clear();
         self.frame_lists.clear();
         self.later.clear();
@@ -4435,6 +4484,7 @@ impl Page {
         core.violations.clear();
         core.activated = f64::NEG_INFINITY;
         core.clipboard_writes = 0;
+        core.print_asked = false;
         core.realm = 0;
         core.free_images.clear();
         core.cancel_loads();
@@ -4807,6 +4857,7 @@ impl Page {
                     self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
                     self.dispatch_window_event(DomEvent::new("load", false, false));
                     self.dispatch_window_event(DomEvent::new("pageshow", false, false));
+                    self.ask_print();
                     if self.frame != 0 && !std::mem::replace(&mut self.c.load_reported, true) {
                         // The `iframe` element of this frame gets its `load` event.
                         self.frame_loaded.push(self.frame);
@@ -6216,7 +6267,7 @@ pub(crate) fn held_nodes(
                 held.push(*form);
                 held.extend(*submitter);
             }
-            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close => {}
+            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
         }
     }
     held.extend(dynamic_scripts.iter().copied());

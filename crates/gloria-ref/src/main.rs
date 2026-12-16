@@ -296,6 +296,7 @@ impl Record {
                     self.save(&file);
                 }
                 PageEvent::DownloadBlocked { url, reason } => self.line(&["download-blocked", &url, &reason]),
+                PageEvent::PrintRequested { origin } => self.line(&["print", &origin]),
                 PageEvent::LoadFailed { url, error } => self.line(&["load-failed", &url, &error]),
                 PageEvent::NavigationStarted { url } => self.line(&["navigation", &url]),
                 PageEvent::OpenUrlRequest { url } => self.line(&["open-url", &url]),

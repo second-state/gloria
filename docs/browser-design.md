@@ -4712,6 +4712,7 @@ pub enum PageEvent {
     UnsupportedContent { url: String, content_type: String },    // `Download` follows, if the page permits it
     Download(Box<Download>),                                     // a file for the host: the name, the type, and the bytes or the request
     DownloadBlocked { url: String, reason: String },             // the sandbox, or too many files
+    PrintRequested { origin: String },                           // a script called `window.print()`
     FullscreenRequested { origin: String },                      // the answer is `Page::set_fullscreen`
     FullscreenEnded,                                             // the page left the full screen
     PageInfoChanged,                                             // read `page_info` again: the icons, the theme color, the manifest
@@ -7134,7 +7135,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
@@ -7269,6 +7270,19 @@ events `fullscreenchange` come, from the outer document to the inner one.
 
 Not done: the `Permissions-Policy` header, the names with the prefix `webkit`, and `:fullscreen` for the host of a shadow tree
 that has the element.
+
+### Printing
+
+`window.print()` gives `PageEvent::PrintRequested` with the origin of the document (tests: `crates/gloria/tests/print.rs`). The
+host prints, or it ignores the event: then nothing happens, and no script gets an event. `Page::begin_print` and
+`Page::end_print` dispatch `beforeprint` and `afterprint` at the window of each document.
+
+- A call before the `load` event waits for it. More calls in that time are one request.
+- One action of the user permits one request, and a page gets one without an action (`Page::print_spent`). Thus a listener of
+  `afterprint` cannot ask without an end.
+- A sandboxed document needs `allow-modals`.
+
+Not done: `@media print`, `@page`, the break of the layout into pages, and a request to print only the document of a frame.
 
 ### The ARIA properties
 

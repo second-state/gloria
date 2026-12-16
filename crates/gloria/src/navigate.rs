@@ -54,6 +54,9 @@ pub enum PageEvent {
     /// The page gave no `Download` for this URL: the sandbox of a frame does not allow it, or the page asked for
     /// too many files after one action of the user (`Page::set_download_limit`).
     DownloadBlocked { url: String, reason: String },
+    /// A script of a document of `origin` called `window.print()`. A host that prints calls `Page::begin_print` and
+    /// `Page::end_print`.
+    PrintRequested { origin: String },
     /// A script asks for the full screen for an element of the document of `origin`. The host answers with
     /// `Page::set_fullscreen`. The event comes only after `Page::set_fullscreen_supported(true)`.
     FullscreenRequested { origin: String },
@@ -742,7 +745,8 @@ impl Core {
 
 /// The URL text and the `download` attribute of a link that gives a file.
 pub(crate) fn link_download(dom: &Dom, n: NodeId) -> Option<(&str, &str)> {
-    Some((link_href(dom, n)?, dom.attr(n, "download")?)).filter(|_| !crate::editing::is_editable(dom, n))
+    let link = (link_href(dom, n)?, dom.attr(n, "download")?);
+    (!crate::editing::is_editable(dom, n)).then_some(link)
 }
 
 /// The URL text of a link: an `a` or an `area` element of HTML with `href`, or an `a` element of SVG with `href`

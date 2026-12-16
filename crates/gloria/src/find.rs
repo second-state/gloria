@@ -577,7 +577,7 @@ pub(crate) fn shown_text(dom: &Dom, n: NodeId) -> Option<String> {
         let value = dom.control_value(n);
         return match value.is_empty() {
             true => dom.attr(n, "placeholder").map(str::to_string),
-            false => Some(value).filter(|_| kind != TextInputKind::Password),
+            false => (kind != TextInputKind::Password).then_some(value),
         };
     }
     crate::layout::tree::button_label(dom, n)

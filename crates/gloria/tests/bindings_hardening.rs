@@ -878,6 +878,7 @@ try {
   own(top);
   const pop = top.querySelector('#pop'), pop2 = top.querySelector('#pop2'), pop3 = top.querySelector('#pop3'), inv = top.querySelector('#inv'), com = top.querySelector('#com'), mod = top.querySelector('#mod');
   for (const t of ['beforetoggle', 'toggle', 'command', 'cancel', 'close']) top.addEventListener(t, P((e) => say(t + ' ' + e.target.id + ' ' + (e.newState || e.command) + ' ' + (e.source && e.source.id))), true);
+  print();
   // The full screen: the host of this test does not support it.
   top.requestFullscreen(D({ navigationUI: 'hide' })).catch(P((e) => say('fullscreen ' + e.name)));
   document.exitFullscreen().catch(P((e) => say('exit ' + e.name)));

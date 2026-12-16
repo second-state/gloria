@@ -57,7 +57,7 @@ const FUNCTIONS: &str = "
     setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame queueMicrotask
     requestIdleCallback cancelIdleCallback
     alert confirm prompt atob btoa structuredClone getComputedStyle matchMedia reportError
-    scrollTo scrollBy scroll open close focus blur stop postMessage
+    scrollTo scrollBy scroll open close print focus blur stop postMessage
     addEventListener removeEventListener dispatchEvent
     CSS.supports CSS.escape crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey crypto.subtle.exportKey

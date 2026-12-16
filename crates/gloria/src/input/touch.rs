@@ -450,6 +450,7 @@ impl Page {
     fn activate_frames(&mut self, frame: u32) {
         self.c.picker_spent = false;
         self.downloads = 0;
+        self.print_spent = false;
         let now = self.c.hosts.clock.now();
         let mut cur = Some(frame);
         while let Some(id) = cur {

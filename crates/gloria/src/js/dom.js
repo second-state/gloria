@@ -160,7 +160,7 @@
     'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
   const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'scrollend', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
-    'pagehide', 'message', 'online', 'offline', 'storage'];
+    'pagehide', 'message', 'online', 'offline', 'storage', 'beforeprint', 'afterprint'];
   for (const kind of elementHandlers) {
     handlerAccessor(P('HTMLElement'), kind);
     handlerAccessor(P('Document'), kind);
