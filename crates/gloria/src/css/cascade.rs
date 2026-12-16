@@ -2609,6 +2609,10 @@ impl<'a> Cx<'a> {
         if reverts {
             roll_back_longhands(&mut longhands, key, |p| !first(p));
         }
+        for l in &longhands {
+            let bit = l.prop.drawing_bit();
+            style.declared = if matches!(*l.value, PValue::Value(_) | PValue::Initial) { style.declared | bit } else { style.declared & !bit };
+        }
 
         // Step 4: the other properties in cascade order.
         ctx.em = style.font_size;

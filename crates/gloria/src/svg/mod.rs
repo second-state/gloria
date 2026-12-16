@@ -112,7 +112,8 @@ pub struct Node {
     pub name: Box<str>,
     pub attrs: Vec<(Box<str>, Box<str>)>,
     pub children: Vec<u32>,
-    /// The text of a `style` element, or of a text node (`Node::of_text`).
+    /// The text of a `style` element, or of a text node (`Node::of_text`). One space for another element with a text that
+    /// does not show.
     pub text: String,
     /// The presentation properties that the element specifies.
     pub spec: Spec,

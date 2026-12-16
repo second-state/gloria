@@ -1834,6 +1834,9 @@ pub struct ComputedStyle {
     /// True if a declaration with `inherit` gave a property that is not inherited the value of the parent: the style can
     /// change with each property of the parent (`RuleSet::restyle`).
     pub reads_parent: bool,
+    /// The inherited properties of a drawing that a declaration gave a value of its own (`Prop::drawing_bit`). The copy of
+    /// the element in a `use` element inherits only the others.
+    pub declared: u32,
     pub position: Position,
     pub float: Float,
     pub clear: Clear,
@@ -2598,6 +2601,7 @@ impl ComputedStyle {
             display: Display::Inline,
             was_inline: false,
             reads_parent: false,
+            declared: 0,
             position: Position::Static,
             float: Float::None,
             clear: Clear::None,
@@ -2779,7 +2783,7 @@ impl ComputedStyle {
             color visibility cursor pointer_events user_select touch_action opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color background_color
             text_decoration_line text_decoration_color decorations text_underline_position
-            appearance text_shadow interpolate_size image_rendering reads_parent
+            appearance text_shadow interpolate_size image_rendering reads_parent declared
         );
         // The layout reads the groups `font` and `text`. The other properties of this group are properties of paint.
         // The zoom is in the lengths, and it gives the natural size of an image too.

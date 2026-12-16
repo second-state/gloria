@@ -247,6 +247,11 @@ impl Styler {
             // A parent comes before its children.
             let parent = nodes.get(parents[i] as usize).copied().unwrap_or(dom.document());
             dom.append_child(parent, id);
+            if !node.is_text() && !node.text.is_empty() {
+                // The element is not `:empty`.
+                let text = dom.create_text(" ");
+                dom.append_child(id, text);
+            }
             nodes.push(id);
             for &child in &node.children {
                 parents[child as usize] = i as u32;

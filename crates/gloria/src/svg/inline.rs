@@ -12,6 +12,7 @@ use super::smil::{Timeline, MAX_WORK};
 use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Memory, Node, Picture, Tree};
 use crate::budget::{Budget, Charge};
 use crate::css::cascade::{RuleSet, Scopes};
+use crate::css::properties::Prop;
 use crate::css::sheet::{ColorScheme, Device};
 use crate::shape::Form;
 use crate::css::values::{CssColor, LP};
@@ -256,11 +257,13 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         return spec;
     };
     let parent: Option<&ComputedStyle> = if root { None } else { dom.parent(node).and_then(|p| hidden.style(dom, p)).map(|p| &**p) };
+    // The parent of a copy in a `use` element is another one: a property with a value of its own stays.
+    let own = |p: Prop| s.declared & p.drawing_bit() != 0;
     macro_rules! text {
-        ($($field:ident $name:literal $initial:literal)*) => {
+        ($($field:ident $name:literal $initial:literal $prop:ident)*) => {
             $(if let Some(value) = &s.inherited.$field.0 {
                 let mixed = if value.contains('(') { mixed_color(value, s.color) } else { None };
-                if parent.is_none_or(|p| p.inherited.$field != s.inherited.$field || (mixed.is_some() && p.color != s.color)) {
+                if own(Prop::$prop) || parent.is_none_or(|p| p.inherited.$field != s.inherited.$field || (mixed.is_some() && p.color != s.color)) {
                     spec.set($name, value);
                     match (mixed, $name) {
                         (Some(color), "fill") => spec.fill = Some(PaintSpec::Color(color)),
@@ -268,26 +271,26 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
                         _ => {}
                     }
                 }
-            } else if parent.is_some_and(|p| p.inherited.$field.0.is_some()) {
+            } else if own(Prop::$prop) || parent.is_some_and(|p| p.inherited.$field.0.is_some()) {
                 // `initial` on an element whose parent has a value.
                 spec.set($name, $initial);
             })*
         };
     }
-    text!(fill "fill" "black" stroke "stroke" "none" fill_opacity "fill-opacity" "1" stroke_opacity "stroke-opacity" "1"
-        stroke_width "stroke-width" "1" stroke_linecap "stroke-linecap" "butt" stroke_linejoin "stroke-linejoin" "miter"
-        stroke_miterlimit "stroke-miterlimit" "4" stroke_dasharray "stroke-dasharray" "none"
-        stroke_dashoffset "stroke-dashoffset" "0" fill_rule "fill-rule" "nonzero" clip_rule "clip-rule" "nonzero");
-    if parent.is_none_or(|p| p.color != s.color) {
+    text!(fill "fill" "black" Fill stroke "stroke" "none" Stroke fill_opacity "fill-opacity" "1" FillOpacity stroke_opacity "stroke-opacity" "1" StrokeOpacity
+        stroke_width "stroke-width" "1" StrokeWidth stroke_linecap "stroke-linecap" "butt" StrokeLinecap stroke_linejoin "stroke-linejoin" "miter" StrokeLinejoin
+        stroke_miterlimit "stroke-miterlimit" "4" StrokeMiterlimit stroke_dasharray "stroke-dasharray" "none" StrokeDasharray
+        stroke_dashoffset "stroke-dashoffset" "0" StrokeDashoffset fill_rule "fill-rule" "nonzero" FillRule clip_rule "clip-rule" "nonzero" ClipRule);
+    if own(Prop::Color) || parent.is_none_or(|p| p.color != s.color) {
         spec.color = Some(s.color);
     }
-    if parent.is_none_or(|p| p.visibility != s.visibility) {
+    if own(Prop::Visibility) || parent.is_none_or(|p| p.visibility != s.visibility) {
         spec.visible = Some(s.visibility == Visibility::Visible);
     }
-    if parent.is_none_or(|p| p.pointer_events != s.pointer_events) {
+    if own(Prop::PointerEvents) || parent.is_none_or(|p| p.pointer_events != s.pointer_events) {
         spec.pointer = Some(s.pointer_events);
     }
-    if parent.is_none_or(|p| p.font_size != s.font_size) {
+    if own(Prop::FontSize) || parent.is_none_or(|p| p.font_size != s.font_size) {
         // The zoom of the page applies to the drawing as one (`Store::request`).
         spec.font_size = Some(Len::Px(s.rem()));
     }
@@ -304,6 +307,14 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
     }
     if matches!(&*el.name.local, "svg" | "symbol" | "marker") && s.overflow_x == crate::style::Overflow::Visible {
         spec.overflow = Some(true);
+    }
+    if !root && s.display == Display::Contents {
+        // Only the children of a container show. Another element does not show (CSS Display 3, appendix B).
+        if !matches!(&*el.name.local, "svg" | "g" | "use" | "tspan") {
+            spec.hidden = Some(true);
+        }
+        spec.transform = Some(Box::new(TransformSpec { list: Some(Rc::new([])), origin: None, fill_box: None }));
+        return spec;
     }
     // The box of the outermost `svg` element has the opacity of that element: the paint of the page applies it.
     if !root {
@@ -366,29 +377,30 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
 /// Gives a spec the text properties, and the properties that few drawings set, that are different from the ones of
 /// the parent.
 fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
-    let differs = |same: fn(&ComputedStyle, &ComputedStyle) -> bool| parent.is_none_or(|p| !same(p, s));
-    if differs(|a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
+    let own = |p: Prop| s.declared & p.drawing_bit() != 0;
+    let differs = |p: Prop, same: fn(&ComputedStyle, &ComputedStyle) -> bool| own(p) || parent.is_none_or(|p| !same(p, s));
+    if differs(Prop::FontFamily, |a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
         spec.text().families = Some(s.font_family.clone());
     }
-    if differs(|a, b| a.font_weight == b.font_weight) {
+    if differs(Prop::FontWeight, |a, b| a.font_weight == b.font_weight) {
         spec.text().weight = Some(Weight::Number(s.font_weight));
     }
-    if differs(|a, b| a.font_style == b.font_style) {
+    if differs(Prop::FontStyle, |a, b| a.font_style == b.font_style) {
         spec.text().italic = Some(s.font_style == crate::style::FontStyle::Italic);
     }
-    if differs(|a, b| a.inherited.font == b.inherited.font) {
+    if differs(Prop::FontStretch, |a, b| a.inherited.font == b.inherited.font) {
         spec.text().font = Some(Rc::new((*s.inherited.font).clone()));
     }
-    if differs(|a, b| a.letter_spacing == b.letter_spacing) {
+    if differs(Prop::LetterSpacing, |a, b| a.letter_spacing == b.letter_spacing) {
         spec.text().letter_spacing = Some(Len::Px(s.letter_spacing / s.used_zoom()));
     }
-    if differs(|a, b| a.word_spacing == b.word_spacing) {
+    if differs(Prop::WordSpacing, |a, b| a.word_spacing == b.word_spacing) {
         spec.text().word_spacing = Some(Len::Px(s.word_spacing / s.used_zoom()));
     }
-    if differs(|a, b| a.direction == b.direction) {
+    if differs(Prop::Direction, |a, b| a.direction == b.direction) {
         spec.text().rtl = Some(s.direction == crate::style::Direction::Rtl);
     }
-    if differs(|a, b| a.white_space_collapse == b.white_space_collapse) {
+    if differs(Prop::WhiteSpaceCollapse, |a, b| a.white_space_collapse == b.white_space_collapse) {
         spec.text().preserve = Some(s.keeps_spaces());
     }
     // The value `initial` has no text.
@@ -400,26 +412,26 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
         _ => "none",
     };
     let values = [
-        ("text-anchor", &s.inherited.svg.text_anchor, parent.map(|p| &p.inherited.svg.text_anchor)),
-        ("dominant-baseline", &s.inherited.svg.dominant_baseline, parent.map(|p| &p.inherited.svg.dominant_baseline)),
-        ("alignment-baseline", &s.rarer.svg.alignment_baseline, None),
-        ("baseline-shift", &s.rarer.svg.baseline_shift, None),
-        ("marker-start", &s.inherited.svg.marker_start, parent.map(|p| &p.inherited.svg.marker_start)),
-        ("marker-mid", &s.inherited.svg.marker_mid, parent.map(|p| &p.inherited.svg.marker_mid)),
-        ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end)),
-        ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order)),
-        ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters)),
-        ("shape-rendering", &s.inherited.svg.shape_rendering, parent.map(|p| &p.inherited.svg.shape_rendering)),
-        ("vector-effect", &s.rarer.svg.vector_effect, None),
-        ("mask-type", &s.rarer.svg.mask_type, None),
-        ("flood-color", &s.rarer.svg.flood_color, None),
-        ("flood-opacity", &s.rarer.svg.flood_opacity, None),
-        ("lighting-color", &s.rarer.svg.lighting_color, None),
+        ("text-anchor", &s.inherited.svg.text_anchor, parent.map(|p| &p.inherited.svg.text_anchor), own(Prop::TextAnchor)),
+        ("dominant-baseline", &s.inherited.svg.dominant_baseline, parent.map(|p| &p.inherited.svg.dominant_baseline), own(Prop::DominantBaseline)),
+        ("alignment-baseline", &s.rarer.svg.alignment_baseline, None, false),
+        ("baseline-shift", &s.rarer.svg.baseline_shift, None, false),
+        ("marker-start", &s.inherited.svg.marker_start, parent.map(|p| &p.inherited.svg.marker_start), own(Prop::MarkerStart)),
+        ("marker-mid", &s.inherited.svg.marker_mid, parent.map(|p| &p.inherited.svg.marker_mid), own(Prop::MarkerMid)),
+        ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end), own(Prop::MarkerEnd)),
+        ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order), own(Prop::PaintOrder)),
+        ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters), own(Prop::ColorInterpolationFilters)),
+        ("shape-rendering", &s.inherited.svg.shape_rendering, parent.map(|p| &p.inherited.svg.shape_rendering), own(Prop::ShapeRendering)),
+        ("vector-effect", &s.rarer.svg.vector_effect, None, false),
+        ("mask-type", &s.rarer.svg.mask_type, None, false),
+        ("flood-color", &s.rarer.svg.flood_color, None, false),
+        ("flood-opacity", &s.rarer.svg.flood_opacity, None, false),
+        ("lighting-color", &s.rarer.svg.lighting_color, None, false),
     ];
-    for (name, value, parent) in values {
+    for (name, value, parent, own) in values {
         match &value.0 {
-            Some(text) if parent != Some(value) => spec.set(name, text),
-            None if parent.is_some_and(|p| p.0.is_some()) => spec.set(name, initial(name)),
+            Some(text) if own || parent != Some(value) => spec.set(name, text),
+            None if own || parent.is_some_and(|p| p.0.is_some()) => spec.set(name, initial(name)),
             _ => {}
         }
     }

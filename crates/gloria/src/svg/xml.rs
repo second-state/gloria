@@ -170,6 +170,13 @@ fn add_text(nodes: &mut Vec<Node>, parent: u32, text: &str) -> Option<()> {
     Some(())
 }
 
+/// An element that shows no text has a text. Only `:empty` reads this.
+fn note_text(node: &mut Node) {
+    if node.text.is_empty() {
+        node.text.push(' ');
+    }
+}
+
 /// Parses a document. Returns `None` if the text is not well-formed, if it has too many elements, or if they
 /// nest too deep. The name of an element or an attribute keeps its prefix.
 pub fn parse(text: &str) -> Option<Tree> {
@@ -198,6 +205,7 @@ pub fn parse(text: &str) -> Option<Tree> {
             }
             Some(&parent) if text_at.is_some() && !text.is_empty() => add_text(&mut nodes, parent, &r.unescape(text)?)?,
             None if !text.trim_matches(XML_SPACE).is_empty() => return None,
+            Some(&parent) if !text.is_empty() => note_text(&mut nodes[parent as usize]),
             _ => {}
         }
         if r.eat("<!--") {
@@ -207,7 +215,7 @@ pub fn parse(text: &str) -> Option<Tree> {
             match open.last() {
                 Some(&parent) if nodes[parent as usize].keeps_text() => nodes[parent as usize].text.push_str(data),
                 Some(&parent) if text_at.is_some() => add_text(&mut nodes, parent, data)?,
-                Some(_) => {}
+                Some(&parent) => note_text(&mut nodes[parent as usize]),
                 None => return None,
             }
         } else if r.eat("<?") {
@@ -311,7 +319,8 @@ mod tests {
     fn style_text_and_cdata() {
         let tree = parse("<svg><style>a &gt; b<![CDATA[ .c<d ]]></style><title>no</title></svg>").unwrap();
         assert_eq!(tree.nodes[1].text, "a > b .c<d ");
-        assert_eq!(tree.nodes[2].text, "");
+        // Not the text, but the fact that there is one.
+        assert_eq!(tree.nodes[2].text, " ");
     }
 
     #[test]

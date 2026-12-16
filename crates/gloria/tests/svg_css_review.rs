@@ -455,3 +455,87 @@ fn the_focus_order_of_copies() {
         assert_eq!(ids.join(","), order, "{what}");
     }
 }
+
+// The copies of `use` elements.
+
+/// A copy inherits from its `use` element only the properties that the element does not declare. The value of the parent of
+/// the element has no effect on this, as in Chrome.
+#[test]
+fn a_copy_keeps_the_declared_values() {
+    let css = "g { fill: lime; color: lime; visibility: visible; stroke-width: 0 } .u { fill: red; color: red; stroke: red; stroke-width: 100 }";
+    for (shape, color) in [
+        ("<rect id='j' width='20' height='20' fill='lime' stroke='none'/>", [0, 255, 0]),
+        ("<rect id='j' width='20' height='20' style='fill: lime; stroke-width: 0'/>", [0, 255, 0]),
+        ("<rect id='j' width='20' height='20' style='fill: currentColor; color: lime; stroke: none'/>", [0, 255, 0]),
+        ("<g id='j' fill='lime'><rect width='20' height='20' stroke='none'/></g>", [0, 255, 0]),
+        ("<rect id='j' width='20' height='20' stroke='none'/>", [255, 0, 0]),
+        ("<rect id='j' width='20' height='20' stroke='none' style='fill: inherit'/>", [255, 0, 0]),
+        ("<rect id='j' width='20' height='20' stroke='none' style='fill: unset'/>", [255, 0, 0]),
+        ("<rect id='j' width='20' height='20' stroke='none' style='fill: lime; fill: inherit'/>", [255, 0, 0]),
+        ("<rect id='j' width='20' height='20' stroke='none' style='fill: revert'/>", [255, 0, 0]),
+        ("<rect id='j' width='20' height='20' stroke='none' style='fill: initial'/>", [0, 0, 0]),
+    ] {
+        let content = format!("<g transform='translate(50)'>{shape}</g><use class='u' href='#j'/>");
+        // The sheet is in a file, and in a page.
+        let h = load("<img src=/a.svg>", &[("/a.svg", file(css, &content))]);
+        assert_eq!(centers(&h), [color], "{shape}");
+        let h = load(&format!("<style>{css}</style><svg width=20 height=20>{content}</svg>"), &[]);
+        assert_eq!(centers(&h), [color], "{shape}");
+    }
+    // The change of a property to the value that it inherits is a change of the copy.
+    let mut h = load(&format!("<style>{css}</style><svg width=20 height=20><g transform='translate(50)'><rect id=j width=20 height=20 stroke=none /></g><use class=u href='#j'/></svg>"), &[]);
+    assert_eq!(centers(&h), [[255, 0, 0]]);
+    run(&mut h, "e('j').setAttribute('fill', 'lime')");
+    h.settle();
+    assert_eq!(centers(&h), [[0, 255, 0]]);
+}
+
+/// The small cases of the differences that the random files showed. The colors are the ones of Chrome.
+#[test]
+fn the_text_of_an_element_and_display_contents() {
+    let g = "g { display: contents; opacity: .5; fill: lime; transform: translate(50px); clip-path: url(#c) }";
+    for (css, content, color) in [
+        ("g:empty + rect { fill: red }", "<g> </g>R", [0, 0, 0]),
+        ("g:empty + rect { fill: red }", "<g><![CDATA[x]]></g>R", [0, 0, 0]),
+        ("title:empty + rect { fill: red }", "<title>abc</title>R", [0, 0, 0]),
+        ("style:empty + rect { fill: red }", "R", [0, 0, 0]),
+        ("g:empty + rect { fill: red }", "<g><!-- --></g>R", [255, 0, 0]),
+        ("g:empty + rect { fill: red }", "<g/>R", [255, 0, 0]),
+        (g, "<clipPath id='c'><rect width='3' height='3'/></clipPath><g>R</g>", [0, 255, 0]),
+        (g, "<g transform='translate(70)'>R</g>", [0, 255, 0]),
+        ("svg svg { display: contents }", "<svg>R</svg>", [0, 0, 0]),
+        ("use { display: contents }", "<defs><rect id='i' width='20' height='20'/></defs><use href='#i'/>", [0, 0, 0]),
+        ("rect { display: contents }", "R", [255; 3]),
+        // The transform of the root moves the clip of the image too.
+        ("svg { translate: 0 -11px }", "<rect width='20' height='40'/>", [255; 3]),
+        ("svg { translate: 0 -11px; overflow: visible }", "<rect width='20' height='40'/>", [255; 3]),
+        ("svg { translate: 0 -5px }", "<rect width='20' height='40'/>", [0; 3]),
+        ("svg { transform: scale(.4); transform-origin: 0 0; background: lime }", "<rect width='200' height='200'/>", [0, 255, 0]),
+        ("a { display: contents }", "<a>R</a>", [255; 3]),
+        ("switch { display: contents }", "<switch>R</switch>", [255; 3]),
+    ] {
+        let h = load("<img src=/a.svg>", &[("/a.svg", file(css, content))]);
+        assert_eq!(centers(&h), [color], "{css} {content}");
+    }
+}
+
+// Random files.
+
+/// Random files with a mix of the features have the colors of Chrome. `svg_css_review/chrome.py` made them.
+#[test]
+fn random_files_have_the_colors_of_chrome() {
+    let cases: Vec<Vec<&str>> = include_str!("svg_css_review/random.txt").lines().filter(|l| !l.starts_with('#')).map(|l| l.rsplitn(3, " | ").collect()).collect();
+    let mut wrong = Vec::new();
+    for part in cases.chunks(50) {
+        let files: Vec<(String, String)> = part.iter().enumerate().map(|(i, c)| (format!("/{i}.svg"), file(c[2], c[1]))).collect();
+        let html: String = files.iter().map(|(path, _)| format!("<img src='{path}'>")).collect();
+        let h = load(&html, &files.iter().map(|(p, f)| (&**p, f.clone())).collect::<Vec<_>>());
+        for (case, got) in part.iter().zip(centers(&h)) {
+            let color = case[0].trim_start_matches("rgb(").trim_end_matches(')').split(',').map(|p| p.parse::<u8>().unwrap());
+            if got.iter().zip(color).any(|(a, b)| a.abs_diff(b) > 3) {
+                wrong.push(format!("{} | {}: {got:?}, not {}", case[2], case[1], case[0]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} cases are wrong:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}

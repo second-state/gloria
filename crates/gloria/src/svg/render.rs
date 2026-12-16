@@ -735,8 +735,10 @@ impl<'a> Renderer<'a> {
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let Some((inner, area, inner_vp)) = self.viewport_of(n, st, vp, size, root) else { return };
-        // The viewport clips its content, unless `overflow` is `visible`. The buffer clips the outermost one.
-        self.frame(&n.children, tf, inner, area, !root && n.spec.overflow != Some(true), st, inner_vp);
+        // The viewport clips its content, unless `overflow` is `visible`. The buffer clips the outermost one, but a transform
+        // of the root of a file moves its clip too.
+        let clip = if root { doc.image && (n.spec.transform.is_some() || n.attr("transform").is_some()) } else { n.spec.overflow != Some(true) };
+        self.frame(&n.children, tf, inner, area, clip, st, inner_vp);
     }
 
     /// True if the rectangle, after the transform, contains all pixels of the buffer. Only a transform without

@@ -420,6 +420,31 @@ macro_rules! properties {
     };
 }
 
+impl Prop {
+    /// The bit of an inherited property of a drawing in `ComputedStyle::declared`. The font properties of the group
+    /// `inherited.font` have one bit, and the properties of no drawing have 0.
+    #[rustfmt::skip]
+    pub(crate) const fn drawing_bit(self) -> u32 {
+        match self {
+            Prop::Fill => 1 << 0, Prop::Stroke => 1 << 1, Prop::FillOpacity => 1 << 2,
+            Prop::StrokeOpacity => 1 << 3, Prop::StrokeWidth => 1 << 4, Prop::StrokeLinecap => 1 << 5,
+            Prop::StrokeLinejoin => 1 << 6, Prop::StrokeMiterlimit => 1 << 7, Prop::StrokeDasharray => 1 << 8,
+            Prop::StrokeDashoffset => 1 << 9, Prop::FillRule => 1 << 10, Prop::ClipRule => 1 << 11,
+            Prop::TextAnchor => 1 << 12, Prop::DominantBaseline => 1 << 13, Prop::MarkerStart => 1 << 14,
+            Prop::MarkerMid => 1 << 15, Prop::MarkerEnd => 1 << 16, Prop::PaintOrder => 1 << 17,
+            Prop::ColorInterpolationFilters => 1 << 18, Prop::ShapeRendering => 1 << 19, Prop::Color => 1 << 20,
+            Prop::Visibility => 1 << 21, Prop::PointerEvents => 1 << 22, Prop::FontSize => 1 << 23,
+            Prop::FontFamily => 1 << 24, Prop::FontWeight => 1 << 25, Prop::FontStyle => 1 << 26,
+            Prop::LetterSpacing => 1 << 27, Prop::WordSpacing => 1 << 28, Prop::Direction => 1 << 29,
+            Prop::WhiteSpaceCollapse => 1 << 30,
+            Prop::FontStretch | Prop::FontVariantLigatures | Prop::FontVariantCaps | Prop::FontVariantAlternates | Prop::FontVariantNumeric | Prop::FontVariantEastAsian | Prop::FontVariantPosition
+            | Prop::FontKerning | Prop::FontFeatureSettings | Prop::FontVariationSettings | Prop::FontOpticalSizing | Prop::FontSizeAdjust | Prop::FontSynthesisWeight | Prop::FontSynthesisStyle
+            | Prop::FontSynthesisSmallCaps => 1 << 31,
+            _ => 0,
+        }
+    }
+}
+
 properties! {
     Display, "display", display, false, kw!(Display);
     Position, "position", position, false, kw!(Position);
