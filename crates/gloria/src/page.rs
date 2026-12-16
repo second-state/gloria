@@ -836,6 +836,7 @@ frame_core! {
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
     clipboard_writes: u32 = 0,
+    task_number: u64 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
     frames_version: Option<u64> = None,
@@ -905,6 +906,7 @@ frame_core! {
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
+    navigation: crate::navigate::Navigation = Default::default(),
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
@@ -1122,6 +1124,10 @@ pub(crate) struct Core {
     pub(crate) workers: crate::worker::Hub,
     /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
     pub(crate) channels: crate::broadcast::Channels,
+    /// The databases of IndexedDB, and the use of them by the page (`crate::idb`).
+    pub(crate) idb: crate::idb::Attachment,
+    /// The locks of `navigator.locks` (`crate::locks`).
+    pub(crate) locks: crate::locks::Locks,
     /// The `WebSocket` objects of all global scopes of the page, and the number of the open connections
     /// (`crate::sockets`).
     pub(crate) sockets: crate::sockets::Sockets,
@@ -1148,6 +1154,8 @@ pub(crate) struct Core {
     pub(crate) activated: f64,
     /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
     pub(crate) clipboard_writes: u32,
+    /// The number of the tasks of this global scope until now. A task in slices is one task.
+    pub(crate) task_number: u64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
     pub(crate) fallback_base: Option<String>,
     pub(crate) sandbox: Sandbox,
@@ -1340,6 +1348,8 @@ pub(crate) struct Core {
     pub(crate) next_encoding: Option<&'static str>,
     /// The state of the history entry of the document: `history.state` of a document that comes back.
     pub(crate) nav_state: Option<Rc<crate::navigate::HistoryState>>,
+    /// The navigation that made the document, for `PerformanceNavigationTiming`.
+    pub(crate) navigation: crate::navigate::Navigation,
     /// The states of the entries of the other documents of the frame, the oldest first (`NavState::old_states`).
     /// A `pushState` without room discards them. The page sets the list before each task of the frame.
     pub(crate) history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>>,
@@ -3005,6 +3015,8 @@ impl Page {
             messages: Vec::new(),
             workers: Default::default(),
             channels: Default::default(),
+            idb: Default::default(),
+            locks: Default::default(),
             sockets: Default::default(),
             frame_id: 0,
             worker_id: 0,
@@ -3016,6 +3028,7 @@ impl Page {
             revalidate: false,
             activated: f64::NEG_INFINITY,
             clipboard_writes: 0,
+            task_number: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
             frames_version: None,
@@ -3121,6 +3134,7 @@ impl Page {
             encoding: "UTF-8",
             next_encoding: None,
             nav_state: None,
+            navigation: Default::default(),
             history_old: Vec::new(),
             visible: true,
             storage: crate::storage::WebStorage::new(),
@@ -3343,6 +3357,7 @@ impl Page {
                 return None;
             }
         }
+        self.c.task_number += whole as u64;
         let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
         self.c.task = Some(Box::new(move |vm| {
@@ -3357,7 +3372,7 @@ impl Page {
             }
             // The parser can change the nodes of a slot.
             js::shadow::slot_signals(vm)?;
-            gloria_js::builtins::promise::run_jobs(vm)?;
+            js::run_jobs(vm)?;
             // A `details` element that opened or closed in this task gets its `toggle` event in a later task.
             js::shadow::details_signals(vm)?;
             js::toplayer::popover_signals(vm)?;
@@ -3387,7 +3402,7 @@ impl Page {
                         _ => {}
                     }
                 }
-                gloria_js::builtins::promise::run_jobs(vm)?;
+                js::run_jobs(vm)?;
             }
             Ok(Value::UNDEFINED)
         }));
@@ -3827,6 +3842,8 @@ impl Page {
         core.top_url = base_url.to_string();
         core.messages.clear();
         core.channels.clear();
+        core.clear_databases();
+        core.locks.clear();
         core.close_sockets(None);
         core.doc_id = core.new_doc_id();
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
@@ -4326,6 +4343,9 @@ impl Page {
         self.run_workers();
         // The messages of `BroadcastChannel` objects of the documents and of the workers.
         self.give_broadcasts();
+        // The events of the databases of the documents and of the workers.
+        self.run_databases();
+        self.give_locks();
         // The events of `WebSocket` objects of the documents and of the workers.
         self.give_socket_events();
         self.give_violations();
@@ -4377,7 +4397,7 @@ impl Page {
         });
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -5550,10 +5570,11 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
 /// Makes the engine of a worker: the bindings of the global scope of a worker, and no interface of a node.
 /// The engine shares the module files of the page: the global scope has its own identity (`Core::doc_id`), and
 /// thus its own module map.
-pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize) -> Box<Engine> {
+pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize, secure: bool) -> Box<Engine> {
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
+    dom::state_mut(vm).secure = secure;
     if let Err(error) = js::install_worker(vm) {
         panic!("the bindings of a worker failed: {error}");
     }

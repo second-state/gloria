@@ -280,6 +280,7 @@ impl Page {
     /// Starts a task and runs it for at most `left` steps. `start` is its first part. Returns false if the task
     /// is not at its end. The caller gives a slice with steps: the first part runs in the call.
     fn long_start(&mut self, id: u32, kind: Kind, left: &mut u64, start: impl FnOnce(&mut Vm) -> JsResult<Begin> + 'static) -> bool {
+        self.c.task_number += 1;
         let task = Box::new(LongTask { kind, stage: Stage::Start(Box::new(start)), used: 0, held: None });
         self.long_go(id, task, left)
     }
@@ -481,6 +482,7 @@ impl Page {
                 Stage::Rejections { round } => {
                     // A promise that is rejected and has no handler after the jobs: the page reports it.
                     let reported = self.long_part(task, left, |vm| {
+                        js::idb::checkpoint(vm);
                         let unhandled = vm.take_unhandled_rejections();
                         for (promise, reason) in &unhandled {
                             js::hook(vm, "unhandledRejection", &[*promise, *reason])?;

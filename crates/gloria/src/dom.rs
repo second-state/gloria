@@ -949,11 +949,20 @@ impl Drop for Node {
 /// The host data of an event target that is not a node: the window, an `AbortSignal`.
 pub struct Target {
     pub js: JsData,
+    /// The target that gets an event after this one ("get the parent"): an object, or `undefined`.
+    pub parent: Value,
+}
+
+impl Default for Target {
+    fn default() -> Target {
+        Target { js: JsData::default(), parent: Value::UNDEFINED }
+    }
 }
 
 impl HostObject for Target {
     fn trace(&self, tracer: &mut Tracer) {
         self.js.trace(tracer);
+        tracer.mark(self.parent);
     }
 }
 

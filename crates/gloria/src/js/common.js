@@ -462,6 +462,9 @@
     }
     return { root, records, ports: [] };
   };
+  // A record of a database is text and bytes as a message of a channel is (`indexeddb.js`).
+  S.packData = packData;
+  S.channelData = channelData;
   // Rust gives a message to the channel `id` of this global scope (`Page::give_broadcasts`). A channel that closed
   // gets nothing. `deserialize` makes only plain values from the text.
   hooks.broadcast = (id, text, buffers, origin) => {
@@ -479,7 +482,8 @@
 
   // ---- User Timing and PerformanceObserver ----
   //
-  // The page records only the marks and the measures of scripts. A `PerformanceObserver` of another entry type
+  // The page records the marks and the measures of scripts, and the navigation of a document.
+  // A `PerformanceObserver` of another entry type
   // (`resource`, `paint`, `longtask`, and the others) gets no entries.
 
   // The state of an entry: a script holds the entries, and it can give an entry its own `name` or `entryType`.
@@ -525,7 +529,7 @@
     return list.filter((e) => entryOf(e).name === n && (t === undefined || entryOf(e).entryType === t));
   };
   const performanceObservers = new Set();
-  const supported = Object.freeze(['mark', 'measure']);
+  const supported = Object.freeze(S.dom ? ['mark', 'measure', 'navigation'] : ['mark', 'measure']);
   class PerformanceObserverEntryList {
     #list;
     constructor(key, list) {
@@ -555,7 +559,7 @@
         if (supported.includes(t)) this.#types.add(t);
       }
       if (this.#types.size !== 0) performanceObservers.add(this);
-      if (type !== undefined && buffered) for (const e of timeline) if (entryOf(e).entryType === type) PerformanceObserver.#add(this, e);
+      if (type !== undefined && buffered) for (const e of timeline) if (entryOf(e).entryType === type && entryOf(e).ready !== false) PerformanceObserver.#add(this, e);
     }
     disconnect() { performanceObservers.delete(this); this.#types.clear(); this.#records = []; }
     takeRecords() { const r = this.#records; this.#records = []; return r; }
@@ -570,8 +574,9 @@
         if (records.length !== 0) Reflect.apply(o.#callback, o, [new PerformanceObserverEntryList(secret, records), o]);
       }, 0, []);
     }
-    static queue(entry) {
-      timeline.push(entry);
+    // `known`: the entry is in the timeline already.
+    static queue(entry, known = false) {
+      if (!known) timeline.push(entry);
       for (const o of [...performanceObservers]) if (o.#types.has(entryOf(entry).entryType)) PerformanceObserver.#add(o, entry);
       return entry;
     }
@@ -579,6 +584,54 @@
   const queueEntry = PerformanceObserver.queue;
   delete PerformanceObserver.queue;
   for (const C of [PerformanceObserver, PerformanceObserverEntryList]) { tag(C, C.name); expose(C.name, C); }
+
+  // The navigation of the document. `times` has the times that `globals.js` records, as numbers of `performance.now()`.
+  // The document starts with its response, so the times before it are 0, and the page gives no number of redirects
+  // and no sizes. An observer gets the entry after the `load` event: `S.navigationEnds` tells it.
+  if (S.dom) {
+    let facts = null;
+    const fact = (i) => (facts = facts || $.navigationFacts())[i];
+    const zero = ['workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'secureConnectionStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd',
+      'transferSize', 'encodedBodySize', 'decodedBodySize', 'unloadEventStart', 'unloadEventEnd'];
+    const recorded = ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+    class PerformanceNavigationTiming extends PerformanceEntry {
+      #times;
+      constructor(key, times, state) {
+        super(key, state);
+        this.#times = times;
+      }
+      static {
+        const getter = (name, f) => Object.defineProperty(this.prototype, name, { get: f, enumerable: true, configurable: true });
+        for (const name of zero) getter(name, function () { this.#times; return 0; });
+        for (const name of recorded) getter(name, function () { return this.#times[name] || 0; });
+      }
+      get initiatorType() { this.#times; return 'navigation'; }
+      get nextHopProtocol() { this.#times; return ''; }
+      get type() { this.#times; return fact(0); }
+      get redirectCount() { this.#times; return 0; }
+      get responseStatus() { this.#times; return fact(1); }
+      toJSON() {
+        const times = this.#times, v = entryOf(this), out = { name: v.name, entryType: 'navigation', startTime: 0, duration: v.duration, initiatorType: 'navigation', nextHopProtocol: '' };
+        for (const name of zero) out[name] = 0;
+        for (const name of recorded) out[name] = times[name] || 0;
+        return Object.assign(out, { type: fact(0), redirectCount: 0, responseStatus: fact(1) });
+      }
+    }
+    tag(PerformanceNavigationTiming, 'PerformanceNavigationTiming');
+    expose('PerformanceNavigationTiming', PerformanceNavigationTiming);
+    // `times` is an object that changes while the document loads.
+    S.navigationEntry = (times) => {
+      const state = { get name() { return fact(2); }, entryType: 'navigation', startTime: 0, get duration() { return times.loadEventEnd || 0; }, detail: undefined, ready: false };
+      const entry = new PerformanceNavigationTiming(secret, times, state);
+      timeline.unshift(entry);
+      S.navigationEnds = () => {
+        // A script can dispatch `load` too.
+        if (state.ready) return;
+        state.ready = true;
+        queueEntry(entry, true);
+      };
+    };
+  }
 
   // The time of a mark, or of an attribute of `performance.timing`, for `measure`.
   // `v` is a converted value: a number or a string.

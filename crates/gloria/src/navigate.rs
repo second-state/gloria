@@ -68,6 +68,9 @@ pub enum PageEvent {
     CloseRequest,
     /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.
     StorageChanged { origin: String },
+    /// A transaction changed the databases of IndexedDB of this origin. A host that keeps them saves
+    /// `Databases::snapshot` of the origin (`Page::databases`).
+    DatabasesChanged { origin: String },
     /// A form submission stopped because a control is not valid.
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
     /// The user activated a date field or a color well. A host that has a picker shows it and gives the value
@@ -135,6 +138,15 @@ pub(crate) enum NavKind {
     Replace,
     /// The entry with this index becomes the current one.
     Traverse(usize),
+}
+
+/// What a script can read about the navigation that made its document.
+#[derive(Default)]
+pub(crate) struct Navigation {
+    /// `navigate`, `reload`, or `back_forward`.
+    pub(crate) kind: &'static str,
+    pub(crate) status: u16,
+    pub(crate) url: String,
 }
 
 /// A navigation that waits for its response.
@@ -1542,6 +1554,12 @@ impl Page {
             self.about_asker = Some(origin);
         }
         self.c.nav_state = state.clone();
+        let kind_name = match kind {
+            NavKind::Reload => "reload",
+            NavKind::Traverse(_) => "back_forward",
+            _ => "navigate",
+        };
+        self.c.navigation = Navigation { kind: kind_name, status, url: url.to_string() };
         self.c.referrer = referrer.clone();
         self.c.referrer_policy = self.c.next_policy.take().unwrap_or_default();
         self.c.encoding = self.c.next_encoding.take().unwrap_or("UTF-8");

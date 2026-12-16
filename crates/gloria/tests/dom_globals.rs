@@ -28,7 +28,7 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent Worker Worker.prototype.postMessage Worker.prototype.terminate
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Scheduler scheduler.postTask scheduler.yield TaskController TaskSignal TaskPriorityChangeEvent PerformanceNavigationTiming Worker Worker.prototype.postMessage Worker.prototype.terminate
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection AbstractRange StaticRange InputEvent.prototype.getTargetRanges
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
@@ -102,7 +102,7 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages visualViewport document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    navigator.languages visualViewport indexedDB scheduler navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.
@@ -121,9 +121,10 @@ const VALUES: &str = "
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
 /// `ScrollTimeline` and the others here have no partial object in their place.
 const ABSENT: &str = "
-    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification indexedDB caches
+    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
-    location.ancestorOrigins
+    location.ancestorOrigins PerformanceResourceTiming PerformancePaintTiming
+    navigator.storage navigator.locks StorageManager LockManager Lock
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext
     CanvasRenderingContext2D.prototype.drawFocusIfNeeded
@@ -196,11 +197,13 @@ fn the_feature_tests_of_pages_get_true_answers() {
 
 /// The names that a document has only in a secure context.
 #[test]
-fn a_secure_context_gives_the_names_of_the_clipboard() {
+fn a_secure_context_gives_its_names() {
     let mut h = common::empty();
     h.page.load_html("<!doctype html><body>", "https://secure.test/");
     let out = eval(&mut h, "return [typeof navigator.clipboard, typeof Clipboard, typeof ClipboardItem, isSecureContext];");
     assert_eq!(out, r#"["object","function","function",true]"#);
+    let out = eval(&mut h, "return [typeof navigator.storage.estimate, typeof navigator.locks.request, typeof StorageManager, typeof LockManager, typeof Lock];");
+    assert_eq!(out, r#"["function","function","function","function","function"]"#);
 }
 
 /// The names that a document has only on a device with a touch screen (`Page::set_touch_points`).

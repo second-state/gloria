@@ -340,6 +340,8 @@ onmessage = async (e) => {
     fonts.onloadingdone = () => {};
     say('fonts ' + wff.status + ' ' + fonts.size + ' ' + fonts.has(wff) + ' ' + fonts.check('20px Ops', 'a') + ' ' + (await fonts.ready).size);
     fonts.clear();
+    await databases();
+    await platform();
     console.log('line', { a: 1 });
   } catch (error) {
     say('ERROR ' + error + ' ' + error.stack);
@@ -379,6 +381,117 @@ fn names() -> String {
     let list: Vec<String> = set.into_iter().map(|n| format!("'{n}'")).collect();
     format!("[{}]", list.join(","))
 }
+
+/// The operations of IndexedDB for a document and for a worker.
+const DATABASE_OPERATIONS: &str = r#"
+const databases = async () => {
+  const on = (o, type) => new Promise((resolve) => { o['on' + type] = (e) => resolve(e); });
+  const got = async (r) => { own(r); await on(r, 'success'); return r.result; };
+  const open = indexedDB.open('ops', 3);
+  open.onupgradeneeded = (e) => {
+    const db = own(open.result);
+    const s = own(db.createObjectStore('s', D({ keyPath: 'id', autoIncrement: true })));
+    const i = own(s.createIndex('i', L('a', 'b'), D({ unique: true })));
+    own(s.createIndex('tags', 'tags', D({ multiEntry: true })));
+    i.name = 'pair';
+    const gone = own(db.createObjectStore('gone', D({ keyPath: L('x', 'y') })));
+    gone.createIndex('z', 'z');
+    gone.deleteIndex('z');
+    gone.name = 'gone2';
+    db.deleteObjectStore('gone2');
+    db.createObjectStore('out');
+    say('db upgrade ' + e.oldVersion + e.newVersion + ' ' + s.name + s.keyPath + s.autoIncrement + s.indexNames.length + s.indexNames[0] + ' ' + i.keyPath[1] + i.unique + i.multiEntry + i.name + ' ' + (i.objectStore === s) + (s.transaction === open.transaction) + s.indexNames.contains('tags') + db.objectStoreNames.item(1));
+  };
+  const db = await got(open);
+  const tx = own(db.transaction(L('s', 'out'), 'readwrite', D({ durability: 'relaxed' })));
+  const s = own(tx.objectStore('s')), out = own(tx.objectStore('out'));
+  say('db put ' + (await got(s.put({ a: 1, b: [2], tags: ['x', 'y'], m: new Map([[1, 2]]) }))) + (await got(s.add({ id: 'k', a: 2, tags: ['x'] }))) + (await got(out.put(new Uint8Array([1, 2]), [1, 'a', new Date(5), new Uint8Array([7]).buffer]))));
+  const tags = own(s.index('tags')), range = own(IDBKeyRange.bound('x', 'y', false, true));
+  say('db get ' + (await got(s.get(1))).m.get(1) + (await got(s.getKey('k'))) + (await got(s.getAll())).length + (await got(s.getAllKeys(range, 1))).length + (await got(tags.count(range))) + (await got(tags.getAllKeys(D({ query: range, count: 5, direction: 'prev' }))))[0] + (await got(tags.get('y'))).id + (await got(tags.getKey('y'))));
+  const record = own((await got(tags.getAllRecords(D({ count: 1 }))))[0]);
+  say('db record ' + record.key + record.primaryKey + record.value.a + ' ' + range.lower + range.upper + range.lowerOpen + range.upperOpen + range.includes('x') + IDBKeyRange.only(1).upper + IDBKeyRange.lowerBound(1).upper + IDBKeyRange.upperBound(L(1, 2)).upper[1] + indexedDB.cmp(L(1), L(1, 2)));
+  const r = tags.openCursor(null, 'next');
+  let c = own(await got(r));
+  const seen = c.key + c.primaryKey + c.direction + c.value.a + (c.source === tags) + (c.request === r);
+  c.continuePrimaryKey('x', 'k');
+  c = await got(r);
+  c.update({ id: 'k', a: 5 });
+  say('db cursor ' + seen + ' ' + c.primaryKey + ' ' + (await got(s.get('k'))).a);
+  const keys = out.openKeyCursor();
+  const key = (await got(keys)).key;
+  keys.result.advance(1);
+  say('db key cursor ' + key[0] + key[1] + key[2].getTime() + new Uint8Array(key[3])[0] + ' ' + (await got(keys)));
+  const c2 = await got(s.openCursor(1));
+  await got(c2.delete());
+  c2.continue();
+  const bad = s.add({ id: 'k' });
+  const failed = await on(bad, 'error');
+  failed.preventDefault();
+  say('db error ' + bad.error.name + ' ' + bad.readyState + (bad.source === s) + (bad.transaction === tx) + failed.bubbles);
+  own(s.delete(range));
+  s.clear();
+  tx.commit();
+  await on(tx, 'complete');
+  say('db complete ' + tx.mode + tx.durability + tx.objectStoreNames.length + (tx.db === db) + tx.error);
+  const undone = db.transaction('s', 'readwrite');
+  const lost = undone.objectStore('s').put({});
+  lost.onerror = () => {};
+  undone.abort();
+  const abort = await on(undone, 'abort');
+  say('db abort ' + abort.bubbles + lost.error.name);
+  db.onversionchange = (e) => { say('db versionchange ' + e.oldVersion + e.newVersion); };
+  const two = indexedDB.open('ops', 4);
+  const blocked = await on(two, 'blocked');
+  two.onupgradeneeded = () => { own(two.result); own(two.transaction).objectStore('s').index('pair'); two.result.createObjectStore('late'); two.transaction.abort(); };
+  db.close();
+  await on(two, 'error');
+  say('db blocked ' + blocked.newVersion + two.error.name);
+  const list = await indexedDB.databases();
+  const del = own(indexedDB.deleteDatabase('ops'));
+  const end = await on(del, 'success');
+  const ev = own(new IDBVersionChangeEvent('v', D({ oldVersion: 1, newVersion: 2, bubbles: true })));
+  say('db delete ' + list.length + list[0].name + list[0].version + ' ' + end.oldVersion + end.newVersion + ' ' + ev.oldVersion + ev.newVersion + ev.bubbles);
+  try { indexedDB.cmp(L(L({})), 1); } catch (e) { say('db throws ' + e.name); }
+};
+"#;
+
+/// The lines of `DATABASE_OPERATIONS`.
+const DATABASE_LINES: &[&str] = &[
+    "db upgrade 03 sidtrue2pair btruefalsepair truetruetrues",
+    "db get 2k202k11",
+    "db record x11 xyfalsetruetrue1undefined2-1",
+    "db cursor x1next1truetrue k 5",
+    "db key cursor 1a57 null",
+    "db error ConstraintError donetruetruetrue",
+    "db complete readwriterelaxed2truenull",
+    "db abort trueAbortError",
+    "db versionchange 34",
+    "db blocked 4AbortError",
+    "db delete 1ops3 3null 12true",
+    "db throws DataError",
+];
+
+/// The operations of `navigator.permissions` and of the scheduler for a document and for a worker.
+const PLATFORM_OPERATIONS: &str = r#"
+const platform = async () => {
+  const status = own(await navigator.permissions.query(D({ name: 'persistent-storage' })));
+  say('permission ' + status.name + ' ' + status.state);
+  const c = own(new TaskController(D({ priority: 'background' }))), signal = own(c.signal);
+  const any = own(TaskSignal.any(L(signal), D({ priority: signal })));
+  signal.onprioritychange = (e) => { own(e); say('priority ' + e.previousPriority + ' ' + signal.priority + ' ' + any.priority); };
+  const a = scheduler.postTask(async () => { await scheduler.yield(); say('task yield'); return 1; }, D({ signal }));
+  const b = scheduler.postTask(() => 2, D({ priority: 'user-visible', delay: 1 }));
+  c.setPriority('user-blocking');
+  say('tasks ' + (await a) + (await b));
+  const gone = scheduler.postTask(() => {}, D({ signal }));
+  c.abort('over');
+  try { await gone; } catch (e) { say('task ' + e + ' ' + any.aborted); }
+  say('priority event ' + own(new TaskPriorityChangeEvent('p', D({ previousPriority: 'background' }))).previousPriority);
+};
+"#;
+
+/// The lines of `PLATFORM_OPERATIONS`.
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:
@@ -1491,6 +1604,10 @@ try {
   const fingerRoot = finger.attachShadow(D({ mode: 'open' }));
   fingerRoot.innerHTML = '<p style="margin:0;height:40px"></p>';
   pad.append(finger);
+  databases().catch(P((e) => say('ERROR ' + e + ' ' + e.stack)));
+  platform().catch(P((e) => say('ERROR ' + e + ' ' + e.stack)));
+  const navigation = own(performance.getEntriesByType('navigation')[0]);
+  say('navigation ' + navigation.type + navigation.responseStatus + navigation.toJSON().entryType + performance.timing.domContentLoadedEventStart);
   for (const k of ['touchstart', 'touchend', 'gotpointercapture', 'mouseenter', 'click']) pad.addEventListener(k, P((e) => say('finger ' + k + ' ' + (e.touches ? e.touches.length + ' ' + e.changedTouches[0].target.tagName + ' ' + e.changedTouches[0].pageX : e.pointerType))));
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
@@ -1503,7 +1620,7 @@ fn operations(sweep: bool) -> (String, String) {
     h.page.set_touch_points(5);
     let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
     h.net.respond("GET", &format!("{A}/sweep.js"), ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
-    h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", OPERATIONS.as_bytes()));
+    h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", format!("{DATABASE_OPERATIONS}{PLATFORM_OPERATIONS}{OPERATIONS}").as_bytes()));
     serve(&mut h, "<script src=/sweep.js></script><script src=/operations.js></script>");
     settle(&mut h);
     settle(&mut h);
@@ -1547,6 +1664,9 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
+    for line in DATABASE_LINES.iter().chain(PLATFORM_LINES) {
+        assert!(plain.lines().any(|l| l == *line), "the line '{line}' is not in:\n{plain}");
+    }
     let (hits, swept) = operations(true);
     // The first words are sufficient to find the binding.
     let mut list: Vec<&str> = hits.split(' ').filter(|w| !w.is_empty()).collect();
@@ -1581,6 +1701,22 @@ onclick = async () => {
     say('item ' + got.types.length + ' ' + html.type + ' ' + (await html.text()) + ' ' + item.presentationStyle + ' ' + ClipboardItem.supports('text/html'));
     try { await board.write(L(item, item)); } catch (e) { say('two ' + e.name); }
     try { await item.getType('a/b'); } catch (e) { say('type ' + e.name); }
+    const storage = own(navigator.storage), locks = own(navigator.locks);
+    say('storage ' + (await storage.estimate()).usage + (await storage.persisted()) + (await storage.persist()));
+    const c = own(new AbortController());
+    const first = locks.request('a', D({ mode: 'shared' }), async (lock) => {
+      own(lock);
+      const waits = locks.request('a', D({ signal: c.signal }), () => {});
+      const q = await locks.query();
+      say('locks ' + lock.name + lock.mode + q.held.length + q.pending[0].mode);
+      c.abort('why');
+      try { await waits; } catch (e) { say('lock ' + e); }
+      return locks.request('a', D({ ifAvailable: true }), (l) => 'busy ' + l);
+    });
+    say('lock ' + (await first));
+    const lost = locks.request('b', () => new Promise(() => {}));
+    say('steal ' + (await locks.request('b', D({ steal: true }), () => 'mine')));
+    try { await lost; } catch (e) { say('stolen ' + e.name); }
   } catch (e) {
     say('ERROR ' + e + ' ' + e.stack);
   }
@@ -1596,8 +1732,9 @@ onclick = async () => {
         settle(&mut h);
         h.click(20.0, 20.0);
         settle(&mut h);
+        settle(&mut h);
         let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
-        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\n", "sweep: {sweep}");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\n", "sweep: {sweep}");
         assert_eq!(eval(&mut h, "hits"), "");
     }
 }
@@ -1724,7 +1861,7 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let run = |sweep: bool| {
         let mut h = empty();
         let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
-        h.net.respond("GET", &format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", format!("{sweep_text}\n{WORKER_OPERATIONS}").as_bytes()));
+        h.net.respond("GET", &format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", format!("{sweep_text}\n{DATABASE_OPERATIONS}{PLATFORM_OPERATIONS}{WORKER_OPERATIONS}").as_bytes()));
         serve(&mut h, "");
         eval(&mut h, "var result = null; var w = new Worker('/w.js'); var c = new MessageChannel(); w.onmessage = (e) => { result = e.data; }; w.onerror = (e) => { result = { hits: 'error ' + e.message, out: [] }; }; w.postMessage({ list: [1, 2, 3] }, [c.port1]); 0");
         settle(&mut h);
@@ -1737,6 +1874,9 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "socket 3000 bye true hi 3 one 0", "source two 3 http://a.test", "gzip zzzzzzzzzz", "read a", "byob 2055 113", "blob el", "blob clone w.txt a/b 2 wf",
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
+    }
+    for line in DATABASE_LINES.iter().chain(PLATFORM_LINES) {
+        assert!(plain.lines().any(|l| l == *line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = run(true);
     let mut list: Vec<&str> = hits.split(' ').filter(|w| !w.is_empty()).collect();

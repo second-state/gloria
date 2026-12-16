@@ -284,7 +284,7 @@ pub(crate) fn facts(vm: &mut Vm, v: Value) -> JsResult<Option<(Value, (u32, u32)
 /// Makes an `OffscreenCanvas` object. `like` is the constructor of a `new` expression, if a script called one.
 fn new_offscreen(vm: &mut Vm, like: Option<Value>, width: u32, height: u32, link: Option<Rc<Surface>>) -> R {
     let proto = js(vm).proto("OffscreenCanvas");
-    let target = Box::new(Target { js: Default::default() });
+    let target = Box::new(Target::default());
     let canvas = match like {
         Some(new_target) => vm.create_from_ctor(new_target, proto, ObjectKind::Host(target))?,
         None => vm.new_host_object(proto, target),

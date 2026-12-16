@@ -1043,21 +1043,24 @@
 
   // `performance.timing`: the times of the load of the document, in milliseconds of the wall clock. The times
   // before the document (the request and the response) are the start time: the page does not record them.
-  const start = Math.round(win.performance.timeOrigin);
-  const times = { domLoading: start, domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0 };
-  const wall = () => Math.round(win.performance.timeOrigin + win.performance.now());
+  // The page gives the time origin only after the bindings are there.
+  const start = () => Math.round(win.performance.timeOrigin);
+  // `times` has numbers of `performance.now()`, for the navigation entry too (`common.js`). null: not yet.
+  const times = { domInteractive: null, domContentLoadedEventStart: null, domContentLoadedEventEnd: null, domComplete: null, loadEventStart: null, loadEventEnd: null };
+  const record = (name) => { if (times[name] === null) times[name] = win.performance.now(); };
   doc.addEventListener('readystatechange', () => {
-    if (doc.readyState === 'interactive' && !times.domInteractive) times.domInteractive = wall();
-    if (doc.readyState === 'complete' && !times.domComplete) times.domComplete = wall();
+    if (doc.readyState === 'interactive') record('domInteractive');
+    if (doc.readyState === 'complete') record('domComplete');
   }, true);
-  doc.addEventListener('DOMContentLoaded', () => { times.domContentLoadedEventStart = wall(); setTimer(false, () => { times.domContentLoadedEventEnd = times.domContentLoadedEventEnd || wall(); }, 0, []); }, true);
-  win.addEventListener('load', () => { times.loadEventStart = wall(); setTimer(false, () => { times.loadEventEnd = times.loadEventEnd || wall(); }, 0, []); }, true);
+  doc.addEventListener('DOMContentLoaded', () => { record('domContentLoadedEventStart'); setTimer(false, () => record('domContentLoadedEventEnd'), 0, []); }, true);
+  win.addEventListener('load', () => { record('loadEventStart'); setTimer(false, () => { record('loadEventEnd'); S.navigationEnds(); }, 0, []); }, true);
+  S.navigationEntry(times);
   const timing = {};
-  for (const name of ['navigationStart', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd']) {
-    Object.defineProperty(timing, name, { get: () => start, enumerable: true });
+  for (const name of ['navigationStart', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd', 'domLoading']) {
+    Object.defineProperty(timing, name, { get: start, enumerable: true });
   }
   for (const name of ['unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'secureConnectionStart']) Object.defineProperty(timing, name, { get: () => 0, enumerable: true });
-  for (const name of Object.keys(times)) Object.defineProperty(timing, name, { get: () => times[name], enumerable: true });
+  for (const name of Object.keys(times)) Object.defineProperty(timing, name, { get: () => (times[name] === null ? 0 : Math.round(start() + times[name])), enumerable: true });
   Object.defineProperty(timing, 'toJSON', { value() { return { ...this }; } });
   Object.defineProperty(win.performance, 'timing', { get: () => timing, enumerable: true, configurable: true });
 })

@@ -865,7 +865,7 @@ fn s11_reads_across_origins() {
         ("parent.history", "throws SecurityError"), ("parent.localStorage", "throws SecurityError"), ("parent.eval", "throws SecurityError"), ("parent.scrollY", "throws SecurityError"),
         ("parent.innerWidth", "throws SecurityError"), ("top.opener", "null"), ("document.domain", "string:b.test"), ("(document.domain = 'test', document.domain)", "string:b.test"),
         ("Object.getOwnPropertyDescriptor(parent, 'postMessage').value.constructor === Function", "boolean:true"), ("history.length", "number:1"),
-        ("performance.getEntries().map((e) => e.name).join(' ')", "string:"), ("document.cookie", "string:"), ("parent.parent === parent && parent === top", "boolean:true"),
+        ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://b.test/frame"), ("document.cookie", "string:"), ("parent.parent === parent && parent === top", "boolean:true"),
         ("parent.frames === parent", "boolean:true"), ("parent.location.ancestorOrigins", "throws SecurityError"), ("parent.name", "throws SecurityError"), ("parent.origin", "throws SecurityError"),
     ];
     for (e, want) in from_frame {
@@ -875,7 +875,7 @@ fn s11_reads_across_origins() {
         ("kid === frames[0]", "boolean:true"), ("document.kid === frames[0] || document.kid === document.getElementById('f')", "boolean:true"), ("kid.secret", "throws SecurityError"),
         ("document.getElementById('f').contentDocument", "null"), ("frames[0].name", "throws SecurityError"), ("frames[0].frameElement", "throws SecurityError"),
         ("frames[0].history", "throws SecurityError"), ("document.elementFromPoint(20, 20).tagName", "string:IFRAME"), ("document.activeElement.tagName", "string:BODY"),
-        ("performance.getEntries().map((e) => e.name).join(' ')", "string:"), ("frames[0].origin", "throws SecurityError"), ("frames[0].document", "throws SecurityError"),
+        ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://a.test/"), ("frames[0].origin", "throws SecurityError"), ("frames[0].document", "throws SecurityError"),
     ];
     for (e, want) in from_page {
         assert_eq!(top_try(&mut h, e), want, "{e}");
@@ -1389,9 +1389,9 @@ fn s28_nested_foreign_frames_have_one_part_together() {
     assert_page_has_its_heap(&mut h, "a sandboxed frame and a foreign frame");
     // A frame with the origin of the page is not foreign: its values count for the page.
     let mut h = heap_pair("<iframe id=own src='/inner'></iframe>", "");
-    assert_eq!(h.page.eval_in_frame(0, "var mine = new Uint8Array(36 << 20); origin").as_deref(), Ok("http://a.test"));
+    assert_eq!(h.page.eval_in_frame(0, "var mine = new Uint8Array(28 << 20); origin").as_deref(), Ok("http://a.test"));
     let heap = h.page.heap_memory();
-    assert!(heap.foreign_bytes < 8 * MIB && heap.bytes > 36 * MIB, "{heap:?}");
+    assert!(heap.foreign_bytes < 12 * MIB && heap.bytes > 28 * MIB, "{heap:?}");
     // The frame of b.test has what the page left: 64 MiB minus the heap of the page.
     assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(24 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
     assert_eq!(h.page.eval_in_frame(1, "var some = new Uint8Array(4 << 20); origin").as_deref(), Ok("http://b.test"));

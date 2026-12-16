@@ -307,6 +307,22 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `BroadcastChannel` is done for the documents of a page, of its frames, and of its workers (`crates/gloria/src/broadcast.rs`,
   `js/broadcast.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "BroadcastChannel"; tests: `tests/broadcast_channel.rs`).
   Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
+- IndexedDB is done for documents and workers (`crates/gloria/src/idb/`, `js/idb.rs`, `js/indexeddb.js`;
+  `docs/browser-design.md`, section 9, "IndexedDB"; tests: `tests/indexed_db.rs`, `tests/indexed_db_security.rs`).
+  All state is in Rust, and the host has a handle (`Page::set_databases`, `Databases::snapshot`, `load`). The cases of
+  `tests/idb/cases.js` run in Chrome too: after a change of a case, write `cases.txt` again with `tests/idb/chrome.py`.
+  A value is the text of `S.packData`: a change of the format of the structured clone must still read the old texts
+  (a host keeps them), and `idb/record.rs` reads that text. The microtasks of a task run through `js::run_jobs`,
+  which ends the new transactions: do not call `promise::run_jobs` of the engine in a new place. An operation that holds
+  bytes of a script must own a `store::Hold`.
+- `navigator.locks`, `navigator.storage`, and `navigator.permissions` are done (`crates/gloria/src/locks.rs`, `js/platform.rs`,
+  `js/platform.js`; `docs/browser-design.md`, section 9, "Web Locks, the storage manager, and the permissions"; tests:
+  `tests/platform.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
+  scope of a lock from `page::Core`. A new permission of `navigator.permissions` must be one that Gloria has, with
+  the answer that the feature gives.
+- `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
+  `docs/browser-design.md`, section 9, "The scheduler and the navigation entry"; tests: `tests/platform.rs`). A part of the
+  bindings that needs a task of its own calls `S.soon`, not `S.setTimer`: it has no limit of 4 ms.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network
