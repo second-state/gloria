@@ -2,6 +2,7 @@
 //! and the switch of the observers of the layout.
 
 use super::{arg, core, string, R};
+use crate::css::feature_values::FeatureValuesRule;
 use crate::dom::DomTree;
 use crate::page::LogLevel;
 use gloria_js::{ObjId, Value, Vm};
@@ -267,6 +268,58 @@ fn counter_rule_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     }
 }
 
+/// `$.featureRule(text)`: the normal form of an `@font-feature-values` rule, or `null` if the text is not such a rule.
+fn feature_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let text = FeatureValuesRule::from_text(&text).map(|rule| rule.css_text());
+    Ok(text_or_null(vm, text.as_deref()))
+}
+
+/// `$.featureFamilies(text, families)`: the families of the rule, or the text of the rule with other families.
+fn feature_families(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let Some(rule) = FeatureValuesRule::from_text(&text) else { return Ok(Value::NULL) };
+    if args.len() < 2 {
+        return Ok(vm.str(&rule.families_text()));
+    }
+    let families = string(vm, arg(args, 1))?;
+    super::count_css(vm, families.len())?;
+    Ok(vm.str(&rule.with_families(&families).css_text()))
+}
+
+/// `$.featureValues(text, block)`: an array with the name and the array of the values for each entry of a block.
+fn feature_values(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let block = string(vm, arg(args, 1))?;
+    let Some(rule) = FeatureValuesRule::from_text(&text) else { return Ok(Value::NULL) };
+    let mut entries = Vec::new();
+    for (name, values) in rule.names(&block) {
+        let name = vm.str(name);
+        let values = vm.new_array(values.iter().map(|v| Value::num(f64::from(*v))).collect());
+        entries.push(Value::obj(vm.new_array(vec![name, Value::obj(values)])));
+    }
+    Ok(Value::obj(vm.new_array(entries)))
+}
+
+/// `$.featureValuesSet(text, block, name, ...values)`: the text of the rule with other values of a name. Without values, the
+/// name goes away; without a name, the block is empty.
+fn feature_values_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let block = string(vm, arg(args, 1))?;
+    let Some(mut rule) = FeatureValuesRule::from_text(&text) else { return Ok(Value::NULL) };
+    if args.len() < 3 {
+        rule.clear(&block);
+    } else {
+        let name = string(vm, args[2])?;
+        let mut values = Vec::new();
+        for v in &args[3..] {
+            values.push(vm.to_number(*v)? as u32);
+        }
+        rule.set(&block, &name, &values);
+    }
+    Ok(vm.str(&rule.css_text()))
+}
+
 /// `$.randomBytes(count)`: an ArrayBuffer with bytes from the entropy of the host (`host::Entropy`).
 fn random_bytes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let count = (vm.to_number(arg(args, 0))? as usize).min(65536);
@@ -360,7 +413,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("ruleList", 2, rule_list), ("ruleOne", 2, rule_one), ("ruleSelector", 2, rule_selector), ("keyText", 1, key_text), ("pageText", 1, page_text), ("mediaList", 1, media_list), ("blockText", 2, block_text), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("featureRule", 1, feature_rule), ("featureFamilies", 2, feature_families), ("featureValues", 2, feature_values), ("featureValuesSet", 3, feature_values_set), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("ruleList", 2, rule_list), ("ruleOne", 2, rule_one), ("ruleSelector", 2, rule_selector), ("keyText", 1, key_text), ("pageText", 1, page_text), ("mediaList", 1, media_list), ("blockText", 2, block_text), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

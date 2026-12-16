@@ -852,7 +852,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let (s, e) = if style.flex_wrap == FlexWrap::WrapReverse { lines[lines.len() - 1] } else { lines[0] };
     let shown_first = if matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) { e.saturating_sub(1) } else { s };
     let leader = (s..e).find(|i| on_baseline(items[*i].b, style, false)).unwrap_or(shown_first);
+    let (last_s, last_e) = if style.flex_wrap == FlexWrap::WrapReverse { lines[0] } else { lines[lines.len() - 1] };
+    let shown_last = if shown_first == s { last_e.saturating_sub(1) } else { last_s };
+    let trailer = (last_s..last_e).rev().find(|i| on_baseline(items[*i].b, style, true)).unwrap_or(if row { last_s } else { shown_last });
     let mut first_baseline = None;
+    let mut end_baseline = None;
     for (index, item) in items.into_iter().enumerate() {
         let Some(mut f) = item.frag else { continue };
         let (x, y) = if row { (item.main_pos, item.cross_pos) } else { (item.cross_pos, item.main_pos) };
@@ -875,6 +879,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         if index == leader {
             first_baseline = Some(f.rect.y + f.as_box().and_then(|bf| bf.first_baseline).unwrap_or(f.rect.height));
         }
+        if index == trailer {
+            end_baseline = Some(f.rect.y + f.as_box().and_then(|bf| bf.end_baseline.or(bf.last_baseline)).unwrap_or(f.rect.height));
+        }
         for mut e in item.abs {
             e.pos.x += f.rect.x;
             e.pos.y += f.rect.y;
@@ -885,6 +892,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     if let Some(bf) = frag.as_box_mut() {
         bf.first_baseline = first_baseline;
         bf.last_baseline = first_baseline;
+        bf.end_baseline = end_baseline;
     }
     frag
 }

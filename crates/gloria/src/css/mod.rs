@@ -9,6 +9,7 @@ pub mod container;
 pub mod counter;
 pub(crate) mod custom;
 pub mod declarations;
+pub(crate) mod feature_values;
 pub mod font_face;
 pub mod grid;
 pub(crate) mod invalidate;

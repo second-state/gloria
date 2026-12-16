@@ -12,7 +12,7 @@ pub struct FontProps {
     pub stretch: FontStretch,
     pub ligatures: Variant,
     pub caps: Variant,
-    pub alternates: Variant,
+    pub alternates: Alternates,
     pub numeric: Variant,
     pub east_asian: Variant,
     pub position: Variant,
@@ -32,7 +32,7 @@ impl FontProps {
             stretch: FontStretch(100.0),
             ligatures: Variant(0),
             caps: Variant(0),
-            alternates: Variant(0),
+            alternates: Alternates::default(),
             numeric: Variant(0),
             east_asian: Variant(0),
             position: Variant(0),
@@ -48,7 +48,9 @@ impl FontProps {
     }
 
     pub(super) fn list_bytes(&self) -> usize {
-        [&self.features, &self.variations].into_iter().flat_map(|l| &l.0).map(|l| super::part(l, std::mem::size_of_val::<[_]>(l))).sum()
+        let names = |l: &Rc<AlternateNames>| super::part(l, l.iter().map(|(_, names)| size_of::<(Alternate, Vec<Rc<str>>)>() + names.iter().map(|n| size_of::<Rc<str>>() + n.len()).sum::<usize>()).sum());
+        let features = self.alternates.features.as_ref().map_or(0, |l| super::part(l, size_of_val::<[_]>(l)));
+        self.alternates.names.as_ref().map_or(0, names) + features + [&self.features, &self.variations].into_iter().flat_map(|l| &l.0).map(|l| super::part(l, std::mem::size_of_val::<[_]>(l))).sum::<usize>()
     }
 
     /// What the host gets for these properties. `None`: each property has its initial value, or it is a property
@@ -60,11 +62,15 @@ impl FontProps {
             FontKerning::Normal => features.push((*b"kern", 1)),
             FontKerning::None => features.push((*b"kern", 0)),
         }
-        for variant in [self.ligatures, self.caps, self.alternates, self.numeric, self.east_asian, self.position] {
+        for variant in [self.ligatures, self.caps, self.numeric, self.east_asian, self.position] {
             for (_, list) in variant.words() {
                 features.extend(list.iter().map(|(tag, value)| (**tag, *value)));
             }
         }
+        if self.alternates.names.as_ref().is_some_and(|l| l.iter().any(|(kind, _)| *kind == Alternate::HistoricalForms)) {
+            features.push((*b"hist", 1));
+        }
+        features.extend(self.alternates.features.iter().flat_map(|l| l.iter()));
         // `font-feature-settings` is last: it overrides the other properties (section 7.2).
         features.extend(self.features.list().iter().map(|(tag, value)| (*tag, *value as u32)));
         let settings = FontSettings {
@@ -109,7 +115,7 @@ pub struct Variant(pub u64);
 type Features = &'static [(&'static [u8; 4], u32)];
 
 /// The keywords of the `font-variant-*` properties with their OpenType features.
-const WORDS: [(&str, Features); 35] = [
+const WORDS: [(&str, Features); 34] = [
     ("none", &[(b"liga", 0), (b"clig", 0), (b"dlig", 0), (b"hlig", 0), (b"calt", 0)]),
     ("common-ligatures", &[(b"liga", 1), (b"clig", 1)]),
     ("no-common-ligatures", &[(b"liga", 0), (b"clig", 0)]),
@@ -125,7 +131,6 @@ const WORDS: [(&str, Features); 35] = [
     ("all-petite-caps", &[(b"c2pc", 1), (b"pcap", 1)]),
     ("unicase", &[(b"unic", 1)]),
     ("titling-caps", &[(b"titl", 1)]),
-    ("historical-forms", &[(b"hist", 1)]),
     ("lining-nums", &[(b"lnum", 1)]),
     ("oldstyle-nums", &[(b"onum", 1)]),
     ("proportional-nums", &[(b"pnum", 1)]),
@@ -164,6 +169,81 @@ impl FromSv for Variant {
             return Some(Variant(0));
         }
         text.split(' ').map(|word| WORDS.iter().position(|w| w.0 == word).map(|i| 1 << i)).try_fold(0, |bits, bit| Some(bits | bit?)).map(Variant)
+    }
+}
+
+/// The parts of `font-variant-alternates` in the order of their text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Alternate {
+    Stylistic,
+    HistoricalForms,
+    Styleset,
+    CharacterVariant,
+    Swash,
+    Ornaments,
+    Annotation,
+}
+
+impl Alternate {
+    fn name(self) -> &'static str {
+        match self {
+            Alternate::Stylistic => "stylistic",
+            Alternate::HistoricalForms => "historical-forms",
+            Alternate::Styleset => "styleset",
+            Alternate::CharacterVariant => "character-variant",
+            Alternate::Swash => "swash",
+            Alternate::Ornaments => "ornaments",
+            Alternate::Annotation => "annotation",
+        }
+    }
+}
+
+/// The functions of `font-variant-alternates` with their names. `historical-forms` has no names.
+pub type AlternateNames = [(Alternate, Vec<Rc<str>>)];
+
+/// `font-variant-alternates`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Alternates {
+    /// `None` is `normal`.
+    pub names: Option<Rc<AlternateNames>>,
+    /// The features that the `@font-feature-values` rules give to the names. The cascade finds them.
+    pub features: Option<Rc<[([u8; 4], u32)]>>,
+}
+
+impl Alternates {
+    /// The text of a list of parts.
+    pub(crate) fn text_of(list: &AlternateNames) -> String {
+        let one = |(kind, names): &(Alternate, Vec<Rc<str>>)| {
+            let mut out = kind.name().to_string();
+            for (i, name) in names.iter().enumerate() {
+                out.push_str(if i == 0 { "(" } else { ", " });
+                let _ = cssparser::serialize_identifier(name, &mut out);
+            }
+            if names.is_empty() { out } else { out + ")" }
+        };
+        list.iter().map(one).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The computed value. Chrome has `styleset()` and `character-variant()` at the end here.
+    pub fn text(&self) -> String {
+        let Some(list) = &self.names else { return "normal".to_string() };
+        let (last, first): (Vec<_>, Vec<_>) = list.iter().cloned().partition(|(kind, _)| matches!(kind, Alternate::Styleset | Alternate::CharacterVariant));
+        Alternates::text_of(&[first, last].concat())
+    }
+
+    /// True if a function names values of a rule.
+    pub(crate) fn has_functions(&self) -> bool {
+        self.names.as_ref().is_some_and(|l| l.iter().any(|(_, names)| !names.is_empty()))
+    }
+}
+
+impl FromSv for Alternates {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Alternates> {
+        match sv {
+            Sv::Kw(_) => Some(Alternates::default()),
+            Sv::Alternates(list) => Some(Alternates { names: Some(list.clone()), features: None }),
+            _ => None,
+        }
     }
 }
 

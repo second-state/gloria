@@ -711,7 +711,10 @@ Each rule of a sheet has an object of the class of CSSOM, also the rules in the 
   engine does not print.
 - **A `CSSFunctionRule`** has `name`, `getParameters()`, and `returnType`. The declarations in its block are
   `CSSFunctionDeclarations` objects. The interface of their `style` is `CSSStyleDeclaration`, not `CSSFunctionDescriptors`.
-- **Not implemented:** `CSSFontFeatureValuesRule` and the descriptor `size` of `@page`. Chrome drops an `@import` rule with
+- **A `CSSFontFeatureValuesRule`** has `fontFamily` and one map for each block (`styleset`, `swash`, and the others). Each
+  operation of a map reads the text of the rule and makes a new one (`$.featureValues`, `$.featureValuesSet`). The order of the
+  names is the order of the text; Chrome has no fixed order. `set` with too many numbers or with an empty list changes nothing.
+- **Not implemented:** the descriptor `size` of `@page`. Chrome drops an `@import` rule with
   a `supports()` condition that is false; here the rule stays, and its `styleSheet` is `null`.
   `@page` and `@namespace` have objects, and they change nothing on the page. `@document` is a plain `CSSRule`.
 
@@ -970,13 +973,14 @@ has the rules for the third dimension.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
 `::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::first-line` ("The first line" below), `::highlight(name)` (section 7, "The highlights of scripts"), `::file-selector-button`
-(section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
+(section 12), `::-webkit-scrollbar` with its parts (section 6, "Overflow and scrolling"), and `::details-content`. The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 More properties, which the survey of CSS found: `animation-composition`, `background-blend-mode`, `background-position-x`,
 `background-position-y`, the old flexible box (`-webkit-box-align`, `-webkit-box-direction`, `-webkit-box-flex`,
 `-webkit-box-ordinal-group`, `-webkit-box-pack`), `box-decoration-break`, `empty-cells`, `-webkit-text-security`,
-`-webkit-text-stroke-width`, `-webkit-text-stroke-color`, `-webkit-user-drag`, the motion path (section 7), and the geometry of SVG
+`-webkit-text-stroke-width`, `-webkit-text-stroke-color`, `-webkit-user-drag`, `initial-letter`, `text-autospace`, `baseline-source`,
+`ruby-overhang`, `text-decoration-inset`, the motion path (section 7), and the geometry of SVG
 (`cx`, `cy`, `x`, `y`, `r`, `rx`, `ry`, `d`; `svg::inline::fill_geometry` gives them the attributes of the element).
 `properties::WEBKIT_ALIASES` has the names with the prefix `-webkit-`: the ones of Chrome.
 
@@ -1010,10 +1014,13 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
   (`animation-timeline`, `animation-range-*`, `scroll-timeline-*`, `view-timeline-*`, `timeline-*`, `animation-trigger`,
   `trigger-scope`), the scroll markers (`scroll-marker-group`, `scroll-target-group`, `scroll-initial-target`), the paged
   media (`page`, `size`, `page-orientation`), and MathML (`math-depth`, `math-shift`, `math-style`).
-- With an effect: `font-palette`, `-webkit-user-modify`,
-  `initial-letter`, `text-autospace`, `text-spacing-trim`,
-  `font-variant-emoji`, `baseline-source`, `color-interpolation`, `ruby-overhang`, `reading-flow`, `reading-order`,
-  `caret-animation`, `caret-shape`, `text-decoration-inset`, `text-fit`, `overlay`, `flex-line-count`,
+- With an effect, and the Text interface does not give what they need. `font-palette` with `@font-palette-values` needs the
+  color tables of the font: the host draws the glyphs, and `TextHost` has no color glyphs. `font-variant-emoji` needs the choice
+  between the text font and the emoji font for one character: the host selects the fallback font. `text-spacing-trim` needs to
+  know if the font has the features `halt` and `chws`: without them, Chrome trims nothing, and the page cannot ask the host.
+- With an effect, and the layout does not have it: `text-fit`. It needs a second layout of the lines with another font size.
+- With an effect: `-webkit-user-modify`, `color-interpolation`, `reading-flow`, `reading-order`,
+  `caret-animation`, `caret-shape`, `overlay`, `flex-line-count`,
   `frame-sizing`, `scroll-axis-lock`, `-webkit-text-combine`, `-webkit-border-horizontal-spacing`,
   `-webkit-border-vertical-spacing`, and the parts of `-webkit-transform-origin-*` and `-webkit-perspective-origin-*`.
 
@@ -1767,6 +1774,19 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
     Thus they are not overflow. Spaces that do not have their full width are a text fragment of their own, and a
     caret or a selection in them is at the end of the line (`TextLeaf::scaled` in `editing/geom.rs`).
   - Not done: U+3000 and the other space separators do not hang in the inline layout. U+3000 hangs in a `textarea`.
+- `text-autospace: normal` (CSS Text 4, section 8.1; `layout/inline/autospace.rs`): one eighth of the font size is between an
+  ideograph and a letter or a digit of another script. The space is `Unit::Soft`, and it goes away at the end of a line. The
+  initial value is `no-autospace`, as in Chrome. There is no space between the base of a ruby and the text after it.
+- `baseline-source` (CSS Inline 3, section 4.2.1): a box in a line gives its first or its last baseline. Each layout mode
+  records the last one in `BoxFrag::end_baseline`. `vertical-align` is its shorthand: it sets the initial value.
+  Limit: a block container whose last child is a flex container gives its first baseline.
+- `initial-letter` (CSS Inline 3, section 7) has an effect on `::first-letter` only, as in Chrome. The cascade calculates the font
+  size and the line height from the metrics of the two fonts (`InitialBox`): the capital goes from the top of the capitals of
+  the first line to the baseline of the last line. The box is a float (`DerivedPart::Initial` of `layout/tree.rs`) with the
+  height of its lines. With `raise` or with a smaller number of lines, the first line of the block starts lower.
+  The tests are `crates/gloria/tests/text_lines.rs` and `initial-letter.html` of `crates/gloria-ref/tests/chrome`. The differences
+  from Chrome: `getClientRects` of a range gives the rectangle of the large letter (Chrome gives the small one), a word that is wider
+  than the room next to the letter goes below the letter, and a block formatting context is as high as the letter.
 - `text-wrap-style: balance` (CSS Text 4, section 5.2; `balanced_width` in `layout/inline.rs`; tests:
   `tests/text_balance.rs`, `tests/pages/text-balance.html`): the lines of a paragraph have about the same width.
   A forced line break ends a paragraph, and each paragraph is balanced alone.
@@ -2380,6 +2400,9 @@ all other text.
 - `place_pairs` lays out each annotation with its max-content width. The width of a pair is the width of its widest
   part. The narrower parts get `Unit::Gap` units as `ruby-align` says. A justification opportunity is at each space
   and at the two sides of each wide character (`linebreak::is_wide`); Latin text has none, so it is in the middle.
+- `ruby-overhang: auto` (the initial value): an annotation that is wider than its base goes over the text next to the pair, and
+  not over an annotation, another box, or the end of the line. The part is at most the room next to the base, one half of the
+  font size of the annotation, and one half of the width of the text (`ruby::overhang`).
 - The line breaks before a pair if the text permits a break before the first character of the base. It does not
   break in a pair. A forced line break in a base or in an annotation does nothing.
 - The annotations do not change the height of the line if `line-height` of the `ruby` element has room for the
@@ -2412,8 +2435,7 @@ the right side for `right`; the overline is then at the left side.
 
 The limits:
 
-- `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are not done: they do not parse. An
-  annotation that is wider than its base makes the pair wide, and it does not go over the text next to the pair.
+- `ruby-merge` and `ruby-position: inter-character` are not done: they do not parse.
 - An annotation with the same text as its base shows (the specification hides it).
 - `rtc` and `rbc` give only their styles to their content. They have no fragment, so their borders, their
   backgrounds, and `getBoundingClientRect` show nothing.
@@ -2949,6 +2971,12 @@ A page that does not use them makes no settings, and a host that does not implem
   it has priority.
 - `TextHost::font_abilities` says which parts the host reads. `CSS.supports` is false for a property whose part the host
   does not read (`properties::FONT_ABILITIES`). The abilities are those of the last page that the thread made.
+- The functions of `font-variant-alternates` (`styleset(a)`, `swash(b)`, and the others) name numbers of an
+  `@font-feature-values` rule (`css/feature_values.rs`). The cascade finds them and keeps the features in the style
+  (`Alternates::features`): `ss01`, `cv01`, `swsh` with `cswh`, `salt`, `ornm`, `nalt`. The rules of the shadow tree of the
+  element are before the rules of the document. The page does not know which font the host selects for a character: the first
+  family of `font-family` that has a rule gives the numbers for all the text. A function has at most 100 names, and the
+  rules of a tree have at most 10,000 names.
 - `font-stretch` selects a face of the page (`@font-face` with `font-stretch`) before the style and the weight
   (`font::rank`), so it has an effect also if the host does not read the width of its own fonts.
 - `font-size-adjust` is in the page: the x-height of `TextHost::metrics` gives a factor for the size. `PageText` gives
@@ -4223,6 +4251,9 @@ place and one thickness across its children. `paint/decoration.rs` makes the ite
 - `text-decoration-skip-ink`: the underline has gaps where a glyph crosses it. The page reads the glyphs from
   `TextHost::outline`, so a host without outlines gets a line without gaps. `auto` has no gaps below text with
   ideographs, kana, or hangul. `Core::ink` keeps the gaps of 1024 texts. Upright text and an overline have no gaps.
+- `text-decoration-inset` moves the ends of the lines of a box (`layout/inline/insets.rs` writes `TextFrag::insets` after the
+  layout of the lines): the start is at the first piece of the box, and the end is at its last piece. `auto` is one half of
+  the thickness, from 1px to 2px. Limit: an inline box that a block cuts has the insets at each part.
 - The shape of a wave is not in the clip of `background-clip: text`.
 
 The sizes are the ones of Chrome. The tests are in `crates/gloria/tests/text_props.rs`.
@@ -7187,7 +7218,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - For vertical writing modes, the parts that are not done are in section 6, "Vertical writing". For bidirectional
   text, the parts of `direction: rtl` that are not done are in section 6, "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
   and Myanmar text without spaces.
-- For fonts: `font-variant-emoji`, `font-palette`, `font-language-override`, the functions of `font-variant-alternates`, and the
+- For fonts: `font-variant-emoji`, `font-palette`, `font-language-override`, and the
   metrics of `font-size-adjust` other than `ex-height`. Font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
   "Web fonts", the descriptors `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts").
@@ -7604,7 +7635,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |

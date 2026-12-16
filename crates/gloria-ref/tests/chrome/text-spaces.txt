@@ -1,0 +1,108 @@
+text-autospace normal true
+text-autospace no-autospace true
+text-autospace auto false
+text-autospace ideograph-alpha false
+text-autospace first false
+text-autospace last false
+text-autospace none false
+text-autospace spaces false
+text-autospace first last false
+baseline-source normal false
+baseline-source no-autospace false
+baseline-source auto true
+baseline-source ideograph-alpha false
+baseline-source first true
+baseline-source last true
+baseline-source none false
+baseline-source spaces false
+baseline-source first last false
+ruby-overhang normal false
+ruby-overhang no-autospace false
+ruby-overhang auto true
+ruby-overhang ideograph-alpha false
+ruby-overhang first false
+ruby-overhang last false
+ruby-overhang none true
+ruby-overhang spaces true
+ruby-overhang first last false
+- 中AAA中 = 105 0-105
+- 中 A中 = 72.5 0-72.5
+- 中<b>A</b>中 = 65 0-22.5 22.5-45 45-65
+- 中<b style="padding:0 3px">A</b>中 = 71 0-22.5 25.5-48 51-71
+- 中<b style="font-size:40px">A</b>中 = 87.5 0-22.5 22.5-67.5 67.5-87.5
+- 中<b style="text-autospace:no-autospace">A</b>中 = 60 0-20 20-40 40-60
+text-autospace:no-autospace 中A中 = 60 0-60
+- 中A<br>中A = 42.5 0-42.5 0-42.5
+- 中。A、中(A) = 133.3 0-133.3
+- 가AかAカAｶａA = 179.8 0-179.8
+- 中<span style="display:inline-block;width:4px"></span>A = 44 0-20 24-44
+white-space:normal 中中中AAA中中 = 125 0-122.5 0-40
+white-space:normal 中中中AAA中中 = 115 0-60 0-102.5
+white-space:normal 中中中AAA中中 = 62 0-60 0-60 0-40
+white-space:normal;text-align:right 中中中A中中 = 85 2.5-85 45-85
+letter-spacing:2px 中A中 = 71 0-71
+text-autospace:no-autospace; 中中<ruby>A<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace; 中中<ruby>AA<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace; 中中<ruby>中中<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace; 中中<ruby>中中中<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace;ruby-align:center 中中<ruby>A<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace;ruby-align:center 中中<ruby>AA<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace;ruby-align:center 中中<ruby>中中<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace;ruby-align:center 中中<ruby>中中中<rt>AAAAAAAAAA</rt></ruby>中中 = 170 0-40 35-135 130-170
+text-autospace:no-autospace;ruby-align:start 中中<ruby>A<rt>AAAAAAAAAA</rt></ruby>中中 = 175 0-40 40-140 135-175
+text-autospace:no-autospace;ruby-align:start 中中<ruby>AA<rt>AAAAAAAAAA</rt></ruby>中中 = 175 0-40 40-140 135-175
+text-autospace:no-autospace;ruby-align:start 中中<ruby>中中<rt>AAAAAAAAAA</rt></ruby>中中 = 175 0-40 40-140 135-175
+text-autospace:no-autospace;ruby-align:start 中中<ruby>中中中<rt>AAAAAAAAAA</rt></ruby>中中 = 175 0-40 40-140 135-175
+ruby-align:space-between 中中<ruby>中中<rt>AAAAA</rt></ruby>中中 = 130 0-40 40-90 90-130
+- AAAA<ruby>A<rt>AAA</rt></ruby> AAAA = 190 0-80 75-105 100-190
+- AAAA<b><ruby>A<rt>AAAAA</rt></ruby></b>AAAA = 200 0-80 75-125 120-200
+- AAAA<b style="padding:0 3px"><ruby>A<rt>AAAAA</rt></ruby></b>AAAA = 206 0-80 78-128 126-206
+- A<ruby>A<rt>AAAAA</rt></ruby>A = 80 0-20 15-65 60-80
+- AAAA<ruby>A<rt style="font-size:20px">AAAAA</rt></ruby>AAAA = 240 0-80 70-170 160-240
+- AAAA<ruby>A<rt style="padding:0 10px">AA</rt></ruby>AAAA = 190 0-80 85-105 110-190
+ruby-overhang:spaces AAAA <ruby>A<rt>AAAAA</rt></ruby> AAAA = 210 0-90 80-130 120-210
+ruby-overhang:spaces AAAA<ruby>A<rt>AAAAA</rt></ruby>AAAA = 210 0-80 80-130 130-210
+ruby-overhang:none AAAA<ruby>A<rt>AAAAA</rt></ruby>AAAA = 210 0-80 80-130 130-210
+- AAAA<ruby>A<rt>AAAAA</rt></ruby><br>AAAA = 125 0-80 75-125 0-80
+- <ruby>A<rt>AAAAA</rt></ruby><ruby>A<rt>AAAAA</rt></ruby> = 100 0-50 50-100
+- AA<span style="display:inline-block;width:20px"></span><ruby>A<rt>AAAAA</rt></ruby>AA = 145 0-40 60-110 105-145
+white-space:normal AA <ruby>A<rt>AAAAA</rt></ruby> AA = 100 0-50 45-95 0-40
+white-space:normal AA <ruby>A<rt>AAAAA</rt></ruby> AA = 70 0-40 0-50 0-40
+baseline  <i style="display:inline-block">A<br>A<br>A</i> = -106 120
+baseline  <i style="display:inline-flex;flex-wrap:wrap;width:10px"><u>A</u><u>A</u><u>A<br>A</u></i> = -26 160
+baseline  <i style="display:inline-flex;flex-direction:column"><u>A</u><u>A</u><u>A<br>A</u></i> = -26 160
+baseline  <i style="display:inline-grid"><u>A</u><u>A</u><u>A<br>A</u></i> = -26 160
+baseline  <i style="display:inline-table"><u style="display:table-row"><s style="display:table-cell">A</s></u><u style="display:table-row"><s style="display:table-cell">A<br>A</s></u></i> = -26 120
+baseline  <i style="display:inline-block"><u style="display:flex;flex-direction:column"><s>A</s><s>A</s></u></i> = -26 80
+baseline  <i style="display:inline-block;overflow:hidden">A<br>A</i> = -80 94
+baseline  <i style="display:inline-block;height:20px;width:5px"></i> = -20 40
+baseline baseline-source:first <i style="display:inline-block">A<br>A<br>A</i> = -26 120
+baseline baseline-source:first <i style="display:inline-flex;flex-wrap:wrap;width:10px"><u>A</u><u>A</u><u>A<br>A</u></i> = -26 160
+baseline baseline-source:first <i style="display:inline-flex;flex-direction:column"><u>A</u><u>A</u><u>A<br>A</u></i> = -26 160
+baseline baseline-source:first <i style="display:inline-grid"><u>A</u><u>A</u><u>A<br>A</u></i> = -26 160
+baseline baseline-source:first <i style="display:inline-table"><u style="display:table-row"><s style="display:table-cell">A</s></u><u style="display:table-row"><s style="display:table-cell">A<br>A</s></u></i> = -26 120
+baseline baseline-source:first <i style="display:inline-block"><u style="display:flex;flex-direction:column"><s>A</s><s>A</s></u></i> = -26 80
+baseline baseline-source:first <i style="display:inline-block;overflow:hidden">A<br>A</i> = -26 80
+baseline baseline-source:first <i style="display:inline-block;height:20px;width:5px"></i> = -20 40
+baseline baseline-source:last <i style="display:inline-block">A<br>A<br>A</i> = -106 120
+baseline baseline-source:last <i style="display:inline-flex;flex-wrap:wrap;width:10px"><u>A</u><u>A</u><u>A<br>A</u></i> = -146 160
+baseline baseline-source:last <i style="display:inline-flex;flex-direction:column"><u>A</u><u>A</u><u>A<br>A</u></i> = -146 160
+baseline baseline-source:last <i style="display:inline-grid"><u>A</u><u>A</u><u>A<br>A</u></i> = -146 160
+baseline baseline-source:last <i style="display:inline-table"><u style="display:table-row"><s style="display:table-cell">A</s></u><u style="display:table-row"><s style="display:table-cell">A<br>A</s></u></i> = -66 120
+baseline baseline-source:last <i style="display:inline-block;overflow:hidden">A<br>A</i> = -66 80
+baseline baseline-source:last <i style="display:inline-block;height:20px;width:5px"></i> = -20 40
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-block">A<br>A<br>A</i> = -110 124
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-flex;flex-wrap:wrap;width:10px"><u>A</u><u>A</u><u>A<br>A</u></i> = -30 160
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-flex;flex-direction:column"><u>A</u><u>A</u><u>A<br>A</u></i> = -30 160
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-grid"><u>A</u><u>A</u><u>A<br>A</u></i> = -30 160
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-table"><u style="display:table-row"><s style="display:table-cell">A</s></u><u style="display:table-row"><s style="display:table-cell">A<br>A</s></u></i> = -30 120
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-block"><u style="display:flex;flex-direction:column"><s>A</s><s>A</s></u></i> = -30 80
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-block;overflow:hidden">A<br>A</i> = -84 98
+baseline baseline-source:first;vertical-align:4px <i style="display:inline-block;height:20px;width:5px"></i> = -24 40
+baseline baseline-source:last;vertical-align:middle <i style="display:inline-block">A<br>A<br>A</i> = -64 120
+baseline baseline-source:last;vertical-align:middle <i style="display:inline-flex;flex-wrap:wrap;width:10px"><u>A</u><u>A</u><u>A<br>A</u></i> = -84 160
+baseline baseline-source:last;vertical-align:middle <i style="display:inline-flex;flex-direction:column"><u>A</u><u>A</u><u>A<br>A</u></i> = -84 160
+baseline baseline-source:last;vertical-align:middle <i style="display:inline-grid"><u>A</u><u>A</u><u>A<br>A</u></i> = -84 160
+baseline baseline-source:last;vertical-align:middle <i style="display:inline-table"><u style="display:table-row"><s style="display:table-cell">A</s></u><u style="display:table-row"><s style="display:table-cell">A<br>A</s></u></i> = -64 120
+baseline baseline-source:last;vertical-align:middle <i style="display:inline-block;overflow:hidden">A<br>A</i> = -44 80
+baseline baseline-source:last;vertical-align:middle <i style="display:inline-block;height:20px;width:5px"></i> = -14 40

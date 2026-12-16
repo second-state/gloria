@@ -16,6 +16,10 @@ pub(super) struct Pair<'a> {
     pub width: f32,
     pub align: RubyAlign,
     pub annotations: Vec<Annotation<'a>>,
+    pub overhang: RubyOverhang,
+    /// The largest parts of the pair that can be above the text before it and after it: the empty space of the base, and
+    /// one half of the font size of the annotation.
+    pub over: [(f32, f32); 2],
 }
 
 pub(super) struct Annotation<'a> {
@@ -47,7 +51,7 @@ impl<'a> Collector<'a, '_> {
         let bytes = 2 * std::mem::size_of::<Pair>() + annotations.capacity() * std::mem::size_of::<Annotation>();
         crate::layout::meter::add(bytes);
         self.bytes += bytes;
-        self.pairs.push(Pair { base: None, break_before, width: 0.0, align: c.style.ruby_align, annotations });
+        self.pairs.push(Pair { base: None, break_before, width: 0.0, align: c.style.ruby_align, annotations, overhang: c.style.inherited.text.ruby_overhang, over: [(0.0, 0.0); 2] });
         self.push(Unit::PairOpen(k, None));
         let start = self.units.len();
         // The white space at the two ends of a base goes away.
@@ -94,7 +98,7 @@ impl<'a> Collector<'a, '_> {
 /// The width that a unit has on a line.
 fn unit_width(u: &Unit, boxes: &[IBox]) -> f32 {
     match u {
-        Unit::Word { width, .. } | Unit::Space { width, .. } | Unit::Gap { width, .. } => *width,
+        Unit::Word { width, .. } | Unit::Space { width, .. } | Unit::Gap { width, .. } | Unit::Soft(width) => *width,
         Unit::Atomic { frag, dims, .. } => frag.as_ref().map_or(0.0, |f| f.rect.width) + dims.margin.horizontal(),
         Unit::Open(k) => boxes[*k].start_edge(),
         Unit::Close(k) => boxes[*k].end_edge(),
@@ -120,11 +124,15 @@ pub(super) fn place_pairs<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, 
                 let pair = &mut pairs[k];
                 let mut need = 0.0f32;
                 let mut natural: Vec<f32> = Vec::with_capacity(pair.annotations.len());
+                let mut size = 0.0;
                 for a in &mut pair.annotations {
                     a.dims = cx.dims(&a.b.style, cb.width);
                     let w = cx.intrinsic(a.b).1;
                     natural.push(w);
-                    need = need.max(w + a.dims.bp_h() + a.dims.margin.horizontal());
+                    let full = w + a.dims.bp_h() + a.dims.margin.horizontal();
+                    if full > need {
+                        (need, size) = (full, a.b.style.font_size);
+                    }
                 }
                 if pair.base.is_none() {
                     pair.annotations.clear();
@@ -140,6 +148,11 @@ pub(super) fn place_pairs<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, 
                     };
                     let edges = close.as_ref().map_or(0.0, |c| unit_width(c, boxes)) + unit_width(&out[from + 1], boxes);
                     width = edges + spread(cx, &mut out, from + 2, need - edges, pair.align, level, runs, boxes, &mut bytes);
+                    // `space-between` without an opportunity centers the base, and Chrome gives no overhang there.
+                    if pair.align != RubyAlign::SpaceBetween {
+                        let side = |u: Option<&Unit>| if let Some(Unit::Gap { width, .. }) = u { (*width, size / 2.0) } else { (0.0, 0.0) };
+                        pair.over = [side(out.get(from + 2)), side(out.last())];
+                    }
                     out.extend(close);
                 }
                 pair.width = width;
@@ -166,6 +179,55 @@ pub(super) fn place_pairs<'a>(cx: &mut LayoutCx<'a>, units: &mut Vec<Unit<'a>>, 
                     pair.1 += unit_width(&u, boxes);
                 }
             }
+        }
+        out.push(u);
+    }
+    *units = out;
+    bytes + overhang(units, pairs)
+}
+
+/// Puts the annotations above the text next to their pairs (`ruby-overhang`, CSS Ruby 1, section 3.4): a `Soft` unit with a
+/// negative width before the pair and after it. Thus an annotation does not go over the start or the end of a line.
+fn overhang(units: &mut Vec<Unit>, pairs: &[Pair]) -> usize {
+    if pairs.iter().all(|p| p.over.iter().all(|o| o.0 <= 0.0)) {
+        return 0;
+    }
+    let part = |pair: &Pair, side: usize, next: Option<&Unit>| {
+        let (empty, half) = pair.over[side];
+        match next {
+            Some(Unit::Space { text, width, .. }) if text != TAB && pair.overhang == RubyOverhang::Spaces => empty.min(*width),
+            Some(Unit::Word { width, .. }) if pair.overhang == RubyOverhang::Auto => empty.min(half).min(width / 2.0),
+            Some(Unit::Space { text, width, .. }) if text != TAB => empty.min(half).min(*width),
+            _ => 0.0,
+        }
+    };
+    let is_edge = |u: &&Unit| !matches!(u, Unit::Open(_) | Unit::Close(_));
+    // The places of the new units, and their widths.
+    let mut soft: Vec<(usize, f32)> = Vec::new();
+    let mut outer: Option<usize> = None;
+    for (i, u) in units.iter().enumerate() {
+        match u {
+            Unit::PairOpen(k, _) if outer.is_none() => {
+                outer = Some(*k);
+                // The place is after the text: the line can break between the two, and then the unit goes away.
+                let Some(at) = units[..i].iter().rposition(|u| is_edge(&u)) else { continue };
+                soft.push((at + 1, part(&pairs[*k], 0, units.get(at))));
+            }
+            Unit::PairClose(k) if outer == Some(*k) => {
+                outer = None;
+                soft.push((i + 1, part(&pairs[*k], 1, units[i + 1..].iter().find(is_edge))));
+            }
+            _ => {}
+        }
+    }
+    soft.retain(|s| s.1 > 0.0);
+    let bytes = soft.len() * 2 * std::mem::size_of::<Unit>();
+    crate::layout::meter::add(bytes);
+    let mut next = soft.into_iter().peekable();
+    let mut out = Vec::with_capacity(units.len() + next.len());
+    for (i, u) in std::mem::take(units).into_iter().enumerate() {
+        while let Some((_, width)) = next.next_if(|s| s.0 == i) {
+            out.push(Unit::Soft(-width));
         }
         out.push(u);
     }

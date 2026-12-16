@@ -103,6 +103,7 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::Indent
         | Syn::AutoLp
         | Syn::DecorThickness
+        | Syn::DecorInset
         | Syn::Tracks
         | Syn::AutoTracks => Zero::Px,
         _ => Zero::Number,
@@ -767,6 +768,8 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Families(list) => families_text(list),
+        Sv::Alternates(list) => Alternates::text_of(list),
+        Sv::InitialLetter(v) => v.text(),
         Sv::TouchAction(bits) => TouchAction(*bits).words(),
         Sv::Oblique(angle) if *angle == 0.0 => "normal".to_string(),
         Sv::Quotes(pairs) => quotes_text(pairs),
@@ -2142,6 +2145,15 @@ impl Computed<'_> {
             },
             P::CaptionSide => kw(&s.caption_side),
             P::TextDecorationStyle => kw(&s.text_decoration_style),
+            P::InitialLetter => s.initial_letter.text(),
+            P::BaselineSource => kw(&s.baseline_source),
+            P::RubyOverhang => kw(&s.inherited.text.ruby_overhang),
+            P::TextAutospace => kw(&s.inherited.text.autospace),
+            P::TextDecorationInset => match &s.text_decoration_inset {
+                DecorInset::Auto => "auto".to_string(),
+                DecorInset::Sides(start, end) if start == end => lp(start),
+                DecorInset::Sides(start, end) => format!("{} {}", lp(start), lp(end)),
+            },
             P::TextDecorationThickness => match &s.text_decoration_thickness {
                 DecorThickness::Auto => "auto".to_string(),
                 DecorThickness::FromFont => "from-font".to_string(),

@@ -651,6 +651,7 @@ impl<'a> LayoutCx<'a> {
                                 rtl: run_rtl,
                                 flow: crate::writing::text_flow(style, 'A'),
                                 src: (0, 0),
+                                insets: None,
                             })),
                             Vec::new(),
                         );
@@ -680,6 +681,7 @@ impl<'a> LayoutCx<'a> {
                             inline: false,
                             first_baseline: None,
                             last_baseline: None,
+        end_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
@@ -708,6 +710,7 @@ impl<'a> LayoutCx<'a> {
                             inline: false,
                             first_baseline: None,
                             last_baseline: None,
+        end_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>`font-variant-alternates` and `@font-feature-values`</title>
+<style>@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }</style>
+<style id="sheet"></style>
+<div id="box"></div>
+<script src="lib.js"></script>
+<script>
+test(() => {
+for (const [name, value] of [
+  ['font-variant-alternates', 'stylistic(a)'], ['font-variant-alternates', 'styleset(a, b, a)'], ['font-variant-alternates', 'stylistic(a, b)'],
+  ['font-variant-alternates', 'styleset(inherit)'], ['font-variant-alternates', 'styleset(default)'], ['font-variant-alternates', 'styleset(none)'],
+  ['font-variant-alternates', 'styleset()'], ['font-variant-alternates', 'styleset(1)'], ['font-variant-alternates', 'styleset(a) styleset(b)'],
+  ['font-variant-alternates', 'annotation(x) historical-forms'], ['font-variant-alternates', 'StyleSet( A )'],
+  ['font-variant-alternates', 'annotation(a) ornaments(b) swash(c) character-variant(d, e) styleset(f) historical-forms stylistic(g)'],
+  ['font-variant', 'styleset(a) small-caps'], ['font-variant', 'none styleset(a)'], ['font-variant', 'historical-forms tabular-nums swash(q)'],
+]) {
+  const target = el('#box');
+  target.style.cssText = '';
+  target.style.setProperty(name, value);
+  out(`${name} ${value} = ${target.style.cssText} | ${getComputedStyle(target).getPropertyValue(name)} | ${CSS.supports(name, value)}`);
+}
+const sheet = el('#sheet');
+const text = () => [...sheet.sheet.cssRules].map((r) => r.cssText.replace(/\s+/g, ' ')).join(' # ');
+for (const body of [
+  '@styleset { z: 1 2 3 }', '@styleset { z: 1 2; z: 3 }', '@styleset { y: 1.5 }', '@styleset { x: -1 }', '@styleset { z: 2; x: -1 }', '@swash { a: 1 2 }', '@swash { a: 0 }',
+  '@character-variant { a: 1 2 }', '@character-variant { a: 1 2 3 }', '@styleset { a: 1; @foo {} b: 2 }', '@styleset { a: 1 !important; b: 2 }', '@styleset { a: calc(1 + 1) }',
+  '@styleset x { a: 1 }', '@styleset { a:1', 'font-display: swap', '@styleset { a\\ b: 1 }', '@styleset { a: 1 } @swash { b: 2 } @annotation { c: 3 } @ornaments { d: 4 } @stylistic { e: 5 } @character-variant { f: 6 }',
+  '@foo { a: 1 } @STYLESET { A: 1 }', '@styleset { a: }', '@swash { a: 1 } @styleset { b: -1 }',
+]) {
+  sheet.textContent = `@font-feature-values One { ${body} }`;
+  out(`${body} = ${text()}`);
+}
+for (const families of ['One, Two', 'One Two', '"a b"', 'serif', '"serif"', 'inherit', '', 'One,', '1a', '"a", b c, "One"']) {
+  sheet.textContent = `@font-feature-values ${families} { @styleset { a: 1 } }`;
+  out(`families ${families} = ${text()}`);
+}
+for (const source of ['@media screen { @font-feature-values One { @styleset { a: 1 } } }', 'div { @font-feature-values One { @styleset { a: 1 } } }', '@FONT-FEATURE-VALUES One{}']) {
+  sheet.textContent = source;
+  out(`${source} = ${text()}`);
+}
+sheet.textContent = '@font-feature-values One { @styleset { a: 1 } @swash { q: 1 } }';
+const rule = sheet.sheet.cssRules[0], map = rule.styleset;
+const step = (name, f) => {
+  let value;
+  try { value = f(); } catch (e) { value = e.name; }
+  out(`${name} = ${JSON.stringify(value)} | ${text()}`);
+};
+step('same object', () => map === rule.styleset);
+step('size', () => map.size);
+step('get', () => [map.get('a'), map.get('b') === undefined, map.has('a'), map.has('b')]);
+step('delete', () => [map.delete('a'), map.delete('a')]);
+step('set', () => map.set('b c', 5) === undefined);
+step('set a list', () => { map.set('b c', [5, 6]); return [[...map], [...map.keys()], [...map.values()], [...map.entries()]]; });
+step('forEach', () => { const all = []; map.forEach((v, k, m) => all.push(v, k, m === map)); return all; });
+step('set a string', () => { map.set('b c', '7'); });
+step('set an object', () => { map.set('b c', {}); });
+step('set nothing', () => { map.set('z'); });
+step('clear', () => { map.clear(); return map.size; });
+step('a map of another block', () => { rule.characterVariant.set('v', [3, 1]); rule.annotation.set('n', 1); });
+step('the family', () => { rule.fontFamily = 'One Two, Three'; return rule.fontFamily; });
+step('the members', () => [rule.type, String(rule), String(map), CSSRule.FONT_FEATURE_VALUES_RULE, typeof CSSFontFeatureValuesMap]);
+step('a read-only member', () => { rule.styleset = 1; return rule.styleset === map; });
+});
+</script>

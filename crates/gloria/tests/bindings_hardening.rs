@@ -913,6 +913,15 @@ try {
   fun.insertRule('@supports (top: 0) { --d: 4px }', 1);
   fun.deleteRule(2);
   say(part.cssText + ' ' + fun.cssText);
+  tries.replaceSync('@font-feature-values One { @styleset { a: 1 2 } }');
+  const namesRule = own(tries.cssRules[0]), setNames = own(namesRule.styleset);
+  setNames.set('b', L(3, 4));
+  setNames.set('c', '5');
+  namesRule.fontFamily = 'Two, Three';
+  namesRule.swash.set('s', 1);
+  say('own feature values ' + [setNames.size, setNames.get('a').length, setNames.has('b'), setNames.delete('a'), [...setNames.keys()].length, [...setNames].length, namesRule.fontFamily, namesRule.type, namesRule.cssText].join('|'));
+  setNames.forEach((v, k) => say('feature ' + k + v.length));
+  setNames.clear();
   const watch = own(new CloseWatcher(D({ signal: new AbortController().signal })));
   watch.oncancel = P((e) => say('watcher cancel ' + e.cancelable));
   watch.onclose = P(() => say('watcher close'));

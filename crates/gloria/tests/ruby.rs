@@ -89,6 +89,10 @@ fn an_annotation_uses_the_room_of_the_line_height() {
 #[test]
 fn the_width_of_a_pair_is_the_width_of_the_wider_part() {
     let mut p = page("<ruby id=r>日<rt id=t>ひらが</rt></ruby>本");
+    // The annotation goes over the text after the pair, as in Chrome (`ruby-overhang: auto`).
+    assert_eq!(rect(&mut p, "r").2, 25.0);
+    assert_eq!(texts(&p), [t("日", 5.0, 26.0), t("ひらが", 0.0, 8.0), t("本", 25.0, 26.0)]);
+    let mut p = page("<ruby id=r style='ruby-overhang: none'>日<rt id=t>ひらが</rt></ruby>本");
     assert_eq!(rect(&mut p, "r").2, 30.0);
     assert_eq!(rect(&mut p, "t"), (0.0, 0.0, 30.0, 10.0));
     assert_eq!(texts(&p), [t("日", 5.0, 26.0), t("ひらが", 0.0, 8.0), t("本", 30.0, 26.0)]);
@@ -192,7 +196,8 @@ fn a_line_breaks_between_pairs_and_not_in_a_pair() {
 fn the_intrinsic_widths_have_the_width_of_the_pairs() {
     let mut p = page("<div id=a style='width:min-content'><ruby>日本<rt>ひ</rt></ruby>語</div><div id=b style='width:max-content'><ruby>日<rt>ひらが</rt></ruby>語</div>");
     assert_eq!(rect(&mut p, "a").2, 40.0);
-    assert_eq!(rect(&mut p, "b").2, 50.0);
+    // The annotation goes over a part of the text after it.
+    assert_eq!(rect(&mut p, "b").2, 45.0);
 }
 
 #[test]
@@ -456,6 +461,7 @@ fn css_supports() {
         ("display", "ruby-text"),
         ("ruby-position", "alternate under"),
         ("ruby-align", "start"),
+        ("ruby-overhang", "none"),
         ("text-emphasis", "open dot red"),
         ("text-emphasis-position", "over right"),
         ("text-underline-position", "under left"),
@@ -466,7 +472,6 @@ fn css_supports() {
         ("ruby-position", "inter-character"),
         ("ruby-position", "over under"),
         ("ruby-merge", "merge"),
-        ("ruby-overhang", "none"),
         ("text-emphasis-style", "dot circle"),
         ("text-emphasis-position", "right"),
         ("text-underline-position", "left right"),

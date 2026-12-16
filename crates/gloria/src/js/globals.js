@@ -579,7 +579,7 @@
   // its class, its text, the index of the `{` of its block, and the normal forms of the parts of its prelude. The text
   // is the state for the page. The declarations at the start of a style rule and the rules in a block are read at the
   // first use, so that a deep nest of blocks makes no deep recursion when a sheet is made.
-  const ruleTypes = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, keyframe: 8, margin: 9, namespace: 10, 'counter-style': 11, supports: 12 };
+  const ruleTypes = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, keyframe: 8, margin: 9, namespace: 10, 'counter-style': 11, supports: 12, 'font-feature-values': 14 };
   // The kinds with a block of rules.
   const groupKinds = ['media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'function'];
   // The place of the rules in a rule, for Rust: in a style rule, in an `@scope` rule, in an `@keyframes` rule, and so on. A group rule
@@ -967,6 +967,69 @@
     get fallback() { return CSSCounterStyleRule.#get(this, 'fallback'); }
     set fallback(v) { CSSCounterStyleRule.#set(this, 'fallback', v); }
   }
+  // `@font-feature-values` (CSS Fonts 4, section 13.4). The text of the rule is the state, and each operation reads it.
+  // The numbers of a name are in an array that the script gets: a change of the array changes nothing.
+  class CSSFontFeatureValuesMap {
+    #rule; #block;
+    constructor(key, rule, block) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#rule = rule;
+      this.#block = block;
+    }
+    get #map() {
+      const map = new Map();
+      $.featureValues(ruleText(this.#rule), this.#block).forEach((entry) => map.set(entry[0], entry[1]));
+      return map;
+    }
+    get size() { return this.#map.size; }
+    get(name) {
+      const map = this.#map;
+      return map.get(str(name));
+    }
+    has(name) {
+      const map = this.#map;
+      return map.has(str(name));
+    }
+    set(name, values) {
+      const rule = this.#rule;
+      if (arguments.length < 2) throw new TypeError('The method needs 2 arguments');
+      name = str(name);
+      let list = values !== null && (typeof values === 'object' || typeof values === 'function') ? $.sequence(values, num) : null;
+      // A list that is longer than each limit of Rust changes nothing.
+      list = list === null ? [num(values)] : list.slice(0, 1000);
+      if (list.length > 0) setWholeText(rule, $.featureValuesSet(ruleText(rule), this.#block, name, ...list.map((v) => v >>> 0)));
+    }
+    delete(name) {
+      const map = this.#map;
+      name = str(name);
+      if (!map.has(name)) return false;
+      setWholeText(this.#rule, $.featureValuesSet(ruleText(this.#rule), this.#block, name));
+      return true;
+    }
+    clear() { setWholeText(this.#rule, $.featureValuesSet(ruleText(this.#rule), this.#block)); }
+    forEach(callback, thisArg = undefined) {
+      const map = this.#map;
+      if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+      map.forEach((values, name) => { Reflect.apply(callback, thisArg, [values, name, this]); });
+    }
+    entries() { return this.#map.entries(); }
+    keys() { return this.#map.keys(); }
+    values() { return this.#map.values(); }
+  }
+  Object.defineProperty(CSSFontFeatureValuesMap.prototype, Symbol.iterator, { value: CSSFontFeatureValuesMap.prototype.entries, writable: true, configurable: true });
+  tag(CSSFontFeatureValuesMap, 'CSSFontFeatureValuesMap');
+  class CSSFontFeatureValuesRule extends CSSRule {
+    #maps = { __proto__: null };
+    static #map(r, block) { return r.#maps[block] ??= new CSSFontFeatureValuesMap(secret, r, block); }
+    get fontFamily() { return $.featureFamilies(ruleText(asRule(this, 'font-feature-values'))); }
+    set fontFamily(v) { setWholeText(this, $.featureFamilies(ruleText(asRule(this, 'font-feature-values')), str(v))); }
+    get annotation() { return CSSFontFeatureValuesRule.#map(this, 'annotation'); }
+    get ornaments() { return CSSFontFeatureValuesRule.#map(this, 'ornaments'); }
+    get stylistic() { return CSSFontFeatureValuesRule.#map(this, 'stylistic'); }
+    get swash() { return CSSFontFeatureValuesRule.#map(this, 'swash'); }
+    get characterVariant() { return CSSFontFeatureValuesRule.#map(this, 'character-variant'); }
+    get styleset() { return CSSFontFeatureValuesRule.#map(this, 'styleset'); }
+  }
   // `@function` (CSS Mixins 1, section 8). The parts are the prelude, the name, the type of the result, and three for each
   // parameter: its name, its type, and its default value or `null`.
   class CSSFunctionRule extends CSSGroupingRule {
@@ -1020,14 +1083,14 @@
     layer: CSSLayerBlockRule, layers: CSSLayerStatementRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule,
     keyframes: CSSKeyframesRule, keyframe: CSSKeyframeRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, margin: CSSMarginRule,
     namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, 'position-try': CSSPositionTryRule, function: CSSFunctionRule,
-    'function-declarations': CSSFunctionDeclarations, other: CSSRule,
+    'function-declarations': CSSFunctionDeclarations, 'font-feature-values': CSSFontFeatureValuesRule, other: CSSRule,
   };
   // The object of an entry of `$.ruleList`, or `null` if the parser of the sheets drops the rule.
   const makeRule = (entry, sheet, parent) => {
     const [kind, text] = entry;
-    if (kind === 'counter-style') {
+    if (kind === 'counter-style' || kind === 'font-feature-values') {
       // The rule has the text of its valid descriptors.
-      entry[1] = $.counterRule(text);
+      entry[1] = kind === 'counter-style' ? $.counterRule(text) : $.featureRule(text);
       if (entry[1] === null) return null;
     }
     if (kind === 'property') {
@@ -1326,7 +1389,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule, CSSFunctionRule, CSSFunctionDeclarations]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule, CSSFunctionRule, CSSFunctionDeclarations, CSSFontFeatureValuesRule]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

@@ -348,6 +348,7 @@ fn part(b: &LayoutBox, style: &Rc<ComputedStyle>, node: Option<crate::dom::NodeI
             inline: false,
             first_baseline: None,
             last_baseline: None,
+        end_baseline: None,
             overflow: Rect::default(),
             sticky: Default::default(),
             flow: Default::default(),
@@ -458,6 +459,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         .map(|(ri, row)| part(row.b, &row.b.style, row.b.node, Rect::new(ox + row_x, oy + row_y[ri], row_w, row_h[ri]), "row"))
         .collect();
     let mut first_baseline = None;
+    let mut end_baseline = None;
     for d in done {
         let cell = &grid.rows[d.row].cells[d.cell];
         let last = d.row + cell.rowspan - 1;
@@ -494,6 +496,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         if first_baseline.is_none() {
             first_baseline = f.as_box().and_then(|bf| bf.first_baseline).map(|v| v + row_rect.y);
         }
+        // The baseline of the last row is the one that its cells share: the first one of a cell.
+        if d.row + 1 == grid.rows.len() && end_baseline.is_none() {
+            end_baseline = f.as_box().and_then(|bf| bf.first_baseline).map(|v| v + row_rect.y);
+        }
         for mut e in d.abs {
             e.pos.x += f.rect.x + row_rect.x;
             e.pos.y += f.rect.y + row_rect.y + shift;
@@ -524,6 +530,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     if let Some(bf) = frag.as_box_mut() {
         bf.first_baseline = first_baseline;
         bf.last_baseline = first_baseline;
+        bf.end_baseline = end_baseline;
     }
     if grid.captions.is_empty() {
         return frag;
@@ -557,6 +564,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     if let Some(bf) = wrapper.as_box_mut() {
         bf.first_baseline = first_baseline.map(|v| v + top);
         bf.last_baseline = bf.first_baseline;
+        bf.end_baseline = end_baseline.map(|v| v + top);
     }
     wrapper.children.push(frag);
     for (mut cf, cdims, mark) in bottoms {

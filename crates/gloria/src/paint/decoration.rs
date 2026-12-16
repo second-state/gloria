@@ -109,8 +109,9 @@ pub(super) struct Items {
 /// line of text. `gaps` gives the gaps for a line between two distances from the baseline.
 pub(super) fn items(t: &TextFrag, rect: Rect, baseline: f32, shadow: Option<Color>, gaps: &dyn Fn((f32, f32)) -> Gaps) -> Items {
     let mut out = Items::default();
-    for d in t.style.decorations.iter() {
-        let mut place = Place { t, rect, color: shadow.unwrap_or(d.color), d, items: Vec::new() };
+    for (i, d) in t.style.decorations.iter().enumerate() {
+        let inset = t.insets.as_ref().and_then(|l| l.get(i)).copied().unwrap_or([0.0; 2]);
+        let mut place = Place { t, rect, color: shadow.unwrap_or(d.color), d, inset, items: Vec::new() };
         if d.lines.0 & DecorLines::UNDERLINE != 0 {
             place.under(baseline, gaps);
         }
@@ -131,6 +132,8 @@ struct Place<'a> {
     rect: Rect,
     color: Color,
     d: &'a Decoration,
+    /// The parts at the two ends of the fragment that the lines do not have.
+    inset: [f32; 2],
     items: Vec<DisplayItem>,
 }
 
@@ -217,8 +220,8 @@ impl Place<'_> {
     /// Adds a line. One of its edges is at `edge`, and the line goes from there in the direction `out`.
     fn line(&mut self, edge: f32, out: f32, gaps: Option<Gaps>) {
         let t = self.d.thickness;
-        let length = if self.t.flow.is_vertical() { self.rect.height } else { self.rect.width };
-        let mut from = 0.0;
+        let length = if self.t.flow.is_vertical() { self.rect.height } else { self.rect.width } - self.inset[1];
+        let mut from = self.inset[0];
         let gaps = gaps.unwrap_or_else(|| Rc::from([]));
         for &(a, b) in gaps.iter().chain(&[(length, length)]) {
             let to = a.min(length);

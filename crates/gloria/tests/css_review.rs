@@ -195,6 +195,8 @@ const RULES: &[&str] = &[
     ".d { float: left; shape-outside: linear-gradient(to right, var(--z), transparent); shape-image-threshold: calc(var(--y) / 9); object-view-box: inset(var(--x)); corner-top-shape: bevel }",
     ".a { columns: 2 / var(--x); gap: var(--x); rule: repeat(auto, var(--x) solid var(--z), 2px dotted); rule-inset: overlap-join / 1cqw; column-wrap: wrap }", "p { -webkit-box-reflect: below var(--x) linear-gradient(var(--z), transparent); margin-trim: block-start }",
     ".b { display: grid; gap: 4px; rule: 1px solid, repeat(2, 3px dashed var(--z)); rule-break: intersection; rule-visibility-items: around }", ".d { -webkit-mask-box-image: linear-gradient(var(--z), transparent) 3 / var(--x); column-height: calc(var(--y) * 5px) }",
+    ".c::first-letter { initial-letter: calc(var(--y) / 2) 2; padding: var(--x) }", "p { text-autospace: normal; ruby-overhang: none; text-decoration: underline; text-decoration-inset: var(--x) 10%; baseline-source: last }",
+    "@font-feature-values serif2 { @styleset { a: 1 } }", ".a { font-family: serif2; font-variant-alternates: styleset(a) historical-forms }",
     "@media all { .c { overflow: auto; max-height: 20px } .c::-webkit-scrollbar { width: 6px; height: 4px } .c::-webkit-scrollbar-thumb:hover { color: var(--z) } }",
     "@media all { ::-webkit-scrollbar { width: var(--x) } .b { overflow: scroll; scrollbar-gutter: stable both-edges } }", "::details-content { color: var(--z); content-visibility: visible; padding: 2px }",
     "@media all { .a::details-content { display: contents } [open]::details-content { display: flex; --y: 6 } }",

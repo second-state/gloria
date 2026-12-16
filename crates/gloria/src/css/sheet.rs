@@ -580,6 +580,8 @@ pub struct Stylesheet {
     pub font_faces: Vec<Rc<FontFaceRule>>,
     /// The `@counter-style` rules that define a counter style (`super::counter`).
     pub counter_styles: Vec<Rc<CounterStyleRule>>,
+    /// The `@font-feature-values` rules.
+    pub(crate) feature_values: Vec<Rc<super::feature_values::FeatureValuesRule>>,
     /// The `@function` rules (`super::functions`).
     pub functions: Vec<Rc<FunctionRule>>,
     /// The `@property` rules that register a custom property (`super::registered`).
@@ -812,6 +814,8 @@ enum AtPrelude {
     StartingStyle,
     /// `@counter-style` with the name of the style.
     CounterStyle(Rc<str>),
+    /// `@font-feature-values` with its families.
+    FeatureValues(Vec<String>),
     /// `@function` with its name and its parameters.
     Function(Signature),
     /// `@position-try` with its name.
@@ -1135,6 +1139,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 Ok(name) => AtPrelude::CounterStyle(name),
                 Err(()) => return Err(input.new_custom_error(())),
             },
+            "font-feature-values" => AtPrelude::FeatureValues(super::feature_values::parse_families(input).ok_or_else(|| input.new_custom_error(()))?),
             "function" => AtPrelude::Function(Signature::parse(input).ok_or_else(|| input.new_custom_error(()))?),
             "property" => {
                 let name = input.expect_ident()?.to_string();
@@ -1254,6 +1259,10 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                     let registration = Registration::from_descriptors(&name, &descriptors);
                     self.sheet.properties.extend(registration.map(|r| Rc::new(PropertyRule { registration: Rc::new(r), media: self.media.clone(), layer: self.layer_index })));
                 }
+            }
+            AtPrelude::FeatureValues(families) => {
+                let rule = super::feature_values::FeatureValuesRule::parse(families, self.media.clone(), self.layer_index, input);
+                self.sheet.feature_values.push(Rc::new(rule));
             }
             AtPrelude::Function(signature) => {
                 let mut parser = FunctionParser { media: Vec::new(), body: Vec::new() };

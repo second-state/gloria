@@ -259,7 +259,7 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
             return Err(error);
         }
         if self.place == Place::Style && !nests {
-            self.misplaced |= matches!(&*name, "import" | "namespace" | "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" | "position-try" | "function");
+            self.misplaced |= matches!(&*name, "import" | "namespace" | "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" | "position-try" | "function" | "font-feature-values");
             return Err(error);
         }
         if self.place == Place::Function && !matches!(&*name, "media" | "supports" | "container") {
@@ -315,10 +315,10 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
             "position-try" => ("position-try", vec![crate::style::parse_dashed(input).ok().map(|n| identifier(&n))]),
             "function" => ("function", super::functions::Signature::parse(input).map_or(vec![None], |s| s.parts())),
             "page" => ("page", vec![page_selector(input)]),
-            "property" | "counter-style" => {
-                // The parser of the sheets reads the rule (`$.propertyRule`, `$.counterRule`).
+            "property" | "counter-style" | "font-feature-values" => {
+                // The parser of the sheets reads the rule (`$.propertyRule`, `$.counterRule`, `$.featureRule`).
                 while input.next().is_ok() {}
-                (if &*name == "property" { "property" } else { "counter-style" }, vec![Some(String::new())])
+                (["property", "counter-style", "font-feature-values"].into_iter().find(|n| *n == &*name).unwrap_or_default(), vec![Some(String::new())])
             }
             "namespace" => {
                 let prefix = input.try_parse(|i| i.expect_ident_cloned()).ok().map(|p| p.to_string());

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0; font: 20px/40px blocks }
+rt { font-size: 10px }
+#box { text-autospace: normal; white-space: nowrap }
+</style>
+<body>
+<script src="lib.js"></script>
+<script>
+const W = 'aaaaa';
+// The font has only the letters A and B.
+const caps = (html) => html.replace(/(>|^)([^<]*)/g, (all, tag, text) => tag + text.replace(/a/g, 'A'));
+// The horizontal place and the width of each text of the content.
+const spans = (css, html, width = 'max-content') => {
+    const d = document.createElement('div');
+    d.id = 'box';
+    d.style.cssText = 'width:' + width + ';' + css;
+    d.innerHTML = html = caps(html);
+    document.body.append(d);
+    const o = d.getBoundingClientRect(), parts = [];
+    let end;
+    const walk = document.createTreeWalker(d, 4);
+    for (let n; (n = walk.nextNode());) {
+        // The text of a base can have the space of `ruby-align`.
+        if (n.parentNode.nodeName === 'RUBY') continue;
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        for (const b of range.getClientRects()) {
+            // Gloria has more than one fragment for a text with spaces.
+            const key = b.top + ' ' + round(b.left);
+            if (key === end) parts[parts.length - 1][1] = b.right - o.left;
+            else parts.push([b.left - o.left, b.right - o.left]);
+            end = b.top + ' ' + round(b.right);
+        }
+        end = '';
+    }
+    out(css || '-', html, '=', round(o.width), parts.map(([a, b]) => round(a) + '-' + round(b)).join(' '));
+    d.remove();
+};
+// The distance from the baseline of the line to the top of the box, and the height of the line.
+const baseline = (css, html) => {
+    const d = document.createElement('div');
+    d.innerHTML = '<span style="display:inline-block;width:5px;height:0"></span>' + (html = caps(html));
+    d.lastElementChild.style.cssText += css;
+    document.body.append(d);
+    out('baseline', css, html, '=', round(d.lastElementChild.getBoundingClientRect().top - d.firstElementChild.getBoundingClientRect().bottom), round(d.getBoundingClientRect().height));
+    d.remove();
+};
+test(() => {
+    for (const p of ['text-autospace', 'baseline-source', 'ruby-overhang'])
+        for (const v of ['normal', 'no-autospace', 'auto', 'ideograph-alpha', 'first', 'last', 'none', 'spaces', 'first last'])
+            out(p, v, CSS.supports(p, v));
+    // The space between ideographs and letters.
+    spans('', '中aaa中');
+    spans('', '中 a中');
+    spans('', '中<b>a</b>中');
+    spans('', '中<b style="padding:0 3px">a</b>中');
+    spans('', '中<b style="font-size:40px">a</b>中');
+    spans('', '中<b style="text-autospace:no-autospace">a</b>中');
+    spans('text-autospace:no-autospace', '中a中');
+    spans('', '中a<br>中a');
+    spans('', '中。a、中(a)');
+    spans('', '가aかaカaｶａa');
+    spans('', '中<span style="display:inline-block;width:4px"></span>a');
+    spans('white-space:normal', '中中中aaa中中', '125px');
+    spans('white-space:normal', '中中中aaa中中', '115px');
+    spans('white-space:normal', '中中中aaa中中', '62px');
+    spans('white-space:normal;text-align:right', '中中中a中中', '85px');
+    spans('letter-spacing:2px', '中a中');
+    // The overhang of annotations.
+    for (const align of ['', 'ruby-align:center', 'ruby-align:start'])
+        for (const base of ['a', 'aa', '中中', '中中中'])
+            spans('text-autospace:no-autospace;' + align, '中中<ruby>' + base + '<rt>' + W + W + '</rt></ruby>中中');
+    spans('ruby-align:space-between', '中中<ruby>中中<rt>' + W + '</rt></ruby>中中');
+    spans('', 'aaaa<ruby>a<rt>aaa</rt></ruby> aaaa');
+    spans('', 'aaaa<b><ruby>a<rt>' + W + '</rt></ruby></b>aaaa');
+    spans('', 'aaaa<b style="padding:0 3px"><ruby>a<rt>' + W + '</rt></ruby></b>aaaa');
+    spans('', 'a<ruby>a<rt>' + W + '</rt></ruby>a');
+    spans('', 'aaaa<ruby>a<rt style="font-size:20px">aaaaa</rt></ruby>aaaa');
+    spans('', 'aaaa<ruby>a<rt style="padding:0 10px">aa</rt></ruby>aaaa');
+    spans('ruby-overhang:spaces', 'aaaa <ruby>a<rt>' + W + '</rt></ruby> aaaa');
+    spans('ruby-overhang:spaces', 'aaaa<ruby>a<rt>' + W + '</rt></ruby>aaaa');
+    spans('ruby-overhang:none', 'aaaa<ruby>a<rt>' + W + '</rt></ruby>aaaa');
+    spans('', 'aaaa<ruby>a<rt>' + W + '</rt></ruby><br>aaaa');
+    spans('', '<ruby>a<rt>' + W + '</rt></ruby><ruby>a<rt>' + W + '</rt></ruby>');
+    spans('', 'aa<span style="display:inline-block;width:20px"></span><ruby>a<rt>' + W + '</rt></ruby>aa');
+    spans('white-space:normal', 'aa <ruby>a<rt>' + W + '</rt></ruby> aa', '100px');
+    spans('white-space:normal', 'aa <ruby>a<rt>' + W + '</rt></ruby> aa', '70px');
+    // The baseline of a box in a line.
+    const block = '<i style="display:inline-block">a<br>a<br>a</i>';
+    const flex = '<i style="display:inline-flex;flex-wrap:wrap;width:10px"><u>a</u><u>a</u><u>a<br>a</u></i>';
+    const column = '<i style="display:inline-flex;flex-direction:column"><u>a</u><u>a</u><u>a<br>a</u></i>';
+    const grid = '<i style="display:inline-grid"><u>a</u><u>a</u><u>a<br>a</u></i>';
+    const table = '<i style="display:inline-table"><u style="display:table-row"><s style="display:table-cell">a</s></u><u style="display:table-row"><s style="display:table-cell">a<br>a</s></u></i>';
+    // `last` of a block container whose last child is a flex container is a known difference.
+    const deep = '<i style="display:inline-block"><u style="display:flex;flex-direction:column"><s>a</s><s>a</s></u></i>';
+    const cut = '<i style="display:inline-block;overflow:hidden">a<br>a</i>';
+    const empty = '<i style="display:inline-block;height:20px;width:5px"></i>';
+    for (const css of ['', 'baseline-source:first', 'baseline-source:last', 'baseline-source:first;vertical-align:4px', 'baseline-source:last;vertical-align:middle'])
+        for (const html of [block, flex, column, grid, table, deep, cut, empty]) if (html !== deep || !css.includes('last')) baseline(css, html);
+});
+</script>

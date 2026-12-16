@@ -120,7 +120,10 @@ pub struct BoxFrag {
     pub inline: bool,
     /// The distance from the top border edge to the first baseline, if the box has one.
     pub first_baseline: Option<f32>,
+    /// The last baseline that a line uses for `baseline-source: auto`. For a table, a flex container, and a grid it is the first one.
     pub last_baseline: Option<f32>,
+    /// For a table, a flex container, and a grid: the last baseline, for `baseline-source: last`.
+    pub end_baseline: Option<f32>,
     /// The scrollable overflow rectangle, relative to the border box of this fragment.
     pub overflow: Rect,
     /// The offset of a box with `position: sticky`, or of a box with an anchor, for the current scroll offsets.
@@ -178,6 +181,9 @@ pub struct TextFrag {
     /// The byte range of the text in the text of the node. The text of the fragment can be shorter than the
     /// range (white space collapsed), and `text-transform` can change its length.
     pub src: (u32, u32),
+    /// The insets of the decorations of the style at the two ends of the fragment, in the order of the list: the left end
+    /// or the top end is first (`text-decoration-inset`).
+    pub insets: Option<std::rc::Rc<[[f32; 2]]>>,
 }
 
 impl Fragment {

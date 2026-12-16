@@ -517,6 +517,8 @@ pub(crate) struct RuleSet {
     keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
     /// The `@position-try` rules whose media queries match, with the place of their layer.
     position_tries: HashMap<Rc<str>, (u32, Rc<super::sheet::PositionTryRule>)>,
+    /// The names of the `@font-feature-values` rules whose media queries match.
+    feature_values: super::feature_values::FeatureValues,
     /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
     /// The rule of the last layer wins, and in one layer the last rule wins.
     counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
@@ -579,6 +581,7 @@ impl RuleSet {
             keyframes: HashMap::new(),
             position_tries: HashMap::new(),
             counter_styles: HashMap::new(),
+            feature_values: Default::default(),
             functions: HashMap::new(),
             seed: 0,
             font_faces: Vec::new(),
@@ -594,6 +597,7 @@ impl RuleSet {
         // `@import` rule loaded, and its `import_path` gives its place in the text of that sheet. A declaration
         // in an `@media` rule that does not match declares nothing.
         let mut properties: Vec<(u32, Rc<Registration>)> = Vec::new();
+        let mut feature_values: Vec<(u32, Rc<super::feature_values::FeatureValuesRule>)> = Vec::new();
         let mut trees = [LayerTree::new(), LayerTree::new()];
         let mut decls: Vec<(usize, u32)> = Vec::new();
         for (i, (_, sheet, _)) in sheets.iter().enumerate() {
@@ -731,11 +735,16 @@ impl RuleSet {
                     set.functions.insert(f.signature.name.clone(), (layer, f.clone()));
                 }
             }
+            feature_values.extend(sheet.feature_values.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).map(|f| (layer_of(f.layer), f.clone())));
             set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
             properties.extend(sheet.properties.iter().filter(|p| p.media.iter().all(|m| m.matches(&device))).map(|p| (layer_of(p.layer), p.registration.clone())));
         }
         // A stable sort: the rule of the last layer wins, and in one layer the last rule wins.
         properties.sort_by_key(|(layer, _)| *layer);
+        feature_values.sort_by_key(|(layer, _)| *layer);
+        for (_, rule) in &feature_values {
+            set.feature_values.add(rule);
+        }
         set.registrations = properties.into_iter().map(|(_, r)| r).chain(scripts.iter().cloned()).collect();
         set.register();
         set
@@ -837,6 +846,7 @@ impl RuleSet {
                 && s.position_tries.iter().all(|r| same(&r.media))
                 && s.font_faces.iter().all(|f| same(&f.media))
                 && s.counter_styles.iter().all(|c| same(&c.media))
+                && s.feature_values.iter().all(|f| same(&f.media))
                 && s.functions.iter().all(|f| f.same_media(&same))
                 && s.properties.iter().all(|p| same(&p.media))
                 && s.layer_decls.iter().all(|d| same(&d.media))
@@ -878,6 +888,7 @@ impl RuleSet {
             animator,
             scopes: &scopes.sets,
             shadow: dom.has_shadow_trees(),
+            tree: None,
             has_pseudo,
             scope: None,
             rules: self,
@@ -1242,6 +1253,8 @@ struct Cx<'a> {
     scopes: &'a HashMap<NodeId, Rc<RuleSet>>,
     /// True if the heap has a shadow tree.
     shadow: bool,
+    /// The shadow root of the tree of the element.
+    tree: Option<NodeId>,
     /// True for each pseudo-element that a selector of a rule set has.
     has_pseudo: [bool; Pseudo::COUNT],
     /// True if a rule set has a rule in an `@starting-style` rule.
@@ -1462,6 +1475,28 @@ impl<'a> Cx<'a> {
         let part = |v: f32, default: f32| if v.is_finite() && v > 0.0 { v / SIZE } else { default };
         let default = FontParts::DEFAULT;
         FontParts { ex: part(text.metrics(font, SIZE).x_height, default.ex), cap: part(text.cap_height(font, SIZE), default.cap) }
+    }
+
+    /// The sizes of the box of the first letter of a block with the style `block` (`initial-letter`).
+    fn initial_box(&self, letter: &ComputedStyle, block: &ComputedStyle) -> Option<InitialBox> {
+        self.containers.reads_fonts.set(true);
+        let text = &mut *self.fonts?.borrow_mut();
+        let mut sizes = |style: &ComputedStyle, size: f32| {
+            let font = crate::font::font_of(text, style);
+            let m = text.metrics(font, size);
+            (LetterFont { ascent: m.ascent, descent: m.descent, cap: text.cap_height(font, size) }, m.line_gap)
+        };
+        let (font, gap) = sizes(block, block.font_size);
+        const SIZE: f32 = 100.0;
+        let (mut own, _) = sizes(letter, SIZE);
+        if !(own.cap > 0.0 && own.cap.is_finite()) {
+            return None;
+        }
+        for v in [&mut own.ascent, &mut own.descent, &mut own.cap] {
+            *v /= SIZE;
+        }
+        let line = block.line_height_px(font.ascent + font.descent + gap);
+        Some(InitialBox::new(letter.initial_letter, &font, line, &own))
     }
 
     /// `font_parts` for the root element.
@@ -1764,6 +1799,9 @@ impl<'a> Cx<'a> {
                                 ps.display = Display::Inline;
                             } else {
                                 fix_display(&mut ps, false, Some(style.display));
+                            }
+                            if ps.initial_letter != InitialLetter::NORMAL {
+                                ps.initial_box = self.initial_box(&ps, &style);
                             }
                             slot = Some(Rc::new(ps));
                         }
@@ -2334,6 +2372,7 @@ impl<'a> Cx<'a> {
         // The shadow root of the tree of the element. The author rules of the document match only the elements
         // of the document tree.
         let root = if self.shadow { dom.containing_shadow_root(node) } else { None };
+        self.tree = root;
         self.add_matches(rules, &candidates.list, dom, node, pseudo, root.is_none(), How::Document, 0, &mut matched);
         self.candidates = candidates;
         if self.shadow {
@@ -2575,8 +2614,28 @@ impl<'a> Cx<'a> {
         if style.is_out_of_flow() {
             style.float = Float::None;
         }
+        if style.inherited.font.alternates.has_functions() {
+            self.find_alternates(style, parent);
+        }
         style.opacity = style.opacity.clamp(0.0, 1.0);
         propagates
+    }
+
+    /// Gives the functions of `font-variant-alternates` the features of the `@font-feature-values` rules. The first family
+    /// of the list that has a rule gives them: the page does not know the font that the host selects.
+    #[inline(never)]
+    fn find_alternates(&self, style: &mut ComputedStyle, parent: &ComputedStyle) {
+        let alternates = &style.inherited.font.alternates;
+        if alternates.features.is_some() && style.font_family == parent.font_family {
+            return;
+        }
+        let Some(names) = alternates.names.clone() else { return };
+        let sets = self.tree.and_then(|r| self.scopes.get(&r)).map(|s| &**s).into_iter().chain([self.rules]);
+        let found = sets.flat_map(|set| style.font_family.iter().map(move |f| (&set.feature_values, f))).find(|(values, family)| values.has(family));
+        let features = found.map_or(Vec::new(), |(values, family)| values.features(family, &names));
+        if alternates.features.as_deref() != Some(&*features) {
+            style.inherited.font.alternates.features = Some(features.into());
+        }
     }
 
     /// The used color scheme of the element is dark: a registered custom property with a color needs it before the
@@ -2960,6 +3019,10 @@ impl<'a> Cx<'a> {
             style.color = from.color;
             set_wide(style, from.inherited.color_wide);
             return;
+        }
+        // `vertical-align` sets `baseline-source` too, as in Chrome.
+        if p == Prop::VerticalAlign && style.baseline_source != BaselineSource::Auto {
+            style.baseline_source = BaselineSource::Auto;
         }
         match v {
             PValue::Value(sv) => p.apply(style, sv, ctx),

@@ -627,6 +627,8 @@ enum DerivedPart {
     Fieldset,
     /// The box of an element whose scroll bars take this space (`crate::bars`).
     Bars(Edges),
+    /// The box of a `::first-letter` with `initial-letter` (`ComputedStyle::initial_box`).
+    Initial,
 }
 
 impl Derived {
@@ -637,6 +639,28 @@ impl Derived {
         if let DerivedPart::Bars(edges) = part {
             let mut s = from.clone();
             s.bars = edges;
+            return s;
+        }
+        if let (DerivedPart::Initial, Some(of)) = (part, from.initial_box) {
+            let mut s = from.clone();
+            let px = |v: f32| Size::Lp(LP::px(v));
+            if s.float == Float::None {
+                s.float = if s.direction == Direction::Rtl { Float::Right } else { Float::Left };
+            }
+            s.display = display;
+            s.font_size = of.font_size;
+            s.line_height = LineHeight::Px(of.line_height);
+            s.box_sizing = BoxSizing::ContentBox;
+            (s.height, s.min_height, s.max_height) = (px(of.height), Size::Auto, Size::Auto);
+            // The border and the padding do not move the letter or the lines.
+            let zero = LP::px(0.0);
+            let edge = |width: f32, padding: &LP| -(width + padding.resolve(0.0));
+            if s.margin_top.is_auto() || matches!(&s.margin_top, Size::Lp(l) if *l == zero) {
+                s.margin_top = px(edge(s.border_top_width, &s.padding_top));
+            }
+            if s.margin_bottom.is_auto() || matches!(&s.margin_bottom, Size::Lp(l) if *l == zero) {
+                s.margin_bottom = px(edge(s.border_bottom_width, &s.padding_bottom));
+            }
             return s;
         }
         let mut s = ComputedStyle::anonymous(from, display);
@@ -1083,6 +1107,10 @@ impl Builder<'_> {
                     if !space.is_empty() {
                         new.push(text(space, 0));
                     }
+                    let initial = style.initial_box.map(|_| self.derive(style, Display::Block, None, DerivedPart::Initial));
+                    // The box of `initial-letter` is the same on a first line with a style.
+                    let line = line.filter(|_| initial.is_none());
+                    let style = initial.as_ref().unwrap_or(style);
                     let mut b = LayoutBox::new(style.clone(), None, kind_for(style.display));
                     let inner = self.anonymous(style, Display::Inline);
                     let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(shown_text(&first, style)));

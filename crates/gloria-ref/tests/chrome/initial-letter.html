@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0; font: 20px/30px blocks }
+#box { width: 200px }
+</style>
+<style id="sheet"></style>
+<body>
+<script src="lib.js"></script>
+<script>
+// The rectangles of the text after the first letter.
+const letter = (css, html = 'ABB BBB BBBB BBB BBBB BBB BBBB BBB BBBB', box = '') => {
+    el('#sheet').textContent = '#box::first-letter, p::first-letter { ' + css + ' }';
+    const d = document.createElement('div');
+    d.id = 'box';
+    d.style.cssText = box;
+    d.innerHTML = html;
+    document.body.append(d);
+    const walk = document.createTreeWalker(d, 4), parts = [];
+    for (let n, first = true; (n = walk.nextNode()); first = false) parts.push(textRects(n, first ? 1 : 0, n.data.length));
+    out(css, '|', box, '|', html.slice(0, 30), '=', rect(d).split(',').slice(2), '|', parts.join(' ; '));
+    d.remove();
+};
+const computed = (value) => {
+    el('#sheet').textContent = '#box::first-letter { initial-letter: ' + value + ' }';
+    const d = document.createElement('div');
+    d.id = 'box';
+    d.textContent = 'A';
+    document.body.append(d);
+    d.style.initialLetter = value;
+    const of = getComputedStyle(d, '::first-letter');
+    out(value, '=', CSS.supports('initial-letter', value), d.style.initialLetter || '-', of.initialLetter, of.fontSize, of.float);
+    d.remove();
+};
+test(() => {
+    for (const v of ['normal', '1', '3', '3 2', '2 3', 'raise 2', '2 raise', '3 drop', 'drop 2.5', '2.5 2', '0.5', '0', '-1', '3 0', '3 1.5', '3 drop 2', 'auto', '3 auto']) computed(v);
+    for (const v of ['1', '2', '3', '2 1', '3 2', '2 raise', '3 drop', '2.5', '1.5 1']) letter('initial-letter: ' + v);
+    letter('initial-letter: 3; font-size: 40px');
+    letter('initial-letter: 3; line-height: 1');
+    letter('initial-letter: 3; padding: 2px; margin-right: 5px; border: 1px solid');
+    letter('initial-letter: 3', 'AA<br>BB<br>BBB<br>AA');
+    letter('initial-letter: 2', undefined, 'line-height: 40px');
+    letter('color: red', '<b style="initial-letter:3;font-weight:400">A</b>AB AA');
+});
+</script>

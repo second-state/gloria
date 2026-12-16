@@ -205,6 +205,7 @@ impl Gaps {
                 inline: false,
                 first_baseline: None,
                 last_baseline: None,
+                end_baseline: None,
                 overflow: Rect::default(),
                 sticky: Default::default(),
                 flow: Default::default(),

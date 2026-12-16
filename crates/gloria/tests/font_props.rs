@@ -76,6 +76,63 @@ fn js(h: &mut Harness, code: &str) -> String {
     h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"))
 }
 
+/// The features that the host gets for a paragraph with a style and with rules.
+fn rule_features(rules: &str, style: &str) -> Vec<([u8; 4], u32)> {
+    settings(&format!("{style}'><style>{rules}</style><b class='")).last().map_or(Vec::new(), |s| s.features.clone())
+}
+
+#[test]
+fn the_names_of_a_rule_give_features() {
+    let rules = "@font-feature-values One, \"Two B\" { @styleset { a: 1 12 21; b: 3 } @character-variant { c: 7 2; d: 99; e: 100 } @swash { s: 2 } @stylistic { t: 1 } @ornaments { o: 4 } @annotation { n: 5 } }";
+    let check = |rules: &str, style: &str, list: &[(&[u8; 4], u32)]| {
+        assert_eq!(rule_features(rules, style), list.iter().map(|(t, v)| (**t, *v)).collect::<Vec<_>>(), "{rules} {style}");
+    };
+    check(rules, "font-family:x,one;font-variant-alternates:styleset(a, b, no)", &[(b"ss01", 1), (b"ss03", 1), (b"ss12", 1)]);
+    check(rules, "font-family:two b;font-variant-alternates:character-variant(c, d, e)", &[(b"cv07", 2), (b"cv99", 1)]);
+    check(rules, "font-family:One;font-variant-alternates:swash(s) stylistic(t) ornaments(o) annotation(n) historical-forms", &[(b"hist", 1), (b"cswh", 2), (b"nalt", 5), (b"ornm", 4), (b"salt", 1), (b"swsh", 2)]);
+    // The names of a family are for that family only, and a name has the case of its rule.
+    check(rules, "font-family:Three;font-variant-alternates:styleset(a)", &[]);
+    check(rules, "font-family:One;font-variant-alternates:styleset(A)", &[]);
+    // The last rule wins, a layer is weaker, and a media query must match.
+    check("@font-feature-values f { @styleset { a: 1; b: 2 } } @font-feature-values F { @styleset { a: 4 } }", "font-family:f;font-variant-alternates:styleset(a, b)", &[(b"ss02", 1), (b"ss04", 1)]);
+    check("@font-feature-values f { @styleset { a: 1 } } @layer l { @font-feature-values f { @styleset { a: 4 } } }", "font-family:f;font-variant-alternates:styleset(a)", &[(b"ss01", 1)]);
+    check("@media print { @font-feature-values f { @styleset { a: 1 } } }", "font-family:f;font-variant-alternates:styleset(a)", &[]);
+}
+
+#[test]
+fn a_script_changes_the_names_of_a_rule() {
+    let (mut h, log) = start(FixedText::new(), ALL);
+    let html = "<!doctype html><style id=s>@font-feature-values f { @styleset { a: 1 } }</style><p style='font-family:f;font-variant-alternates:styleset(a)'>x<b style='font-family:g'>y</b></p>";
+    h.page.load_html(html, &format!("{ORIGIN}/"));
+    h.settle();
+    let last = |h: &mut Harness, code: &str| {
+        log.borrow_mut().clear();
+        js(h, code);
+        h.settle();
+        assert_eq!(h.page.check_incremental(), Ok(()));
+        let found = log.borrow().iter().rev().find(|l| l.0 == "f").map(|l| l.1.features.clone());
+        found.unwrap_or_default()
+    };
+    assert_eq!(last(&mut h, "s.sheet.cssRules[0].styleset.set('a', 2)"), [(*b"ss02", 1)]);
+    assert_eq!(last(&mut h, "s.sheet.cssRules[0].styleset.set('a', [3, 4])"), [(*b"ss03", 1), (*b"ss04", 1)]);
+    assert_eq!(last(&mut h, "s.sheet.cssRules[0].styleset.clear()"), []);
+    assert_eq!(js(&mut h, "const r = s.sheet.cssRules[0]; r.swash.set('a', [1, 2]); r.styleset.set('1a', []); r.cssText"), "@font-feature-values f { }");
+    // A name of a script stays a name in the text.
+    assert_eq!(js(&mut h, "r.swash.set('x: 1 } } * { color: red', 1); r.fontFamily = 'q { } * { color: red'; s.sheet.cssRules.length + getComputedStyle(s).color"), "1rgb(0, 0, 0)");
+}
+
+#[test]
+fn the_names_of_the_rules_have_a_limit() {
+    let names: String = (0..9_000).map(|i| format!("n{i}: {};", i % 20 + 1)).collect();
+    let rules = format!("@font-feature-values f, g {{ @styleset {{ {names} }} }}");
+    assert_eq!(rule_features(&rules, "font-family:f;font-variant-alternates:styleset(n1, n8999)"), [(*b"ss02", 1), (*b"ss20", 1)]);
+    assert_eq!(rule_features(&rules, "font-family:g;font-variant-alternates:styleset(n1, n8999)"), [(*b"ss02", 1)]);
+    let many = |n: usize| format!("font-variant-alternates:styleset({})", vec!["a"; n].join(","));
+    assert_eq!(settings(&many(100)).len(), 0);
+    let (mut h, _) = start(FixedText::new(), ALL);
+    assert_eq!(js(&mut h, &format!("[100, 101].map((n) => CSS.supports('font-variant-alternates', `styleset(${{Array(n).fill('a')}})`)).join()")), "true,false");
+}
+
 #[test]
 fn the_host_gets_the_settings_of_the_font() {
     // A page without these properties asks only `TextHost::font`.

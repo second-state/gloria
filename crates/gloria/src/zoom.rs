@@ -145,6 +145,19 @@ impl Scale for TextIndent {
     }
 }
 
+impl Scale for DecorInset {
+    fn scale(&mut self, f: f32) {
+        if let DecorInset::Sides(a, b) = self {
+            a.scale(f);
+            b.scale(f);
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        if let DecorInset::Sides(a, b) = self { a.bytes() + b.bytes() } else { 0 }
+    }
+}
+
 impl Scale for DecorThickness {
     fn scale(&mut self, f: f32) {
         if let DecorThickness::Lp(v) = self {
@@ -368,7 +381,7 @@ macro_rules! rarer_lengths {
             grid_template_columns grid_template_rows grid_auto_columns grid_auto_rows clip_path shape_outside object_view_box shape_margin clip
             perspective perspective_origin scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left
             scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left
-            contain_intrinsic_width contain_intrinsic_height overflow_clip_margin text_decoration_thickness
+            contain_intrinsic_width contain_intrinsic_height overflow_clip_margin text_decoration_thickness text_decoration_inset
         );
     };
 }

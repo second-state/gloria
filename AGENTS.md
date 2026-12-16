@@ -740,6 +740,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `paint/build/reflect.rs`; `docs/browser-design.md`, section 6, "Gap decorations"; tests: `crates/gloria/tests/box_decorations.rs`). A
   layout mode with gaps gives its gaps and their pieces to the paint as one `Gaps`, and only if `GapRules::shows` is true. New code
   that paints a thing two times counts its items, as `MAX_REFLECTED` does.
+- `initial-letter`, `text-autospace`, `baseline-source`, `ruby-overhang`, `text-decoration-inset`, and `@font-feature-values` are done
+  (`InitialBox` in `style/text.rs`, `layout/inline/autospace.rs`, `insets.rs`, `css/feature_values.rs`; `docs/browser-design.md`, section 6; tests:
+  `crates/gloria/tests/text_lines.rs`, `tests/font_props.rs`). A layout mode writes the last baseline of its box into `BoxFrag::end_baseline`.
 - The math functions of CSS Values 4 are done (`crates/gloria/src/css/math.rs`; `docs/browser-design.md`, section 5,
   "The math functions", has the rules and the limits; tests: `crates/gloria/tests/css_math.rs`). A new value parser
   reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,

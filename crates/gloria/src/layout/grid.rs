@@ -1649,6 +1649,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     }
 
     let mut first_baseline: Option<((usize, usize), f32)> = None;
+    let mut end_baseline: Option<((usize, usize), f32)> = None;
     // The column lines of a grid from right to left go from the right edge of the content box.
     let rtl = style.direction == Direction::Rtl;
     if style.rules.shows() {
@@ -1721,6 +1722,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             // An item without a baseline has its baseline at its bottom border edge.
             first_baseline = Some((key, f.rect.y + f.as_box().and_then(|bf| bf.first_baseline).unwrap_or(f.rect.height)));
         }
+        let key = (item.span[ROW].1, item.span[COL].1);
+        if end_baseline.is_none_or(|(k, _)| key > k) {
+            end_baseline = Some((key, f.rect.y + f.as_box().and_then(|bf| bf.end_baseline.or(bf.last_baseline)).unwrap_or(f.rect.height)));
+        }
         for mut e in item.abs {
             e.pos.x += f.rect.x;
             e.pos.y += f.rect.y;
@@ -1735,6 +1740,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     if let Some(bf) = frag.as_box_mut() {
         bf.first_baseline = first_baseline.map(|(_, v)| v);
         bf.last_baseline = bf.first_baseline;
+        bf.end_baseline = end_baseline.map(|(_, v)| v);
     }
     frag
 }

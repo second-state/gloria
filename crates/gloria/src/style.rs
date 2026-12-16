@@ -2361,6 +2361,11 @@ pub struct RarerStyle {
     pub zoom: crate::zoom::Zoom,
     pub text_decoration_style: DecorStyle,
     pub text_decoration_thickness: DecorThickness,
+    pub text_decoration_inset: DecorInset,
+    pub baseline_source: BaselineSource,
+    pub initial_letter: InitialLetter,
+    /// For a `::first-letter` with `initial-letter`: the sizes of its box.
+    pub initial_box: Option<InitialBox>,
     pub line_clamp: LineClamp,
     pub webkit_line_clamp: LineClamp,
     pub webkit_box_orient: BoxOrient,
@@ -2725,6 +2730,10 @@ impl ComputedStyle {
             zoom: crate::zoom::Zoom(1.0),
             text_decoration_style: DecorStyle::Solid,
             text_decoration_thickness: DecorThickness::Auto,
+            text_decoration_inset: DecorInset::Sides(LP::ZERO, LP::ZERO),
+            baseline_source: BaselineSource::Auto,
+            initial_letter: InitialLetter::NORMAL,
+            initial_box: None,
             line_clamp: LineClamp(0),
             webkit_line_clamp: LineClamp(0),
             webkit_box_orient: BoxOrient::Horizontal,
@@ -3010,6 +3019,10 @@ impl ComputedStyle {
         }
         // The layout makes the style of the emphasis marks from the style of the text (`layout::ruby::Mark`).
         if self.inherited.text.emphasis_style != TextEmphasisStyle::None && self != new {
+            return false;
+        }
+        // The fragments have the insets of the decorations (`layout::inline::insets`).
+        if self.decorations != new.decorations && self.decorations.iter().chain(&*new.decorations).any(Decoration::has_inset) {
             return false;
         }
         let mut s = self.clone();

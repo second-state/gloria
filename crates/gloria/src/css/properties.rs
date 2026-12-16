@@ -15,6 +15,8 @@ pub enum Sv {
     /// The tags of `font-feature-settings` and `font-variation-settings`.
     Tags(Vec<([u8; 4], f32)>),
     Kw(String),
+    InitialLetter(InitialLetter),
+    Alternates(Rc<AlternateNames>),
     Len(Len),
     Num(f32),
     /// `fit-content(<length-percentage>)` of a size property.
@@ -393,6 +395,12 @@ pub enum Syn {
     DecorLine,
     /// `text-decoration-thickness`: `auto`, `from-font`, or a length.
     DecorThickness,
+    /// `font-variant-alternates`.
+    Alternates,
+    /// `initial-letter`.
+    InitialLetter,
+    /// `text-decoration-inset`: `auto`, or one or two lengths.
+    DecorInset,
     /// `auto` or a length.
     AutoLp,
     /// `tab-size`: a number or a length that is not negative.
@@ -648,6 +656,7 @@ properties! {
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
     TextDecorationStyle, "text-decoration-style", text_decoration_style, false, kw!(DecorStyle);
     TextDecorationThickness, "text-decoration-thickness", text_decoration_thickness, false, Syn::DecorThickness;
+    TextDecorationInset, "text-decoration-inset", text_decoration_inset, false, Syn::DecorInset;
     TextDecorationSkipInk, "text-decoration-skip-ink", inherited.text.skip_ink, true, kw!(SkipInk);
     TextUnderlineOffset, "text-underline-offset", inherited.text.underline_offset, true, Syn::AutoLp;
     LineClamp, "line-clamp", line_clamp, false, Syn::LineClamp;
@@ -659,6 +668,8 @@ properties! {
     WebkitBoxOrdinalGroup, "-webkit-box-ordinal-group", webkit_box_ordinal_group, false, Syn::IntFrom1;
     WebkitBoxOrient, "-webkit-box-orient", webkit_box_orient, false, kw!(BoxOrient);
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
+    InitialLetter, "initial-letter", initial_letter, false, Syn::InitialLetter;
+    BaselineSource, "baseline-source", baseline_source, false, kw!(BaselineSource);
     TextOverflow, "text-overflow", text_overflow, false, Syn::TextOverflow;
     ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
     ScrollbarGutter, "scrollbar-gutter", scrollbar_gutter, false, Syn::Gutter;
@@ -807,7 +818,7 @@ properties! {
     FontStretch, "font-stretch", inherited.font.stretch, true, Syn::FontStretch;
     FontVariantLigatures, "font-variant-ligatures", inherited.font.ligatures, true, Syn::Words(&["normal", "none"], LIGATURES);
     FontVariantCaps, "font-variant-caps", inherited.font.caps, true, Syn::Words(&["normal"], CAPS);
-    FontVariantAlternates, "font-variant-alternates", inherited.font.alternates, true, Syn::Words(&["normal"], &[&["historical-forms"]]);
+    FontVariantAlternates, "font-variant-alternates", inherited.font.alternates, true, Syn::Alternates;
     FontVariantNumeric, "font-variant-numeric", inherited.font.numeric, true, Syn::Words(&["normal"], NUMERIC);
     FontVariantEastAsian, "font-variant-east-asian", inherited.font.east_asian, true, Syn::Words(&["normal"], EAST_ASIAN);
     FontVariantPosition, "font-variant-position", inherited.font.position, true, Syn::Words(&["normal"], &[&["sub", "super"]]);
@@ -827,6 +838,8 @@ properties! {
     TextCombineUpright, "text-combine-upright", text_combine_upright, true, kw!(TextCombine);
     RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
     RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
+    RubyOverhang, "ruby-overhang", inherited.text.ruby_overhang, true, kw!(RubyOverhang);
+    TextAutospace, "text-autospace", inherited.text.autospace, true, kw!(TextAutospace);
     TextEmphasisStyle, "text-emphasis-style", inherited.text.emphasis_style, true, Syn::Emphasis;
     TextStrokeWidth, "-webkit-text-stroke-width", inherited.text.stroke_width, true, Syn::StrokeWidth;
     TextStrokeColor, "-webkit-text-stroke-color", inherited.text.stroke_color, true, Syn::Color;
@@ -2063,6 +2076,33 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             Ok(if percent.is_some() { Sv::Len(Len::Pct(value)) } else { Sv::Num(value) })
         }
+        Syn::Alternates => kw(input, &["normal"]).or_else(|_| {
+            let mut list = Vec::new();
+            while !input.is_exhausted() {
+                let Ok(part) = input.try_parse(super::feature_values::alternate) else { break };
+                super::feature_values::add_alternate(&mut list, part)?;
+            }
+            if list.is_empty() { Err(()) } else { Ok(Sv::Alternates(list.into())) }
+        }),
+        Syn::InitialLetter => kw(input, &["normal"]).or_else(|_| {
+            let word = |i: &mut Parser| ident_in(i, |s| matches!(s, "drop" | "raise"));
+            let before = word(input).ok();
+            let size = parse_number_in(input, 1.0, f32::MAX)?;
+            let after = if before.is_none() { word(input).ok() } else { None };
+            Ok(Sv::InitialLetter(InitialLetter {
+                size,
+                sink: match before.or(after).as_deref() {
+                    Some("raise") => Sink::Raise,
+                    Some(_) => Sink::Drop,
+                    None => input.try_parse(|i| parse_integer(i, 1)).map_or(Sink::Auto, |n| Sink::Lines(n as u32)),
+                },
+            }))
+        }),
+        Syn::DecorInset => kw(input, &["auto"]).or_else(|_| {
+            let start = parse_len(input, true, quirk)?;
+            let end = input.try_parse(|i| parse_len(i, true, quirk)).unwrap_or_else(|_| start.clone());
+            Ok(Sv::Pair(start, end))
+        }),
         Syn::DecorThickness => kw(input, &["auto", "from-font"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
         Syn::TwoColors => kw(input, &["auto"]).or_else(|_| {
             Ok(Sv::List(vec![parse_longhand(Syn::Color, input, false)?, parse_longhand(Syn::Color, input, false)?]))
@@ -2349,6 +2389,12 @@ fn is_generic(name: &str) -> bool {
         "-apple-system", "blinkmacsystemfont", "-webkit-body",
     ];
     NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The families of an `@font-feature-values` rule. A generic family is not valid.
+pub(super) fn families_of_rule(input: &mut Parser) -> Option<Vec<String>> {
+    let list = parse_families(input).ok()?;
+    (!list.iter().any(|f| is_generic(f))).then_some(list)
 }
 
 fn parse_families(input: &mut Parser) -> PR<Vec<String>> {
@@ -4109,17 +4155,30 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let alone = ident_in(input, |s| matches!(s, "normal" | "none")).ok();
             let groups = |p: P| if let Syn::Words(_, groups) = p.syntax() { groups } else { &[] };
             let place = |s: &str| FONT_VARIANT.iter().enumerate().find_map(|(i, p)| groups(*p).iter().position(|g| g.contains(&s)).map(|g| (i, g)));
-            while let Ok(word) = ident_in(input, |s| alone.is_none() && place(s).is_some()) {
+            let mut alternates = Vec::new();
+            loop {
+                let Ok(word) = ident_in(input, |s| alone.is_none() && place(s).is_some()) else {
+                    if alone.is_some() {
+                        break;
+                    }
+                    let Ok(part) = input.try_parse(super::feature_values::alternate) else { break };
+                    super::feature_values::add_alternate(&mut alternates, part)?;
+                    continue;
+                };
                 let (i, group) = place(&word).ok_or(())?;
                 if found[i].iter().any(|(g, _)| *g == group) {
                     return Err(());
                 }
                 found[i].push((group, word));
             }
-            if alone.is_none() && found.iter().all(Vec::is_empty) {
+            if alone.is_none() && alternates.is_empty() && found.iter().all(Vec::is_empty) {
                 return Err(());
             }
             for (p, mut words) in FONT_VARIANT.into_iter().zip(found) {
+                if p == P::FontVariantAlternates && !alternates.is_empty() {
+                    out.push((p, Sv::Alternates(std::mem::take(&mut alternates).into())));
+                    continue;
+                }
                 words.sort();
                 let text = words.into_iter().map(|w| w.1).collect::<Vec<_>>().join(" ");
                 let none = p == P::FontVariantLigatures && alone.as_deref() == Some("none");
