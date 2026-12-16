@@ -125,7 +125,7 @@ enum Next {
 }
 
 /// The values of a header, joined as `findHeader` of `net.js` joins them.
-fn find_header(headers: &[(String, String)], name: &str) -> Option<String> {
+pub(crate) fn find_header(headers: &[(String, String)], name: &str) -> Option<String> {
     let values: Vec<&str> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).collect();
     if values.is_empty() {
         None

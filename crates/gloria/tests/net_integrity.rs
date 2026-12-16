@@ -121,6 +121,21 @@ fn a_script_of_another_origin_needs_cors_for_integrity() {
     );
 }
 
+/// Two headers with one name are one value, and that value is no origin.
+#[test]
+fn two_headers_of_cors_permit_nothing() {
+    let mut h = page();
+    let allow = "Access-Control-Allow-Origin";
+    h.net.respond("GET", &format!("{OTHER}/two.js"), js().header(allow, ORIGIN).header(allow, "http://else.test"));
+    h.net.respond("GET", &format!("{OTHER}/star.js"), js().header(allow, "*").header(allow, "*"));
+    let credentials = "Access-Control-Allow-Credentials";
+    h.net.respond("GET", &format!("{OTHER}/both.js"), js().header(allow, ORIGIN).header(credentials, "true").header(credentials, "true"));
+    add_script(&mut h, "two", &format!("{OTHER}/two.js"), "crossorigin: ''");
+    add_script(&mut h, "star", &format!("{OTHER}/star.js"), "crossorigin: ''");
+    add_script(&mut h, "both", &format!("{OTHER}/both.js"), "crossorigin: 'use-credentials'");
+    assert_eq!(eval(&mut h, "JSON.stringify([ran, events])"), r#"[0,["error two","error star","error both"]]"#);
+}
+
 #[test]
 fn a_redirect_to_another_origin_needs_cors_for_integrity() {
     let mut h = page();

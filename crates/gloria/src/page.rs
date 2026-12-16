@@ -4794,10 +4794,12 @@ impl Page {
         if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
             return true;
         }
-        let allowed = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, value)| crate::ascii::trim_http(value));
+        // Two headers are one value (Fetch, "get a value from a header list"), and that value is no origin.
+        let find = |name: &str| crate::keepalive::find_header(headers, name).map(|value| crate::ascii::trim_http(&value).to_string());
+        let allowed = find("access-control-allow-origin");
+        let allowed = allowed.as_deref();
         if credentials {
-            let with = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-credentials")).map(|(_, value)| crate::ascii::trim_http(value));
-            return allowed == Some(document.origin().serialize().as_str()) && with == Some("true");
+            return allowed == Some(document.origin().serialize().as_str()) && find("access-control-allow-credentials").as_deref() == Some("true");
         }
         allowed == Some("*") || allowed == Some(document.origin().serialize().as_str())
     }
