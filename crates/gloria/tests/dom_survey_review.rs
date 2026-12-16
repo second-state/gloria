@@ -201,3 +201,23 @@ fn an_inline_script_of_the_parser_knows_the_base_element() {
     let mut h = harness("<!doctype html><base href='http://x.test/dir/'><a id=a href=q></a><script>globalThis.out = [a.href, a.origin, document.baseURI].join()</script>");
     assert_eq!(h.page.eval("out").unwrap(), "http://x.test/dir/q,http://x.test,http://x.test/dir/");
 }
+
+/// Each token was compared with each token before it, and a read of a token list counted no step.
+#[test]
+fn a_token_list_with_many_tokens_is_not_slow() {
+    let mut h = harness("<!doctype html><p id=p></p>");
+    let t = Instant::now();
+    let code = "p.className = Array.from({ length: 200000 }, (_, i) => 't' + i).join(' ') + ' t0'; p.classList.length + p.classList[3] + p.classList.item(199999)";
+    assert_eq!(h.page.eval(code).unwrap(), "200000t3t199999");
+    let many = h.page.eval("let c = 0; for (let i = 0; i < 100000; i++) c += p.classList.length; c");
+    assert!(many.is_err(), "the steps stop the loop: {many:?}");
+    assert!(t.elapsed() < limit(60), "{:?}", t.elapsed());
+}
+
+/// The conversion of the value runs before the element reads its parent.
+#[test]
+fn a_conversion_that_removes_the_element() {
+    let mut h = harness("<!doctype html><p id=p><b id=b>a</b>");
+    let code = "let r; try { b.outerText = { toString() { p.textContent = ''; return 'x'; } }; } catch (e) { r = e.name; } r + p.outerHTML";
+    assert_eq!(h.page.eval(code).unwrap(), "NoModificationAllowedError<p id=\"p\"></p>");
+}

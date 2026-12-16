@@ -463,16 +463,14 @@ fn rules<'a>(vm: &'a Vm, c: &Collection) -> &'a [Value] {
 }
 
 fn tokens(vm: &Vm, c: &Collection) -> Vec<String> {
-    let Kind::Tokens(attr) = c.kind else { return Vec::new() };
-    let mut out: Vec<String> = Vec::new();
-    if let Some(text) = root_node(vm, c).and_then(|n| vm.attr(n, attr)) {
-        for t in text.split_ascii_whitespace() {
-            if !out.iter().any(|o| o == t) {
-                out.push(t.to_string());
-            }
-        }
-    }
-    out
+    let mut seen = std::collections::HashSet::new();
+    token_text(vm, c).split_ascii_whitespace().filter(|t| seen.insert(*t)).map(str::to_string).collect()
+}
+
+/// The value of the attribute of a token list.
+fn token_text<'a>(vm: &'a Vm, c: &Collection) -> &'a str {
+    let Kind::Tokens(attr) = c.kind else { return "" };
+    root_node(vm, c).and_then(|n| vm.attr(n, attr)).unwrap_or("")
 }
 
 /// The number of the attributes of the element of a `NamedNodeMap`.
@@ -1426,8 +1424,9 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
     let writable = |value: Value| Some(Prop::Data { value, flags: WEC });
     match (&c.kind, key) {
         (Kind::Tokens(_), PropKey::Index(i)) => {
-            let t = tokens(vm, c).into_iter().nth(i as usize)?;
-            read_only(vm.str(&t))
+            let (t, work) = (tokens(vm, c).into_iter().nth(i as usize), token_text(vm, c).len() as u64);
+            vm.steps += work;
+            read_only(vm.str(&t?))
         }
         (Kind::Attrs, _) => {
             let root = c.root;
@@ -1743,7 +1742,11 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let o = this_collection(vm, this)?;
     let c = data(vm, o).expect("a collection");
     let n = match &c.kind {
-        Kind::Tokens(_) => tokens(vm, c).len(),
+        Kind::Tokens(_) => {
+            let (n, work) = (tokens(vm, c).len(), token_text(vm, c).len() as u64);
+            vm.steps += work;
+            n
+        }
         Kind::Attrs => attr_count(vm, c),
         Kind::Style | Kind::RuleStyle(_) => block(vm, o)?.map_or(0, |b| b.len()),
         Kind::Computed(_) => computed_names(c).len(),

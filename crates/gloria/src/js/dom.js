@@ -864,8 +864,9 @@
     get outerText() { return $.innerText(this); },
     // HTML, 3.2.7: the text goes into the place of the element, and it joins the text nodes next to it.
     set outerText(v) {
-      const parent = parentOf(node(this));
+      node(this);
       v = v === null ? '' : str(v);
+      const parent = parentOf(this);
       if (parent === null) fail('NoModificationAllowedError', 'The element has no parent');
       const next = nextOf(this), previous = previousOf(this), f = textFragment(v);
       if (firstOf(f) === null) $.insert(f, doc.createTextNode(''), null);
