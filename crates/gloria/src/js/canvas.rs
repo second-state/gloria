@@ -1426,8 +1426,9 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
                 let density = density(width as f64, height as f64);
                 let density = if density.is_finite() { density.clamp(1.0, 8.0) as f32 } else { 1.0 };
                 let Some((pw, ph)) = crate::svg::raster_size(width as f32, height as f32, density) else { return Ok(None) };
-                work = pw as u64 * ph as u64 * PIXEL_WORK;
-                let image = document.render(core.hosts.text.get_mut().plain(), width as f32, height as f32, pw, ph);
+                let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(core.hosts.text.get_mut().plain()), images: &[], languages: "en" };
+                let (image, steps) = document.draw(env, width as f32, height as f32, pw, ph);
+                work = pw as u64 * ph as u64 * PIXEL_WORK + steps;
                 Ok(Some(Picture { pixels: Pixels::Own(image.rgba), width: pw, height: ph, natural: (width as f64, height as f64), clean }))
             }
         }

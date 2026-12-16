@@ -192,7 +192,7 @@ impl SvgFilter {
             Op::Merge => s.inputs.len() as u64 * 3,
             Op::Composite(_) | Op::Arithmetic(_) | Op::Matrix(_) | Op::Transfer(_) | Op::Displace(..) | Op::Image(..) => 4,
             Op::Blur(..) | Op::Shadow { .. } => 24,
-            Op::Morphology(..) => 12,
+            Op::Morphology(..) => 24,
             Op::Turbulence { octaves, .. } => 4 + 24 * *octaves as u64,
             Op::Convolve { kernel, .. } => 2 + kernel.len() as u64,
             Op::Light { .. } => 16,
@@ -340,7 +340,7 @@ impl SvgFilter {
         let space = Space { sx, sy, ox: -x * sx, oy: -y * sy };
         let straight = Tf { a: sx, b: 0.0, c: 0.0, d: sy, e: space.ox, f: space.oy };
         let (Some(back), Some(user)) = (matrix.invert(), straight.invert()) else { return px.fill(0) };
-        if bw * bh > crate::filter::MAX_PIXELS + bw + bh {
+        if bw.saturating_mul(bh) > crate::filter::MAX_PIXELS.saturating_add(bw).saturating_add(bh) {
             return px.fill(0);
         }
         let mut copy = Layer::new(bw, bh);
@@ -742,6 +742,11 @@ fn normal(height: &impl Fn(usize, usize) -> f32, x: usize, y: usize, [x0, y0, x1
 
 const LATTICE: usize = 256;
 
+/// The number of a cell of the noise. A number that is far away keeps room for the sums and for the octaves.
+fn cell(v: f32) -> i64 {
+    v.clamp(-1e15, 1e15) as i64
+}
+
 /// The tables of the noise function for one seed (Filter Effects 1, section 9.21).
 #[derive(Clone, Debug, PartialEq)]
 struct Noise {
@@ -787,7 +792,7 @@ impl Noise {
     /// The noise of the four channels at a point. `wrap` has the width, the height, and the end of the tile.
     fn noise(&self, x: f32, y: f32, wrap: Option<[i64; 4]>) -> [f32; 4] {
         let (tx, ty) = (x + 4096.0, y + 4096.0);
-        let (mut bx0, mut by0) = (tx.floor() as i64, ty.floor() as i64);
+        let (mut bx0, mut by0) = (cell(tx.floor()), cell(ty.floor()));
         let (mut bx1, mut by1) = (bx0 + 1, by0 + 1);
         let (rx0, ry0) = (tx - tx.floor(), ty - ty.floor());
         let (rx1, ry1) = (rx0 - 1.0, ry0 - 1.0);
@@ -828,8 +833,8 @@ impl Noise {
                 if low > 0.0 && f / low < high / f { low } else { high }
             };
             (fx, fy) = (fitted(fx, tw), fitted(fy, th));
-            let (w, h) = ((tw * fx + 0.5) as i64, (th * fy + 0.5) as i64);
-            wrap = Some([w, h, (tx * fx) as i64 + 4096 + w, (ty * fy) as i64 + 4096 + h]);
+            let (w, h) = (cell(tw * fx + 0.5), cell(th * fy + 0.5));
+            wrap = Some([w, h, cell(tx * fx) + 4096 + w, cell(ty * fy) + 4096 + h]);
         }
         let (mut vx, mut vy, mut ratio) = (x * fx, y * fy, 1.0);
         let mut sum = [0.0f32; 4];
@@ -879,6 +884,7 @@ impl<'a> Renderer<'a> {
     /// `None`: the element `user` does not show.
     pub(super) fn graph(&mut self, filter: u32, user: u32, st: &State, vp: Viewport, pixel: (f32, f32)) -> Option<SvgFilter> {
         let doc = self.doc;
+        self.read(filter);
         let n = &doc.tree.nodes[filter as usize];
         let mut inner = self.inherited(filter);
         inner.color = st.color;
@@ -894,6 +900,11 @@ impl<'a> Renderer<'a> {
             let p = &doc.tree.nodes[child as usize];
             if !p.name.starts_with("fe") || steps.len() >= MAX_PRIMITIVES {
                 continue;
+            }
+            self.read(child);
+            p.children.iter().for_each(|c| self.read(*c));
+            if self.work == 0 {
+                return None;
             }
             let before = steps.len().checked_sub(1).map_or(Input::Source, Input::Step);
             let input = |name: Option<&str>| match name.map(str::trim_ascii) {
@@ -1043,6 +1054,8 @@ impl<'a> Renderer<'a> {
                     return Op::Empty;
                 }
                 let octaves = number("numOctaves", 1.0);
+                // The tables of the noise.
+                self.spend(8192);
                 Op::Turbulence {
                     noise: Rc::new(Noise::new(number("seed", 0.0))),
                     frequency: (fx, fy),

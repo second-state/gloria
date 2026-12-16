@@ -8,7 +8,7 @@ use crate::geom::Rect;
 use crate::page::Core;
 use crate::style::Display;
 use crate::svg::geometry::{self, Geometry, Measured};
-use crate::svg::inline::{is_svg, outermost, viewport_around};
+use crate::svg::inline::{href_text, is_svg, outermost, viewport_around};
 use crate::svg::{box_of, Tf};
 use gloria_js::heap::WEC;
 use gloria_js::{JsResult, NativeFn, ObjId, Value, Vm};
@@ -160,15 +160,10 @@ fn viewport(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 
-fn has_href(vm: &Vm, el: NodeId, ns: &str) -> Option<String> {
-    let attrs = &vm.element(el)?.attrs;
-    attrs.iter().find(|a| &*a.name.local == "href" && &*a.name.ns == ns).map(|a| a.value.clone())
-}
-
 /// `$.svgHref(el)`: the value of `href`, or the one of `xlink:href`, or `null`.
 fn href(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
-    let text = has_href(vm, el, "").or_else(|| has_href(vm, el, XLINK));
+    let text = href_text(vm, el).map(str::to_string);
     Ok(opt_str(vm, text.as_deref()))
 }
 
@@ -176,7 +171,7 @@ fn href(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn set_href(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let text = string(vm, arg(args, 1))?;
-    let old = has_href(vm, el, "").is_none() && has_href(vm, el, XLINK).is_some();
+    let old = vm.attr(el, "href").is_none() && href_text(vm, el).is_some();
     let name = if old {
         QualName::new(Some("xlink".into()), XLINK.into(), "href".into())
     } else {
@@ -193,14 +188,11 @@ pub(super) fn drawn_rect(vm: &mut Vm, el: NodeId) -> JsResult<Option<(NodeId, Re
     if vm.parent(el).is_none_or(|p| !vm.element(p).is_some_and(|e| e.name.ns == html5ever::ns!(svg))) || vm.style(el).is_none() {
         return Ok(None);
     }
-    let found = with_geometry(vm, el, true, |g, root| {
-        let content = root.content.filter(|_| root.node != el && g.shown())?;
-        let ([x, y, w, h], tf) = (g.bbox()?, g.full());
-        let [x, y, w, h] = box_of([(x, y), (x + w, y), (x, y + h), (x + w, y + h)].into_iter().map(|(x, y)| tf.apply(x, y)))?;
-        let k = root.zoom;
-        Some((root.node, Rect::new(content.x + x * k, content.y + y * k, w * k, h * k)))
-    })?;
-    Ok(found.flatten())
+    super::node::count_ancestors(vm, el)?;
+    let found = with_core(vm, |vm, c: &mut Core| c.svg_rect(vm, el));
+    let Some((found, steps)) = found.flatten() else { return Ok(None) };
+    vm.tick(steps)?;
+    Ok(found)
 }
 
 /// `$.svgClock(el, op, value)`: the clock of the outermost `svg` element around an element. The operations: 0 gives the

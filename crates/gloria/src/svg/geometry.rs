@@ -197,10 +197,9 @@ impl Renderer<'_> {
     /// The element that a point of the box of the outermost `svg` element shows: the one that the drawing paints last.
     /// `tf` moves the coordinates of the parent to that box. A `use` element takes the points of what it shows.
     pub(super) fn hit(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>, at: (f32, f32)) -> Option<u32> {
-        if crate::guard::stack_low() || self.visits == 0 {
+        if crate::guard::stack_low() || !self.visit(id) {
             return None;
         }
-        self.visits -= 1;
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         if !self.shows(n, size) {
@@ -227,7 +226,7 @@ impl Renderer<'_> {
             }
             "g" | "a" => among(self, &n.children, tf, vp),
             "switch" => {
-                let child = self.switched(n)?;
+                let child = self.switched(id)?;
                 among(self, &[child], tf, vp)
             }
             "use" => {

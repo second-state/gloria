@@ -1,7 +1,7 @@
 //! Patterns as paints, and the `image` element.
 
 use super::raster::{add_polygon, Layer, Paint, Texture};
-use super::render::{fit, Renderer, State, Viewport, MAX_HREF, MAX_REFERENCES};
+use super::render::{fit, Renderer, State, Viewport, MAX_REFERENCES};
 use super::style::{parse_len, parse_transform, Len};
 use super::{parse_view_box, Node, Picture, Tf};
 
@@ -25,14 +25,7 @@ impl<'a> Renderer<'a> {
     pub(super) fn pattern(&mut self, server: u32, st: &State, bounds: [f32; 4], tf: &Tf, vp: Viewport) -> Option<Paint> {
         let doc = self.doc;
         let nodes = &doc.tree.nodes;
-        let mut chain = vec![server];
-        while chain.len() < MAX_HREF {
-            let next = nodes[*chain.last()? as usize].href().and_then(|h| doc.ids.get(h));
-            match next {
-                Some(&next) if !chain.contains(&next) && &*nodes[next as usize].name == "pattern" => chain.push(next),
-                _ => break,
-            }
-        }
+        let chain = self.chain(server, |name| name == "pattern");
         let attr = |name: &str| chain.iter().find_map(|&c| nodes[c as usize].attr(name));
         let &content = chain.iter().find(|&&c| !nodes[c as usize].children.is_empty())?;
         let boxed = attr("patternUnits").map(str::trim_ascii) != Some("userSpaceOnUse");
@@ -171,6 +164,7 @@ impl<'a> Renderer<'a> {
         let words = |list: &str| list.split(',').map(|w| w.split(';').next().unwrap_or("").trim_ascii().to_string()).collect::<Vec<_>>();
         n.attr("requiredExtensions").is_none()
             && n.attr("systemLanguage").is_none_or(|tags| {
+                // The languages of the user are a short list.
                 let mine = words(self.languages);
                 words(tags).iter().any(|t| !t.is_empty() && mine.iter().any(|m| same(m, t)))
             })

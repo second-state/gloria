@@ -23,8 +23,9 @@ const MAX_VISITS: u32 = 200_000;
 const MAX_POINTS: usize = 4_000_000;
 /// The largest number of segments of one path.
 pub(super) const MAX_SEGMENTS: usize = 500_000;
-/// The largest number of steps of the rasterizer for one drawing: one step is one side on one scan line.
-const MAX_WORK: u64 = 400_000_000;
+/// The largest number of steps for one drawing: one side on one scan line, two pixels of one color, or two bytes of an
+/// attribute that the drawing reads are about one step. A drawing with all steps needs a few seconds at most.
+pub(super) const MAX_WORK: u64 = 400_000_000;
 /// The largest number of references (`use`, a clip path, a mask, a pattern, a marker, a filter) that are open at one time.
 pub(super) const MAX_REFERENCES: usize = 24;
 /// The largest number of pixels of all layers at one time. A group with opacity, a clip path, or a mask is one
@@ -217,24 +218,51 @@ impl Renderer<'_> {
     /// The work of the geometry code in steps of a task: the elements, the characters, and the points that it read.
     pub(super) fn steps(&self) -> u64 {
         let used = |n: usize, max: usize| (max - n) as u64;
-        u64::from(MAX_VISITS - self.visits) * 16 + used(self.chars, super::text::MAX_CHARS) * 8 + used(self.points, MAX_POINTS)
+        u64::from(MAX_VISITS - self.visits) * 16 + used(self.chars, super::text::MAX_CHARS) * 8 + used(self.points, MAX_POINTS) + (MAX_WORK - self.work) / 4
+    }
+
+    /// The work of a drawing: the steps, the characters, and the points.
+    fn spent(&self) -> u64 {
+        (MAX_WORK - self.work) + (super::text::MAX_CHARS - self.chars) as u64 * 1000 + (MAX_POINTS - self.points) as u64 * 8
+    }
+
+    /// Takes steps from the work that is left.
+    pub(super) fn spend(&mut self, steps: usize) {
+        self.work = self.work.saturating_sub(steps as u64);
+    }
+
+    /// Counts one read of an element. Each place that reads the attributes or the children of an element calls it or
+    /// `visit`: an attribute can have megabytes of text, and a reference reads it again.
+    pub(super) fn read(&mut self, id: u32) {
+        self.spend(self.doc.costs[id as usize] as usize);
+    }
+
+    /// Counts one use of an element. `false`: the drawing used all of its work.
+    pub(super) fn visit(&mut self, id: u32) -> bool {
+        if self.visits == 0 {
+            return false;
+        }
+        self.visits -= 1;
+        self.read(id);
+        self.work > 0
     }
 }
 
-pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
+pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> (Image, u64) {
     let (w, h) = (px_width.clamp(1, super::MAX_SIDE) as usize, px_height.clamp(1, super::MAX_SIDE) as usize);
     let empty = |w: usize, h: usize| Image { width: w as u32, height: h as u32, rgba: vec![0; w * h * 4] };
     if w * h > super::MAX_PIXELS || !(width > 0.0 && height > 0.0) {
-        return empty(1, 1);
+        return (empty(1, 1), 0);
     }
     let tf = Tf::scale(w as f32 / width, h as f32 / height);
     let mut r = renderer(doc, env, (w, h), Viewport { w: width, h: height }, tf);
     let state = r.base.clone();
     r.node(0, tf, &state, r.outer, None, true);
-    match r.layers.pop() {
+    let image = match r.layers.pop() {
         Some(layer) => Image { width: w as u32, height: h as u32, rgba: layer.into_rgba() },
         None => empty(w, h),
-    }
+    };
+    (image, r.spent())
 }
 
 /// `Document::filter`.
@@ -246,7 +274,7 @@ pub(super) fn filter<'a>(doc: &'a Document, env: Env<'a>, w: f32, h: f32) -> Opt
 }
 
 /// `Document::cover`.
-pub(super) fn cover<'a>(doc: &'a Document, env: Env<'a>, [bw, bh]: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> Image {
+pub(super) fn cover<'a>(doc: &'a Document, env: Env<'a>, [bw, bh]: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> (Image, u64) {
     let (pw, ph) = (w as usize, h as usize);
     let tf = Tf::scale(w as f32 / part[2], h as f32 / part[3]).then(&Tf::translate(-part[0], -part[1]));
     let mut r = renderer(doc, env, (pw, ph), Viewport { w: bw, h: bh }, tf);
@@ -261,7 +289,7 @@ pub(super) fn cover<'a>(doc: &'a Document, env: Env<'a>, [bw, bh]: [f32; 2], par
     if let Some(mask) = mask {
         rgba.as_chunks_mut::<4>().0.iter_mut().zip(&mask.a).for_each(|(p, a)| *p = [255, 255, 255, *a]);
     }
-    Image { width: w, height: h, rgba }
+    (Image { width: w, height: h, rgba }, r.spent())
 }
 
 /// The transform of a view box into a rectangle (x, y, width, height), and the size of the viewport for the
@@ -325,6 +353,17 @@ impl<'a> Renderer<'a> {
         Some(Layer::new(w, h))
     }
 
+    /// A new mask for the buffer of now. It counts in `held` while its maker fills it.
+    fn new_mask(&mut self) -> Option<Mask> {
+        let (w, h) = self.size;
+        if self.held + w * h / 4 > MAX_LAYER_PIXELS {
+            return None;
+        }
+        self.held += w * h / 4;
+        self.spend(w * h / 64);
+        Some(Mask::new(w, h))
+    }
+
     /// Runs `draw` with a new layer on top, and takes the layer away. `None`: there is no room for it.
     pub(super) fn layered(&mut self, draw: impl FnOnce(&mut Self)) -> Option<Layer> {
         let layer = self.new_layer(self.size.0, self.size.1)?;
@@ -380,11 +419,12 @@ impl<'a> Renderer<'a> {
 
     /// The inherited properties of an element as its place in the document gives them. The content of a
     /// `clipPath` or a `mask` element inherits from that element, not from the element that uses it.
-    pub(super) fn inherited(&self, id: u32) -> State {
+    pub(super) fn inherited(&mut self, id: u32) -> State {
         let mut chain = vec![id];
         while let Some(&parent) = chain.last().and_then(|n| self.doc.parents.get(*n as usize)).filter(|p| **p != u32::MAX) {
             chain.push(parent);
         }
+        self.spend(64 * chain.len());
         chain.iter().rev().fold(self.base.clone(), |st, &n| st.with(&self.nodes()[n as usize].spec))
     }
 
@@ -436,10 +476,9 @@ impl<'a> Renderer<'a> {
 
     /// Draws one element and its descendants. `tf` moves the coordinates of the parent to pixels.
     pub(super) fn node(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>, root: bool) {
-        if crate::guard::stack_low() || self.visits == 0 || self.work == 0 {
+        if crate::guard::stack_low() || !self.visit(id) {
             return;
         }
-        self.visits -= 1;
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         if !self.shows(n, size) {
@@ -473,7 +512,10 @@ impl<'a> Renderer<'a> {
         }
         if let Some(mask) = mask {
             match (self.mask_mask(mask, id, tf, &st, vp, None), &mut shape) {
-                (Some(m), Some(s)) => s.intersect(&m),
+                (Some(m), Some(s)) => {
+                    s.intersect(&m);
+                    self.spend(m.a.len() / 4);
+                }
                 (Some(m), None) => shape = Some(m),
                 (None, _) => return,
             }
@@ -589,7 +631,7 @@ impl<'a> Renderer<'a> {
                 }
             }
             "switch" => {
-                if let Some(child) = self.switched(n) {
+                if let Some(child) = self.switched(id) {
                     self.node(child, tf, st, vp, None, false);
                 }
             }
@@ -601,12 +643,14 @@ impl<'a> Renderer<'a> {
     }
 
     /// The child that a `switch` element shows: the first one that the engine can draw and whose conditions permit it.
-    pub(super) fn switched(&self, n: &Node) -> Option<u32> {
+    pub(super) fn switched(&mut self, id: u32) -> Option<u32> {
+        let doc = self.doc;
         let shows = |c: &&u32| {
-            let child = &self.nodes()[**c as usize];
+            self.read(**c);
+            let child = &doc.tree.nodes[**c as usize];
             !child.name.contains(':') && !matches!(&*child.name, "foreignObject" | "title" | "desc" | "metadata") && self.permitted(child)
         };
-        n.children.iter().find(shows).copied()
+        doc.tree.nodes[id as usize].children.iter().find(shows).copied()
     }
 
     /// The viewport that an `svg` element, or a `symbol` element of a `use` element, makes: the transform of its
@@ -673,6 +717,7 @@ impl<'a> Renderer<'a> {
         let n = &doc.tree.nodes[id as usize];
         let &target = n.href().and_then(|h| doc.ids.get(h))?;
         let mut around = id;
+        self.spend(doc.parents.len().min(super::xml::MAX_DEPTH));
         while let Some(&parent) = doc.parents.get(around as usize).filter(|p| **p != u32::MAX) {
             if parent == target {
                 return None;
@@ -714,6 +759,9 @@ impl<'a> Renderer<'a> {
 
     /// The lines of a shape element. The tolerance of the curves is a part of a pixel after the transform.
     pub(super) fn lines(&mut self, n: &Node, tf: &Tf, st: &State, vp: Viewport) -> (Vec<Sub>, f32) {
+        if self.work == 0 {
+            return (Vec::new(), 1.0);
+        }
         let segs = self.outline(n, st, vp);
         self.flatten(&segs, tf)
     }
@@ -738,7 +786,7 @@ impl<'a> Renderer<'a> {
             match part {
                 Part::Fill => self.fill(&lines, tf, st, vp),
                 Part::Stroke => self.stroke(&lines, tf, st, vp),
-                Part::Markers => self.markers(n, tf, st, vp),
+                Part::Markers => self.markers(id, tf, st, vp),
             }
         }
     }
@@ -818,18 +866,31 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// The paint of a `linearGradient` or a `radialGradient` element. An attribute that the element does not have
-    /// comes from the element that its `href` names.
-    fn gradient(&self, server: u32, st: &State, bounds: [f32; 4], tf: &Tf, vp: Viewport) -> Option<Paint> {
-        let nodes = self.nodes();
+    /// A paint server and the elements from which it takes the attributes that it does not have: its `href` names the
+    /// next one. `same` is true for the name of an element of the same kind.
+    pub(super) fn chain(&mut self, server: u32, same: fn(&str) -> bool) -> Vec<u32> {
+        let doc = self.doc;
         let mut chain = vec![server];
-        while chain.len() < MAX_HREF {
-            let next = nodes[*chain.last()? as usize].href().and_then(|h| self.doc.ids.get(h));
+        let mut last = server;
+        loop {
+            self.read(last);
+            let next = doc.tree.nodes[last as usize].href().and_then(|h| doc.ids.get(h));
             match next {
-                Some(&next) if !chain.contains(&next) && nodes[next as usize].name.ends_with("Gradient") => chain.push(next),
-                _ => break,
+                Some(&next) if chain.len() < MAX_HREF && !chain.contains(&next) && same(&doc.tree.nodes[next as usize].name) => {
+                    chain.push(next);
+                    last = next;
+                }
+                _ => return chain,
             }
         }
+    }
+
+    /// The paint of a `linearGradient` or a `radialGradient` element. An attribute that the element does not have
+    /// comes from the element that its `href` names.
+    fn gradient(&mut self, server: u32, st: &State, bounds: [f32; 4], tf: &Tf, vp: Viewport) -> Option<Paint> {
+        let doc = self.doc;
+        let nodes = &doc.tree.nodes;
+        let chain = self.chain(server, |name| name.ends_with("Gradient"));
         let first = &nodes[server as usize];
         let radial = match &*first.name {
             "linearGradient" => false,
@@ -845,6 +906,7 @@ impl<'a> Renderer<'a> {
             if &*stop.name != "stop" || stops.len() >= MAX_STOPS {
                 continue;
             }
+            self.read(child);
             let offset = match stop.attr("offset").and_then(parse_len) {
                 Some(Len::Px(v)) => v,
                 Some(Len::Percent(p)) => p / 100.0,
@@ -919,6 +981,7 @@ impl<'a> Renderer<'a> {
     /// `user` does not show.
     pub(super) fn clip_mask(&mut self, clip: u32, user: u32, tf: Tf, st: &State, vp: Viewport) -> Option<Mask> {
         let doc = self.doc;
+        self.read(clip);
         let n = &doc.tree.nodes[clip as usize];
         let st = State { color: st.color, ..self.inherited(clip) };
         let tf = self.units(n, "clipPathUnits", user, tf, &st, vp)?;
@@ -926,14 +989,16 @@ impl<'a> Renderer<'a> {
         if !self.enter(clip) {
             return None;
         }
-        let mut mask = Mask::new(self.size.0, self.size.1);
+        let Some(mut mask) = self.new_mask() else {
+            self.open.pop();
+            return None;
+        };
         for &child in &n.children {
             let mut index = child;
             let mut c = &doc.tree.nodes[child as usize];
-            if c.spec.hidden == Some(true) || self.visits == 0 {
+            if c.spec.hidden == Some(true) || !self.visit(child) {
                 continue;
             }
-            self.visits -= 1;
             let mut shape_tf = tf.then(&self.transform_of(child, &st, vp));
             let mut shape_st = st.with(&c.spec);
             // A `use` element in a clip path can name only a shape.
@@ -942,6 +1007,7 @@ impl<'a> Renderer<'a> {
                 let x = self.len(c, "x", vp.w, &shape_st).unwrap_or(0.0);
                 let y = self.len(c, "y", vp.h, &shape_st).unwrap_or(0.0);
                 index = target;
+                self.read(target);
                 c = &doc.tree.nodes[target as usize];
                 shape_tf = shape_tf.then(&Tf::translate(x, y));
                 shape_tf = shape_tf.then(&self.transform_of(index, &shape_st, vp));
@@ -970,10 +1036,14 @@ impl<'a> Renderer<'a> {
         // The clip path of the `clipPath` element clips the clip path.
         if let Some(outer) = n.spec.clip_path.as_deref().and_then(|c| self.target(c, "clipPath")) {
             match self.clip_mask(outer, user, tf, &st, vp) {
-                Some(m) => mask.intersect(&m),
+                Some(m) => {
+                    mask.intersect(&m);
+                    self.spend(mask.a.len() / 4);
+                }
                 None => mask.a.fill(0),
             }
         }
+        self.held -= mask.a.len() / 4;
         self.open.pop();
         Some(mask)
     }
@@ -982,6 +1052,7 @@ impl<'a> Renderer<'a> {
     /// of the mask. `alpha` is `mask-mode`, if it is not `match-source`.
     fn mask_mask(&mut self, mask: u32, user: u32, tf: Tf, st: &State, vp: Viewport, alpha: Option<bool>) -> Option<Mask> {
         let doc = self.doc;
+        self.read(mask);
         let n = &doc.tree.nodes[mask as usize];
         let inner = State { color: st.color, ..self.inherited(mask) };
         let content = self.units(n, "maskContentUnits", user, tf, &inner, vp)?;
@@ -997,7 +1068,7 @@ impl<'a> Renderer<'a> {
             })
         });
         self.open.pop();
-        self.work = self.work.saturating_sub((self.size.0 * self.size.1) as u64 / 16);
+        self.spend(self.size.0 * self.size.1 / 4);
         Some(Mask::of_layer(&layer?, alpha.unwrap_or(n.spec.alpha_mask == Some(true))))
     }
 
@@ -1030,10 +1101,9 @@ impl<'a> Renderer<'a> {
         if id == USER {
             return self.user;
         }
-        if crate::guard::stack_low() || self.visits == 0 {
+        if crate::guard::stack_low() || !self.visit(id) {
             return None;
         }
-        self.visits -= 1;
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let around = |all: Option<[f32; 4]>, b: [f32; 4]| match all {
@@ -1052,7 +1122,7 @@ impl<'a> Renderer<'a> {
                 n.children.iter().fold(None, |all, &c| self.child_bounds(c, tf, st, inner_vp, None).map_or(all, |b| around(all, b)))
             }
             "switch" => {
-                let child = self.switched(n)?;
+                let child = self.switched(id)?;
                 self.child_bounds(child, tf, st, vp, None)
             }
             "use" => {
@@ -1080,7 +1150,7 @@ impl<'a> Renderer<'a> {
     /// The bounding box of a child element in the coordinates of its parent.
     fn child_bounds(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>) -> Option<[f32; 4]> {
         let n = &self.doc.tree.nodes[id as usize];
-        if n.spec.hidden == Some(true) || n.is_text() || (&*n.name == "symbol" && size.is_none()) {
+        if self.work == 0 || n.spec.hidden == Some(true) || n.is_text() || (&*n.name == "symbol" && size.is_none()) {
             return None;
         }
         let tf = tf.then(&self.transform_of(id, parent, vp));

@@ -2744,7 +2744,7 @@ impl Core {
         self.update_sticky(dom);
         let root = self.current_fragment(dom)?;
         let picture = |u: &str| self.image_info(u);
-        let around = crate::svg::inline::Surroundings { picture: &picture, rules: self.rules.as_ref(), scopes: &self.scope_rules };
+        let around = self.svg_surroundings(dom, &picture);
         let shape = |node: NodeId, at: Point, size: Size| {
             let (document, nodes) = self.svgs.borrow_mut().hit_document(dom, node, (dom.tree_version(), self.style_version), &around)?;
             let zoom = dom.style(node).map_or(1.0, |s| s.used_zoom());
@@ -2789,7 +2789,7 @@ impl Core {
     /// node is not an SVG element. The layout must be current.
     pub(crate) fn svg_geometry<T>(&self, dom: &Dom, el: NodeId, whole: bool, f: impl FnOnce(&mut crate::svg::geometry::Geometry, NodeId, Option<Rect>, f32) -> T) -> Option<(T, u64)> {
         let picture = |u: &str| self.image_info(u);
-        let around = crate::svg::inline::Surroundings { picture: &picture, rules: self.rules.as_ref(), scopes: &self.scope_rules };
+        let around = self.svg_surroundings(dom, &picture);
         let branch = self.svgs.borrow().branch(dom, el, whole, &around)?;
         let content = self.boxes(dom).and_then(|b| b.of(branch.root).first()).map(|b| b.rect.inset(&b.border).inset(&b.padding));
         let zoom = dom.style(branch.root).map_or(1.0, |s| s.used_zoom());
@@ -2807,16 +2807,38 @@ impl Core {
         Some((value, geometry.steps()))
     }
 
+    /// The bounding box of an element in an `svg` element in the coordinates of the page, and the outermost `svg`
+    /// element, whose place the box has. The second value is the work in steps of the task. `None`: the node is not
+    /// such an element, or it has no bounding box. The layout must be current.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn svg_rect(&self, dom: &Dom, el: NodeId) -> Option<(Option<(NodeId, Rect)>, u64)> {
+        dom.style(el)?;
+        dom.parent(el).and_then(|p| dom.element(p)).filter(|e| e.name.ns == html5ever::ns!(svg))?;
+        self.svg_geometry(dom, el, true, |g, root, content, k| {
+            let content = content.filter(|_| root != el && g.shown())?;
+            let ([x, y, w, h], tf) = (g.bbox()?, g.full());
+            let [x, y, w, h] = crate::svg::box_of([(x, y), (x + w, y), (x, y + h), (x + w, y + h)].into_iter().map(|(x, y)| tf.apply(x, y)))?;
+            Some((root, Rect::new(content.x + x * k, content.y + y * k, w * k, h * k)))
+        })
+    }
+
+    /// What a document of an `svg` element reads from this document.
+    fn svg_surroundings<'a>(&'a self, dom: &Dom, picture: &'a dyn Fn(&str) -> Option<ImageInfo>) -> crate::svg::inline::Surroundings<'a> {
+        let foreign = crate::frames::foreign_core(dom, self);
+        crate::svg::inline::Surroundings { picture, rules: self.rules.as_ref(), scopes: &self.scope_rules, held: &self.layout_held, foreign }
+    }
+
     /// Calls `f` with the clock of an outermost `svg` element and the time of the page. The page then paints the element
     /// again. `None`: the element has no style. The second value is the work in steps of the task. The styles must be
     /// current.
     pub(crate) fn svg_clock<T>(&mut self, dom: &Dom, root: NodeId, f: impl FnOnce(&mut crate::svg::inline::Moving, f64) -> T) -> Option<(T, u64)> {
         let now = self.script_clock();
         let picture = |u: &str| self.image_info(u);
-        let around = crate::svg::inline::Surroundings { picture: &picture, rules: self.rules.as_ref(), scopes: &self.scope_rules };
+        let around = self.svg_surroundings(dom, &picture);
         let mut svgs = self.svgs.borrow_mut();
         let (moving, steps) = svgs.clock(dom, root, now, &around)?;
         let value = f(moving, now);
+        let steps = steps + std::mem::take(&mut moving.spent);
         drop(svgs);
         self.paint_dirty = true;
         Some((value, steps))
@@ -4508,7 +4530,7 @@ impl Page {
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
-            let svg_wake = page.c.svgs.get_mut().wake();
+            let svg_wake = page.c.svgs.get_mut().wake(page.frame);
             let effect_timer = [page.c.animator.next_wake(), svg_wake].into_iter().flatten().reduce(f64::min).map(|t| page.c.time.wake_for(t));
             let scroll_timer = page.c.motion.next_wake(page.c.clock_now());
             let actions = (!page.c.actions.is_empty()).then(|| page.c.clock_now());
@@ -4913,7 +4935,7 @@ impl Page {
             self.c.paint_dirty = true;
         }
         // An animation of SVG has its next picture.
-        self.c.paint_dirty |= self.c.svgs.get_mut().wake().is_some_and(|t| t <= self.c.script_clock());
+        self.c.paint_dirty |= self.c.svgs.get_mut().wake(self.frame).is_some_and(|t| t <= self.c.script_clock());
         if !self.c.paint_dirty {
             return false;
         }
@@ -4933,7 +4955,7 @@ impl Page {
         let mut refused = false;
         let core = &mut *self.c;
         let now = core.script_clock();
-        core.svgs.get_mut().begin(&self.dom, now, std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded());
+        core.svgs.get_mut().begin(&self.dom, now, std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded(), foreign, self.frame, |id| id == 0 || core.frames.iter().any(|f| f.id == id));
         core.list = match &core.fragment {
             Some(f) => {
                 let base = &core.base_url;
@@ -4945,7 +4967,7 @@ impl Page {
                 };
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio);
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
-                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules };
+                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign };
                 let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around);
                 let canvas = |node: NodeId| {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;

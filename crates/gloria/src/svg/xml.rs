@@ -12,8 +12,14 @@ use super::{Node, Tree};
 pub const MAX_NODES: usize = 100_000;
 /// The largest number of elements around an element.
 pub const MAX_DEPTH: usize = 512;
+/// The largest number of attributes of one element. The reader compares the names of the attributes of an element with
+/// one another.
+const MAX_ATTRIBUTES: usize = 256;
 const MAX_ENTITIES: usize = 64;
 const MAX_ENTITY_LENGTH: usize = 1024;
+/// The largest number of bytes that the entities of a document put into its text. A reference has fewer bytes than
+/// the value of its entity.
+const MAX_ENTITY_BYTES: usize = 1024 * 1024;
 /// The white space of XML (`S`, XML 1.0, section 2.3).
 const XML_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
@@ -21,6 +27,8 @@ struct Reader<'a> {
     s: &'a str,
     i: usize,
     entities: Vec<(&'a str, &'a str)>,
+    /// The number of bytes that the entities can still put into the text.
+    entity_room: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -59,7 +67,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Replaces the references of a piece of text.
-    fn unescape(&self, text: &str) -> Option<String> {
+    fn unescape(&mut self, text: &str) -> Option<String> {
         if !text.contains('&') {
             return Some(text.to_string());
         }
@@ -85,7 +93,9 @@ impl<'a> Reader<'a> {
                         };
                         out.push(char::from_u32(code)?);
                     } else {
-                        out.push_str(self.entities.iter().find(|e| e.0 == name)?.1);
+                        let value = self.entities.iter().find(|e| e.0 == name)?.1;
+                        self.entity_room = self.entity_room.checked_sub(value.len())?;
+                        out.push_str(value);
                     }
                 }
             }
@@ -163,7 +173,7 @@ fn add_text(nodes: &mut Vec<Node>, parent: u32, text: &str) -> Option<()> {
 /// Parses a document. Returns `None` if the text is not well-formed, if it has too many elements, or if they
 /// nest too deep. The name of an element or an attribute keeps its prefix.
 pub fn parse(text: &str) -> Option<Tree> {
-    let mut r = Reader { s: text.strip_prefix('\u{FEFF}').unwrap_or(text), i: 0, entities: Vec::new() };
+    let mut r = Reader { s: text.strip_prefix('\u{FEFF}').unwrap_or(text), i: 0, entities: Vec::new(), entity_room: MAX_ENTITY_BYTES };
     let mut nodes: Vec<Node> = Vec::new();
     // The elements whose end tags did not come yet.
     let mut open: Vec<u32> = Vec::new();
@@ -248,7 +258,7 @@ pub fn parse(text: &str) -> Option<Tree> {
                 r.skip_space();
                 let quote = if r.eat("\"") { "\"" } else if r.eat("'") { "'" } else { return None };
                 let value = r.skip_past(quote)?;
-                if value.contains('<') || node.attr(attr).is_some() {
+                if value.contains('<') || node.attrs.len() >= MAX_ATTRIBUTES || node.attr(attr).is_some() {
                     return None;
                 }
                 let value = r.unescape(value)?;
@@ -275,6 +285,15 @@ pub fn parse(text: &str) -> Option<Tree> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_entities_and_the_attributes_have_limits() {
+        let entities = |n: usize| parse(&format!("<!DOCTYPE svg [<!ENTITY a '{}'>]><svg b='{}'/>", "x".repeat(1024), "&a;".repeat(n)));
+        assert_eq!(entities(1024).unwrap().nodes[0].attr("b").map(str::len), Some(1024 * 1024));
+        assert!(entities(1025).is_none());
+        let attributes = |n: usize| parse(&format!("<svg{}/>", (0..n).map(|i| format!(" a{i}=''")).collect::<String>()));
+        assert!(attributes(MAX_ATTRIBUTES).is_some() && attributes(MAX_ATTRIBUTES + 1).is_none());
+    }
 
     #[test]
     fn elements_and_attributes() {

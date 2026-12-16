@@ -745,8 +745,11 @@ struct Rule {
     block: usize,
 }
 
-/// The largest number of style rules of an SVG file.
+/// The largest number of style rules of an SVG file. Each selector of a list counts.
 const MAX_RULES: usize = 1024;
+/// The largest number of steps of the match of the rules of an SVG file and of the files in it. The other rules do not
+/// apply.
+pub(super) const MAX_STYLE_WORK: u64 = 200_000_000;
 
 /// Parses the text of a style sheet into rules and blocks of declarations (the name, the value, `!important`).
 fn parse_sheet(text: &str, rules: &mut Vec<Rule>, blocks: &mut Vec<Vec<(String, String, bool)>>) {
@@ -779,7 +782,7 @@ fn parse_sheet(text: &str, rules: &mut Vec<Rule>, blocks: &mut Vec<Vec<(String, 
             continue;
         }
         blocks.push(parse_declarations(body));
-        for selector in prelude.split(',').filter_map(parse_selector) {
+        for selector in prelude.split(',').filter_map(parse_selector).take(MAX_RULES - rules.len()) {
             rules.push(Rule { selector, block: blocks.len() - 1 });
         }
     }
@@ -798,30 +801,35 @@ fn parse_declarations(text: &str) -> Vec<(String, String, bool)> {
     out
 }
 
-fn matches_compound(tree: &Tree, node: u32, c: &Compound) -> bool {
+fn matches_compound(tree: &Tree, node: u32, c: &Compound, work: &mut u64) -> bool {
     let n = &tree.nodes[node as usize];
-    c.name.as_deref().is_none_or(|name| &*n.name == name)
-        && c.id.as_deref().is_none_or(|id| n.attr("id") == Some(id))
+    *work = work.saturating_sub(2);
+    if c.name.as_deref().is_some_and(|name| &*n.name != name) {
+        return false;
+    }
+    if c.id.is_some() || !c.classes.is_empty() {
+        *work = work.saturating_sub(n.attrs.len() as u64 + (c.classes.len() * n.attr("class").map_or(0, str::len)) as u64);
+    }
+    c.id.as_deref().is_none_or(|id| n.attr("id") == Some(id))
         && (c.classes.is_empty() || {
             let classes = n.attr("class").unwrap_or("");
             c.classes.iter().all(|class| classes.split_ascii_whitespace().any(|k| k == class))
         })
 }
 
-/// True if the selector matches the node. `ancestors` has the ancestors of the node from its parent to the root.
-fn matches(tree: &Tree, node: u32, ancestors: &[u32], selector: &Selector) -> bool {
+/// True if the selector matches the node. `ancestors` has the ancestors of the node from the root to its parent.
+fn matches(tree: &Tree, node: u32, ancestors: &[u32], selector: &Selector, work: &mut u64) -> bool {
     let (subject, mut child) = (&selector.parts[0].0, selector.parts[0].1);
-    if !matches_compound(tree, node, subject) {
+    if !matches_compound(tree, node, subject, work) {
         return false;
     }
     // The first ancestor that matches a compound is enough for a descendant combinator: the ancestors of that
     // ancestor are all the candidates for the next compound.
-    let mut at = 0;
+    let mut ancestors = ancestors.iter().rev();
     for (compound, next_child) in &selector.parts[1..] {
         loop {
-            let Some(&ancestor) = ancestors.get(at) else { return false };
-            at += 1;
-            if matches_compound(tree, ancestor, compound) {
+            let Some(&ancestor) = ancestors.next() else { return false };
+            if matches_compound(tree, ancestor, compound, work) {
                 break;
             }
             if child {
@@ -835,8 +843,8 @@ fn matches(tree: &Tree, node: u32, ancestors: &[u32], selector: &Selector) -> bo
 
 /// Gives each node of the tree of an SVG file its presentation properties: the presentation attributes, then
 /// the rules of the `style` elements in the order of their specificity, then the `style` attribute, then the
-/// declarations with `!important`.
-pub fn apply_sheets(tree: &mut Tree) {
+/// declarations with `!important`. `work` is the number of steps that the caller still accepts.
+pub fn apply_sheets(tree: &mut Tree, work: &mut u64) {
     let (mut rules, mut blocks) = (Vec::new(), Vec::new());
     for node in &tree.nodes {
         let is_css = node.attr("type").is_none_or(|t| t.trim_ascii().is_empty() || t.trim_ascii().eq_ignore_ascii_case("text/css"));
@@ -851,8 +859,6 @@ pub fn apply_sheets(tree: &mut Tree) {
     let mut specs: Vec<(u32, Spec)> = Vec::new();
     while let Some((node, next)) = stack.pop() {
         if next == 0 {
-            // `ancestors` is from the root to the parent here; the matcher needs the other direction.
-            let path: Vec<u32> = ancestors.iter().rev().copied().collect();
             let n = &tree.nodes[node as usize];
             let mut spec = Spec::default();
             for (name, value) in &n.attrs {
@@ -863,8 +869,10 @@ pub fn apply_sheets(tree: &mut Tree) {
                 }
             }
             found.clear();
-            for (order, rule) in rules.iter().enumerate().filter(|_| !n.is_text()) {
-                if matches(tree, node, &path, &rule.selector) {
+            for (order, rule) in rules.iter().enumerate().take_while(|_| !n.is_text()) {
+                if *work > 0 && matches(tree, node, &ancestors, &rule.selector, work) {
+                    let size: usize = blocks[rule.block].iter().map(|d| 64 + d.1.len()).sum();
+                    *work = work.saturating_sub(size as u64);
                     found.push((rule.selector.specificity, order, rule.block));
                 }
             }
@@ -987,7 +995,7 @@ mod tests {
 
     fn styled(text: &str) -> Tree {
         let mut tree = crate::svg::xml::parse(text).unwrap();
-        apply_sheets(&mut tree);
+        apply_sheets(&mut tree, &mut MAX_STYLE_WORK.clone());
         tree
     }
 

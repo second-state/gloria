@@ -55,6 +55,8 @@ impl Out<'_> {
             *self.budget = 0;
             return;
         }
+        // A polygon that is dropped is work too.
+        *self.budget -= poly.len();
         let a = area(&poly);
         if a == 0.0 || !a.is_finite() {
             return;
@@ -62,7 +64,6 @@ impl Out<'_> {
         if a < 0.0 {
             poly.reverse();
         }
-        *self.budget -= poly.len();
         self.polys.push(poly);
     }
 
@@ -77,22 +78,27 @@ impl Out<'_> {
     }
 }
 
-/// Cuts subpaths into dashes. Each dash is an open subpath.
+/// Cuts subpaths into dashes. Each dash is an open subpath. The sum of `dashes` must be a finite number that is more
+/// than zero.
 pub fn dash(subs: &[Sub], dashes: &[f32], offset: f32, budget: &mut usize) -> Vec<Sub> {
     let total: f32 = dashes.iter().sum();
     let mut out = Vec::new();
+    if !(total > 0.0 && total.is_finite()) {
+        return out;
+    }
+    // The place in the pattern at the start of each subpath.
+    let mut phase = offset.rem_euclid(total);
+    let mut first = 0;
+    while phase >= dashes[first] {
+        phase -= dashes[first];
+        first = (first + 1) % dashes.len();
+    }
     for sub in subs {
         let mut pts = sub.pts.clone();
         if sub.closed {
             pts.push(sub.pts[0]);
         }
-        // The place in the pattern at the start of the subpath.
-        let mut phase = offset.rem_euclid(total);
-        let mut index = 0;
-        while phase >= dashes[index] {
-            phase -= dashes[index];
-            index = (index + 1) % dashes.len();
-        }
+        let mut index = first;
         let mut left = dashes[index] - phase;
         let mut on = index % 2 == 0;
         let mut current: Vec<P> = if on { vec![pts[0]] } else { Vec::new() };
@@ -137,13 +143,14 @@ pub fn stroke(subs: &[Sub], style: &StrokeStyle, tolerance: f32, budget: &mut us
     if hw <= 0.0 || !hw.is_finite() {
         return out.polys;
     }
-    // The pattern is valid if no value is negative and the sum is more than zero. An odd list counts two times.
+    // The pattern is valid if no value is negative, and the sum is more than zero and finite. An odd list counts two times.
     let mut dashes = style.dashes.clone();
     if dashes.len() % 2 == 1 {
         dashes.extend(style.dashes.iter().copied());
     }
     let dashed;
-    let subs = if !dashes.is_empty() && dashes.iter().all(|d| *d >= 0.0 && d.is_finite()) && dashes.iter().sum::<f32>() > 0.0 {
+    let total: f32 = dashes.iter().sum();
+    let subs = if dashes.iter().all(|d| *d >= 0.0) && total > 0.0 && total.is_finite() {
         dashed = dash(subs, &dashes, style.dash_offset, out.budget);
         &dashed
     } else {

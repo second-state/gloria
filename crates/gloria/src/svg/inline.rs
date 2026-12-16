@@ -7,7 +7,8 @@
 
 use super::style::{parse_len, parse_transform, Len, Spec, TransformSpec, Weight, PRESENTATION};
 use super::smil::{Timeline, MAX_WORK};
-use super::{parse_view_box, xml, Document, Env, Fonts, Node, Picture, Tree};
+use super::{parse_view_box, xml, Document, Env, Fonts, Memory, Node, Picture, Tree};
+use crate::budget::{Budget, Charge};
 use crate::css::cascade::{RuleSet, Scopes};
 use crate::shape::Form;
 use crate::css::values::LP;
@@ -29,18 +30,55 @@ const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 /// The largest number of elements from other places of the HTML document that one `svg` element can refer to.
 const MAX_IMPORTS: usize = 64;
 /// The largest number of pixels of all drawings that a page keeps. A drawing that goes over the limit does not show.
+/// The drawings of the foreign documents have at most one half.
 pub const MAX_STORE_PIXELS: usize = 48 * 1024 * 1024;
+
+/// The work that the drawings of a page can do before they wait, in the steps of a drawing. After one drawing with the
+/// largest work, the next one waits.
+const LOAD_LIMIT: f64 = super::render::MAX_WORK as f64;
+/// The steps of the work of the past that the page forgets in one millisecond. It is about one half of the steps that a
+/// fast device does in this time, so the drawings leave time for the other tasks.
+const LOAD_PER_MS: f64 = 100_000.0;
 
 /// True if the node is an SVG element with this name.
 pub fn is_svg(dom: &Dom, node: NodeId, name: &str) -> bool {
     dom.element(node).is_some_and(|e| &*e.name.ns == SVG_NS && &*e.name.local == name)
 }
 
+/// The value of `href` or, without it, the one of `xlink:href`.
+pub fn href_text(dom: &Dom, node: NodeId) -> Option<&str> {
+    let el = dom.element(node)?;
+    let find = |ns: &str| el.attrs.iter().find(|a| &*a.name.local == "href" && &*a.name.ns == ns).map(|a| &*a.value);
+    find("").or_else(|| find(XLINK_NS))
+}
+
 /// The URL of `href` or `xlink:href` of an element, if it is not empty and not a reference in the document.
 pub fn href(dom: &Dom, node: NodeId) -> Option<&str> {
-    let el = dom.element(node)?;
-    let find = |ns: &str| el.attrs.iter().find(|a| &*a.name.local == "href" && &*a.name.ns == ns).map(|a| crate::ascii::trim_c0_space(&a.value));
-    find("").or_else(|| find(XLINK_NS)).filter(|h| !h.is_empty() && !h.starts_with('#'))
+    href_text(dom, node).map(crate::ascii::trim_c0_space).filter(|h| !h.is_empty() && !h.starts_with('#'))
+}
+
+/// The elements whose content does not show at its own place.
+const HIDDEN_CONTENT: [&str; 8] = ["defs", "symbol", "clipPath", "mask", "marker", "pattern", "linearGradient", "radialGradient"];
+
+/// True if the drawing of an `svg` element with a box shows the element. An element of a drawing has no box of
+/// its own. The styles and the layout must be current.
+pub fn rendered(dom: &Dom, node: NodeId) -> bool {
+    if svg_parent(dom, node).is_none() {
+        return false;
+    }
+    let mut cur = node;
+    // A drawing has no deeper element.
+    for _ in 0..xml::MAX_DEPTH {
+        if dom.style(cur).is_none_or(|s| s.display == Display::None) {
+            return false;
+        }
+        match svg_parent(dom, cur) {
+            None => return is_svg(dom, cur, "svg") && dom.layout_rect(cur).is_some(),
+            Some(p) if HIDDEN_CONTENT.iter().any(|name| is_svg(dom, p, name)) => return false,
+            Some(p) => cur = p,
+        }
+    }
+    false
 }
 
 /// True if the node is an SVG element, or a node whose parent is an SVG element (the text of a `style` element,
@@ -111,11 +149,15 @@ impl Hidden {
 }
 
 /// What the store reads from the page for a document of an `svg` element.
+#[derive(Clone, Copy)]
 pub(crate) struct Surroundings<'a> {
     /// The loaded image for the URL of an `image` element.
     pub picture: &'a dyn Fn(&str) -> Option<ImageInfo>,
     pub rules: Option<&'a Rc<RuleSet>>,
     pub scopes: &'a Scopes,
+    /// The budget for the memory of the documents, and true for a foreign document.
+    pub held: &'a Rc<Budget>,
+    pub foreign: bool,
 }
 
 /// The presentation properties that an element specifies, from its computed style and the style of its parent.
@@ -278,9 +320,15 @@ fn node_of(dom: &Dom, hidden: &Hidden, n: NodeId, el: &ElementData, root: bool) 
     node
 }
 
+/// The memory of a node of a tree in bytes.
+fn bytes_of(node: &Node) -> usize {
+    let attrs: usize = node.attrs.iter().map(|a| std::mem::size_of_val(a) + a.0.len() + a.1.len()).sum();
+    std::mem::size_of::<Node>() + node.name.len() + attrs + node.text.len()
+}
+
 /// Copies an element and its descendants into the tree. Returns the index of the copy of the element. `nodes` gets the
-/// nodes of the page for the copies.
-fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree, nodes: &mut Vec<NodeId>) -> Option<u32> {
+/// nodes of the page for the copies. `room` is the memory that the tree can still take: at 0 the copy stops.
+fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree, nodes: &mut Vec<NodeId>, room: &mut usize) -> Option<u32> {
     let first = tree.nodes.len() as u32;
     // The work list: the node, the index of its parent in the tree, its depth, and true in a `text` element.
     let mut work: Vec<(NodeId, Option<u32>, usize, bool)> = vec![(from, None, 0, false)];
@@ -291,19 +339,26 @@ fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree, n
                 let text = dom.parent(n).and_then(|e| hidden.style(dom, e)).map_or_else(|| text.to_string(), |s| transform_text(text, s.text_transform));
                 let index = tree.nodes.len() as u32;
                 tree.nodes[p as usize].children.push(index);
-                tree.nodes.push(Node::of_text(&text));
+                let node = Node::of_text(&text);
+                *room = room.saturating_sub(bytes_of(&node));
+                tree.nodes.push(node);
                 nodes.push(n);
             }
             continue;
         };
-        if tree.nodes.len() >= xml::MAX_NODES || depth >= xml::MAX_DEPTH {
+        if tree.nodes.len() >= xml::MAX_NODES || *room == 0 {
             break;
+        }
+        if depth >= xml::MAX_DEPTH {
+            continue;
         }
         let index = tree.nodes.len() as u32;
         if let Some(p) = parent {
             tree.nodes[p as usize].children.push(index);
         }
-        tree.nodes.push(node_of(dom, hidden, n, el, root && parent.is_none()));
+        let node = node_of(dom, hidden, n, el, root && parent.is_none());
+        *room = room.saturating_sub(bytes_of(&node));
+        tree.nodes.push(node);
         nodes.push(n);
         if &*el.name.ns == SVG_NS {
             // The list gives its last item first, so the children go in from the last child to the first child.
@@ -353,6 +408,7 @@ fn import(
     around: &Surroundings,
     references: fn(&Tree, usize, &mut Vec<Rc<str>>),
     find: &mut dyn FnMut(&str) -> Option<NodeId>,
+    room: &mut usize,
 ) {
     let mut known: HashSet<Rc<str>> = HashSet::new();
     let mut wanted = Vec::new();
@@ -369,7 +425,7 @@ fn import(
             if let Some(target) = find(&id) {
                 imports += 1;
                 hidden.add(dom, target, around.rules, around.scopes);
-                copy(dom, hidden, target, false, tree, nodes);
+                copy(dom, hidden, target, false, tree, nodes, room);
             }
         }
     }
@@ -377,14 +433,22 @@ fn import(
 
 /// Makes the SVG document of an `svg` element. The tree has the element, its descendants, and the elements of
 /// other places of the HTML document that they refer to by id (a `symbol` of another `svg` element, for example).
-/// `picture` finds the picture of a URL, and `nodes` gets the node of the page for each node of the tree.
+/// `picture` finds the picture of a URL, and `nodes` gets the node of the page for each node of the tree. `None`: the
+/// element has no style, or the page has no memory for the document.
 fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around: &Surroundings, picture: &dyn Fn(&str) -> Option<Picture>, nodes: &mut Vec<NodeId>) -> Option<Document> {
     let mut tree = Tree::default();
     hidden.add(dom, root, around.rules, around.scopes);
-    copy(dom, hidden, root, is_svg(dom, root, "svg"), &mut tree, nodes)?;
-    import(dom, &mut tree, nodes, hidden, around, references, &mut |id| ids.get(dom, id));
+    let room = around.held.room(around.foreign);
+    let mut left = room;
+    copy(dom, hidden, root, is_svg(dom, root, "svg"), &mut tree, nodes, &mut left)?;
+    import(dom, &mut tree, nodes, hidden, around, references, &mut |id| ids.get(dom, id), &mut left);
+    if left == 0 {
+        return None;
+    }
     let style = hidden.style(dom, root)?.clone();
-    Some(finish(tree, &style, picture))
+    let mut document = finish(tree, &style, picture);
+    document.memory = Memory { _charge: Charge::take(around.held, room - left, around.foreign).map(Rc::new) };
+    Some(document)
 }
 
 /// A document from a tree, with the pictures of its `image` elements. `style` is the style of the root.
@@ -469,8 +533,8 @@ impl Cover {
     }
 }
 
-/// The work of the SVG filters of the HTML boxes in one paint, in the steps of `SvgFilter` (a page with more shows
-/// the other boxes without their filters).
+/// The work of the SVG filters of the HTML boxes that a page shows, in the steps of `SvgFilter` (a page with more shows
+/// the other boxes without their filters). The foreign documents have at most one half.
 const MAX_FILTER_WORK: u64 = 1_600_000_000;
 
 /// The document of a `filter` element and the box that uses it: the element, and the bits of the width, the
@@ -517,11 +581,13 @@ pub(crate) struct Moving {
     start: f64,
     /// The time of the document while it is paused.
     paused: Option<f64>,
+    /// The work of the operations of scripts that `svg_clock` did not count yet.
+    pub spent: u64,
 }
 
 impl Moving {
     fn new(now: f64) -> Moving {
-        Moving { timeline: Timeline::new(), base: None, frame: None, seen: now, start: now, paused: None }
+        Moving { timeline: Timeline::new(), base: None, frame: None, seen: now, start: now, paused: None, spent: 0 }
     }
 
     /// The time of the document.
@@ -546,7 +612,7 @@ impl Moving {
     /// Moves the document to a time.
     pub fn seek(&mut self, to: f64, now: f64) {
         if to < self.time(now) {
-            self.timeline.rewind();
+            self.spent += self.timeline.rewind();
         }
         match &mut self.paused {
             Some(time) => *time = to,
@@ -556,17 +622,20 @@ impl Moving {
 
     /// `beginElementAt` (`end`: `endElementAt`) of the animation element, `delay` seconds after now.
     pub fn trigger(&mut self, element: NodeId, delay: f64, end: bool, now: f64) {
-        self.timeline.trigger(element.0, self.time(now) + delay, end);
+        self.spent += self.timeline.trigger(element.0, self.time(now) + delay, end);
     }
 
-    /// The document at the time `now`. `key` gives the identity of a node of `base`.
-    fn step(&mut self, base: Rc<Document>, key: impl Fn(u32) -> u32, now: f64, work: &mut u64) -> Rc<Document> {
+    /// The document at the time `now`. `key` gives the identity of a node of `base`. `work` is the work that is left for
+    /// the intervals of all timelines, and `spent` gets the other work.
+    fn step(&mut self, base: Rc<Document>, key: impl Fn(u32) -> u32, now: f64, work: &mut u64, spent: &mut f64) -> Rc<Document> {
         let kept = self.base.as_ref().is_some_and(|b| Rc::ptr_eq(b, &base) || **b == *base);
         if !kept {
-            self.timeline.read(&base, key);
+            *spent += self.timeline.read(&base, key) as f64;
         }
         self.timeline.advance(self.time(now), work);
-        let frame = Rc::new(self.timeline.frame(&base));
+        let (frame, steps) = self.timeline.frame(&base);
+        *spent += steps as f64;
+        let frame = Rc::new(frame);
         (self.base, self.frame, self.seen) = (Some(base), Some(frame.clone()), now);
         frame
     }
@@ -576,6 +645,16 @@ impl Moving {
         let next = self.timeline.next_change(self.time(now)).filter(|_| self.paused.is_none())?;
         Some((self.start + next * 1000.0).max(now + crate::animate::FRAME_MS))
     }
+}
+
+/// The state of the last paint of one frame.
+#[derive(Default)]
+struct Painted {
+    /// The time of the page at which a drawing of the frame changes.
+    wake: Option<f64>,
+    /// The work of the filters of the HTML boxes.
+    filter_work: u64,
+    foreign: bool,
 }
 
 /// The SVG documents of a page and their drawings.
@@ -589,10 +668,19 @@ pub struct Store {
     elements: HashMap<NodeId, Rc<Document>>,
     /// The id of the image of a drawing.
     drawings: HashMap<(Source, u32, u32), u32>,
-    /// The number of pixels of each image that is a drawing.
-    pixels: HashMap<u32, usize>,
-    /// The sum of `pixels`.
-    held: usize,
+    /// The number of pixels of each image that is a drawing, and true for a drawing of a foreign document.
+    pixels: HashMap<u32, (usize, bool)>,
+    /// The sums of `pixels`: the documents of the origin of the page, and the foreign documents.
+    held: [usize; 2],
+    /// The work of the drawings of the past: the documents of the origin of the page, and the foreign documents.
+    load: [f64; 2],
+    /// The time of the page at which the store made `load` smaller.
+    load_at: f64,
+    /// The frame of this paint, and true if its document is a foreign document.
+    frame: u32,
+    foreign: bool,
+    /// What the last paint of each frame left.
+    painted: HashMap<u32, Painted>,
     /// The drawings that `request` gave an id and that have no pixels yet: the id, the document, and the sizes.
     waiting: Vec<Waiting>,
     /// The masks from images that are not SVG files, without pixels yet: the id of the mask, the id of the image,
@@ -610,17 +698,14 @@ pub struct Store {
     hit: Option<(NodeId, (u64, u64), HitDocument)>,
     ids: Ids,
     hidden: Hidden,
-    /// The filters that this paint made for HTML boxes, and their work.
+    /// The filters that this paint made for HTML boxes.
     filters: HashMap<FilterKey, Rc<SvgFilter>>,
-    filter_work: u64,
     /// The web fonts of the last paint.
     fonts: Rc<Vec<LoadedFace>>,
     /// The documents with animations.
     moving: HashMap<Clocked, Moving>,
-    /// The time of the page in this paint, the time at which a drawing of this paint changes, and the work that is
-    /// left for the timelines.
+    /// The time of the page in this paint, and the work that is left for the timelines.
     now: f64,
-    wake: Option<f64>,
     timeline_work: u64,
     /// The ids of images that a new drawing can use, and the next id after them.
     free: Vec<u32>,
@@ -657,11 +742,12 @@ impl Store {
         }
         if whole || from != el {
             let last = tree.nodes.len();
-            let copied = copy(dom, &hidden, from, last == 0 && is_svg(dom, from, "svg"), &mut tree, &mut nodes)?;
+            let mut room = around.held.room(around.foreign).max(1);
+            let copied = copy(dom, &hidden, from, last == 0 && is_svg(dom, from, "svg"), &mut tree, &mut nodes, &mut room)?;
             if let Some(parent) = last.checked_sub(1) {
                 tree.nodes[parent].children.push(copied);
             }
-            import(dom, &mut tree, &mut nodes, &mut hidden, around, shape_references, &mut |id| dom.element_by_id(dom.document(), id));
+            import(dom, &mut tree, &mut nodes, &mut hidden, around, shape_references, &mut |id| dom.element_by_id(dom.document(), id), &mut room);
         }
         let leaf = nodes.iter().position(|n| *n == el)? as u32;
         let initial = ComputedStyle::initial();
@@ -679,7 +765,7 @@ impl Store {
         let mut document = document(dom, node, &mut Ids::default(), &mut Hidden::default(), around, &|url| picture(&self.files, around, url), &mut nodes)?;
         // The shapes are in the places that the last paint shows.
         if let Some(m) = self.moving.get(&Clocked::Element(node)).filter(|m| m.base.as_ref().is_some_and(|b| **b == document)) {
-            document = m.timeline.frame(&document);
+            document = m.timeline.frame(&document).0;
         }
         let made: HitDocument = (Rc::new(document), Rc::from(nodes));
         self.hit = Some((node, version, made.clone()));
@@ -710,7 +796,7 @@ impl Store {
         let id = self.new_id();
         self.drawings.insert(key, id);
         // The pixels are a copy of the bitmap: the limit of the canvases counts them, not the limit of this store.
-        self.pixels.insert(id, 0);
+        self.pixels.insert(id, (0, false));
         self.canvases.insert(node, version);
         self.canvas_waiting.push((id, node));
         (ImageId(id), width, height)
@@ -738,10 +824,16 @@ impl Store {
 
     /// Starts a paint. `free` has the ids of images that are free, and `next` is the first id after all images.
     /// `fonts` has the web fonts of the document: text gets new shapes when they change. `now` is the time of the
-    /// page in milliseconds.
-    pub(crate) fn begin(&mut self, dom: &Dom, now: f64, free: Vec<u32>, next: u32, fonts: &Rc<Vec<LoadedFace>>) {
+    /// page in milliseconds. `foreign` is true for a foreign document. `frame` is the frame of the document, and
+    /// `frames` is true for a frame that is there.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin(&mut self, dom: &Dom, now: f64, free: Vec<u32>, next: u32, fonts: &Rc<Vec<LoadedFace>>, foreign: bool, frame: u32, frames: impl Fn(u32) -> bool) {
+        (self.frame, self.foreign) = (frame, foreign);
+        self.painted.retain(|id, _| frames(*id));
+        self.painted.insert(frame, Painted { foreign, ..Painted::default() });
+        self.forget(now);
         (self.free, self.next) = (free, next);
-        (self.now, self.wake, self.timeline_work) = (now, None, MAX_TIMELINE_WORK);
+        (self.now, self.timeline_work) = (now, MAX_TIMELINE_WORK);
         self.moving.retain(|key, _| if let Clocked::Element(node) = key { dom.is_connected(*node) } else { true });
         if !Rc::ptr_eq(&self.fonts, fonts) {
             self.fonts = fonts.clone();
@@ -749,9 +841,48 @@ impl Store {
         }
         self.ids = Ids::default();
         self.filters.clear();
-        self.filter_work = 0;
         self.current.clear();
         self.hit = None;
+    }
+
+    /// The work of the past gets smaller with the time.
+    fn forget(&mut self, now: f64) {
+        let time = now - std::mem::replace(&mut self.load_at, now);
+        self.load = self.load.map(|l| (l - time.max(0.0) * LOAD_PER_MS).max(0.0));
+    }
+
+    /// True if the drawings of this document must wait, because the ones of the past needed too much work. The store then
+    /// keeps the old pictures, and it asks for a paint at the time at which the next drawing can start. The limit of the
+    /// foreign documents is one half.
+    fn must_wait(&mut self) -> bool {
+        let over = self.load[usize::from(self.foreign)] - LOAD_LIMIT / if self.foreign { 2.0 } else { 1.0 };
+        if over < 0.0 {
+            return false;
+        }
+        let at = self.now + (over / LOAD_PER_MS).max(crate::animate::FRAME_MS) + 1.0;
+        self.wake_at(at);
+        true
+    }
+
+    /// The frame of this paint needs the next paint at this time or before.
+    fn wake_at(&mut self, at: f64) {
+        let wake = &mut self.painted.entry(self.frame).or_default().wake;
+        *wake = Some(wake.map_or(at, |w| w.min(at)));
+    }
+
+    fn count(&mut self, steps: f64) {
+        self.load[usize::from(self.foreign)] += steps;
+    }
+
+    /// True if the page has room for a drawing with `count` more pixels.
+    fn has_room(&self, count: usize) -> bool {
+        self.held[0] + self.held[1] + count <= MAX_STORE_PIXELS && (!self.foreign || self.held[1] + count <= MAX_STORE_PIXELS / 2)
+    }
+
+    /// Counts the pixels of an image.
+    fn hold(&mut self, id: u32, count: usize) {
+        self.pixels.insert(id, (count, self.foreign));
+        self.held[usize::from(self.foreign)] += count;
     }
 
     /// The nodes that the store keeps between two paints.
@@ -759,9 +890,10 @@ impl Store {
         self.moving.keys().filter_map(|key| if let Clocked::Element(node) = key { Some(*node) } else { None })
     }
 
-    /// The time of the page at which the next paint shows another picture, because an animation of SVG runs.
-    pub(crate) fn wake(&self) -> Option<f64> {
-        self.wake
+    /// The time of the page at which the next paint of a frame shows another picture, because an animation of SVG runs or
+    /// because a drawing waits.
+    pub(crate) fn wake(&self, frame: u32) -> Option<f64> {
+        self.painted.get(&frame)?.wake
     }
 
     /// The clock of an `svg` element for a script, and the work of the timeline in steps of a task. `None`: the element
@@ -770,19 +902,26 @@ impl Store {
         // The tree can be another one than in the last paint.
         self.current.remove(&node);
         self.hit = None;
-        (self.now, self.timeline_work) = (now, MAX_TIMELINE_WORK);
+        (self.now, self.timeline_work, self.foreign) = (now, MAX_TIMELINE_WORK, around.foreign);
         self.moving.entry(Clocked::Element(node)).or_insert_with(|| Moving::new(now));
-        let size = self.element(dom, node, around)?.tree.nodes.len() as u64;
-        let work = MAX_TIMELINE_WORK - self.timeline_work;
-        Some((self.moving.get_mut(&Clocked::Element(node))?, size * 16 + work))
+        let before = std::mem::take(&mut self.load);
+        let found = self.element(dom, node, around).is_some();
+        // The work is the one of the task of the script, not the one of the drawings.
+        let work = std::mem::replace(&mut self.load, before).iter().sum::<f64>() as u64;
+        self.moving.get_mut(&Clocked::Element(node)).filter(|_| found).map(|m| (m, work))
     }
 
     /// The frame of a document with animations for this paint.
     fn frame(&mut self, clocked: Clocked, base: Rc<Document>, nodes: &[NodeId]) -> Rc<Document> {
         let now = self.now;
+        let (mut spent, left) = (0.0, self.timeline_work);
         let moving = self.moving.entry(clocked).or_insert_with(|| Moving::new(now));
-        let frame = moving.step(base, |i| nodes.get(i as usize).map_or(i, |n| n.0), now, &mut self.timeline_work);
-        self.wake = [self.wake, moving.wake(now)].into_iter().flatten().reduce(f64::min);
+        let frame = moving.step(base, |i| nodes.get(i as usize).map_or(i, |n| n.0), now, &mut self.timeline_work, &mut spent);
+        self.load[usize::from(self.foreign)] += spent + (left - self.timeline_work) as f64;
+        let wake = moving.wake(now);
+        if let Some(at) = wake {
+            self.wake_at(at);
+        }
         frame
     }
 
@@ -794,7 +933,7 @@ impl Store {
         }
         let old = self.moving.get(&Clocked::File(id)).and_then(|m| Some((m.seen, m.frame.clone()?)));
         match old {
-            Some((seen, frame)) if seen == self.now => Some(frame),
+            Some((seen, frame)) if seen == self.now || self.must_wait() => Some(frame),
             old => {
                 let new = self.frame(Clocked::File(id), base, &[]);
                 if old.is_none_or(|(_, frame)| *frame != *new) {
@@ -807,6 +946,9 @@ impl Store {
 
     /// The document of an element of the page. The first request of a paint reads the element again.
     fn element(&mut self, dom: &Dom, node: NodeId, around: &Surroundings) -> Option<Rc<Document>> {
+        if !self.current.contains(&node) && self.must_wait() {
+            return self.elements.get(&node).cloned();
+        }
         if !self.current.contains(&node) {
             // The first request of this paint: read the element again, and compare with the last paint.
             let version = dom.tree_version();
@@ -815,7 +957,10 @@ impl Store {
             }
             let find = |url: &str| picture(&self.files, around, url);
             let mut nodes = Vec::new();
-            let mut new = Rc::new(document(dom, node, &mut self.ids, &mut self.hidden, around, &find, &mut nodes)?);
+            let new = document(dom, node, &mut self.ids, &mut self.hidden, around, &find, &mut nodes);
+            // The copy of a node from its computed style. A document that has no room is work too.
+            self.count((new.as_ref().map_or(0, Document::reading) + 512 * nodes.len() as u64) as f64);
+            let mut new = Rc::new(new?);
             if new.animated || self.moving.contains_key(&Clocked::Element(node)) {
                 new = self.frame(Clocked::Element(node), new, &nodes);
             }
@@ -844,8 +989,11 @@ impl Store {
                 filter
             }
         };
-        self.filter_work += filter.page_work(zoom * ratio);
-        (self.filter_work <= MAX_FILTER_WORK).then_some(filter)
+        let own = self.painted.entry(self.frame).or_default();
+        own.filter_work = own.filter_work.saturating_add(filter.page_work(zoom * ratio));
+        let sum = |foreign: bool| self.painted.values().filter(|p| p.foreign || !foreign).fold(0u64, |s, p| s.saturating_add(p.filter_work));
+        let fits = sum(false) <= MAX_FILTER_WORK && (!self.foreign || sum(true) <= MAX_FILTER_WORK / 2);
+        fits.then_some(filter)
     }
 
     /// The `mask` or the `clipPath` element with this id.
@@ -865,7 +1013,7 @@ impl Store {
                     None => {
                         let id = self.new_id();
                         self.drawings.insert((source, 0, 0), id);
-                        self.pixels.insert(id, 0);
+                        self.pixels.insert(id, (0, self.foreign));
                         self.copies.push((id, from.0, color));
                         id
                     }
@@ -888,13 +1036,12 @@ impl Store {
             return Some(Some((ImageId(id), w, h)));
         }
         let count = w as usize * h as usize;
-        if self.held + count > MAX_STORE_PIXELS {
+        if !self.has_room(count) || self.must_wait() {
             return Some(None);
         }
         let id = self.new_id();
         self.drawings.insert((source, w, h), id);
-        self.pixels.insert(id, count);
-        self.held += count;
+        self.hold(id, count);
         // A `zoom` makes the units of the drawing larger.
         let zoom = if let Source::Element(node) = source { dom.style(node).map_or(1.0, |s| s.used_zoom()) } else { 1.0 };
         let purpose = match source {
@@ -926,30 +1073,36 @@ impl Store {
                 *pixel = [r, g, b, alpha as u8];
             }
         };
-        for (id, from, color) in self.copies.drain(..) {
+        for (id, from, color) in std::mem::take(&mut self.copies) {
             let Some(source) = images.get(from as usize) else { continue };
             let count = source.width as usize * source.height as usize;
             // Over the limit of the page, the mask stays empty.
-            if self.held + count > MAX_STORE_PIXELS {
+            if !self.has_room(count) {
                 continue;
             }
             let mut image = Image { width: source.width, height: source.height, rgba: source.rgba.clone() };
             tint(&mut image, color);
-            self.pixels.insert(id, count);
-            self.held += count;
+            self.hold(id, count);
             images[id as usize] = image;
         }
-        for (id, document, width, height, w, h, purpose) in self.waiting.drain(..) {
+        for (id, document, width, height, w, h, purpose) in std::mem::take(&mut self.waiting) {
+            if self.must_wait() {
+                // The image stays empty, and the next paint asks for the drawing again.
+                self.drawings.retain(|_, i| *i != id);
+                continue;
+            }
             let env = Env { fonts: Fonts::Page(text), images, languages };
-            images[id as usize] = match purpose {
+            let (image, steps) = match purpose {
                 Use::Image => document.draw(env, width, height, w, h),
                 Use::Mask(color) => {
-                    let mut image = document.draw(env, width, height, w, h);
+                    let (mut image, steps) = document.draw(env, width, height, w, h);
                     tint(&mut image, color);
-                    image
+                    (image, steps)
                 }
                 Use::Cover(cover) => document.cover(env, cover.size.map(f32::from_bits), cover.part.map(f32::from_bits), cover.alpha, w, h),
             };
+            images[id as usize] = image;
+            self.count(steps as f64);
         }
         std::mem::take(&mut self.free)
     }
@@ -967,10 +1120,10 @@ impl Store {
             used.extend(images.filter_map(|i| if let DisplayItem::Image { image, .. } = i { Some(image.0) } else { None }));
         }
         let held = &mut self.held;
-        self.pixels.retain(|id, count| {
+        self.pixels.retain(|id, (count, foreign)| {
             let keep = used.contains(id);
             if !keep {
-                *held -= *count;
+                held[usize::from(*foreign)] -= *count;
                 if let Some(image) = images.get_mut(*id as usize) {
                     *image = Image { width: 0, height: 0, rgba: Vec::new() };
                 }
