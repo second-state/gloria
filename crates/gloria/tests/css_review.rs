@@ -26,13 +26,18 @@ fn color(h: &mut Harness, selector: &str) -> String {
 
 const RED: &str = "rgb(255, 0, 0)";
 
+/// The limit of a time. The code of a debug build is many times slower.
+fn limit(seconds: u64) -> Duration {
+    Duration::from_secs(seconds * if cfg!(debug_assertions) { 20 } else { 1 })
+}
+
 /// Each `and` copied the text of the condition before it.
 #[test]
 fn a_long_condition_needs_linear_time() {
     let css = format!("html {{ container-type: inline-size }} @container {}(width > 1px) {{ p {{ color: red }} }}", "(width > 1px) and ".repeat(400_000));
     let (mut h, time) = styled(&css, "<p>x</p>");
     assert_eq!(color(&mut h, "p"), RED);
-    assert!(time < Duration::from_secs(5), "{time:?}");
+    assert!(time < limit(5), "{time:?}");
 }
 
 /// Each reference that made a cycle walked over the full chain.
@@ -42,7 +47,7 @@ fn many_cycles_of_custom_properties_need_linear_time() {
     let css = format!("p {{ color: var(--a1, red); {} }}", (0..n).map(|i| format!("--a{i}:var(--a{}) var(--a0);", (i + 1) % n)).collect::<String>());
     let (mut h, time) = styled(&css, &"<p>x</p>".repeat(20));
     assert_eq!(color(&mut h, "p"), RED);
-    assert!(time < Duration::from_secs(4), "{time:?}");
+    assert!(time < limit(4), "{time:?}");
 }
 
 /// Which properties are in a cycle. `c` reads a cycle, and it is in none.
@@ -59,7 +64,7 @@ fn the_properties_of_a_cycle_have_no_value() {
 fn nested_scopes_in_a_deep_tree_need_little_time() {
     let css = format!("{} p {{ color: red }} {}", "@scope (div, :scope div) to (:scope > b) {".repeat(60), "}".repeat(60));
     let (_, time) = styled(&css, &format!("{}<p>x</p>{}", "<div>".repeat(500), "</div>".repeat(500)));
-    assert!(time < Duration::from_secs(5), "{time:?}");
+    assert!(time < limit(5), "{time:?}");
 }
 
 /// The roots, the limits, and the proximity, with more nested roots than one list has.
@@ -80,7 +85,7 @@ fn the_roots_of_a_scope_in_a_deep_tree() {
 fn a_range_query_of_a_large_value_needs_little_time() {
     let css = format!("body {{ --big: {} }} @container style(--big > 1px) {{ b {{ color: red }} }}", "1 ".repeat(900_000));
     let (_, time) = styled(&css, &"<p><b>x</b></p>".repeat(12_000));
-    assert!(time < Duration::from_secs(5), "{time:?}");
+    assert!(time < limit(5), "{time:?}");
 }
 
 /// Each element made its own copy of the map of the registered properties, also when its siblings had the same map. The
@@ -165,7 +170,7 @@ fn hostile_numbers_in_the_layout() {
             }).collect();
             let css = "@property --len { syntax: '<length-percentage>'; inherits: true; initial-value: 0px } @container (width > 100px) { i { padding: 1cqw } }";
             let (mut h, time) = styled(css, &body);
-            assert!(time < Duration::from_secs(5), "{outer} {prop}: {time:?}");
+            assert!(time < limit(5), "{outer} {prop}: {time:?}");
             let bad = eval(&mut h, "[...document.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, e.scrollWidth, e.scrollHeight].some(Number.isNaN); }).map((e) => e.outerHTML + JSON.stringify(e.getBoundingClientRect()) + e.scrollWidth + ' ' + e.scrollHeight + e.parentNode.innerHTML).slice(0, 3).join('\\n')");
             assert_eq!(bad, "", "{outer} {prop}");
             h.page.display_list();

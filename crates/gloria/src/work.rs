@@ -17,6 +17,14 @@ pub(crate) fn node() {
     NODES.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
+/// Runs a check of a debug build. Its reads of nodes do not count, so that a debug build has the counts of a release build.
+pub(crate) fn uncounted<T>(check: impl FnOnce() -> T) -> T {
+    let before = NODES.with(Cell::get);
+    let out = check();
+    NODES.with(|c| c.set(before));
+    out
+}
+
 /// The layout made the fragment of a box (`LayoutCx::make_box`), or it asked for the intrinsic widths of a box
 /// (`LayoutCx::intrinsic`).
 #[inline]

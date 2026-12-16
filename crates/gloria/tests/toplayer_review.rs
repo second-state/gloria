@@ -54,7 +54,7 @@ fn the_listeners_show_and_hide_without_an_end() {
             tasks(&mut h);
         }
         let errors: Vec<String> = h.page.take_log().into_iter().map(|l| l.text.chars().take(120).collect()).collect();
-        assert!(start.elapsed().as_secs() < 30, "{name}: {errors:?}");
+        assert!(start.elapsed().as_secs() < if cfg!(debug_assertions) { 600 } else { 30 }, "{name}: {errors:?}");
         assert_eq!(eval(&mut h, "return 1 + 1"), "2", "{name}");
         h.page.check_incremental().unwrap();
     }
