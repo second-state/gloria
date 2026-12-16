@@ -55,6 +55,8 @@ impl Out<'_> {
             *self.budget = 0;
             return;
         }
+        // A polygon that is dropped is work too.
+        *self.budget -= poly.len();
         let a = area(&poly);
         if a == 0.0 || !a.is_finite() {
             return;
@@ -62,7 +64,6 @@ impl Out<'_> {
         if a < 0.0 {
             poly.reverse();
         }
-        *self.budget -= poly.len();
         self.polys.push(poly);
     }
 
@@ -77,22 +78,28 @@ impl Out<'_> {
     }
 }
 
-/// Cuts subpaths into dashes. Each dash is an open subpath.
+/// Cuts subpaths into dashes. Each dash is an open subpath. The sum of `dashes` must be a finite number that is more
+/// than zero.
 pub fn dash(subs: &[Sub], dashes: &[f32], offset: f32, budget: &mut usize) -> Vec<Sub> {
     let total: f32 = dashes.iter().sum();
     let mut out = Vec::new();
+    if !(total > 0.0 && total.is_finite()) {
+        return out;
+    }
+    // The place in the pattern at the start of each subpath.
+    let mut phase = offset.rem_euclid(total);
+    let mut first = 0;
+    // A dash without a length at the start is a dot.
+    while phase > 0.0 && phase >= dashes[first] {
+        phase -= dashes[first];
+        first = (first + 1) % dashes.len();
+    }
     for sub in subs {
         let mut pts = sub.pts.clone();
         if sub.closed {
             pts.push(sub.pts[0]);
         }
-        // The place in the pattern at the start of the subpath.
-        let mut phase = offset.rem_euclid(total);
-        let mut index = 0;
-        while phase >= dashes[index] {
-            phase -= dashes[index];
-            index = (index + 1) % dashes.len();
-        }
+        let mut index = first;
         let mut left = dashes[index] - phase;
         let mut on = index % 2 == 0;
         let mut current: Vec<P> = if on { vec![pts[0]] } else { Vec::new() };
@@ -137,13 +144,14 @@ pub fn stroke(subs: &[Sub], style: &StrokeStyle, tolerance: f32, budget: &mut us
     if hw <= 0.0 || !hw.is_finite() {
         return out.polys;
     }
-    // The pattern is valid if no value is negative and the sum is more than zero. An odd list counts two times.
+    // The pattern is valid if no value is negative, and the sum is more than zero and finite. An odd list counts two times.
     let mut dashes = style.dashes.clone();
     if dashes.len() % 2 == 1 {
         dashes.extend(style.dashes.iter().copied());
     }
     let dashed;
-    let subs = if !dashes.is_empty() && dashes.iter().all(|d| *d >= 0.0 && d.is_finite()) && dashes.iter().sum::<f32>() > 0.0 {
+    let total: f32 = dashes.iter().sum();
+    let subs = if dashes.iter().all(|d| *d >= 0.0) && total > 0.0 && total.is_finite() {
         dashed = dash(subs, &dashes, style.dash_offset, out.budget);
         &dashed
     } else {
@@ -301,6 +309,11 @@ mod tests {
         let dashes = dash(&line(&[(0.0, 0.0), (10.0, 0.0)], false), &[3.0, 2.0], 4.0, &mut 1000);
         let spans: Vec<(f32, f32)> = dashes.iter().map(|s| (s.pts[0].0, s.pts.last().unwrap().0)).collect();
         assert_eq!(spans, [(1.0, 4.0), (6.0, 9.0)]);
+        // A dash without a length at the start of the line, also after an offset.
+        for offset in [0.0, 4.0, 8.0] {
+            let dashes = dash(&line(&[(0.0, 0.0), (10.0, 0.0)], false), &[0.0, 4.0], offset, &mut 1000);
+            assert_eq!(dashes.iter().map(|s| s.pts[0].0).collect::<Vec<_>>(), [0.0, 4.0, 8.0]);
+        }
         // A dash goes around a corner.
         let dashes = dash(&line(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0)], false), &[3.0, 10.0], 0.0, &mut 1000);
         assert_eq!(dashes[0].pts, [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)]);

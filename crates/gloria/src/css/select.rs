@@ -859,6 +859,9 @@ impl<'a> selectors::Element for El<'a> {
     fn is_link(&self) -> bool {
         // The matching code asks this question for each element on the way to an ancestor: the answer must be fast.
         self.dom.element(self.id).is_some_and(|e| {
+            if e.name.ns == html5ever::ns!(svg) {
+                return crate::navigate::link_href(self.dom, self.id).is_some();
+            }
             e.name.ns == html5ever::ns!(html)
                 && matches!(e.name.local, html5ever::local_name!("a") | html5ever::local_name!("area") | html5ever::local_name!("link"))
                 && e.attr("href").is_some()

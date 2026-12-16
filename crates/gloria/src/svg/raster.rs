@@ -5,6 +5,7 @@
 //! exact for vertical sides, and it has `SUB` + 1 values for horizontal sides.
 
 use super::Tf;
+use crate::canvas::paint::{compose, Op};
 
 /// The number of scan lines for each row of pixels.
 pub const SUB: usize = 16;
@@ -56,6 +57,7 @@ pub fn scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work: &mu
         return;
     }
     edges.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    *work = work.saturating_sub((w / 4 + edges.len() * 4) as u64);
     // `acc` has the differences of the coverage: the sum of its values up to a pixel is the coverage of the pixel.
     let mut acc = vec![0.0f32; w + 2];
     let mut cov = vec![0.0f32; w];
@@ -85,7 +87,9 @@ pub fn scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work: &mu
             if active.is_empty() {
                 continue;
             }
-            *work = work.saturating_sub(active.len() as u64);
+            // The crossings are sorted: a scan line with many sides needs more for each of them.
+            let n = active.len() as u64;
+            *work = work.saturating_sub(n + n * u64::from(n.ilog2()) / 4);
             crossings.clear();
             crossings.extend(active.iter().map(|&i| (edges[i].x0 + (yc - edges[i].y0) * edges[i].slope, edges[i].dir)));
             crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -428,16 +432,18 @@ impl Layer {
                 }
             }
         });
-        *work = work.saturating_sub(pixels / if matches!(paint, Paint::Solid(_)) { 8 } else { 2 });
+        *work = work.saturating_sub(if matches!(paint, Paint::Solid(_)) { pixels / 2 } else { pixels * 2 });
     }
 
     /// Draws a layer of the same size on top of this layer. The mask and the opacity make the top layer weaker.
-    pub fn composite(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>, work: &mut u64) {
+    /// `mode` is a blend mode.
+    pub fn composite(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>, mode: Option<Op>, work: &mut u64) {
         let d = top.dirty;
         if d.x1 <= d.x0 || top.w != self.w || top.h != self.h {
             return;
         }
-        *work = work.saturating_sub(((d.x1 - d.x0) * (d.y1 - d.y0)) as u64 / 4);
+        let cost = if mode.is_some() { 8 } else { 1 };
+        *work = work.saturating_sub((cost * (d.x1 - d.x0) * (d.y1 - d.y0)) as u64);
         for y in d.y0..d.y1 {
             for x in d.x0..d.x1 {
                 let i = y * self.w + x;
@@ -448,7 +454,17 @@ impl Layer {
                 let k = opacity * mask.map_or(1.0, |m| m.a[i] as f32 / 255.0);
                 if k > 0.0 {
                     let src = [s[0] as f32 / 255.0, s[1] as f32 / 255.0, s[2] as f32 / 255.0, s[3] as f32 / 255.0];
-                    blend(&mut self.px[i * 4..i * 4 + 4], &src, k);
+                    let p = &mut self.px[i * 4..i * 4 + 4];
+                    match mode {
+                        None => blend(p, &src, k),
+                        Some(mode) => {
+                            let below = std::array::from_fn(|j| p[j] as f32 / 255.0);
+                            let c = compose(mode, src.map(|v| v * k), below);
+                            for j in 0..4 {
+                                p[j] = (c[j] * 255.0 + 0.5) as u8;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -462,7 +478,7 @@ impl Layer {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        *work = work.saturating_sub(((x1 - x0) * (y1 - y0)) as u64 / 4);
+        *work = work.saturating_sub(((x1 - x0) * (y1 - y0)) as u64);
         let n = (x1 - x0) as usize * 4;
         for row in y0..y1 {
             let from = &px[((row - y) as usize * w + (x0 - x) as usize) * 4..][..n];
@@ -509,11 +525,14 @@ impl Mask {
     pub fn add(&mut self, edges: &mut Vec<Edge>, even_odd: bool, work: &mut u64) {
         let (w, h) = (self.w, self.h);
         let a = &mut self.a;
+        let mut pixels = 0;
         scan(edges, even_odd, w, h, work, &mut |y, x0, cov| {
+            pixels += cov.len() as u64;
             for (m, &k) in a[y * w + x0..].iter_mut().zip(cov) {
                 *m += ((255 - *m) as f32 * k + 0.5) as u8;
             }
         });
+        *work = work.saturating_sub(pixels / 2);
     }
 
     /// Keeps only the part that is in the two masks.
@@ -655,7 +674,7 @@ mod tests {
         add_polygon(&mut edges, &square(0.0, 0.0, 1.0, 1.0), &Tf::IDENTITY);
         mask.add(&mut edges, false, &mut { u64::MAX });
         assert_eq!(mask.a, [255, 0]);
-        base.composite(&top, 0.5, Some(&mask), &mut 1000);
+        base.composite(&top, 0.5, Some(&mask), None, &mut 1000);
         assert_eq!(px(&base, 0, 0), [128, 0, 0, 128]);
         assert_eq!(px(&base, 1, 0), [0, 0, 0, 0]);
         // The union of two shapes, and the luminance of a white layer.

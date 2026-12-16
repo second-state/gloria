@@ -880,11 +880,10 @@ impl RuleSet {
     /// The styles of an element and its descendants without a style, because an element around them has
     /// `display: none`. A drawing of SVG can show such an element (`svg::inline`). The styles do not go into the
     /// style slots, and they have no transitions, no animations, and no containers. At most `room` elements.
-    pub(crate) fn hidden_styles(&self, dom: &Dom, scopes: &Scopes, target: NodeId, room: usize) -> HashMap<NodeId, Rc<ComputedStyle>> {
-        let mut out: HashMap<NodeId, Rc<ComputedStyle>> = HashMap::new();
+    pub(crate) fn hidden_styles(&self, dom: &Dom, scopes: &Scopes, target: NodeId, out: &mut HashMap<NodeId, Rc<ComputedStyle>>, room: usize) {
         // The elements around the target without a style, from the outer one.
-        let mut todo: Vec<NodeId> = std::iter::successors(Some(target), |n| dom.flat_parent_element(*n)).take_while(|n| dom.style(*n).is_none()).collect();
-        let Some(root) = dom.root_element().filter(|_| !todo.is_empty()) else { return out };
+        let mut todo: Vec<NodeId> = std::iter::successors(Some(target), |n| dom.flat_parent_element(*n)).take_while(|n| dom.style(*n).is_none() && !out.contains_key(n)).collect();
+        let Some(root) = dom.root_element() else { return };
         todo.reverse();
         todo.extend(dom.descendants(target).into_iter().filter(|n| *n != target && dom.is_element(*n)));
         let mut containers = Containers::default();
@@ -892,6 +891,9 @@ impl RuleSet {
         (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
         (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
         for node in todo.into_iter().take(room) {
+            if out.contains_key(&node) {
+                continue;
+            }
             let parent = dom.flat_parent_element(node).and_then(|p| out.get(&p).or_else(|| dom.style(p)).cloned());
             let Some(parent) = parent else { continue };
             cx.matcher.set_ancestors(dom, node);
@@ -901,7 +903,6 @@ impl RuleSet {
             style.note_parent(&parent);
             out.insert(node, Rc::new(style));
         }
-        out
     }
 
     /// The style of a pseudo-element without a style slot, for a script: the pseudo-element has no box, or no rule

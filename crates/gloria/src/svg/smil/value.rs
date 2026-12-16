@@ -8,6 +8,7 @@ use crate::animate::ease;
 use crate::css::values::CssColor;
 use crate::geom::Color;
 use crate::style::Easing;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The largest number of values of one animation.
@@ -78,6 +79,15 @@ impl Value {
         }
     }
 
+    /// The number of bytes of the text, about.
+    fn size(&self) -> u64 {
+        match self {
+            Value::Numbers(template, numbers) => (template.len() + 8 * numbers.len()) as u64,
+            Value::Color(_) => 32,
+            Value::Text(text) => text.len() as u64,
+        }
+    }
+
     fn text(&self) -> String {
         match self {
             Value::Numbers(template, numbers) => path::fill(template, numbers),
@@ -101,11 +111,18 @@ enum Kind {
 
 /// The path of `animateMotion`. The values of the animation are distances along it.
 struct Motion {
-    track: Measured,
-    /// The place of a path without a length.
-    start: (f32, f32),
+    track: Rc<Track>,
     turn: Turn,
 }
+
+pub(super) struct Track {
+    line: Measured,
+    /// The place of a path without a length.
+    start: (f32, f32),
+}
+
+/// The paths of the `mpath` elements of a document, by the element with the path. Many animations can use one path.
+pub(super) type Tracks = HashMap<u32, Option<Rc<Track>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Turn {
@@ -163,7 +180,7 @@ fn key_times(text: &str) -> Option<Vec<f32>> {
 impl Effect {
     /// Reads the effect of the animation element `node`. `None`: the element has no effect, or its attributes are not
     /// valid.
-    pub fn parse(doc: &Document, node: &Node, target: u32, room: &mut usize) -> Option<Effect> {
+    pub fn parse(doc: &Document, node: &Node, target: u32, room: &mut usize, tracks: &mut Tracks) -> Option<Effect> {
         let color = current_color(doc, target);
         let motion = &*node.name == "animateMotion";
         let (name, function) = match &*node.name {
@@ -201,8 +218,8 @@ impl Effect {
         };
         let mut kind = if function.is_empty() { Kind::Attribute } else { Kind::Transform(function) };
         let values = if motion {
-            let (mut track, places) = track_of(doc, node)?;
-            track.turn = match node.attr("rotate").map(str::trim_ascii) {
+            let (track, places) = track_of(doc, node, room, tracks)?;
+            let turn = match node.attr("rotate").map(str::trim_ascii) {
                 Some("auto") => Turn::Path(0.0),
                 Some("auto-reverse") => Turn::Path(180.0),
                 Some(angle) => Turn::Fixed(super::super::style::parse_angle(angle).unwrap_or(0.0)),
@@ -214,16 +231,16 @@ impl Effect {
                     // Each point has its time.
                     times.as_ref()?;
                     let points: Option<Vec<f32>> = list(points).into_iter().map(|p| p.parse::<f32>().ok().filter(|p| (0.0..=1.0).contains(p))).collect();
-                    points?.into_iter().map(|p| distance(p * track.track.length)).collect()
+                    points?.into_iter().map(|p| distance(p * track.line.length)).collect()
                 }
-                None if mode == "paced" => vec![distance(0.0), distance(track.track.length)],
+                None if mode == "paced" => vec![distance(0.0), distance(track.line.length)],
                 None => places.into_iter().map(distance).collect::<Vec<_>>(),
             };
             // The key times of a path without key points have no values: the motion has one speed.
             if mode == "paced" || (node.attr("values").is_none() && node.attr("keyPoints").is_none() && times.as_ref().is_some_and(|t| t.len() != 2)) {
                 (mode, times) = ("linear", None);
             }
-            kind = Kind::Motion(Rc::new(track));
+            kind = Kind::Motion(Rc::new(Motion { track, turn }));
             values
         } else if let (Some(to), true) = (node.attr("to"), set) {
             vec![read(to)]
@@ -363,13 +380,16 @@ fn transform_value(function: &str, text: &str) -> Value {
 }
 
 /// The lines of the path of `animateMotion`, and the distances of the values along it.
-fn track_of(doc: &Document, node: &Node) -> Option<(Motion, Vec<f32>)> {
+fn track_of(doc: &Document, node: &Node, room: &mut usize, tracks: &mut Tracks) -> Option<(Rc<Track>, Vec<f32>)> {
     let mpath = node.children.iter().map(|c| &doc.tree.nodes[*c as usize]).find(|c| &*c.name == "mpath");
-    let data = match mpath {
-        Some(mpath) => Some(doc.tree.nodes[*doc.ids.get(mpath.href()?)? as usize].attr("d")?),
-        None => node.attr("path"),
-    };
-    let (segs, places) = if let Some(d) = data {
+    if let Some(mpath) = mpath {
+        let target = *doc.ids.get(mpath.href()?)?;
+        let read = || Track::new(&path::parse_path(doc.tree.nodes[target as usize].attr("d")?, MAX_MOTION), room);
+        let track = tracks.entry(target).or_insert_with(read).clone()?;
+        let length = track.line.length;
+        return Some((track, vec![0.0, length]));
+    }
+    let (segs, places) = if let Some(d) = node.attr("path") {
         (path::parse_path(d, MAX_MOTION), None)
     } else {
         let point = |text: &str| match path::numbers(text, 3)[..] {
@@ -395,10 +415,19 @@ fn track_of(doc: &Document, node: &Node) -> Option<(Motion, Vec<f32>)> {
         let segs = points.iter().enumerate().map(|(i, p)| if i == 0 { Seg::Move(p.0, p.1) } else { Seg::Line(p.0, p.1) });
         (segs.collect(), Some(places))
     };
-    let Seg::Move(x, y) = *segs.first()? else { return None };
-    let track = Measured::new(&path::flatten(&segs, 0.05, &mut MAX_MOTION.clone()));
-    let places = places.unwrap_or_else(|| vec![0.0, track.length]);
-    Some((Motion { track, start: (x, y), turn: Turn::Fixed(0.0) }, places))
+    let track = Track::new(&segs, room)?;
+    let places = places.unwrap_or_else(|| vec![0.0, track.line.length]);
+    Some((track, places))
+}
+
+impl Track {
+    /// `room` is the number of numbers that the animations of the document can still have: a line has five.
+    fn new(segs: &[Seg], room: &mut usize) -> Option<Rc<Track>> {
+        let Seg::Move(x, y) = *segs.first()? else { return None };
+        let line = Measured::new(&path::flatten(segs, 0.05, &mut MAX_MOTION.min(*room / 5)));
+        *room -= line.points() * 5;
+        Some(Rc::new(Track { line, start: (x, y) }))
+    }
 }
 
 fn ancestors(doc: &Document, node: u32) -> impl Iterator<Item = &Node> {
@@ -454,12 +483,21 @@ fn below(doc: &Document, node: u32, name: &str) -> Value {
     Value::parse(name, found.as_deref().unwrap_or(initial), current_color(doc, node), &mut usize::MAX.clone())
 }
 
-/// Gives the document the values of the animations. The last sample has the highest priority.
-pub(super) fn apply(doc: &mut Document, samples: &[Sample]) {
-    // The motion of an element comes before its `transform`.
+/// Gives the document the values of the animations. The last sample has the highest priority. `work` is the number of
+/// bytes that the values can still read and write.
+pub(super) fn apply(doc: &mut Document, samples: &[Sample], work: &mut u64) {
+    // The motion of an element comes before its `transform`. The list has the order of the first motions.
     let mut motions: Vec<(u32, String)> = Vec::new();
+    let mut places: HashMap<u32, usize> = HashMap::new();
     for Sample { effect, part, turn } in samples {
+        if *work == 0 {
+            break;
+        }
         let target = effect.target;
+        // The value below can come from each element around the target, or from a long attribute.
+        let old = doc.tree.nodes[target as usize].attr(&effect.name).map_or(0, str::len) as u64;
+        let first = effect.values[0].size().max(effect.values[effect.values.len() - 1].size());
+        *work = work.saturating_sub(256 + first + if effect.sum || effect.to_only { 1024 + 2 * old } else { 0 });
         let value = effect.value(*part, *turn, || match effect.kind {
             Kind::Transform(function) => {
                 let text = doc.tree.nodes[target as usize].attr(&effect.name).unwrap_or_default().trim_ascii();
@@ -469,6 +507,7 @@ pub(super) fn apply(doc: &mut Document, samples: &[Sample]) {
             _ => below(doc, target, &effect.name),
         });
         let text = value.text();
+        *work = work.saturating_sub(text.len() as u64);
         match &effect.kind {
             Kind::Attribute => doc.set_attribute(target, &effect.name, &text),
             Kind::Transform(function) => {
@@ -478,16 +517,22 @@ pub(super) fn apply(doc: &mut Document, samples: &[Sample]) {
             }
             Kind::Motion(motion) => {
                 let Value::Numbers(_, at) = value else { continue };
-                let (x, y, direction) = motion.track.at(at[0]).unwrap_or((motion.start.0, motion.start.1, 0.0));
+                let (x, y, direction) = motion.track.line.at(at[0]).unwrap_or((motion.track.start.0, motion.track.start.1, 0.0));
                 let angle = match motion.turn {
                     Turn::Fixed(a) => a,
                     Turn::Path(a) => direction.to_degrees() + a,
                 };
                 let text = format!("translate({x} {y}) rotate({angle})");
-                match motions.iter_mut().find(|m| m.0 == target) {
-                    Some(m) if effect.sum => m.1 = format!("{} {text}", m.1),
-                    Some(m) => m.1 = text,
-                    None => motions.push((target, text)),
+                match places.get(&target).map(|i| &mut motions[*i].1) {
+                    Some(m) if effect.sum => {
+                        m.push(' ');
+                        m.push_str(&text);
+                    }
+                    Some(m) => *m = text,
+                    None => {
+                        places.insert(target, motions.len());
+                        motions.push((target, text));
+                    }
                 }
             }
         }

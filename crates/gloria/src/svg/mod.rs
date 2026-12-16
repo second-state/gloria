@@ -21,6 +21,7 @@ pub mod style;
 mod text;
 pub mod xml;
 
+use crate::budget::Charge;
 use crate::font::PageText;
 use crate::geom::Color;
 use crate::host::TextHost;
@@ -258,6 +259,37 @@ pub struct Document {
     pictures: HashMap<Box<str>, Picture>,
     /// True if the document has an element that starts an animation (`smil`).
     animated: bool,
+    /// The steps that a drawing needs to read each node (`reading_cost`).
+    costs: Vec<u32>,
+    /// The memory of the document in the budget of the page, if it is the document of an element.
+    memory: Memory,
+}
+
+/// The part of a budget that a document and its copies hold. It is not a part of the identity of the document.
+#[derive(Clone, Debug, Default)]
+struct Memory {
+    _charge: Option<Rc<Charge>>,
+}
+
+impl PartialEq for Memory {
+    fn eq(&self, _: &Memory) -> bool {
+        true
+    }
+}
+
+/// The steps of `Renderer::work` for one use of a node: its properties, the text of its attributes, and the list of its
+/// children.
+fn reading_cost(n: &Node) -> u32 {
+    let text: usize = n.attrs.iter().map(|a| a.1.len()).sum();
+    (64 + 8 * n.attrs.len() + 2 * (text + n.text.len() + n.children.len())).min(u32::MAX as usize) as u32
+}
+
+/// What the files in an SVG file can still use.
+struct Room {
+    /// The pixels of the pictures.
+    pixels: usize,
+    /// The steps of the match of the style rules.
+    style: u64,
 }
 
 /// Reads the `viewBox` attribute: four numbers, and the width and the height are more than zero.
@@ -276,11 +308,11 @@ pub fn sniff(data: &[u8]) -> bool {
 impl Document {
     /// Parses an SVG file. Returns `None` if the bytes are not a well-formed XML document with the root `svg`.
     pub fn parse(data: &[u8]) -> Option<Document> {
-        Document::parse_within(data, &mut MAX_PICTURE_PIXELS.clone())
+        Document::parse_within(data, &mut Room { pixels: MAX_PICTURE_PIXELS, style: style::MAX_STYLE_WORK })
     }
 
-    /// `parse` with the number of pixels that the pictures can still have.
-    fn parse_within(data: &[u8], room: &mut usize) -> Option<Document> {
+    /// `parse` with the limits that are left.
+    fn parse_within(data: &[u8], room: &mut Room) -> Option<Document> {
         if data.len() > MAX_BYTES || !sniff(data) {
             return None;
         }
@@ -289,14 +321,14 @@ impl Document {
         if &*tree.nodes[0].name != "svg" {
             return None;
         }
-        style::apply_sheets(&mut tree);
+        style::apply_sheets(&mut tree, &mut room.style);
         let mut document = Document::new(tree, true, Color::BLACK, 16.0);
         document.read_pictures(room);
         Some(document)
     }
 
     /// Decodes the `data:` URLs of the `image` elements of a file. Another URL has no picture: a file loads nothing.
-    fn read_pictures(&mut self, room: &mut usize) {
+    fn read_pictures(&mut self, room: &mut Room) {
         if crate::guard::stack_low() {
             return;
         }
@@ -307,8 +339,8 @@ impl Document {
             }
             let Some(bytes) = crate::page::data_url(url) else { continue };
             let picture = if crate::image::sniff(&bytes).is_some() {
-                crate::image::decode(&bytes).filter(|i| i.rgba.len() / 4 <= *room).map(|i| {
-                    *room -= i.rgba.len() / 4;
+                crate::image::decode(&bytes).filter(|i| i.rgba.len() / 4 <= room.pixels).map(|i| {
+                    room.pixels -= i.rgba.len() / 4;
                     Picture::Own(Rc::new(i))
                 })
             } else {
@@ -342,7 +374,8 @@ impl Document {
         let (width, height) = (side("width"), side("height"));
         let view_box = root.attr("viewBox").and_then(parse_view_box);
         let animated = tree.nodes.iter().any(smil::is_animation);
-        Document { tree, ids, parents, width, height, view_box, image, color, font_size, pictures: HashMap::new(), animated }
+        let costs = tree.nodes.iter().map(reading_cost).collect();
+        Document { tree, ids, parents, width, height, view_box, image, color, font_size, pictures: HashMap::new(), animated, costs, memory: Memory::default() }
     }
 
     /// The `width` and the `height` attributes of the root as absolute lengths, and the ratio of the width to
@@ -376,11 +409,12 @@ impl Document {
     /// pixels. The caller gets the size in pixels from `raster_size`. `text` gives the shapes of the glyphs.
     /// The document does not read images of a page: see `draw`.
     pub fn render(&self, text: &mut dyn TextHost, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
-        self.draw(Env { fonts: Fonts::Host(text), images: &[], languages: "en" }, width, height, px_width, px_height)
+        self.draw(Env { fonts: Fonts::Host(text), images: &[], languages: "en" }, width, height, px_width, px_height).0
     }
 
-    /// `render` with the fonts, the images, and the languages of a page.
-    pub(crate) fn draw<'a>(&'a self, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
+    /// `render` with the fonts, the images, and the languages of a page. The second value is the work in the steps of
+    /// `render::MAX_WORK`.
+    pub(crate) fn draw<'a>(&'a self, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> (Image, u64) {
         render::render(self, env, width, height, px_width, px_height)
     }
 
@@ -391,8 +425,9 @@ impl Document {
     }
 
     /// The coverage of a document whose root is a `mask` or a `clipPath` element, as the alpha of an image of
-    /// `w` by `h` pixels. `size` is the size of the box at the origin, and `part` is the rectangle of the image.
-    pub(crate) fn cover<'a>(&'a self, env: Env<'a>, size: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> Image {
+    /// `w` by `h` pixels, and the work. `size` is the size of the box at the origin, and `part` is the rectangle of the
+    /// image.
+    pub(crate) fn cover<'a>(&'a self, env: Env<'a>, size: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> (Image, u64) {
         render::cover(self, env, size, part, alpha, w, h)
     }
 
@@ -402,9 +437,16 @@ impl Document {
         geometry::hit(self, env, size, at)
     }
 
+    /// The steps of a copy or of a comparison of the document.
+    fn reading(&self) -> u64 {
+        self.costs.iter().map(|c| u64::from(*c)).sum::<u64>() / 4
+    }
+
     /// Gives an attribute the value of an animation.
     fn set_attribute(&mut self, node: u32, name: &str, value: &str) {
         let n = &mut self.tree.nodes[node as usize];
+        let cost = &mut self.costs[node as usize];
+        *cost = cost.saturating_add((2 * value.len()).min(u32::MAX as usize) as u32);
         match n.attrs.iter_mut().find(|a| &*a.0 == name) {
             Some(attr) => attr.1 = value.into(),
             None => n.attrs.push((name.into(), value.into())),

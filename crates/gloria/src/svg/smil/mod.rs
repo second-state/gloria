@@ -20,6 +20,9 @@ const MAX_TIMES: usize = 256;
 const MAX_NUMBERS: usize = 1_000_000;
 /// The largest amount of work of one call of `advance`. A timeline with more work runs behind its clock.
 pub(super) const MAX_WORK: u64 = 1_000_000;
+/// The largest amount of work of the values of one frame: the bytes and the numbers that the animations read and write.
+/// The animations after that have no effect in the frame.
+const MAX_FRAME_WORK: u64 = 16_000_000;
 
 /// True for an element that starts an animation.
 pub(super) fn is_animation(node: &Node) -> bool {
@@ -257,10 +260,11 @@ impl Timeline {
     }
 
     /// Reads the animation elements of a new version of the document. An element keeps its state if its timing
-    /// attributes are the same. `key` gives the identity of the node with an index.
-    pub fn read(&mut self, doc: &Document, key: impl Fn(u32) -> u32) {
+    /// attributes are the same. `key` gives the identity of the node with an index. Returns the work.
+    pub fn read(&mut self, doc: &Document, key: impl Fn(u32) -> u32) -> u64 {
         let mut old: HashMap<u32, Animation> = self.animations.drain(..).map(|a| (a.key, a)).collect();
         let mut room = MAX_NUMBERS;
+        let mut tracks = HashMap::new();
         let mut places: HashMap<u32, usize> = HashMap::new();
         let mut fresh = Vec::new();
         let nodes = doc.tree.nodes.iter().enumerate().filter(|(_, n)| is_animation(n)).take(MAX_ANIMATIONS);
@@ -277,7 +281,7 @@ impl Timeline {
                 fresh.push(place);
             }
             let mut animation = kept.unwrap_or_else(|| Animation::new(key(i), timing));
-            animation.effect = target.and_then(|t| Effect::parse(doc, node, t, &mut room));
+            animation.effect = target.and_then(|t| Effect::parse(doc, node, t, &mut room, &mut tracks));
             places.insert(i, place);
             self.animations.push(animation);
         }
@@ -307,6 +311,7 @@ impl Timeline {
             self.settle(i, &mut work);
         }
         self.stuck = work == 0;
+        MAX_WORK - work + (MAX_NUMBERS - room) as u64 + doc.reading()
     }
 
     fn give(&mut self, from: usize, link: Link, interval: Interval) {
@@ -344,8 +349,9 @@ impl Timeline {
                 let link = self.links[i][at];
                 let to = &mut self.animations[link.to];
                 let list = if link.ends { &mut to.ends } else { &mut to.begins };
-                // Each link of the list gives its time again.
-                if !self.links[i][..at].iter().any(|l| (l.to, l.ends) == (link.to, link.ends)) {
+                // Each link of the list gives its time again. The links of one list are neighbors (`read`).
+                if at.checked_sub(1).is_none_or(|b| (self.links[i][b].to, self.links[i][b].ends) != (link.to, link.ends)) {
+                    *work = work.saturating_sub(list.len() as u64);
                     list.retain(|t| t.from != Some(from));
                 }
                 if let Some(interval) = new {
@@ -385,8 +391,8 @@ impl Timeline {
         self.stuck = full && left == 0 && self.now == start;
     }
 
-    /// Moves the time back: each animation starts again.
-    pub fn rewind(&mut self) {
+    /// Moves the time back: each animation starts again. Returns the work.
+    pub fn rewind(&mut self) -> u64 {
         self.now = f64::NEG_INFINITY;
         for a in &mut self.animations {
             *a = Animation { effect: a.effect.take(), ..Animation::new(a.key, a.timing.clone()) };
@@ -396,21 +402,24 @@ impl Timeline {
             self.settle(i, &mut work);
         }
         self.stuck = work == 0;
+        MAX_WORK - work
     }
 
-    /// `beginElementAt` and `endElementAt`: gives the animation with this key one more time.
-    pub fn trigger(&mut self, key: u32, at: f64, end: bool) {
-        let Some(i) = self.animations.iter().position(|a| a.key == key) else { return };
+    /// `beginElementAt` and `endElementAt`: gives the animation with this key one more time. Returns the work.
+    pub fn trigger(&mut self, key: u32, at: f64, end: bool) -> u64 {
+        let Some(i) = self.animations.iter().position(|a| a.key == key) else { return 0 };
         // An end changes only an interval that runs.
         if end && self.animations[i].current.is_none_or(|c| c.begin > self.now) {
-            return;
+            return 0;
         }
         self.animations[i].add(end, Time { at, from: None });
-        self.settle(i, &mut MAX_WORK.clone());
+        let mut work = MAX_WORK;
+        self.settle(i, &mut work);
+        MAX_WORK - work
     }
 
-    /// The document at the current time.
-    pub fn frame(&self, doc: &Document) -> Document {
+    /// The document at the current time, and the work of its values.
+    pub fn frame(&self, doc: &Document) -> (Document, u64) {
         let mut shown: Vec<(f64, Sample)> = Vec::new();
         for a in &self.animations {
             if let (Some(effect), Some(interval)) = (&a.effect, a.shown(self.now)) {
@@ -422,8 +431,10 @@ impl Timeline {
         shown.sort_by(|a, b| a.0.total_cmp(&b.0));
         let samples: Vec<Sample> = shown.into_iter().map(|s| s.1).collect();
         let mut doc = doc.clone();
-        value::apply(&mut doc, &samples);
-        doc
+        let mut work = MAX_FRAME_WORK;
+        value::apply(&mut doc, &samples, &mut work);
+        let spent = MAX_FRAME_WORK - work + doc.reading();
+        (doc, spent)
     }
 
     /// The time of the next change in seconds. `None`: nothing changes. A value that changes all the time gives the

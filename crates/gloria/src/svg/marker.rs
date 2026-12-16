@@ -3,7 +3,7 @@
 use super::path::{self, Seg};
 use super::render::{Renderer, State, Viewport, MAX_SEGMENTS};
 use super::style::{parse_angle, Len};
-use super::{parse_view_box, Node, Tf};
+use super::{parse_view_box, Tf};
 
 /// A vertex of a path: the point, and the direction of the path there in degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,11 +78,17 @@ fn vertices(segs: &[Seg], ends: Option<&[usize]>) -> Vec<Vertex> {
 
 impl Renderer<'_> {
     /// Draws the markers of a `path`, `line`, `polyline`, or `polygon` element.
-    pub(super) fn markers(&mut self, n: &Node, tf: Tf, st: &State, vp: Viewport) {
+    pub(super) fn markers(&mut self, shape: u32, tf: Tf, st: &State, vp: Viewport) {
+        let doc = self.doc;
+        let n = &doc.tree.nodes[shape as usize];
         if st.markers.iter().all(|m| m.is_empty()) || !matches!(&*n.name, "path" | "line" | "polyline" | "polygon") {
             return;
         }
         let ids = [0, 1, 2].map(|i| self.target(&st.markers[i], "marker"));
+        if ids == [None; 3] {
+            return;
+        }
+        self.read(shape);
         let found = if &*n.name == "path" {
             let mut ends = Vec::new();
             let segs = path::parse_path_with(n.attr("d").unwrap_or(""), MAX_SEGMENTS, &mut |end| ends.push(end));
@@ -106,10 +112,9 @@ impl Renderer<'_> {
 
     /// Draws one marker. The content inherits from the `marker` element, not from the path.
     fn marker(&mut self, id: u32, v: Vertex, start: bool, tf: Tf, st: &State, vp: Viewport) {
-        if self.visits == 0 || !self.enter(id) {
+        if !self.visit(id) || !self.enter(id) {
             return;
         }
-        self.visits -= 1;
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let inner = self.inherited(id);

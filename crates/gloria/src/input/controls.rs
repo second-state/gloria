@@ -112,7 +112,7 @@ impl Page {
         if dom.is_html(n, "select") || dom.is_html(n, "textarea") || dom.is_html(n, "option") {
             return true;
         }
-        if (dom.is_html(n, "a") || dom.is_html(n, "area")) && dom.has_attr(n, "href") {
+        if crate::navigate::link_href(dom, n).is_some() {
             // A click in an editing host puts the caret into the text of the link.
             if !crate::editing::is_editable(dom, n) {
                 self.follow_link(n);
@@ -459,7 +459,7 @@ impl Page {
             }
             return true;
         } else if ((forms::is_button(dom, n) || is_details_summary(dom, n) || forms::input_type(dom, n) == "color" && dom.is_html(n, "input")) && press)
-            || ((dom.is_html(n, "a") || dom.is_html(n, "area")) && *key == Key::Enter)
+            || (crate::navigate::link_href(dom, n).is_some() && *key == Key::Enter)
         {
             self.click_element(n);
             return true;

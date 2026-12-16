@@ -456,6 +456,7 @@ pub fn flatten(segs: &[Seg], tolerance: f32, budget: &mut usize) -> Vec<Sub> {
                 }
                 // The next segment starts a subpath at the start of this one.
                 at = start;
+                *budget -= 1;
             }
         }
     }

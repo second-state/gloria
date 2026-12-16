@@ -218,10 +218,9 @@ impl Renderer<'_> {
 
     /// Reads the characters of a text element and of the elements in it.
     fn collect(&mut self, id: u32, st: Rc<State>, vp: Viewport, path: Option<usize>, shift: f32, out: &mut Collector) {
-        if crate::guard::stack_low() || self.visits == 0 || self.chars == 0 {
+        if crate::guard::stack_low() || self.chars == 0 || !self.visit(id) {
             return;
         }
-        self.visits -= 1;
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let size = st.font_size;
@@ -258,7 +257,7 @@ impl Renderer<'_> {
                     out.leaves.push(Leaf { node: id, state: st.clone(), path, shift: shift - base });
                     out.leaves.len() as u32 - 1
                 });
-                self.read(&c.text, leaf, out);
+                self.read_text(&c.text, leaf, out);
                 continue;
             }
             let path = match &*c.name {
@@ -295,10 +294,11 @@ impl Renderer<'_> {
 
     /// Adds the characters of a text node. White space characters become one space, or each one becomes a space if
     /// the element keeps its spaces.
-    fn read(&mut self, text: &str, leaf: u32, out: &mut Collector) {
+    fn read_text(&mut self, text: &str, leaf: u32, out: &mut Collector) {
         let preserve = out.leaves[leaf as usize].state.text.preserve;
+        self.spend(2 * text.len());
         for c in text.chars() {
-            if self.chars == 0 {
+            if self.chars == 0 || self.work == 0 {
                 return;
             }
             let space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c');
@@ -307,6 +307,8 @@ impl Renderer<'_> {
             }
             out.after_space = space && !preserve;
             self.chars -= 1;
+            // Each element around the character can have a position for it.
+            self.spend(4 * out.lists.len());
             let index = out.units;
             out.units += c.len_utf16();
             // The innermost element that has a value for this character.
@@ -341,7 +343,7 @@ impl Renderer<'_> {
         }
         let levels = levels(&all.chars, st.text.rtl);
         let mut pieces = self.pieces(&all, &levels);
-        fix_lengths(&mut pieces, &all.fixed);
+        self.fix_lengths(&mut pieces, &all.fixed);
         self.place(&mut pieces, &all, st, vp);
         pieces.into_iter().filter(|p| p.run.width.is_finite()).map(|p| p.run).collect()
     }
@@ -478,6 +480,7 @@ impl Renderer<'_> {
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let &target = n.href().and_then(|h| doc.ids.get(h))?;
+        self.read(target);
         let tf = self.transform_of(target, st, vp);
         let target = &doc.tree.nodes[target as usize];
         let (subs, _) = self.lines(target, &tf, st, vp);
@@ -555,6 +558,39 @@ impl Renderer<'_> {
             })
             .collect()
     }
+
+    /// Applies `textLength`: the space after each character changes, or the width of the glyphs.
+    fn fix_lengths(&mut self, pieces: &mut [Piece], fixed: &[Fixed]) {
+        for f in fixed {
+            let from = pieces.partition_point(|p| p.first < f.from);
+            let to = pieces.partition_point(|p| p.first < f.to);
+            let pieces = &mut pieces[from..to];
+            self.spend(16 * pieces.len());
+            if self.work == 0 {
+                return;
+            }
+            let width: f32 = pieces.iter().map(|p| p.run.width * p.run.stretch).sum();
+            if f.glyphs {
+                if width > 0.0 {
+                    pieces.iter_mut().for_each(|p| p.run.stretch *= f.length / width);
+                }
+                continue;
+            }
+            let count: usize = pieces.iter().map(|p| p.run.text.chars().count()).sum();
+            if count < 2 {
+                continue;
+            }
+            let more = (f.length - width) / (count - 1) as f32;
+            for p in pieces.iter_mut() {
+                p.run.letter_spacing += more;
+                p.run.width += more * p.run.text.chars().count() as f32;
+            }
+            // There is no space after the last character.
+            if let Some(last) = pieces.last_mut() {
+                last.run.width -= more;
+            }
+        }
+    }
 }
 
 /// The font size for the host, and the factor from its results to the font size of the text.
@@ -581,33 +617,4 @@ fn levels(chars: &[Ch], rtl: bool) -> Vec<u8> {
     let classes: Vec<Class> = chars.iter().map(|c| bidi::class(c.c)).collect();
     let brackets: Vec<Bracket> = chars.iter().map(|c| bidi::bracket(c.c)).collect();
     bidi::resolve(&classes, &brackets, Some(u8::from(rtl))).levels
-}
-
-/// Applies `textLength`: the space after each character changes, or the width of the glyphs.
-fn fix_lengths(pieces: &mut [Piece], fixed: &[Fixed]) {
-    for f in fixed {
-        let from = pieces.partition_point(|p| p.first < f.from);
-        let to = pieces.partition_point(|p| p.first < f.to);
-        let pieces = &mut pieces[from..to];
-        let width: f32 = pieces.iter().map(|p| p.run.width * p.run.stretch).sum();
-        if f.glyphs {
-            if width > 0.0 {
-                pieces.iter_mut().for_each(|p| p.run.stretch *= f.length / width);
-            }
-            continue;
-        }
-        let count: usize = pieces.iter().map(|p| p.run.text.chars().count()).sum();
-        if count < 2 {
-            continue;
-        }
-        let more = (f.length - width) / (count - 1) as f32;
-        for p in pieces.iter_mut() {
-            p.run.letter_spacing += more;
-            p.run.width += more * p.run.text.chars().count() as f32;
-        }
-        // There is no space after the last character.
-        if let Some(last) = pieces.last_mut() {
-            last.run.width -= more;
-        }
-    }
 }

@@ -64,6 +64,8 @@ pre[dir=auto i] { unicode-bidi: plaintext; }
 
 a:link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; cursor: pointer; }
 a:link:active { color: #ff0000; }
+svg a:link, svg a:link:active { color: inherit; text-decoration: none; }
+foreignObject a:link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; }
 
 h1 { font-size: 2em; margin-block: 0.67em; font-weight: bold; }
 h2 { font-size: 1.5em; margin-block: 0.83em; font-weight: bold; }

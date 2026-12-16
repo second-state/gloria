@@ -235,7 +235,7 @@ impl Page {
                 Some("false") => {}
                 _ if doc::is_editable(dom, n) => {}
                 _ if dom.is_html(n, "img") && dom.has_attr(n, "src") => return Some(Press { at, node: n, what: What::Image }),
-                _ if dom.is_html(n, "a") && dom.has_attr(n, "href") => return Some(Press { at, node: n, what: What::Link }),
+                _ if !dom.is_html(n, "area") && crate::navigate::link_href(dom, n).is_some() => return Some(Press { at, node: n, what: What::Link }),
                 _ => {}
             }
             cur = dom.flat_parent_element(n);
@@ -370,18 +370,18 @@ impl Page {
                 add("text/plain", self.selected_text_local());
             }
             _ => {
-                let url = |name: &str| {
-                    let value = dom.attr(n, name).map(|v| crate::navigate::resolve(&self.c.base_url, crate::ascii::trim_c0_space(v)))?;
+                let url = |value: Option<&str>| {
+                    let value = value.map(|v| crate::navigate::resolve(&self.c.base_url, crate::ascii::trim_c0_space(v)))?;
                     let mut quoted = String::new();
                     crate::html::escape(&value, true, &mut quoted);
                     Some((value, quoted))
                 };
-                if let Some((url, quoted)) = url("href").filter(|_| dom.is_html(n, "a")) {
+                if let Some((url, quoted)) = url(crate::navigate::link_href(dom, n)) {
                     let content = doc::html_of(dom, Pos::new(n, 0), Pos::new(n, dom.children(n).count()));
                     add("text/uri-list", url.clone());
                     add("text/plain", url);
                     add("text/html", format!("<a href=\"{quoted}\">{content}</a>"));
-                } else if let Some((url, quoted)) = url("src").filter(|_| dom.is_html(n, "img")) {
+                } else if let Some((url, quoted)) = url(dom.attr(n, "src")).filter(|_| dom.is_html(n, "img")) {
                     let mut alt = String::new();
                     crate::html::escape(dom.attr(n, "alt").unwrap_or(""), true, &mut alt);
                     add("text/uri-list", url);

@@ -6,7 +6,7 @@
 //! that URL. Then the host must also process the `Set-Cookie` headers of the hops that the page does not see.
 
 use crate::budget::Charge;
-use crate::dom::{DomTree, ElementState, NodeId};
+use crate::dom::{Dom, DomTree, ElementState, NodeId};
 use crate::forms::ValidationProblem;
 use crate::geom::Point;
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
@@ -678,6 +678,16 @@ impl Core {
     }
 }
 
+/// The URL text of a link: an `a` or an `area` element of HTML with `href`, or an `a` element of SVG with `href`
+/// or `xlink:href`. This is the one function that decides if an element is a link that the user follows.
+pub(crate) fn link_href(dom: &Dom, n: NodeId) -> Option<&str> {
+    let e = dom.element(n)?;
+    if e.name.ns == html5ever::ns!(svg) {
+        return crate::svg::inline::href_text(dom, n).filter(|_| e.name.local == html5ever::local_name!("a"));
+    }
+    (e.is_html("a") || e.is_html("area")).then(|| e.attr("href")).flatten()
+}
+
 impl Page {
     /// The events since the last call, in order.
     pub fn take_events(&mut self) -> Vec<PageEvent> {
@@ -936,11 +946,11 @@ impl Page {
         }
     }
 
-    /// The activation behavior of a link (`a` or `area` with `href`): the page navigates to the URL.
+    /// The activation behavior of a link (`link_href`): the page navigates to the URL.
     /// The `target` attribute names the frame that navigates. A target that names no frame is this frame: the
     /// page has one view. The `download` attribute is not read.
     pub fn follow_link(&mut self, link: NodeId) {
-        let Some(href) = self.dom.attr(link, "href") else { return };
+        let Some(href) = link_href(&self.dom, link) else { return };
         let url = resolve(&self.c.base_url, crate::ascii::trim_c0_space(href));
         let target = self.dom.attr(link, "target").unwrap_or("").to_string();
         // `rel=noreferrer` and the `referrerpolicy` attribute give the policy of this navigation.
@@ -1654,7 +1664,7 @@ impl Page {
             return;
         }
         if std::mem::take(&mut self.nav.scroll_to_target) {
-            match self.nav.target.and_then(|n| self.dom.layout_rect(n)) {
+            match self.nav.target.and_then(|n| self.page_rect(n)) {
                 Some(rect) => {
                     let margin = self.nav.target.and_then(|n| self.dom.style(n)).map_or(0.0, |s| s.scroll_margin_top);
                     let port = self.c.scroll_style(&self.dom, None).and_then(|s| self.c.snapport(&self.dom, None, &s)).map_or(0.0, |r| r.y);

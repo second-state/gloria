@@ -44,7 +44,7 @@ fn a_secure_page_loads_no_code_with_http() {
 
 #[test]
 fn the_page_upgrades_an_image() {
-    for body in ["<img src=http://b.test/i.svg>", "<input type=image src=http://b.test/i.svg>", "<style>body { background: url(http://b.test/i.svg) }</style>", "<video poster=http://b.test/i.svg></video>"] {
+    for body in ["<img src=http://b.test/i.svg>", "<input type=image src=http://b.test/i.svg>", "<style>body { background: url(http://b.test/i.svg) }</style>", "<video poster=http://b.test/i.svg></video>", "<svg><image href=http://b.test/i.svg /></svg>", "<svg><image xlink:href=http://b.test/i.svg /></svg>"] {
         let mut h = secure(body, &[("https://b.test/i.svg", svg())]);
         assert_eq!(requests(&h), ["https://b.test/i.svg"], "{body}");
         assert_eq!(console(&mut h), Vec::<String>::new(), "{body}");
