@@ -875,7 +875,8 @@ fn s11_reads_across_origins() {
         ("kid === frames[0]", "boolean:true"), ("document.kid === frames[0] || document.kid === document.getElementById('f')", "boolean:true"), ("kid.secret", "throws SecurityError"),
         ("document.getElementById('f').contentDocument", "null"), ("frames[0].name", "throws SecurityError"), ("frames[0].frameElement", "throws SecurityError"),
         ("frames[0].history", "throws SecurityError"), ("document.elementFromPoint(20, 20).tagName", "string:IFRAME"), ("document.activeElement.tagName", "string:BODY"),
-        ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://a.test/"), ("frames[0].origin", "throws SecurityError"), ("frames[0].document", "throws SecurityError"),
+        // The URL of the `src` attribute, which the page knows.
+        ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://a.test/ http://b.test/frame"), ("frames[0].origin", "throws SecurityError"), ("frames[0].document", "throws SecurityError"),
     ];
     for (e, want) in from_page {
         assert_eq!(top_try(&mut h, e), want, "{e}");
