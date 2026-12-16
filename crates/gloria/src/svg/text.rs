@@ -193,9 +193,9 @@ impl Measured {
     }
 
     /// The point at a length, and the direction of the path there as an angle. A length outside of the path gives
-    /// the nearest end.
+    /// the nearest end. A corner belongs to the line that ends there, as in Chrome.
     pub fn at(&self, length: f32) -> Option<(f32, f32, f32)> {
-        let i = self.lines.partition_point(|l| l.2 <= length).saturating_sub(1);
+        let i = self.lines.partition_point(|l| l.2 < length).saturating_sub(1);
         let &((x0, y0), (x1, y1), start) = self.lines.get(i)?;
         let total = (x1 - x0).hypot(y1 - y0);
         let t = ((length - start) / total).clamp(0.0, 1.0);

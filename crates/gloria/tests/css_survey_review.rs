@@ -584,3 +584,25 @@ fn the_animated_values_of_svg_lengths_and_of_lines() {
     js(&mut h, "el.animate({ strokeDasharray: [Array(999).fill('1px').join(), Array(1000).fill('1px').join()] }, 1000).currentTime = 500; 0");
     h.settle();
 }
+
+/// A point at a corner of a path has the direction of the line that ends there, and the end of a contour is not the
+/// start of the next one. Chrome gives these values.
+#[test]
+fn a_corner_of_a_path_belongs_to_the_line_before_it() {
+    let mut h = harness(
+        "<style>#m { position: absolute; left: 0; top: 0; width: 20px; height: 10px }</style><div id=m></div>\
+         <svg><path id=p d='M0 0H50M100 100V150'/></svg>",
+    );
+    js(&mut h, "globalThis.m = document.getElementById('m'); globalThis.box = () => { const r = m.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join() }; 0");
+    for (path, distance, value) in [
+        ("M0 0H50V50H0Z", "0%", "-10,-5,20,10"),
+        ("M0 0H50V50H0Z", "25%", "40,-5,20,10"),
+        ("M0 0H50V50H0Z", "50%", "45,40,10,20"),
+        ("M0 0H50V50H0Z", "150%", "45,40,10,20"),
+        ("M0 0H50V50", "50px", "40,-5,20,10"),
+        ("M0 0H50M100 100V150", "50px", "40,-5,20,10"),
+    ] {
+        assert_eq!(js(&mut h, &format!("m.style.offset = 'path(\"{path}\") {distance}'; box()")), value, "{path} {distance}");
+    }
+    assert_eq!(js(&mut h, "const end = document.getElementById('p').getPointAtLength(50); [end.x, end.y].join()"), "50,0");
+}

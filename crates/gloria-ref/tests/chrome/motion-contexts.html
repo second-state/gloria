@@ -1,0 +1,19 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><script src=lib.js></script>
+<!-- A motion path in other contexts (zoom, writing modes, columns, transforms), and the corners of a path. -->
+<div id=root style="position:relative;height:300px"></div>
+<script>test(() => {
+ const inner = '<i id=f style="position:fixed;left:3px;top:4px;width:5px;height:5px"></i><i id=g style="position:absolute;right:0;bottom:0;width:5px;height:5px"></i>';
+ const P = 'position:absolute;width:20px;height:10px;offset:path("M 10 20 H 100 V 80") 30px 45deg / 4px 2px;';
+ for (const z of ['', 'zoom:2;', 'zoom:0.5;']) for (const outer of ['', 'zoom:2;', 'transform:scale(2);', 'writing-mode:vertical-rl;', 'direction:rtl;width:200px;', 'columns:2;width:200px;']) {
+  el('#root').innerHTML = `<div style="${outer}position:relative"><div id=m style='${z}${P}'>${inner}</div></div>`;
+  const s = getComputedStyle(el('#m')); out(z, outer, '|', rects(el('#m')), rects(el('#f')), rects(el('#g')), '|', s.offsetDistance, s.offsetAnchor, '|', el('#m').offsetLeft, el('#m').offsetTop, el('#m').offsetWidth);
+ }
+ for (const css of ['offset-path:none;offset-distance:40px', 'position:static;offset-path:path("M0 0H50");offset-distance:50%', 'display:inline;position:static;offset-path:path("M0 0H50");offset-distance:50%', 'offset-path:path("M0 0H50");offset-distance:50%;translate:5px;rotate:90deg;scale:2;transform:translateX(3px)', 'offset-path:path("M0 0H50Z");offset-distance:150%', 'offset-path:path("M0 0H50");offset-distance:-20px', 'offset-path:path("M0 0H50Z");offset-distance:-20px', 'offset-path:path("M0 0H50");offset-rotate:reverse;transform-origin:0 0', 'offset-path:path("M0 0H50");offset-anchor:100% 100%;transform-origin:0 0;rotate:90deg']) {
+  el('#root').innerHTML = `<div style="position:absolute;left:30px;top:40px;width:100px;height:60px"><div id=m style='position:absolute;left:7px;width:20px;height:10px;${css}'>A${inner}</div></div>`;
+  out(css, rects(el('#m')), rects(el('#f')));
+ }
+ el('#root').innerHTML = `<div id=m style="position:absolute;width:20px;height:10px">${inner}</div>`;
+ for (const p of ['M0 0H50Z', 'M0 0H50V50H0Z', 'M0 0H50V50', 'M0 0H50V50H0Z M100 100H150V200Z', 'M0 0H50M100 100V150']) for (const d of ['0%', '25%', '50%', '75%', '100%', '125%', '-25%', '-50%', '50px', '100px']) {
+  el('#m').style.offset = `path("${p}") ${d}`; out(p, d, rects(el('#m')), rects(el('#g')));
+ }
+})</script>
