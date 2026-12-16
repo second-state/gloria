@@ -420,6 +420,7 @@
   mix(P('Node'), {
     cloneNode() {
       const copy = cloneNode.call(this, arguments[0]);
+      if ($.kind(copy) === 9) S.copiedDocument(copy, this);
       if (byName.size !== 0 && $.isShown(ownerDocumentOf.call(copy) || copy)) {
         for (const el of elements(copy)) upgrade(el);
       }

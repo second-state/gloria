@@ -324,14 +324,22 @@ a usual browser (the times are in `docs/performance.md`, "The DOM tree in a loop
   not trace the cache: at the same version, each node is in the tree of the root of the collection. A new
   kind of collection that reads an attribute must use `version` in `collections::cache_version`.
   A read of `list.length` after each change of the tree walks the collection again, as in a usual browser.
+  The cache has the places of the nodes too (`collections::place_of`): `option.index`, `row.rowIndex`,
+  `row.sectionRowIndex`, and `cell.cellIndex` read them.
+- **The selected option.** Each `option` keeps its selectedness, and a `select` without `multiple` keeps its
+  selected option (`dom/options.rs`). The changes of the list and of the attributes `selected`, `disabled`,
+  `multiple`, and `size` keep the two, so `option.selected` and `select.value` need no walk. "No option" is a state:
+  after `selectedIndex = -1`, a drop-down list shows no option until its list changes, as in Chrome. An option
+  of a `select` in a `select` belongs only to the inner one. New code that selects an option calls
+  `options::set_option`, `select_only`, or `settle`, and it never writes `ElementData::selected`.
 - **The walks to the root.** `appendChild` reads the ancestors of the parent only when the new child has
   children (the check that the child does not contain the parent). That walk, and the walks of `contains`,
   `compareDocumentPosition`, `getRootNode`, and `closest`, count as steps of the task
   (`node::count_ancestors`, 3 steps for one ancestor): the step budget ends a script that makes them long.
   A new native function that walks from a node to its root must count the walk.
 
-`Page::check_incremental` compares the flags and the tables of the ids, of the names, and of the `form`
-attributes with a walk of the tree (`dom::check_tree_tables`).
+`Page::check_incremental` compares the flags, the tables of the ids, of the names, and of the `form`
+attributes, and the selected options with a walk of the tree (`dom::check_tree_tables`).
 
 ## 4. HTML parsing
 

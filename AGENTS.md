@@ -406,6 +406,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   that reads an attribute must use `version` in `collections::cache_version`. A new native function that walks
   from a node to its root must count the walk as steps (`node::count_ancestors`). A new operation of the tree
   must not walk the document for each call: add a case to `dom_time.rs`.
+  The selectedness of the options is in `dom/options.rs`: change it only with the functions of that module
+  (tests: `the_options_of_a_select` in `incremental.rs`, `select-state.html` of `crates/gloria-ref/tests/chrome`).
   The amount between two collections of the engine grows with the heap (`heap::GROWTH_PART`).
 - User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,
   form submission, navigation with cookies and redirects, and the session history (`crates/gloria/src/input/`, `forms.rs`,

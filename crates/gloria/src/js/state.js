@@ -8,7 +8,7 @@
   'use strict';
   const win = globalThis;
   const { mix, secret, expose, fail, dispatch, str, usv, num, member, eventType, eventInit } = S;
-  const Event = win.Event, JSON = win.JSON;
+  const Event = win.Event, JSON = win.JSON, doc = win.document;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
   // ---- The events ----
@@ -246,8 +246,8 @@
     get characterSet() { return $.state('encoding'); },
     get charset() { return $.state('encoding'); },
     get inputEncoding() { return $.state('encoding'); },
-    get hidden() { return !$.state('visible'); },
-    get visibilityState() { return $.state('visible') ? 'visible' : 'hidden'; },
+    get hidden() { return this !== doc || !$.state('visible'); },
+    get visibilityState() { return this === doc && $.state('visible') ? 'visible' : 'hidden'; },
   });
   // The page has one view. The host gets the URL (`PageEvent::OpenUrlRequest`) and decides; the script gets no window.
   // A name of a frame navigates that frame, and the result is its window.

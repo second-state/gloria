@@ -151,11 +151,12 @@ fn check_insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<NodeId>
     if child.is_some_and(|c| vm.parent(c) != Some(parent)) {
         return dom_err(vm, "NotFoundError", "The reference node is not a child of this node");
     }
-    check_kinds(vm, parent, node, None)
+    check_kinds(vm, parent, node, child, None)
 }
 
-/// The part of the validity check that reads the kinds of the nodes. `gone` is the child that `node` replaces.
-fn check_kinds(vm: &mut Vm, parent: NodeId, node: NodeId, gone: Option<NodeId>) -> JsResult<()> {
+/// The part of the validity check that reads the kinds of the nodes. `node` goes before `child`, or it replaces `gone`.
+/// A document has at most one doctype and one element, in this order.
+fn check_kinds(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<NodeId>, gone: Option<NodeId>) -> JsResult<()> {
     let to_document = vm.kind(parent) == NodeKind::Document;
     match vm.kind(node) {
         NodeKind::Document => return dom_err(vm, "HierarchyRequestError", "A document cannot be a child"),
@@ -163,23 +164,43 @@ fn check_kinds(vm: &mut Vm, parent: NodeId, node: NodeId, gone: Option<NodeId>) 
         NodeKind::Doctype if !to_document => return dom_err(vm, "HierarchyRequestError", "Only a document can have a doctype"),
         _ => {}
     }
-    if to_document {
-        let elements = |vm: &Vm, n: NodeId| vm.children(n).filter(|c| vm.is_element(*c) && *c != node && Some(*c) != gone).count();
-        let new = match vm.kind(node) {
-            NodeKind::Element => 1,
-            NodeKind::Fragment => {
-                if vm.children(node).any(|c| vm.kind(c) == NodeKind::Text) {
-                    return dom_err(vm, "HierarchyRequestError", "A document cannot have a text child");
-                }
-                vm.children(node).filter(|c| vm.is_element(*c)).count()
+    if !to_document {
+        return Ok(());
+    }
+    let elements = match vm.kind(node) {
+        NodeKind::Element => 1,
+        NodeKind::Fragment => {
+            if vm.children(node).any(|c| vm.kind(c) == NodeKind::Text) {
+                return dom_err(vm, "HierarchyRequestError", "A document cannot have a text child");
             }
-            _ => 0,
-        };
-        if new > 0 && elements(vm, parent) + new > 1 {
-            return dom_err(vm, "HierarchyRequestError", "A document can have only one element child");
+            vm.children(node).filter(|c| vm.is_element(*c)).count()
         }
+        _ => 0,
+    };
+    let doctype = vm.kind(node) == NodeKind::Doctype;
+    if elements == 0 && !doctype {
+        return Ok(());
+    }
+    let place = child.or(gone);
+    let kinds: Vec<(NodeId, NodeKind)> = vm.children(parent).map(|c| (c, vm.kind(c))).collect();
+    let at = place.and_then(|p| kinds.iter().position(|(c, _)| *c == p)).unwrap_or(kinds.len());
+    let same = if doctype { NodeKind::Doctype } else { NodeKind::Element };
+    if elements > 1 || kinds.iter().any(|(c, k)| *k == same && Some(*c) != gone) {
+        return dom_err(vm, "HierarchyRequestError", "A document can have only one element child and one doctype");
+    }
+    // The child that `node` replaces does not count for the order.
+    let wrong = if doctype { kinds[..at].iter().any(|(_, k)| *k == NodeKind::Element) } else { kinds[at..].iter().any(|(c, k)| *k == NodeKind::Doctype && Some(*c) != gone) };
+    if wrong {
+        return dom_err(vm, "HierarchyRequestError", "The doctype of a document is before its element");
     }
     Ok(())
+}
+
+/// `$.checkInsert(parent, node)`: the checks before an insertion at the end.
+fn internal_check_insert(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let (parent, node) = (node_arg(vm, arg(args, 0))?, node_arg(vm, arg(args, 1))?);
+    check_insert(vm, parent, node, None)?;
+    Ok(Value::UNDEFINED)
 }
 
 /// Removes a node from its parent, with a record for the observers.
@@ -665,7 +686,7 @@ fn replace_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
             return dom_err(vm, "HierarchyRequestError", "The new child contains the parent");
         }
         // An error must leave the old child in its place.
-        check_kinds(vm, parent, node, Some(child))?;
+        check_kinds(vm, parent, node, None, Some(child))?;
         remove_node(vm, child)?;
         insert(vm, parent, node, next)?;
     }
@@ -681,6 +702,8 @@ fn clone_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if vm.kind(n) == NodeKind::Document {
         let (html, content_type) = (vm.doc_data(n).html, vm.doc_data(n).content_type.clone());
         let copy = vm.create_document(html, &content_type);
+        let quirks = vm.quirks_mode_of(n);
+        vm.set_quirks_mode_of(copy, quirks);
         if vm.to_boolean(arg(args, 0)) {
             let mut child = vm.first_child(n);
             while let Some(c) = child {
@@ -2024,6 +2047,7 @@ fn internal_set_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 v = crate::forms::sanitize(vm, el, &v);
             }
             let old = vm.control_value(el);
+            let v = if vm.is_html(el, "textarea") { dom::lines(v) } else { v };
             vm.set_control_value(el, &v);
             // A new value puts the text entry cursor at the end of the text, and no text is selected (HTML Standard,
             // sections 4.10.5.4 and 4.10.11). The same value keeps the selection.
@@ -2037,24 +2061,12 @@ fn internal_set_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         }
         "selected" => {
             let on = vm.to_boolean(arg(args, 2));
-            if on {
-                // One option of a `select` without `multiple` is selected.
-                let select = {
-                    let mut cur = vm.parent(el);
-                    while let Some(p) = cur.filter(|p| !vm.is_html(*p, "select")) {
-                        cur = vm.parent(p);
-                    }
-                    cur
-                };
-                if let Some(s) = select.filter(|s| !vm.has_attr(*s, "multiple")) {
-                    for o in vm.select_options(s) {
-                        if vm.option_selected(o) {
-                            vm.set_option_selected(o, false);
-                        }
-                    }
-                }
-            }
             vm.set_option_selected(el, on);
+        }
+        // The constructor `Option`: the `selected` attribute can change the selectedness after it.
+        "firstSelected" => {
+            let on = vm.to_boolean(arg(args, 2));
+            dom::options::set_option(vm, el, on, false);
         }
         "customValidity" => {
             let v = string_or_empty(vm, arg(args, 2))?;
@@ -2226,6 +2238,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("insert", 3, internal_insert),
+        ("checkInsert", 2, internal_check_insert),
         ("remove", 1, internal_remove),
         ("editData", 4, internal_edit_data),
         ("newRange", 5, internal_new_range),

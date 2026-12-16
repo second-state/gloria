@@ -127,11 +127,13 @@ struct Cache {
     list: Vec<Value>,
     /// True if `list` has all nodes of the collection.
     done: bool,
+    /// The places in `list` of its first nodes (`place_of`).
+    places: HashMap<NodeId, usize>,
 }
 
 impl Cache {
     fn new() -> Cache {
-        Cache { version: u64::MAX, list: Vec::new(), done: false }
+        Cache { version: u64::MAX, list: Vec::new(), done: false, places: HashMap::new() }
     }
 }
 
@@ -144,7 +146,7 @@ impl HostObject for Collection {
             Kind::Static(list) => list.capacity() * std::mem::size_of::<Value>(),
             _ => 0,
         };
-        kind + self.cache.list.capacity() * std::mem::size_of::<Value>() + self.radios.iter().map(|(n, _)| n.len() + std::mem::size_of::<(Box<str>, Value)>()).sum::<usize>()
+        kind + self.cache.places.capacity() * std::mem::size_of::<(NodeId, usize)>() + self.cache.list.capacity() * std::mem::size_of::<Value>() + self.radios.iter().map(|(n, _)| n.len() + std::mem::size_of::<(Box<str>, Value)>()).sum::<usize>()
     }
     fn trace(&self, tracer: &mut Tracer) {
         tracer.mark(self.root);
@@ -352,8 +354,7 @@ fn all_nodes(vm: &Vm, kind: &Kind, root: NodeId) -> Vec<Value> {
         }
         Kind::Controls(name) => with_name(vm, &all_nodes(vm, &Kind::FormElements, root), name),
         Kind::SelectedOptions => {
-            let shown = vm.selected_index(root);
-            vm.select_options(root).into_iter().enumerate().filter(|(i, o)| shown == Some(*i) || vm.option_selected(*o)).map(|(_, o)| o.value()).collect()
+            vm.select_options(root).into_iter().filter(|o| vm.option_selected(*o)).map(NodeId::value).collect()
         }
         Kind::TableRows => {
             let rows = |section: NodeId| vm.children(section).filter(|n| vm.is_html(*n, "tr")).collect::<Vec<_>>();
@@ -390,7 +391,8 @@ fn fill(vm: &mut Vm, o: ObjId, want: Option<usize>) {
             (Walk::Children, None) => vm.first_child(root),
             (Walk::Children, Some(n)) => vm.next_sibling(n),
             (_, None) => vm.next_in_tree(root, root, false),
-            (_, Some(n)) => vm.next_in_tree(root, n, false),
+            // An option of a `select` in a `select` belongs only to the inner one.
+            (_, Some(n)) => vm.next_in_tree(root, n, matches!(c.kind, Kind::Options) && vm.is_html(n, "select")),
         };
         match walk {
             Walk::Full => {
@@ -417,6 +419,7 @@ fn fill(vm: &mut Vm, o: ObjId, want: Option<usize>) {
     let c = vm.host_data_mut::<Collection>(Value::obj(o)).expect("a collection");
     if fresh {
         c.cache.list.clear();
+        c.cache.places.clear();
         c.cache.version = version;
     }
     c.cache.list.extend(add);
@@ -452,6 +455,46 @@ fn node_at(vm: &mut Vm, o: ObjId, i: usize) -> Option<Value> {
         Collection { kind: Kind::Static(list), .. } => list.get(i).copied(),
         c => c.cache.list.get(i).copied(),
     }
+}
+
+/// The index of a node in a live collection. A table has the places, so a script can ask for the index of each node.
+fn place_of(vm: &mut Vm, o: ObjId, n: NodeId) -> Option<usize> {
+    fill(vm, o, None);
+    let c = data(vm, o)?;
+    let have = c.cache.places.len();
+    let new: Vec<(NodeId, usize)> = c.cache.list[have..].iter().enumerate().filter_map(|(i, v)| Some((NodeId::from_value(vm, *v)?, have + i))).collect();
+    if !new.is_empty() {
+        vm.steps += new.len() as u64;
+        let c = vm.host_data_mut::<Collection>(Value::obj(o)).expect("a collection");
+        let before = c.cache.places.capacity();
+        c.cache.places.extend(new);
+        let grown = (c.cache.places.capacity() - before) * std::mem::size_of::<(NodeId, usize)>();
+        vm.note_host_bytes(grown);
+    }
+    data(vm, o)?.cache.places.get(&n).copied()
+}
+
+/// `$.placeOf(list, node)`: the index of a node in a live collection, or -1.
+fn internal_place_of(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let o = this_collection(vm, arg(args, 0))?;
+    let n = super::this_node(vm, arg(args, 1))?;
+    Ok(Value::num(place_of(vm, o, n).map_or(-1.0, |i| i as f64)))
+}
+
+/// `$.selectedIndex(select)`: the index of the first selected option, or -1.
+fn internal_selected_index(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let Some(option) = dom::options::selected(vm, el) else { return Ok(Value::num(-1.0)) };
+    let list = cached(vm, el.value(), SLOT_LIST, Kind::Options).as_obj().expect("a collection");
+    Ok(Value::num(place_of(vm, list, option).map_or(-1.0, |i| i as f64)))
+}
+
+/// `$.selectOnly(select, option)`: `option` is the only selected option. With null, no option is selected.
+fn internal_select_only(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let option = NodeId::from_value(vm, arg(args, 1));
+    dom::options::select_only(vm, el, option);
+    Ok(Value::UNDEFINED)
 }
 
 /// The rules of a `CSSRuleList`.
@@ -1706,7 +1749,13 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             let doc = vm.document_of(n);
             let ours = |d: NodeId| dom::in_doc(vm, d) && vm.document_of(d) == doc && named(d) && listed(d) && crate::forms::form_owner(vm, d) == Some(n);
             let mut all = [Table::Name, Table::Id].into_iter().flat_map(|t| dom::indexed(vm, doc, t, &name)).filter(|d| ours(*d));
-            let first = all.next()?;
+            let Some(first) = all.next() else {
+                drop(all);
+                if ![Table::Name, Table::Id].into_iter().flat_map(|t| dom::indexed(vm, doc, t, &name)).any(|d| vm.is_html(d, "img")) {
+                    return None;
+                }
+                return form_image(vm, n, &name);
+            };
             // An element can be in the two tables.
             if all.any(|d| d != first) {
                 drop(all);
@@ -1716,7 +1765,9 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         } else {
             let top = vm.root_of(n);
             let mut found = crate::forms::owned_by(vm, top, Some(n)).into_iter().filter(|d| listed(*d) && named(*d));
-            let first = found.next()?;
+            let Some(first) = found.next() else {
+                return form_image(vm, n, &name);
+            };
             if found.next().is_some() {
                 return controls(vm, o, name);
             }
@@ -1724,6 +1775,16 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         }
     };
     Some(Prop::Data { value: found.value(), flags: CONFIGURABLE })
+}
+
+/// The first `img` element of a form with a name that no control has. The nearest `form` ancestor of the image is its form.
+fn form_image(vm: &mut Vm, form: NodeId, name: &str) -> Option<Prop> {
+    let all = vm.descendants(form);
+    vm.steps += all.len() as u64;
+    let named = |d: NodeId| vm.attr(d, "name") == Some(name) || vm.attr(d, "id") == Some(name);
+    let of_form = |d: NodeId| std::iter::successors(vm.parent(d), |p| vm.parent(*p)).find(|p| vm.is_html(*p, "form")) == Some(form);
+    let image = all.into_iter().find(|d| vm.is_html(*d, "img") && named(*d) && of_form(*d))?;
+    Some(Prop::Data { value: image.value(), flags: CONFIGURABLE })
 }
 
 /// The property of a form for a name that two or more controls have.
@@ -2172,6 +2233,9 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "owner", 2, internal_owner);
+    vm.method(internal, "placeOf", 2, internal_place_of);
+    vm.method(internal, "selectedIndex", 1, internal_selected_index);
+    vm.method(internal, "selectOnly", 2, internal_select_only);
     vm.method(internal, "collection", 3, internal_collection);
     vm.method(internal, "styleText", 1, style_text);
     vm.method(internal, "setStyleText", 2, set_style_text);

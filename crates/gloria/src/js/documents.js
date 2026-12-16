@@ -24,6 +24,8 @@
 
   // The URL of a document that the page does not show: the URL of the document that made it.
   const urls = new WeakMap();
+  // A copy of a document (`cloneNode`) has the URL of the document.
+  S.copiedDocument = (copy, from) => urls.set(copy, from === doc ? urlOf.call(doc) : urls.get(from) ?? 'about:blank');
   S.documentURLs = urls;
   // A valid doctype name (DOM, section 1.4): no ASCII white space, NULL, and '>'. The empty string is valid.
   const doctypeName = (name) => {
@@ -75,7 +77,7 @@
   // A document that the page does not show has no window and no location.
   const D = P('Document');
   const own = (name) => Object.getOwnPropertyDescriptor(D, name);
-  const defaultView = own('defaultView').get, location = own('location'), url = own('URL').get;
+  const defaultView = own('defaultView').get, location = own('location'), url = own('URL').get, urlOf = url;
   mix(D, {
     get defaultView() { return document(this) === doc ? defaultView.call(this) : null; },
     get location() { return document(this) === doc ? location.get.call(this) : null; },

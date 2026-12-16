@@ -1,0 +1,71 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<body></body>
+<script src=lib.js></script><script>
+test(() => {
+const tries = (name, f) => { let r; try { r = f(); } catch (e) { r = e.name; } out(name + ':', String(r)); };
+const div = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d; };
+// replaceChildren and replaceWith check first.
+for (const [name, make] of [['its parent', (d, p) => [p]], ['a document', () => [document.implementation.createHTMLDocument()]], ['a doctype', () => [document.implementation.createDocumentType('html', '', '')]], ['a good node, then a bad one', (d, p) => [document.createElement('b'), p]], ['text', () => ['x', 'y']]]) {
+    const p = div('<p><i>1</i><i>2</i></p>'), d = p.firstChild, nodes = make(d, p);
+    tries('replaceChildren with ' + name, () => d.replaceChildren(...nodes)); out(p.outerHTML);
+    const q = div('<p><i>1</i><i>2</i></p>'), e = q.firstChild.firstChild, more = make(e, q.firstChild);
+    tries('replaceWith ' + name, () => e.replaceWith(...more)); out(q.outerHTML);
+}
+// The children of a document.
+const doc = () => document.implementation.createHTMLDocument('t');
+const type = () => document.implementation.createDocumentType('html', '', '');
+tries('a second doctype', () => { const d = doc(); d.appendChild(type()); });
+tries('a doctype at the end', () => { const d = doc(); d.firstChild.remove(); d.appendChild(type()); });
+tries('a doctype before the element', () => { const d = doc(); d.firstChild.remove(); d.insertBefore(type(), d.documentElement); return d.childNodes.length; });
+tries('a doctype before a comment at the end', () => { const d = doc(); d.firstChild.remove(); const c = d.appendChild(d.createComment('c')); d.insertBefore(type(), c); });
+tries('an element before the doctype', () => { const d = doc(); d.documentElement.remove(); d.insertBefore(d.createElement('a'), d.firstChild); });
+tries('an element after the doctype', () => { const d = doc(); d.documentElement.remove(); d.appendChild(d.createElement('a')); return d.childNodes.length; });
+tries('a second element', () => { const d = doc(); d.appendChild(d.createElement('a')); });
+tries('text', () => { const d = doc(); d.appendChild(d.createTextNode('a')); });
+tries('a fragment with two elements', () => { const d = doc(); d.documentElement.remove(); const f = d.createDocumentFragment(); f.append(d.createElement('a'), d.createElement('b')); d.appendChild(f); });
+tries('a fragment with text', () => { const d = doc(); d.documentElement.remove(); const f = d.createDocumentFragment(); f.append('x'); d.appendChild(f); });
+tries('replace the doctype with an element', () => { const d = doc(); d.replaceChild(d.createElement('a'), d.firstChild); });
+tries('replace the element with a doctype', () => { const d = doc(); d.replaceChild(type(), d.documentElement); });
+tries('replace the doctype with a doctype', () => { const d = doc(); d.replaceChild(type(), d.firstChild); return d.childNodes.length; });
+tries('replace the element with an element', () => { const d = doc(); d.replaceChild(d.createElement('a'), d.documentElement); return d.documentElement.localName; });
+tries('replace the element with two', () => { const d = doc(); const f = d.createDocumentFragment(); f.append(d.createElement('a'), d.createElement('b')); d.replaceChild(f, d.documentElement); });
+tries('document.append', () => { const d = doc(); d.append('x'); });
+tries('document.replaceChildren', () => { const d = doc(); d.replaceChildren(type(), d.createElement('a')); return d.childNodes.length; });
+tries('document.replaceChildren in the wrong order', () => { const d = doc(); d.replaceChildren(d.createElement('a'), type()); return d.childNodes.length; });
+tries('a doctype in an element', () => document.createElement('p').appendChild(type()));
+tries('an attribute', () => document.createElement('p').appendChild(document.createAttribute('a')));
+// The value of a textarea.
+const t = document.createElement('textarea'); document.body.append(t);
+const show = (name) => out(name, JSON.stringify(t.value), t.textLength, JSON.stringify(t.defaultValue), JSON.stringify(t.textContent), t.selectionStart, t.selectionEnd);
+t.value = 'a\r\nb\rc\n\r'; show('value');
+t.defaultValue = 'q\r\nr'; show('a default after a value');
+const t2 = document.createElement('textarea'); t2.textContent = 'a\r\nb\rc'; out(JSON.stringify(t2.value), JSON.stringify(t2.defaultValue), t2.textLength); t2.setRangeText('x\r\ny', 0, 1); out(JSON.stringify(t2.value));
+const i = document.createElement('input'); i.value = 'a\r\nb\rc'; out(JSON.stringify(i.value)); i.type = 'hidden'; i.value = 'a\r\nb'; out(JSON.stringify(i.value));
+// The base URL follows its element.
+const a = document.createElement('a'); a.setAttribute('href', 'x'); const u = (s) => s.replace(/^file:.*\//, 'file/');
+const base = document.createElement('base'); base.href = 'http://one.test/d/'; out(u(a.href)); document.head.prepend(base); out(a.href, document.baseURI);
+base.setAttribute('href', 'http://two.test/e/'); out(a.href, base.href); const base2 = document.createElement('base'); base2.href = 'http://three.test/'; document.head.prepend(base2); out(a.href);
+base2.removeAttribute('href'); out(a.href); base2.remove(); base.remove(); out(u(a.href));
+// A clone of a document.
+const copy = document.cloneNode(false); out(u(copy.URL) === u(document.URL), copy.hidden, copy.hasFocus(), copy.childNodes.length, copy.compatMode, copy.contentType, copy.defaultView, copy.location, copy.readyState, copy instanceof HTMLDocument);
+const deep = new DOMParser().parseFromString('<p>1', 'text/html').cloneNode(true); out(deep.body.innerHTML, deep.compatMode, deep.body.ownerDocument === deep);
+// The names of a form.
+const f = document.createElement('form'); f.innerHTML = '<img name=pic id=pid><input name=one><img name=one><div name=no></div>'; document.body.append(f);
+out(f.pic === f.querySelector('img'), f.pid === f.querySelector('img'), f.one === f.querySelector('input'), f.no, 'pic' in f, f.length);
+f.remove(); out(f.pic === f.querySelector('img'), f.pid === f.querySelector('img'), f.one === f.querySelector('input'), f.no, 'pic' in f, f.length);
+const parsed = new DOMParser().parseFromString('<p>1', 'text/html'); out(parsed.hidden, parsed.visibilityState, parsed.hasFocus(), document.visibilityState);
+tries('the element again at the end', () => { const d = doc(); d.appendChild(d.documentElement); return d.childNodes.length; });
+tries('the doctype again at the start', () => { const d = doc(); d.insertBefore(d.firstChild, d.firstChild); return d.childNodes.length; });
+tries('the element before itself', () => { const d = doc(); d.insertBefore(d.documentElement, d.documentElement); return d.childNodes.length; });
+tries('replace the element with itself', () => { const d = doc(); d.replaceChild(d.documentElement, d.documentElement); return d.childNodes.length; });
+tries('a comment before the doctype', () => { const d = doc(); d.insertBefore(d.createComment('c'), d.firstChild); return d.childNodes.length; });
+tries('a fragment with one element before the doctype', () => { const d = doc(); d.documentElement.remove(); const f = d.createDocumentFragment(); f.append(d.createElement('a')); d.insertBefore(f, d.firstChild); });
+tries('replace a comment after the doctype with an element', () => { const d = doc(); d.documentElement.remove(); const c = d.appendChild(d.createComment('c')); d.replaceChild(d.createElement('a'), c); return d.childNodes.length; });
+tries('replace a comment after the element with a doctype', () => { const d = doc(); d.firstChild.remove(); const c = d.appendChild(d.createComment('c')); d.replaceChild(type(), c); });
+const t3 = document.createElement('textarea'); t3.value = 'abc'; t3.setRangeText('x\r\ny', 1, 2, 'select'); out(JSON.stringify(t3.value), t3.selectionStart, t3.selectionEnd);
+t3.setRangeText('\r', 0, 0, 'end'); out(JSON.stringify(t3.value), t3.selectionStart, t3.selectionEnd);
+// The base URL of the things that a script makes after the change.
+const b3 = document.createElement('base'); b3.href = 'http://one.test/d/e'; document.head.append(b3);
+const img = new Image(); img.setAttribute('src', 'p.png'); const form = document.createElement('form'); form.setAttribute('action', 'go'); out(img.src, form.action); b3.setAttribute('target', 'x'); b3.setAttribute('href', '/root/'); out(u(img.src).slice(-11), document.baseURI.slice(-6)); b3.remove(); document.createElement('div').append(b3); out(u(img.src));
+});
+</script>

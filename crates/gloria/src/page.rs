@@ -2225,12 +2225,12 @@ impl Core {
     }
 
     /// Reads the base URL of the document. The parser calls it before it resolves the URL of a script, because a
-    /// `base` element before the script changes that URL.
-    pub(crate) fn refresh_base(&mut self, dom: &Dom) {
+    /// `base` element before the script changes that URL. The result is the number of the nodes that it read.
+    pub(crate) fn refresh_base(&mut self, dom: &Dom) -> u64 {
         // A task can add many scripts, and each one comes here: the search must not walk the same tree again.
         let seen = (self.doc_id, dom.version(), self.url.clone());
         if self.base_seen.as_ref() == Some(&seen) {
-            return;
+            return 0;
         }
         self.base_seen = Some(seen);
         // Without a `base` element the base URL is the URL of the document. A document with the URL `about:blank`
@@ -2247,6 +2247,7 @@ impl Core {
                 self.base_url = base;
             }
         }
+        nodes.len() as u64
     }
 
     /// The image source that an `img` element shows on this device: the URL, and the pixel density of the image.

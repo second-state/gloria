@@ -722,3 +722,52 @@ fn the_rules_follow_the_viewport() {
         h.page.check_incremental().unwrap_or_else(|e| panic!("{width} x {height}: {e}"));
     }
 }
+
+/// The selected option of a `select` follows random changes of the options, of their places, and of the attributes.
+#[test]
+fn the_options_of_a_select() {
+    let steps = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 100 } else { 1500 };
+    let mut h = common::harness("<form><select id=a></select><select id=b size=3></select><select id=c multiple></select><div id=d></div></form>");
+    let code = r#"
+        var seed = 7, log = [];
+        var below = (n) => (seed = (seed * 48271) % 2147483647) % n;
+        var any = (list) => list[below(list.length)];
+        var form = document.forms[0];
+        var selects = () => [...document.querySelectorAll('select')], options = () => [...document.querySelectorAll('option, optgroup')];
+        var places = () => [...selects(), document.getElementById('d') ?? form, ...document.querySelectorAll('optgroup, select div')];
+        var flag = (e, name) => e && e.toggleAttribute(name);
+        var steps = [
+            () => any(places()).append(new Option('n', 'n', below(2) === 1, below(3) === 1)),
+            () => any(places()).prepend(new Option('n', 'n', below(2) === 1, below(3) === 1)),
+            () => { const g = document.createElement(any(['optgroup', 'div'])); g.append(new Option('x'), new Option('y', 'y', false, below(2) === 1)); any(places()).append(g); },
+            () => any(options())?.remove(),
+            () => { const o = any(options()), p = any(places()); if (o && !o.contains(p)) p.insertBefore(o, p.firstChild); },
+            () => { const o = any(options()); if (o && o.localName === 'option') o.selected = below(2) === 1; },
+            () => flag(any(options()), 'selected'),
+            () => flag(any(options()), 'disabled'),
+            () => flag(any(selects()), 'multiple'),
+            () => { any(selects()).size = below(3); },
+            () => { const s = any(selects()); s.selectedIndex = below(s.length + 2) - 1; },
+            () => { any(selects()).value = 'n'; },
+            () => form.reset(),
+            () => { const s = any(selects()), p = any(places()); if (selects().length < 6) p.append(s.cloneNode(true)); },
+            () => { const s = any(selects()), p = any(places()); if (!s.contains(p)) p.append(s); },
+            () => { const s = any(selects()); if (below(6) === 0) s.replaceChildren(); },
+            () => { const s = any(selects()); if (below(6) === 0) s.innerHTML = '<option selected>1<option selected>2<optgroup><option disabled>3</optgroup>'; },
+        ];
+        function step() {
+            any(steps)();
+            for (const s of selects()) {
+                const list = [...s.options];
+                if (s.selectedIndex !== list.findIndex((o) => o.selected)) throw 'the index ' + s.selectedIndex;
+                if (list.some((o, i) => o.index !== i)) throw 'an index of an option';
+                if ([...s.selectedOptions].some((o) => !o.selected) || !s.multiple && s.selectedOptions.length > 1) throw 'the selected options';
+            }
+        }
+        0"#;
+    h.page.eval(code).unwrap();
+    for i in 0..steps {
+        h.page.eval("step(); 0").unwrap_or_else(|e| panic!("step {i}: {e}"));
+        h.page.check_incremental().unwrap_or_else(|e| panic!("step {i}: {e}"));
+    }
+}

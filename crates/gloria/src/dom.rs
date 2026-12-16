@@ -5,6 +5,7 @@
 //! the trait `DomTree`. Style, layout, selector matching, paint, and the bindings use only these functions.
 //! The fields of a node are private.
 
+pub(crate) mod options;
 pub(crate) mod ranges;
 
 use crate::geom::{Point, Rect};
@@ -202,10 +203,15 @@ pub struct ElementData {
     references: Vec<(LocalName, Vec<NodeId>)>,
     /// The value of a text control after a change by the user or by a script. `None` means: the default value.
     value: Option<String>,
-    /// The checkedness changed after the element was made. Then the `checked` attribute does not set it.
+    /// The checkedness of an `input`, or the selectedness of an `option`, changed after the element was made. Then the
+    /// `checked` attribute, or the `selected` attribute, does not set it.
     checked_dirty: bool,
-    /// The selectedness of an `option` after a change. `None` means: the `selected` attribute.
-    selected: Option<bool>,
+    /// The selectedness of an `option` (`options`).
+    selected: bool,
+    /// For a `select` without `multiple`: its selected option, which is below it in the tree.
+    current: Option<NodeId>,
+    /// For a `select`: a script selected no option. The next change of the list selects the default option.
+    none_chosen: bool,
     /// The selection of a text control: the anchor and the focus, as byte offsets in the value.
     selection: (usize, usize),
     /// The direction of the selection of a text control (`selectionDirection`): 0 none, 1 forward, 2 backward.
@@ -1136,6 +1142,10 @@ pub struct DomState {
     /// True after the first element with the checkedness. While it is false, an insertion or a removal does not
     /// look for radio buttons (`radios_after_move`).
     has_checked: bool,
+    /// True after the first `option` element. While it is false, an insertion or a removal does not look for options.
+    has_options: bool,
+    /// A `base` element came into a document, went out of it, or got another `href` (`base_changed`).
+    base_moved: bool,
     /// What the buttons of each radio button group have, for one version of the tree (`radio_group_has`).
     radio_groups: std::cell::RefCell<(u64, RadioGroups)>,
     /// True after the first `inert` attribute. While it is false, no function looks for it (`crate::toplayer::is_inert`).
@@ -1204,7 +1214,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, radio_groups: Default::default(), has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_options: false, base_moved: false, radio_groups: Default::default(), has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -1579,6 +1589,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
     let mut top = Vec::new();
     // The ids that came into a document or went out of it (`radios_after_id`).
     let mut ids = Vec::new();
+    let mut bases = false;
     let mut stack = vec![(n, in_doc)];
     while let Some((x, in_doc)) = stack.pop() {
         let node = node_mut(vm, x);
@@ -1588,6 +1599,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
         if let NodeData::Element(e) = &node.data {
             if comes && &*e.name.local == "meta" {
                 metas.push(x);
+            }
+            if was != in_doc && e.is_html("base") {
+                bases = true;
             }
             if comes && &*e.name.local == "style" {
                 styles.push(x);
@@ -1626,6 +1640,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
         // The root of a shadow tree is not a document.
         stack.extend(shadow.map(|s| (s, false)));
     }
+    state_mut(vm).base_moved |= bases;
     for (document, id) in ids {
         radios_after_id(vm, document, &id);
     }
@@ -1642,6 +1657,22 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
         crate::toplayer::dialog_changed(vm, n);
     }
     top
+}
+
+fn base_href_changed(vm: &mut Vm, n: NodeId) {
+    if vm.is_html(n, "base") && node(vm, n).in_doc {
+        state_mut(vm).base_moved = true;
+        base_changed(vm);
+    }
+}
+
+/// Reads the base URL of the document again if a `base` element changed (`Core::refresh_base`). The next statement of
+/// the script sees the new URL.
+fn base_changed(vm: &mut Vm) {
+    if std::mem::take(&mut state_mut(vm).base_moved) {
+        let walk = crate::js::with_core(vm, |vm, c| c.refresh_base(vm)).unwrap_or(0);
+        vm.steps += walk;
+    }
 }
 
 /// The policies of the owner document of a node.
@@ -1816,6 +1847,7 @@ pub(crate) fn check_tree_tables(vm: &Vm) -> Result<(), String> {
         if node.in_doc != in_doc || !node.connected {
             return Err(format!("the node {n:?} has the flags in_doc {} and connected {}; the tree says {in_doc} and true", node.in_doc, node.connected));
         }
+        options::check(vm, n)?;
         if let NodeData::Element(e) = &node.data {
             for (t, table) in Table::ALL.into_iter().zip(&mut tables) {
                 if let (true, Some(value)) = (in_doc, e.indexed(t)) {
@@ -2152,6 +2184,11 @@ fn details_joins_group(vm: &mut Vm, n: NodeId) {
     if is_open_details(vm, n) && !open_details_of_group(vm, n).is_empty() {
         vm.remove_attr(n, "open");
     }
+}
+
+/// A text with a line feed for each end of a line ("normalize newlines", Infra Standard).
+pub(crate) fn lines(text: String) -> String {
+    if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text }
 }
 
 /// The DOM tree API. `Vm` implements it: call the functions on the VM (`dom.parent(n)`).
@@ -2911,10 +2948,9 @@ pub trait DomTree {
             return v.clone();
         }
         if e.is_html("textarea") {
-            self.text_content(n)
+            lines(self.text_content(n))
         } else if e.is_html("select") {
-            let options = self.select_options(n);
-            self.selected_index(n).and_then(|i| options.get(i)).map(|o| self.control_value(*o)).unwrap_or_default()
+            options::selected(self.vm(), n).map(|o| self.control_value(o)).unwrap_or_default()
         } else if e.is_html("option") {
             match e.attr("value") {
                 Some(v) => v.to_string(),
@@ -2927,7 +2963,8 @@ pub trait DomTree {
         }
     }
 
-    /// Sets the value of a text control. The value does not come from the content after this call.
+    /// Sets the value of a text control. The value does not come from the content after this call. The lines of a
+    /// `textarea` end with a line feed (`lines`).
     fn set_control_value(&mut self, n: NodeId, value: &str) {
         if let Some(e) = self.element_mut(n) {
             if e.value.as_deref() != Some(value) {
@@ -2959,7 +2996,10 @@ pub trait DomTree {
         let dirty = std::mem::take(&mut e.checked_dirty);
         let (input, checked) = (e.is_html("input"), e.attr("checked").is_some());
         let files = !std::mem::take(&mut e.files).is_empty();
-        if e.value.take().is_some() | e.selected.take().is_some() | dirty | files {
+        // The caller finds the selected option of the `select` after this (`options::settle`).
+        let selected = e.is_html("option") && e.attr("selected").is_some();
+        let changed = std::mem::replace(&mut e.selected, selected) != selected;
+        if e.value.take().is_some() | changed | dirty | files {
             note(self.vm_mut(), Change::Value(n));
         }
         // A button that its group unchecked is not dirty, so the checkedness can be different without a flag.
@@ -2991,42 +3031,28 @@ pub trait DomTree {
 
     /// The `option` elements of a `select`, in tree order.
     fn select_options(&self, select: NodeId) -> Vec<NodeId> {
-        self.descendants(select).into_iter().filter(|n| self.is_html(*n, "option")).collect()
+        options::each_option(self.vm(), select).collect()
     }
 
     /// The selectedness of an `option`.
     fn option_selected(&self, n: NodeId) -> bool {
-        self.element(n).is_some_and(|e| e.selected.unwrap_or_else(|| e.attr("selected").is_some()))
+        self.element(n).is_some_and(|e| e.selected)
     }
 
     fn set_option_selected(&mut self, n: NodeId, on: bool) {
-        if self.option_selected(n) != on {
-            if let Some(e) = self.element_mut(n) {
-                e.selected = Some(on);
-                note(self.vm_mut(), Change::Value(n));
-            }
-        }
+        options::set_option(self.vm_mut(), n, on, true);
     }
 
-    /// The index of the first selected option of a `select`. A drop-down list without a selected option shows its
-    /// first option that is not disabled.
+    /// The index of the first selected option of a `select`.
     fn selected_index(&self, select: NodeId) -> Option<usize> {
-        let options = self.select_options(select);
-        if let Some(i) = options.iter().position(|o| self.option_selected(*o)) {
-            return Some(i);
-        }
-        let list_box = self.has_attr(select, "multiple") || self.attr(select, "size").and_then(crate::microsyntax::parse_non_negative_integer).is_some_and(|s| s > 1);
-        if list_box {
-            return None;
-        }
-        options.iter().position(|o| !self.has_attr(*o, "disabled")).or(if options.is_empty() { None } else { Some(0) })
+        let option = options::selected(self.vm(), select)?;
+        options::each_option(self.vm(), select).position(|o| o == option)
     }
 
     /// Selects one option of a `select` and removes the selectedness of the others. `None` selects no option.
     fn set_selected_index(&mut self, select: NodeId, index: Option<usize>) {
-        for (i, o) in self.select_options(select).into_iter().enumerate() {
-            self.set_option_selected(o, Some(i) == index);
-        }
+        let option = index.and_then(|i| options::each_option(self.vm(), select).nth(i));
+        options::select_only(self.vm_mut(), select, option);
     }
 
     /// The selection of a text control: the anchor and the focus, as byte offsets in the value.
@@ -3097,7 +3123,9 @@ pub trait DomTree {
             references: Vec::new(),
             value: None,
             checked_dirty: false,
-            selected: None,
+            selected: false,
+            current: None,
+            none_chosen: false,
             selection: (0, 0),
             selection_direction: 0,
             custom_validity: String::new(),
@@ -3118,6 +3146,10 @@ pub trait DomTree {
         }
         if e.attr("inert").is_some() {
             state_mut(self.vm_mut()).has_inert = true;
+        }
+        if e.is_html("option") {
+            e.selected = e.attr("selected").is_some();
+            state_mut(self.vm_mut()).has_options = true;
         }
         let is_template = e.is_html("template");
         let id = alloc(self.vm_mut(), Some(doc), NodeData::Element(Box::new(e)));
@@ -3239,9 +3271,9 @@ pub trait DomTree {
         };
         match source {
             Source::Element => {
-                let (name, attrs, value, dirty, selected, state, is_value, policy, files) = {
+                let (name, attrs, value, dirty, state, is_value, policy, files) = {
                     let e = self.element(n).expect("an element");
-                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone(), e.files.clone())
+                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty && !e.is_html("option"), e.state, e.is_value.clone(), e.policy.clone(), e.files.clone())
                 };
                 let copy = self.create_element_in(doc, name, attrs);
                 self.vm_mut().note_host_bytes(value.as_ref().map_or(0, |v| v.len()) + files_size(&files));
@@ -3249,8 +3281,8 @@ pub trait DomTree {
                     c.value = value;
                     // As in Chrome, the copy of a file control has its files.
                     c.files = files;
+                    // The copy of an option has the selectedness of its attribute, as in Chrome.
                     c.checked_dirty = dirty;
-                    c.selected = selected;
                     // The copy has the "is value" of the node, not the value of the `is` attribute now.
                     c.is_value = is_value;
                     // The copy has the nonce, and a style that a script set stays permitted.
@@ -3338,6 +3370,8 @@ pub trait DomTree {
         // Only the node that came is examined, not its descendants: the parser inserts each element alone.
         details_joins_group(vm, child);
         radios_after_move(vm, child);
+        options::after_insert(vm, parent, child);
+        base_changed(vm);
     }
 
     /// Gives a node and its descendants the owner document `doc`. The content of a `template` element goes to
@@ -3399,6 +3433,8 @@ pub trait DomTree {
             slots_after_remove(vm, parent, n);
         }
         radios_after_move(vm, n);
+        options::after_remove(vm, parent, n);
+        base_changed(vm);
         // The validity and `:indeterminate` of the buttons that stay read the button that went.
         for r in groups {
             note(vm, Change::Value(r));
@@ -3436,7 +3472,7 @@ pub trait DomTree {
             let meta = matches!(key, "http-equiv" | "content") && &*e.name.local == "meta";
             let checked = key == "checked" && e.refresh_checked();
             let details = matches!(key, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
-            let was_open = old.is_some();
+            let was = old.is_some();
             let named = key == "name" && can_give_name(e);
             let table = table_of(key).map(|t| (t, old.clone()));
             let old_type = if key == "type" { old.clone() } else { None };
@@ -3457,7 +3493,7 @@ pub trait DomTree {
                 slots_after_attr(self.vm_mut(), n, key);
             }
             match key {
-                "open" if details => details_after_open(self.vm_mut(), n, was_open),
+                "open" if details => details_after_open(self.vm_mut(), n, was),
                 "name" if details => details_joins_group(self.vm_mut(), n),
                 "width" | "height" => crate::canvas::size_attr_changed(self.vm_mut(), n),
                 "type" => crate::forms::type_changed(self.vm_mut(), n, old_type.as_deref()),
@@ -3469,6 +3505,8 @@ pub trait DomTree {
                 "open" => crate::toplayer::dialog_changed(self.vm_mut(), n),
                 "popover" => crate::toplayer::popover_attr_changed(self.vm_mut(), n),
                 "inert" => state_mut(self.vm_mut()).has_inert = true,
+                "selected" | "disabled" | "multiple" | "size" => options::after_attr(self.vm_mut(), n, key, was),
+                "href" => base_href_changed(self.vm_mut(), n),
                 _ if meta => meta_policy(self.vm_mut(), n),
                 _ => {}
             }
@@ -3538,6 +3576,8 @@ pub trait DomTree {
                     "name" | "form" => radio_changed(self.vm_mut(), n),
                     "open" => crate::toplayer::dialog_changed(self.vm_mut(), n),
                     "popover" => crate::toplayer::popover_attr_changed(self.vm_mut(), n),
+                    "selected" | "disabled" | "multiple" | "size" => options::after_attr(self.vm_mut(), n, key, true),
+                    "href" => base_href_changed(self.vm_mut(), n),
                     _ => {}
                 }
                 return true;

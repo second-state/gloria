@@ -141,6 +141,41 @@ fn a_loop_over_a_live_collection_is_linear() {
 }
 
 #[test]
+fn the_index_and_the_state_of_an_option_or_of_a_row_need_no_walk() {
+    let options = "b.innerHTML = '<select>' + '<option>a</option>'.repeat(N) + '</select>'; var s = b.firstChild, o = s.options";
+    for body in [
+        "for (var i = 0; i < N; i++) o[i].selected",
+        "for (var i = 0; i < N; i++) if (o[i].index !== i) throw i",
+        "for (var i = 0; i < N; i++) s.selectedIndex",
+        "for (var i = 0; i < N; i++) { s.selectedIndex = i; if (s.value !== 'a') throw i }",
+        "for (var i = 0; i < N; i++) { o[i].selected = true; if (s.selectedIndex !== i) throw i }",
+        "for (var i = 0; i < N; i++) if (o[i].selected) s.value",
+        "while (s.lastChild) s.lastChild.remove()",
+    ] {
+        linear(2000, options, body);
+    }
+    linear(2000, "b.innerHTML = '<select></select>'; var s = b.firstChild", "for (var i = 0; i < N; i++) s.add(new Option('a', i))");
+    linear(2000, "b.innerHTML = '<select></select>'; var s = b.firstChild", "for (var i = 0; i < N; i++) { var o = new Option('a', i); o.disabled = true; s.appendChild(o) }");
+    let rows = "b.innerHTML = '<table><tbody>' + '<tr><td></td></tr>'.repeat(N) + '</tbody></table>'; var r = b.firstChild.rows";
+    linear(2000, rows, "for (var i = 0; i < N; i++) if (r[i].rowIndex !== i || r[i].sectionRowIndex !== i) throw i");
+    linear(2000, "b.innerHTML = '<table><tr>' + '<td></td>'.repeat(N) + '</tr></table>'; var c = b.firstChild.rows[0].cells", "for (var i = 0; i < N; i++) if (c[i].cellIndex !== i) throw i");
+}
+
+#[test]
+fn a_script_can_fill_a_long_list() {
+    let n = if stress() { 50 } else { 8000 };
+    for body in [
+        "for (var i = 0; i < N; i++) s.options[s.options.length] = new Option(i, i)",
+        "for (var i = 0; i < N; i++) s.options.add(new Option(i, i))",
+        "for (var i = 0; i < N; i++) s.options[i] = new Option(i, i)",
+        "for (var i = 0; i < N; i++) t.insertRow(-1).insertCell(-1).textContent = i",
+        "for (var i = 0; i < N; i++) t.insertRow(0)",
+    ] {
+        work(n, "b.innerHTML = '<select></select><table></table>'; var s = b.firstChild, t = b.lastChild", body);
+    }
+}
+
+#[test]
 fn a_search_after_a_change_does_not_walk_the_document() {
     let ids = format!("{FILL}; var f = b.firstChild");
     linear(3000, &ids, "for (var i = 0; i < N; i++) { f.title = 'c' + i; if (document.getElementById('x' + (N - 1)) !== b.lastChild) throw new Error('id'); }");
@@ -345,7 +380,10 @@ fn a_named_property_of_a_form_follows_the_tree() {
                      names.forEach((n) => {
                          // An image button is not in the list, and two elements with one name give a `RadioNodeList`.
                          var found = list.filter((e) => !(e.tagName === 'INPUT' && e.type === 'image') && (e.getAttribute('name') === n || e.id === n));
-                         var want = found[0], got = f[n];
+                         // An image gives its name only if no control has it.
+                         var near = (e) => { for (var p = e.parentElement; p; p = p.parentElement) if (p.tagName === 'FORM') return p; };
+                         var images = Array.from(f.querySelectorAll('img')).filter((e) => near(e) === f && (e.getAttribute('name') === n || e.id === n));
+                         var want = found[0] ?? images[0], got = f[n];
                          if (found.length > 1 && got instanceof RadioNodeList && got === f.elements[n] && got.length === found.length && found.every((e, i) => got[i] === e)) return;
                          if (got !== want) throw new Error(step + ': the name ' + n + ' of a form gives ' + f[n] + ', not ' + want);
                      });

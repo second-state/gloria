@@ -337,12 +337,6 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>, point: (i3
                     out.push(Entry::text(name, &dom.control_value(o)));
                 }
             }
-            // A drop-down list without a selected option submits the option that it shows.
-            if !dom.select_options(n).iter().any(|o| dom.option_selected(*o)) {
-                if let Some(o) = dom.selected_index(n).and_then(|i| dom.select_options(n).get(i).copied()).filter(|o| !is_disabled(dom, *o)) {
-                    out.push(Entry::text(name, &dom.control_value(o)));
-                }
-            }
         } else if is_checkbox(dom, n) || is_radio(dom, n) {
             out.push(Entry::text(name, dom.attr(n, "value").unwrap_or("on")));
         } else if is_input_of(dom, n, &["file"]) {
@@ -702,11 +696,10 @@ pub fn problems(dom: &Dom, n: NodeId) -> Vec<(ValidationProblem, String)> {
     let required = dom.has_attr(n, "required");
     if is_select {
         let options = dom.select_options(n);
-        let chosen: Vec<NodeId> = options.iter().copied().filter(|o| dom.option_selected(*o)).collect();
-        let shown = dom.selected_index(n).and_then(|i| options.get(i).copied());
+        let shown = crate::dom::options::selected(dom, n);
         // The first option with an empty value is the placeholder label option of a drop-down list.
         let only_placeholder = !dom.has_attr(n, "multiple") && shown == options.first().copied() && shown.is_some_and(|o| dom.control_value(o).is_empty());
-        if required && ((chosen.is_empty() && shown.is_none()) || only_placeholder) {
+        if required && (shown.is_none() || only_placeholder) {
             out.push((V::ValueMissing, "Select an item in the list.".to_string()));
         }
         return out;
@@ -853,6 +846,7 @@ pub fn reset(dom: &mut Dom, form: NodeId) {
             for o in dom.select_options(n) {
                 dom.reset_control_value(o);
             }
+            crate::dom::options::settle(dom, n, false);
         } else {
             // The reset algorithm of `input` and `textarea` (HTML Standard, sections 4.10.5 and 4.10.11): the dirty
             // flags become false, and the value and the checkedness come from the attributes. The value of an

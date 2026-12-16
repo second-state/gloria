@@ -402,7 +402,9 @@
     replaceChildren(...nodes) {
       node(this);
       const n = toNode(texts(nodes));
-      for (const c of listArray(childNodesOf(node(this)))) $.remove(c);
+      // An error must leave the children in their places.
+      $.checkInsert(this, n);
+      for (const c of listArray(childNodesOf(this))) $.remove(c);
       $.insert(this, n, null);
     },
   };
@@ -905,7 +907,6 @@
   });
 
   // Tables.
-  const indexIn = (list, el) => [...list].indexOf(el);
   const insertAt = (parent, list, index, make) => {
     const i = index === undefined ? -1 : num(index) | 0;
     if (i < -1 || i > list.length) fail('IndexSizeError', 'The index is not in the range of the rows or the cells');
@@ -984,16 +985,26 @@
     insertRow(index = undefined) { return insertAt(this, $.collection(this, 'sectionRows'), index, () => doc.createElement('tr')); },
     deleteRow(index) { deleteAt($.collection(this, 'sectionRows'), index); },
   });
-  const tableOf = (row) => { const p = parentOf(row); return p === null ? null : $.kind(p) === 1 && localNameOf(p) === 'table' ? p : parentOf(p); };
+  const isSection = (el) => ['thead', 'tbody', 'tfoot'].includes(localNameOf(el)) && $.isHtml(el, localNameOf(el));
+  // The parent of an element, or null if the parent is not an element.
+  const parentElement = (el) => { const p = parentOf(el); return p !== null && $.kind(p) === 1 ? p : null; };
   mix(P('HTMLTableRowElement'), {
     get cells() { return sameList(html(this, 'tr'), 'cells'); },
-    get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && $.kind(t) === 1 && localNameOf(t) === 'table' ? indexIn($.collection(t, 'tableRows'), this) : -1; },
-    get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn(listArray(childrenOf(p)).filter((c) => localNameOf(c) === 'tr'), this); },
+    get rowIndex() {
+      let t = parentElement(html(this, 'tr'));
+      if (t !== null && isSection(t)) t = parentElement(t);
+      return t !== null && $.isHtml(t, 'table') ? $.placeOf(sameList(t, 'tableRows'), this) : -1;
+    },
+    get sectionRowIndex() {
+      const p = parentElement(html(this, 'tr'));
+      if (p === null) return -1;
+      return isSection(p) ? $.placeOf(sameList(p, 'sectionRows'), this) : $.isHtml(p, 'table') ? $.placeOf(sameList(p, 'tableRows'), this) : -1;
+    },
     insertCell(index = undefined) { return insertAt(this, $.collection(this, 'cells'), index, () => doc.createElement('td')); },
     deleteCell(index) { deleteAt($.collection(this, 'cells'), index); },
   });
   mix(P('HTMLTableCellElement'), {
-    get cellIndex() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 && localNameOf(p) === 'tr' ? indexIn($.collection(p, 'cells'), this) : -1; },
+    get cellIndex() { $.attr(this, 'id'); const p = parentElement(this); return p !== null && $.isHtml(p, 'tr') ? $.placeOf(sameList(p, 'cells'), this) : -1; },
   });
 
   // A `details` element. Rust records each change of the `open` attribute and keeps the name groups
@@ -1337,10 +1348,12 @@
       let [a, b] = mustSelect(this);
       if (whole) [start, end] = [a, b];
       if (start > end) fail('IndexSizeError', 'The start is after the end');
+      // As in Chrome, the selection uses the length of the text of the script.
+      const lines = $.isHtml(this, 'textarea') ? text.replace(/\r\n?/g, '\n') : text;
       const value = $.control(this, 'value');
       start = Math.min(start, value.length);
       end = Math.min(end, value.length);
-      $.setControl(this, 'value', value.slice(0, start) + text + value.slice(end));
+      $.setControl(this, 'value', value.slice(0, start) + lines + value.slice(end));
       const last = start + text.length, change = text.length - (end - start);
       if (mode === 'select') [a, b] = [start, last];
       else if (mode === 'start') a = b = start;
@@ -1415,27 +1428,10 @@
   });
   mix(P('HTMLButtonElement'), {});
   const optionsOf = (select) => $.collection(select, 'options');
-  // The selected option of a select element, and the text and the selectedness of an option, with the functions of
-  // the start: a script can give an element its own `size`, `selectedIndex`, or `textContent`. The display size is
-  // the `size` attribute as a non-negative integer, as in `DomTree::selected_index`.
-  const selectedIndexOf = (select) => {
-    const list = listArray(optionsOf(select));
-    const i = list.findIndex((o) => $.control(o, 'selected'));
-    if (i >= 0 || $.attr(select, 'multiple') !== null || nonNegative($.attr(select, 'size')) > 1) return i;
-    return list.findIndex((o) => $.attr(o, 'disabled') === null);
-  };
   // HTML Standard: strip and collapse ASCII white space.
   const optionText = (o) => trimAscii(textOf(o)).split(/[\t\n\f\r ]+/).join(' ');
-  const optionSelected = (o) => {
-    const s = selectOf(o);
-    return s ? listArray(optionsOf(s))[selectedIndexOf(s)] === o || $.control(o, 'selected') : $.control(o, 'selected');
-  };
   const isRadio = (el) => $.isHtml(el, 'input') && inputType(el) === 'radio';
-  const selectIndex = (select, i) => {
-    const list = listArray(optionsOf(select));
-    for (const o of list) $.setControl(o, 'selected', false);
-    if (list[i]) $.setControl(list[i], 'selected', true);
-  };
+  const selectIndex = (select, i) => { $.selectOnly(select, listItem(optionsOf(select), i) ?? null); };
   const addOption = (select, option, before) => {
     if (!isNode(option) || (!$.isHtml(option, 'option') && !$.isHtml(option, 'optgroup'))) throw new TypeError('The value is not an option element or an optgroup element');
     // `(HTMLElement or long)?`: a value that is not a node is a number.
@@ -1447,10 +1443,10 @@
   const removeOption = (select, i) => { const o = listItem(optionsOf(select), i); if (i >= 0 && o) $.remove(o); };
   // As in Chrome, a `select` element gets at most 100000 options in this way.
   const setOptionCount = (select, count) => {
-    const list = listArray(optionsOf(select));
-    if (count > list.length) {
-      if (count <= 100000) for (let i = list.length; i < count; i++) $.insert(select, doc.createElement('option'), null);
-    } else for (const o of list.slice(count)) $.remove(o);
+    const old = listLength(optionsOf(select));
+    if (count > old) {
+      if (count <= 100000) for (let i = old; i < count; i++) $.insert(select, doc.createElement('option'), null);
+    } else if (count < old) for (const o of listArray(optionsOf(select)).slice(count)) $.remove(o);
   };
   hooks.setOption = (select, i, option) => {
     if (option === null || option === undefined) { removeOption(select, i); return; }
@@ -1469,15 +1465,12 @@
     item(i) { return listItem(optionsOf(this), num(i) >>> 0) ?? null; },
     namedItem(name) { return P('HTMLCollection').namedItem.call(optionsOf(this), name); },
     get selectedOptions() { return sameList(html(this, 'select'), 'selectedOptions'); },
-    get selectedIndex() { return selectedIndexOf(this); },
-    set selectedIndex(v) { v = num(v) | 0; selectIndex(this, v); },
-    get value() { const o = optionsOf(this)[selectedIndexOf(this)]; return o ? $.control(o, 'value') : ''; },
+    get selectedIndex() { return $.selectedIndex(html(this, 'select')); },
+    set selectedIndex(v) { html(this, 'select'); v = num(v) | 0; selectIndex(this, v); },
+    get value() { return $.control(html(this, 'select'), 'value'); },
     set value(v) {
       v = str(v);
-      const list = listArray(optionsOf(this));
-      const hit = list.find((o) => $.control(o, 'value') === v);
-      for (const o of list) $.setControl(o, 'selected', false);
-      if (hit) $.setControl(hit, 'selected', true);
+      $.selectOnly(this, listArray(optionsOf(html(this, 'select'))).find((o) => $.control(o, 'value') === v) ?? null);
     },
     add(option, before = null) { addOption(html(this, 'select'), option, before); },
     // Without an argument: the function of `ChildNode`.
@@ -1491,7 +1484,7 @@
   mix(P('HTMLOptionsCollection'), {
     get length() { ownerSelect(this); return listLength(this); },
     set length(v) { setOptionCount(ownerSelect(this), num(v) >>> 0); },
-    get selectedIndex() { return selectedIndexOf(ownerSelect(this)); },
+    get selectedIndex() { return $.selectedIndex(ownerSelect(this)); },
     set selectedIndex(v) { v = num(v) | 0; selectIndex(ownerSelect(this), v); },
     add(option, before = null) { addOption(ownerSelect(this), option, before); },
     remove(index) { removeOption(ownerSelect(this), num(index) | 0); },
@@ -1511,11 +1504,8 @@
     },
   });
   Object.defineProperty(P('HTMLSelectElement'), Symbol.iterator, { value() { return items(optionsOf(this)); }, writable: true, configurable: true });
-  const selectOf = (option) => {
-    let p = parentOf(option);
-    if (p && $.isHtml(p, 'optgroup')) p = parentOf(p);
-    return p && $.isHtml(p, 'select') ? p : null;
-  };
+  // The `select` element of an option: its nearest ancestor with this name.
+  const selectOf = (option) => EP.closest.call(option, 'select');
   mix(P('HTMLOptionElement'), {
     // HTML, 4.10.10: the form owner of the `select` element of the option.
     get form() { $.attr(this, 'id'); const s = selectOf(this); return s === null ? null : $.control(s, 'form'); },
@@ -1525,9 +1515,9 @@
     set text(v) { setTextOf(node(this), str(v)); },
     get label() { return $.attr(this, 'label') ?? optionText(this); },
     set label(v) { $.setAttr(this, 'label', str(v)); },
-    get selected() { return optionSelected(this); },
+    get selected() { return $.control(this, 'selected'); },
     set selected(v) { $.setControl(this, 'selected', Boolean(v)); },
-    get index() { const s = selectOf(this); return s ? listArray(optionsOf(s)).indexOf(this) : 0; },
+    get index() { const s = selectOf(this); return s ? $.placeOf(optionsOf(s), this) : 0; },
   });
   mix(P('HTMLLabelElement'), {
     get control() { return labelControl(node(this)); },
@@ -1659,7 +1649,7 @@
     if (text !== undefined && text !== '') el.textContent = text;
     if (value !== undefined) el.value = value;
     if (defaultSelected) el.defaultSelected = true;
-    if (selected) el.selected = true;
+    $.setControl(el, 'firstSelected', Boolean(selected));
   });
 
   // ---- Location ----
@@ -1767,7 +1757,7 @@
     get hidden() { return false; },
     get visibilityState() { return 'visible'; },
     get scrollingElement() { return documentElementOf.call(this); },
-    hasFocus() { return true; },
+    hasFocus() { return this === doc; },
     createEvent(name) {
       name = asciiLower(str(name));
       const C = createEventNames[name] ?? win[LATER_EVENTS[name]];

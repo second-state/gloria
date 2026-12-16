@@ -1,0 +1,65 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<body></body>
+<script src=lib.js></script><script>
+test(() => {
+const make = (html) => {
+    const form = document.createElement('form');
+    form.innerHTML = html.replace('<select', '<select name=n');
+    document.body.append(form);
+    return form.querySelector('select');
+};
+const show = (name, s) => out(name + ':', s.selectedIndex, JSON.stringify(s.value), [...s.selectedOptions].map((o) => o.index).join(), '|', [...s.options].map((o) => o.selected ? 1 : 0).join(''), '|',
+    [...s.options].map((o) => o.index).join(), '|', new FormData(s.form).getAll('n').join(), '|', [...s.querySelectorAll('option:checked')].map((o) => o.index).join(), s.matches(':invalid'));
+const option = (text, ...more) => new Option(text, text, ...more);
+const abc = '<select><option>a<option>b<option>c</select>';
+for (const html of ['<select></select>', '<select><option disabled>a<option disabled>b</select>', '<select><option disabled>a<option>b<option>c</select>', '<select><optgroup disabled><option>a</optgroup><option>b</select>',
+    '<select><option selected>a<option selected>b<option>c</select>', '<select multiple><option>a<option selected>b<option selected>c</select>', '<select size=3><option>a<option>b</select>',
+    '<select size=3><option selected>a<option selected>b</select>', '<select size=1><option>a<option>b</select>', '<select multiple size=1><option>a<option>b</select>', '<select required><option value="">a<option>b</select>',
+    '<select><option selected disabled>a<option>b</select>', '<select><optgroup><option>a<option selected>b</optgroup><option>c</select>']) show(html, make(html));
+const run = (name, html, ...steps) => {
+    const s = make(html);
+    out('--', name);
+    for (const step of steps) { step(s); show(String(step).slice(5), s); }
+};
+run('an option off', '<select><option>a<option selected>b<option>c</select>', (s) => s.options[1].selected = false, (s) => s.options[2].selected = true, (s) => s.options[2].selected = false, (s) => s.options[0].selected = false);
+run('none', abc, (s) => s.selectedIndex = -1, (s) => s.options[1].selected = false, (s) => s.append(option('d')), (s) => s.options[0].remove());
+run('none, then a removal', abc, (s) => s.selectedIndex = -1, (s) => s.options[2].remove(), (s) => s.form.reset());
+run('none, then an insertion', abc, (s) => s.value = 'zzz', (s) => s.prepend(option('0')), (s) => s.prepend(document.createElement('hr')));
+run('none, then text', abc, (s) => s.selectedIndex = 99, (s) => s.options[1].textContent = 'B', (s) => s.options[1].disabled = true, (s) => document.body.append(''), (s) => s.options[1].setAttribute('selected', ''), (s) => s.options[1].removeAttribute('selected'));
+run('the removal of the selected option', '<select><option>a<option selected>b<option>c</select>', (s) => s.options[1].remove(), (s) => s.options[0].remove(), (s) => s.options[0].remove(), (s) => s.append(option('x'), option('y')));
+run('the default after an insertion', abc, (s) => s.prepend(option('0')), (s) => s.options[0].disabled = true, (s) => s.prepend(option('00')));
+run('insertions of selected options', abc, (s) => s.append(option('d', true)), (s) => s.prepend(option('e', true, true)), (s) => s.append(option('f', false, true)), (s) => s.prepend(option('g', true, false)));
+run('attributes', abc, (s) => s.options[1].setAttribute('selected', ''), (s) => s.options[0].setAttribute('selected', ''), (s) => s.options[0].removeAttribute('selected'), (s) => s.options[2].selected = true, (s) => s.options[0].setAttribute('selected', ''), (s) => s.form.reset());
+run('multiple', '<select multiple><option selected>a<option>b<option selected>c</select>', (s) => s.multiple = false, (s) => s.multiple = true, (s) => s.options[0].selected = true, (s) => s.multiple = false, (s) => s.multiple = true, (s) => s.selectedIndex = 1, (s) => s.value = 'a', (s) => s.selectedIndex = -1, (s) => s.multiple = false);
+run('size', '<select size=4><option>a<option>b</select>', (s) => s.size = 1, (s) => s.size = 4, (s) => s.selectedIndex = -1, (s) => s.size = 0);
+run('a disabled default', abc, (s) => s.options[0].disabled = true, (s) => s.options[0].remove(), (s) => s.options[0].disabled = true, (s) => s.append(option('z')));
+run('new content', abc, (s) => s.selectedIndex = 2, (s) => s.innerHTML = '<option>x<option>y', (s) => s.innerHTML = '<option>x<option selected>y<option selected>z', (s) => s.length = 1, (s) => s.length = 0, (s) => s.length = 2, (s) => s.options[1] = option('q', false, true));
+run('a reset', '<select><option>a<option selected>b<option selected>c</select>', (s) => s.selectedIndex = 0, (s) => s.form.reset(), (s) => s.options[2].defaultSelected = false, (s) => s.form.reset());
+const copy = (name, html, change) => { const s = make(html); change(s); const form = document.createElement('form'); form.append(s.cloneNode(true)); document.body.append(form); show('a clone, ' + name, form.firstChild); };
+copy('none', abc, (s) => s.selectedIndex = -1);
+copy('a value', abc, (s) => s.value = 'c');
+copy('an option off', '<select multiple><option selected>a<option>b<option>c</select>', (s) => { s.options[0].selected = false; s.options[2].selected = true; });
+{
+    const s = make(abc), old = make('<select><option>x<option selected>y</select>');
+    s.append(old.options[1]); show('a move, to', s); show('a move, from', old);
+    const inner = document.createElement('select'); inner.append(option('in', true, true));
+    s.prepend(inner); show('a select in a select', s); out(inner.selectedIndex, inner.options.length);
+    inner.remove(); show('without it', s);
+    const group = document.createElement('optgroup'); group.append(option('g1'), option('g2', false, true), option('g3', false, true));
+    s.append(group); show('a group', s); group.remove(); show('the group went', s); out([...group.children].map((o) => o.selected).join());
+    const fragment = document.createDocumentFragment(); fragment.append(option('f1', false, true), option('f2')); s.prepend(fragment); show('a fragment', s);
+    s.replaceChildren(option('r1'), option('r2')); show('new children', s);
+    for (const a of [[], ['t'], ['t', 'v'], ['t', 'v', true], ['t', 'v', true, false], ['t', 'v', false, true]]) { const o = new Option(...a); o.defaultSelected = !o.defaultSelected; out(a.join(), o.selected, o.defaultSelected); }
+    const free = document.createElement('option'); free.defaultSelected = true; out(free.selected, free.index); free.selected = false; free.defaultSelected = false; free.defaultSelected = true; out(free.selected);
+}
+const t = document.createElement('div');
+t.innerHTML = '<table><tfoot><tr><td></tfoot><tbody><tr><td><td><tr><td></tbody><thead><tr><td></thead></table>';
+t.firstChild.append(document.createElement('tr'));
+out([...t.querySelectorAll('tr')].map((r) => r.rowIndex + ':' + r.sectionRowIndex).join(), [...t.querySelectorAll('td')].map((c) => c.cellIndex).join(), new Option().index, document.createElement('tr').rowIndex);
+for (const [outer, inner] of [['table', 'div'], ['div', 'tbody'], ['table', 'tbody'], ['tbody', 'table'], ['div', 'div']]) {
+    const a = document.createElement(outer), b = document.createElement(inner), row = document.createElement('tr'), cell = document.createElement('th');
+    a.append(b); b.append(document.createElement('tr'), row); row.append('x', document.createElement('div'), document.createElement('td'), cell);
+    out(outer, inner, row.rowIndex, row.sectionRowIndex, cell.cellIndex);
+}
+});
+</script>
