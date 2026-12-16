@@ -1167,7 +1167,6 @@ pub fn parse_with_sources(name: &str, text: &str) -> Option<(Vec<(Prop, PValue)>
     ok.then_some((out, sources))
 }
 
-/// Changes an alias or a name with a vendor prefix to the standard name.
 /// True for a declaration that an `@position-try` rule accepts: insets, margins, sizes, the alignment of the box
 /// itself, `position-anchor`, and `position-area` (CSS Anchor Positioning, section 6.4).
 pub(crate) fn position_try_takes(decl: &Decl) -> bool {
@@ -1233,6 +1232,7 @@ pub(crate) fn member_names() -> &'static [String] {
     })
 }
 
+/// Changes an alias or a name with a vendor prefix to the standard name.
 pub fn canonical_name(name: &str) -> &str {
     let name = match flow_alias(name).unwrap_or(name) {
         "word-wrap" => "overflow-wrap",
@@ -1301,7 +1301,7 @@ pub fn canonical_name(name: &str) -> &str {
         "scroll-padding-inline-end" => "scroll-padding-right",
         "scroll-padding-block-start" => "scroll-padding-top",
         "scroll-padding-block-end" => "scroll-padding-bottom",
-        _ => name,
+        name => name,
     };
     match name.strip_prefix("-webkit-") {
         Some(rest) if WEBKIT_ALIASES.binary_search(&name).is_ok() => rest,

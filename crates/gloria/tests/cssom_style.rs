@@ -366,10 +366,10 @@ fn a_computed_style_enumerates_the_longhands() {
     );
     // Each style object has a member for each property, with the names of CSSOM.
     let names = "const names = (o) => { const out = []; for (const k in o) out.push(k); return ['accentColor', 'webkitTransform', 'margin', 'inlineSize', 'float', 'cssFloat', 'wordWrap', 'WebkitTransform', 'margin-left', 'webkitWidth'].map((n) => out.includes(n)); };
-        a.style.cssText = 'color: red'; return [names(a.style), names(getComputedStyle(a)), Object.keys(a.style).slice(0, 2), 'webkitWidth' in a.style, CSS.supports('-webkit-width', '1px')]";
+        a.style.cssText = 'color: red'; return [names(a.style), names(getComputedStyle(a)), Object.keys(a.style).slice(0, 2), 'webkitWidth' in a.style, CSS.supports('-webkit-width', '1px'), CSS.supports('-webkit-border-after', '1px solid')]";
     assert_eq!(
         eval(&mut h, names),
-        r#"[[true,true,true,true,true,true,true,false,false,false],[true,true,true,true,true,true,true,false,false,false],["0","accentColor"],false,false]"#
+        r#"[[true,true,true,true,true,true,true,false,false,false],[true,true,true,true,true,true,true,false,false,false],["0","accentColor"],false,false,true]"#
     );
     // Each shorthand has a value too.
     assert_eq!(
