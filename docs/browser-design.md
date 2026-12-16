@@ -5771,7 +5771,10 @@ Implemented:
   fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
   document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
   of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
-  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. A method that dispatches a
+  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. The actions of a listener of `beforeunload`,
+  `pagehide`, or `unload` run in the event, in one loop, and a navigation has no effect then (`Page::unload_events`).
+  The actions from before the event wait, so the last navigation of a script wins (tests:
+  `crates/gloria/tests/actions_review.rs`). A method that dispatches a
   trusted event checks the interface of `this`, and `initEvent` makes an event not trusted (tests:
   `crates/gloria/tests/input_review.rs`).
 

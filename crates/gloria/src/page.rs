@@ -885,7 +885,8 @@ frame_core! {
     time_origin: f64 = 0.0,
     parser: Option<DocumentParser> = None,
     actions: VecDeque<Action> = VecDeque::new(),
-    acting: bool = false,
+    acting: u8 = 0,
+    older_actions: usize = 0,
     dynamic_scripts: Vec<NodeId> = Vec::new(),
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     referrer: String = String::new(),
@@ -1261,8 +1262,11 @@ pub(crate) struct Core {
     /// `document.write` gives its text to the parser while a script runs.
     pub(crate) parser: Option<DocumentParser>,
     pub(crate) actions: VecDeque<Action>,
-    /// `Page::frame_work` does the actions now.
-    pub(crate) acting: bool,
+    /// The loop of `Page::frame_work` that does the actions now: 0 for none, 1 for the loop of a task, and 2 for the
+    /// loop of an event of a document that the page leaves.
+    pub(crate) acting: u8,
+    /// The number of the first actions of `actions` that wait for the end of such an event (`Page::unload_events`).
+    pub(crate) older_actions: usize,
     /// The `script` elements that a script put into the document and that the page must load or run.
     pub(crate) dynamic_scripts: Vec<NodeId>,
     pub(crate) task: Option<Task>,
@@ -2978,7 +2982,8 @@ impl Page {
             time_origin,
             parser: None,
             actions: VecDeque::new(),
-            acting: false,
+            acting: 0,
+            older_actions: 0,
             dynamic_scripts: Vec::new(),
             task: None,
             history_length: 0,
@@ -3365,23 +3370,25 @@ impl Page {
         }
         // A navigation keeps the index of its entry while it dispatches `beforeunload`, `pagehide`, and `unload`.
         // Thus the session history does not change in these events: the page does the changes of the session
-        // history after the events, or never if the document goes away.
+        // history after the events, or never if the document goes away. The actions from before the events wait too.
         let unloading = self.nav.unloading;
         if !unloading {
             self.drop_discarded_entries();
         }
         // An event of an action runs a task, and the task can ask for an action. The outer loop does it, so a
         // listener that navigates again and again does not make the stack grow. While the document unloads, the
-        // actions of its listeners run here: a navigation has no effect then.
-        if self.c.acting && !unloading {
+        // actions of its listeners run in one loop of these events: a navigation has no effect then.
+        let level = if unloading { 2 } else { 1 };
+        if self.c.acting >= level {
             return;
         }
         let outer = self.c.acting;
         let mut kept = VecDeque::new();
         for _ in 0..MAX_ACTIONS {
-            let Some(action) = self.c.actions.pop_front() else { break };
+            let older = self.c.older_actions;
+            let Some(action) = self.c.actions.remove(older) else { break };
             // An action can give the frame another document, with another `Core`.
-            self.c.acting = true;
+            self.c.acting = level;
             match action {
                 action @ Action::PushState { .. } if unloading => kept.push_back(action),
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
@@ -3411,13 +3418,37 @@ impl Page {
             }
         }
         self.c.acting = outer;
-        kept.append(&mut self.c.actions);
-        self.c.actions = kept;
+        for action in kept.into_iter().rev() {
+            let older = self.c.older_actions;
+            self.c.actions.insert(older, action);
+        }
+    }
+
+    /// Dispatches the events of a document that the page leaves (`beforeunload`, or `pagehide` and `unload`). The
+    /// result is true if a listener canceled an event. The actions of the listeners run in the events. The ones
+    /// that did not run go away: a listener must not navigate later, when the navigation of the user runs.
+    pub(crate) fn unload_events(&mut self, events: &[&str]) -> bool {
+        self.nav.unloading = true;
+        self.c.older_actions = self.c.actions.len();
+        let mut canceled = false;
+        for event in events {
+            canceled |= self.state_event(&[event]);
+        }
+        self.nav.unloading = false;
+        let mut older = std::mem::take(&mut self.c.older_actions);
+        self.c.actions.retain(|a| {
+            let keep = older > 0 || matches!(a, Action::PushState { .. });
+            older = older.saturating_sub(1);
+            keep
+        });
+        canceled
     }
 
     pub(crate) fn forget_removed_nodes(&mut self) {
         let dom: &Dom = &self.dom;
         let gone = |n: &NodeId| !dom.is_connected(*n);
+        // A script often makes a link or a file control only to click it: the element is not in the tree.
+        let loose = |n: &NodeId| dom.is_html(*n, "a") || (dom.is_html(*n, "input") && crate::forms::input_type(dom, *n) == "file");
         let (focus, hover, active) = {
             let d = dom.document_data();
             (d.focus.filter(gone), d.hover.filter(gone), d.active.filter(gone))
@@ -3427,11 +3458,20 @@ impl Page {
         if self.nav.target.as_ref().is_some_and(gone) {
             self.nav.target = None;
         }
-        self.c.actions.retain(|a| match a {
-            Action::Activate(n) | Action::ReportValidity(n, _) => !gone(n),
-            Action::Submit { form, .. } => !gone(form),
-            _ => true,
+        let waiting = self.c.older_actions;
+        let (mut at, mut older) = (0, waiting);
+        self.c.actions.retain(|a| {
+            let keep = match a {
+                Action::Activate(n) => !gone(n) || loose(n),
+                Action::ReportValidity(n, _) => !gone(n),
+                Action::Submit { form, .. } => !gone(form),
+                _ => true,
+            };
+            older -= usize::from(!keep && at < waiting);
+            at += 1;
+            keep
         });
+        self.c.older_actions = older;
         for a in self.c.actions.iter_mut() {
             if let Action::Submit { submitter, .. } = a {
                 *submitter = submitter.filter(|s| !gone(s));

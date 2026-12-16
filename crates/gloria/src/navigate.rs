@@ -771,7 +771,7 @@ impl Page {
 
     /// Calls the function of `state.js` that dispatches an event of the session history or of the life of the
     /// document at the window. The result is true if a listener of `beforeunload` asked to keep the document.
-    fn state_event(&mut self, args: &[&str]) -> bool {
+    pub(crate) fn state_event(&mut self, args: &[&str]) -> bool {
         if !self.c.is_here() || self.nav.entries.is_empty() {
             return false;
         }
@@ -1010,9 +1010,7 @@ impl Page {
         // `beforeunload`: a listener can ask to keep the document. The host shows the question (`Dialogs::confirm`).
         // Without dialogs, or without the conditions of the question, the page leaves the document.
         if !self.nav.entries.is_empty() && !matches!(scheme.as_deref(), Some("javascript")) {
-            self.nav.unloading = true;
-            let canceled = self.state_event(&["beforeunload"]);
-            self.nav.unloading = false;
+            let canceled = self.unload_events(&["beforeunload"]);
             if canceled {
                 // The question needs a document that the user used (sticky activation: `activated` has a time) and
                 // a sandbox with `allow-modals` (HTML Standard, "checking if unloading is canceled").
@@ -1521,10 +1519,7 @@ impl Page {
         let old_url = self.c.url.clone();
         if !self.nav.entries.is_empty() {
             // The old document goes away.
-            self.nav.unloading = true;
-            self.state_event(&["pagehide"]);
-            self.state_event(&["unload"]);
-            self.nav.unloading = false;
+            self.unload_events(&["pagehide", "unload"]);
         }
         // The history entry of the new document. A script of the document reads its state and its referrer.
         let next_referrer = std::mem::take(&mut self.nav.next_referrer);
