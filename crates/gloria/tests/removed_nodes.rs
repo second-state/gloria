@@ -1,0 +1,143 @@
+//! The page holds nodes outside of the heap: in lists of events, in tables of the styles, and in the state of the input.
+//! Each case makes the page hold a node, removes the node, collects, and goes on. A list that is not a root of the
+//! collector gives a crash ("reference to a collected slot").
+
+mod common;
+
+use common::{empty, Harness, PLAIN};
+use gloria::find::FindOptions;
+use gloria::host::ScriptedResponse;
+
+const SITE: &str = "http://a.test";
+
+fn js(h: &mut Harness, code: &str) -> String {
+    h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"))
+}
+
+/// The HTML, what the user does, and an expression that gives the node to remove.
+struct Case {
+    name: &'static str,
+    html: &'static str,
+    act: fn(&mut Harness),
+    node: &'static str,
+}
+
+fn nothing(_: &mut Harness) {}
+
+const CASES: &[Case] = &[
+    Case { name: "a container query", html: "<style>#box { container-type: inline-size; width: 100px } @container (min-width: 50px) { p { color: red } }</style><div id=box><p id=x>a</p></div>", act: nothing, node: "x" },
+    Case { name: "a container", html: "<style>.c { container-type: inline-size; width: 100px } @container (min-width: 50px) { p { color: red } }</style><div id=x class=c><p>a</p></div><div class=c><p>b</p></div>", act: nothing, node: "x" },
+    Case { name: "a hovered element", html: "<button id=x>a</button>", act: |h| { let r = h.rect("x"); h.moved(r.x + 2.0, r.y + 2.0); }, node: "x" },
+    Case { name: "a pressed element", html: "<button id=x>a</button>", act: |h| { let r = h.rect("x"); h.down(r.x + 2.0, r.y + 2.0); }, node: "x" },
+    Case { name: "the focus", html: "<input id=x value=abc>", act: |h| h.click_id("x"), node: "x" },
+    Case { name: "an edited control", html: "<input id=x>", act: |h| { h.click_id("x"); h.text("abc"); }, node: "x" },
+    Case { name: "an edited host", html: "<div id=x contenteditable>a<b>c</b></div>", act: |h| { h.click_id("x"); h.text("abc"); }, node: "x" },
+    Case { name: "an open list", html: "<select id=x><option>a<option>b</select>", act: |h| h.click_id("x"), node: "x" },
+    Case { name: "a message of the validation", html: "<form><input id=x required><button id=go>go</button></form>", act: |h| h.click_id("go"), node: "x" },
+    Case { name: "a modal dialog", html: "<dialog id=x><button>a</button></dialog>", act: |h| { js(h, "x.showModal()"); }, node: "x" },
+    Case { name: "an open popover", html: "<button id=b popovertarget=x>b</button><div id=x popover>a</div>", act: |h| h.click_id("b"), node: "x" },
+    Case { name: "the button of a popover", html: "<button id=x popovertarget=p>b</button><div id=p popover>a</div>", act: |h| h.click_id("x"), node: "x" },
+    Case { name: "a transition", html: "<style>#x { transition: opacity 1s; opacity: 1 } #x.b { opacity: 0 }</style><p id=x>a</p>", act: |h| { js(h, "x.className = 'b'"); }, node: "x" },
+    Case { name: "an animation of a script", html: "<p id=x>a</p>", act: |h| { js(h, "x.animate({ opacity: [0, 1] }, 1000).onfinish = () => {}; 0"); }, node: "x" },
+    Case { name: "a scrolled box", html: "<div id=x style='overflow: auto; height: 40px'><p style='height: 900px'>a</p></div>", act: |h| { js(h, "x.scrollTop = 50"); }, node: "x" },
+    Case { name: "a smooth scroll", html: "<div id=x style='overflow: auto; height: 40px; scroll-behavior: smooth'><p style='height: 900px'>a</p></div>", act: |h| { js(h, "x.scrollTo(0, 500)"); }, node: "x" },
+    Case { name: "a snap target", html: "<div id=b style='overflow: auto; height: 40px; scroll-snap-type: y mandatory'><p id=x style='height: 90px; scroll-snap-align: start'>a</p><p style='height: 90px; scroll-snap-align: start'>b</p></div>", act: |h| { js(h, "b.scrollTop = 60"); }, node: "x" },
+    Case { name: "a match of the search", html: "<p id=x>needle</p><p>needle</p>", act: |h| { h.page.find("needle", FindOptions::default()); h.page.find_next(false); }, node: "x" },
+    Case { name: "a control with a match", html: "<textarea id=x>needle</textarea><p>needle</p>", act: |h| { h.page.find("needle", FindOptions::default()); h.page.find_next(false); }, node: "x" },
+    Case { name: "a highlight", html: "<style>::highlight(a) { color: red }</style><p id=x>needle</p>", act: |h| { js(h, "{ const r = new Range(); r.selectNodeContents(x); CSS.highlights.set('a', new Highlight(r)); }"); }, node: "x" },
+    Case { name: "a selection", html: "<p id=x>a word</p>", act: |h| { js(h, "getSelection().selectAllChildren(x)"); }, node: "x" },
+    Case { name: "a frame", html: "<iframe id=x srcdoc='<p>a</p>'></iframe>", act: nothing, node: "x" },
+    Case { name: "a frame that loads", html: "<iframe id=x src=/slow.html></iframe>", act: nothing, node: "x" },
+    Case { name: "an image that loads", html: "<img id=x src=/slow.png>", act: nothing, node: "x" },
+    Case { name: "a sheet that loads", html: "<link id=x rel=stylesheet href=/a.css>", act: |h| { js(h, "x.href = '/a.css?2'; getComputedStyle(document.body).color"); }, node: "x" },
+    Case { name: "a script that loads", html: "<div id=x></div>", act: |h| { js(h, "{ const s = document.createElement('script'); s.src = '/a.js'; x.append(s); }"); }, node: "x" },
+    Case { name: "a drawing", html: "<svg id=x width=20 height=20><rect width=9 height=9><animate attributeName=x from=0 to=9 dur=1s /></rect></svg>", act: nothing, node: "x" },
+    Case { name: "a mask of a drawing", html: "<svg width=0 height=0><mask id=x><rect width=9 height=9 fill=white /></mask></svg><p style='mask: url(#x)'>a</p>", act: nothing, node: "x" },
+    Case { name: "a canvas", html: "<canvas id=x width=20 height=20></canvas>", act: |h| { js(h, "x.getContext('2d').fillRect(0, 0, 9, 9)"); }, node: "x" },
+    Case { name: "a canvas of a worker", html: "<canvas id=x width=20 height=20></canvas>", act: |h| { js(h, "x.transferControlToOffscreen().getContext('2d').fillRect(0, 0, 9, 9)"); }, node: "x" },
+    Case { name: "an anchor", html: "<p id=x style='anchor-name: --a'>a</p><p id=b style='position: absolute; position-anchor: --a; top: anchor(bottom)'>b</p>", act: nothing, node: "x" },
+    Case { name: "a sticky box", html: "<div style='height: 2000px'><p id=x style='position: sticky; top: 0'>a</p></div>", act: |h| { js(h, "scrollTo(0, 50)"); }, node: "x" },
+    Case { name: "a list of a slot", html: "<div id=b></div>", act: |h| { js(h, "{ const r = b.attachShadow({ mode: 'open', slotAssignment: 'manual' }); r.innerHTML = '<slot></slot>'; const s = document.createElement('span'); s.id = 'x'; b.append(s); r.firstChild.assign(s); r.firstChild.onslotchange = () => {}; }"); }, node: "x" },
+    Case { name: "open details", html: "<details id=x><summary>a</summary>b</details>", act: |h| { js(h, "x.open = true"); }, node: "x" },
+    Case { name: "a dragged element", html: "<p id=x draggable=true>a word</p>", act: |h| { let r = h.rect("x"); h.down(r.x + 2.0, r.y + 2.0); h.moved(r.x + 30.0, r.y + 2.0); }, node: "x" },
+    Case { name: "a slider", html: "<input id=x type=range>", act: |h| { let r = h.rect("x"); h.down(r.x + 20.0, r.y + 4.0); }, node: "x" },
+    Case { name: "a file control", html: "<input id=x type=file>", act: |h| h.click_id("x"), node: "x" },
+    Case { name: "a picker", html: "<input id=x type=date>", act: |h| h.click_id("x"), node: "x" },
+    Case { name: "an observer", html: "<p id=x>a</p>", act: |h| { js(h, "new ResizeObserver(() => {}).observe(x); new IntersectionObserver(() => {}).observe(x); new MutationObserver(() => {}).observe(x, { attributes: true }); x.title = 'a'"); }, node: "x" },
+    Case { name: "the base", html: "<base id=x href=/sub/><a href=b>b</a>", act: nothing, node: "x" },
+    Case { name: "the manifest and the icon", html: "<link id=x rel=icon href=/i.png><link rel=manifest href=/m>", act: |h| { h.page.page_info(); }, node: "x" },
+    Case { name: "an access by a selector", html: "<p id=x class=k>a</p>", act: |h| { js(h, "document.getElementsByClassName('k').length; document.querySelectorAll('.k').length; document.evaluate('//p', document, null, 7).snapshotLength"); }, node: "x" },
+];
+
+fn page_of(case: &Case, policy: bool) -> Harness {
+    let mut h = empty();
+    h.page.set_touch_points(1);
+    h.net.respond("GET", &format!("{SITE}/a.css"), ScriptedResponse::new(200, "text/css", b"p { left: 0 }"));
+    h.net.respond("GET", &format!("{SITE}/a.js"), ScriptedResponse::new(200, "text/javascript", b"1"));
+    let meta = if policy { "<meta http-equiv=Content-Security-Policy content=\"style-src-attr 'none'\">" } else { "" };
+    h.page.load_html(&format!("<!doctype html>{meta}{PLAIN}{}", case.html), &format!("{SITE}/"));
+    h
+}
+
+/// Goes on after the removal: the frames, the input, and the functions of the host.
+fn go_on(h: &mut Harness) {
+    for step in 0..4 {
+        h.page.gc();
+        if step == 2 {
+            // New nodes get the identities of the nodes that went away.
+            js(h, "{ const top = document.documentElement || document.appendChild(document.createElement('html')); for (let i = 0; i < 100; i++) { const e = document.createElement(i % 2 ? 'p' : 'input'); e.append('a'); top.append(e); } }");
+        }
+        h.page.pump();
+        h.page.take_events();
+        h.clock.advance(300.0);
+        if step == 1 {
+            h.moved(5.0, 5.0);
+            h.up(5.0, 5.0);
+            h.key("Tab");
+            h.text("k");
+            h.page.find_next(true);
+            h.page.selection_ends();
+            h.page.copy();
+        }
+    }
+    h.page.display_list();
+    js(h, "document.elementsFromPoint(5, 5).length; if (document.documentElement) getComputedStyle(document.documentElement).color");
+    h.settle();
+}
+
+fn run(case: &Case, policy: bool, pumps: u32, how: &str) {
+    let mut h = page_of(case, policy);
+    if pumps == 0 {
+        // The document is new: the requests have no answer, and no style is there.
+        h.page.pump();
+    } else {
+        h.settle();
+        (case.act)(&mut h);
+        for _ in 1..pumps {
+            h.page.pump();
+        }
+    }
+    js(&mut h, &format!("{{ const x = document.getElementById('{}'); if (x) {how}; }} 0", case.node));
+    go_on(&mut h);
+}
+
+#[test]
+fn the_page_goes_on_after_a_removal_and_a_collection() {
+    let mut failed = Vec::new();
+    for case in CASES {
+        for (policy, pumps, how) in [
+            (false, 0, "x.remove()"),
+            (false, 1, "x.remove()"),
+            (false, 2, "x.remove()"),
+            (true, 1, "x.remove()"),
+            (false, 0, "document.documentElement.remove()"),
+            (false, 1, "document.body.textContent = ''"),
+            (false, 2, "document.documentElement.remove()"),
+        ] {
+            if std::panic::catch_unwind(|| run(case, policy, pumps, how)).is_err() {
+                failed.push(format!("{}: policy {policy}, {pumps} pumps, {how}", case.name));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

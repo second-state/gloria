@@ -1355,7 +1355,7 @@ pub(crate) struct Core {
     file_count: usize,
     /// A script changed a sheet that a sheet of the document imports (`Core::edit_imports`).
     edited_imports: bool,
-    doc_sheets: Vec<DocSheet>,
+    pub(crate) doc_sheets: Vec<DocSheet>,
     pub(crate) loads: HashMap<RequestId, Load>,
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
     outbox: Vec<(RequestId, String, ResourceKind)>,
@@ -3977,7 +3977,7 @@ impl Page {
     /// The nodes that the page holds outside of the heap. The GC must keep them while a script runs.
     fn held_nodes(&self) -> Vec<NodeId> {
         let c = &self.c;
-        let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
+        let mut held = held_nodes(&c.scripts, &c.doc_sheets, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
         held.extend(c.motion.nodes());
         held.extend(c.svgs.borrow().nodes());
         held.extend(self.input.nodes());
@@ -6514,8 +6514,10 @@ impl Page {
 }
 
 /// The nodes that the state of one frame holds outside of the heap.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn held_nodes(
     scripts: &[Script],
+    doc_sheets: &[DocSheet],
     image_waiters: &[(NodeId, String)],
     resource_events: &[(NodeId, bool)],
     actions: &VecDeque<Action>,
@@ -6524,6 +6526,8 @@ pub(crate) fn held_nodes(
     scrolled: [&ScrollTargets; 2],
 ) -> Vec<NodeId> {
     let mut held: Vec<NodeId> = scripts.iter().filter(|s| !matches!(s.state, ScriptState::Done)).map(|s| s.node).collect();
+    // The list is the list of the last style update. A script can remove an element before its file is there.
+    held.extend(doc_sheets.iter().flat_map(|s| [Some(s.node), s.scope, s.owner]).flatten());
     held.extend(image_waiters.iter().map(|(n, _)| *n));
     held.extend(resource_events.iter().map(|(n, _)| *n));
     for action in actions {
@@ -6681,6 +6685,20 @@ mod tests {
             let (more, last) = run(&mut p, 1500, script);
             assert!(slots <= 10 && more <= slots + 1, "{script}: {slots} {more} slots");
             assert!(last < bytes + 200_000, "{script}: {bytes} {last} bytes");
+        }
+    }
+
+    /// The page gets the file of a `link` element after a script removed the element and the collector freed it.
+    #[test]
+    fn the_file_of_a_removed_link_arrives_after_a_collection() {
+        let net = ScriptedNetwork::new();
+        net.respond("GET", "http://site.test/a.css", ScriptedResponse::new(200, "text/css", b"p { left: 0 }"));
+        let mut p = page(&net, "<link id=l rel=stylesheet href=/a.css><p>x</p>");
+        for n in 0..20 {
+            p.eval(&format!("{{ const e = document.createElement('link'); e.rel = 'stylesheet'; e.href = '/a.css?{n}'; document.querySelector('link').replaceWith(e); getComputedStyle(document.body).left; }}")).unwrap();
+            p.eval("{ const e = document.createElement('link'); e.rel = 'stylesheet'; e.href = '/a.css'; document.querySelector('link').replaceWith(e); }").unwrap();
+            p.gc();
+            p.pump();
         }
     }
 

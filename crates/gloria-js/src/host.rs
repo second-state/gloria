@@ -125,7 +125,16 @@ impl Vm {
         }
     }
 
-    /// The same, for a change of the host data.
+    /// The same for an identity that the host kept without a root. The result is `None` if a collection freed the
+    /// object. The slot can have another object now: the caller must be correct for each object of the type.
+    pub fn live_host_data<T: HostObject>(&self, v: Value) -> Option<&T> {
+        match &self.heap.live_obj(v.as_obj()?)?.kind {
+            ObjectKind::Host(h) => (h.as_ref() as &dyn Any).downcast_ref(),
+            _ => None,
+        }
+    }
+
+    /// The same as `host_data`, for a change of the host data.
     pub fn host_data_mut<T: HostObject>(&mut self, v: Value) -> Option<&mut T> {
         match &mut self.heap.obj_mut(v.as_obj()?).kind {
             ObjectKind::Host(h) => (h.as_mut() as &mut dyn Any).downcast_mut(),

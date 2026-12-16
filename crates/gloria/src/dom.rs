@@ -1308,6 +1308,13 @@ fn node(vm: &Vm, n: NodeId) -> &Node {
     vm.host_data::<Node>(n.value()).expect("the handle refers to a node")
 }
 
+/// True if `n` names a node that a document shows. `n` can be the identity of a node that the collector freed: a table
+/// that is not a root of the collector drops such an item. Another node can have the identity now, so the table must
+/// be correct with the item of another node.
+pub(crate) fn is_live(vm: &Vm, n: NodeId) -> bool {
+    vm.live_host_data::<Node>(n.value()).is_some_and(|node| node.connected) && vm.is_connected(n)
+}
+
 /// Calls `visit` for each node below `n` in tree order. It reads each node one time.
 fn walk_below(vm: &Vm, n: NodeId, mut visit: impl FnMut(NodeId, &Node)) {
     // The next siblings of the nodes from `n` to the current node.

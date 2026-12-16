@@ -595,6 +595,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/dom_review.rs` has the attack tests of a review of XPath, the resource timing, the hit list, `showPicker`, and `formdata`.
 - Rust code that reads a node after a task holds it (`Page::holding`): the actions of a listener run other tasks, and the collector
   can free a removed node. `Page::dispatch_event` holds its target.
+- A new list of the page that keeps a node after a task must be in `held_nodes` of `page.rs`. A table of the styles that can have
+  each element of a document is not a root: it asks `dom::is_live` before it reads a node (`css/container.rs`). `tests/removed_nodes.rs`
+  removes a node of each kind and collects: add a case for a new feature that keeps a node.
 - The hit test is the paint builder with a `HitState` (`paint::build::hit_test`, `hit_list`; `docs/browser-design.md`,
   section 7; tests: `crates/gloria/tests/elements_from_point.rs`). `elementsFromPoint` reads each layer of the same walk
   (`Core::hit_list`), so a new thing that the pointer can hit needs no other code. The owner of a pseudo-element gets the point.
