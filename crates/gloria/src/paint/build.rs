@@ -365,9 +365,16 @@ pub(crate) fn has_canvas_color(root: &Fragment, dom: &Dom) -> bool {
         .is_some_and(|s| !s.background_color.resolve(s.color).is_transparent())
 }
 
+/// True if the used color scheme of the document is dark: the color scheme of the root element.
+pub(crate) fn is_dark(dom: &Dom) -> bool {
+    dom.root_element().and_then(|r| dom.style(r)).is_some_and(|s| s.inherited.dark)
+}
+
 /// The background of the canvas: the background color of the root element, or of `body` if the root has none.
+/// Without a color, the canvas has the color of the color scheme.
 fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
-    let Some(html) = root.children.first().and_then(|f| f.as_box()) else { return Color::WHITE };
+    let base = if is_dark(dom) { crate::css::color::DARK_CANVAS } else { Color::WHITE };
+    let Some(html) = root.children.first().and_then(|f| f.as_box()) else { return base };
     let color = html.style.background_color.resolve(html.style.color);
     if !color.is_transparent() {
         return color;
@@ -379,7 +386,7 @@ fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
         .map(|s| s.background_color.resolve(s.color));
     match body {
         Some(c) if !c.is_transparent() => c,
-        _ => Color::WHITE,
+        _ => base,
     }
 }
 
@@ -935,8 +942,9 @@ impl<'a> Builder<'a> {
         let show_y = shows(overflow_y, max.y, hide_y);
         const MARGIN: f32 = 2.0;
         const MIN_THUMB: f32 = 20.0;
+        let dark = owners.first().and_then(|n| dom.style(*n)).is_some_and(|s| s.inherited.dark);
         let track_color = Color::rgba(128, 128, 128, 40);
-        let thumb_color = Color::rgba(96, 96, 96, 170);
+        let thumb_color = if dark { Color::rgba(160, 160, 160, 170) } else { Color::rgba(96, 96, 96, 170) };
         let radii = Radii([(thickness / 2.0, thickness / 2.0); 4]);
         // The two bars do not overlap in the corner.
         let corner = if show_x && show_y { thickness + MARGIN } else { 0.0 };
@@ -2020,7 +2028,7 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 /// (one tile of the background).
 fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::Gradient {
     let (w, h) = (rect.width, rect.height);
-    let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0 };
+    let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0, dark: false };
     let center = |at: &[crate::css::values::Len; 2]| Point::new(rect.x + at[0].to_px(&ctx, w), rect.y + at[1].to_px(&ctx, h));
     // The shape, and the length that is the base of a stop position with a length.
     let (shape, length) = match &g.kind {

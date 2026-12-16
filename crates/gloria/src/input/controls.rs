@@ -463,7 +463,11 @@ impl Page {
     /// Makes the display items that are above the document: the list of a `select` and the validation message.
     /// The coordinates are those of the viewport.
     pub(crate) fn paint_overlay(&mut self, out: &mut Vec<DisplayItem>) {
-        let border = Color { r: 0x76, g: 0x76, b: 0x76, a: 0xff };
+        // The colors are the ones of the color scheme of the control: the surface, the text, and the border.
+        let colors = |dark: bool| match dark {
+            false => (Color::WHITE, Color::BLACK, Color::rgb(0x76, 0x76, 0x76)),
+            true => (Color::rgb(0x3b, 0x3b, 0x3b), Color::WHITE, Color::rgb(0x85, 0x85, 0x85)),
+        };
         let shadow = |rect: Rect, radii: Radii| DisplayItem::Shadow {
             rect,
             radii,
@@ -476,8 +480,10 @@ impl Page {
         if let Some(layout) = self.popup_layout() {
             let (highlighted, scroll) = self.input.popup.as_ref().map_or((None, 0.0), |p| (p.highlighted, p.scroll));
             let rect = layout.rect;
+            let select = self.input.popup.as_ref().map(|p| p.select);
+            let (surface, ink, border) = colors(select.and_then(|n| self.dom.style(n)).is_some_and(|s| s.inherited.dark));
             out.push(shadow(rect, Radii::ZERO));
-            out.push(DisplayItem::Rect { rect, color: Color::WHITE, radii: Radii::ZERO });
+            out.push(DisplayItem::Rect { rect, color: surface, radii: Radii::ZERO });
             let inner = rect.inset(&Edges::new(1.0, 1.0, 1.0, 1.0));
             out.push(DisplayItem::PushClip { rect: inner, radii: Radii::ZERO });
             for (i, row) in layout.rows.iter().enumerate() {
@@ -499,7 +505,7 @@ impl Page {
                 }
                 let color = match (on, row.enabled || row.option.is_none()) {
                     (true, _) => Color::WHITE,
-                    (false, true) => Color { r: 0, g: 0, b: 0, a: 0xff },
+                    (false, true) => ink,
                     (false, false) => Color { r: 0x9a, g: 0x9a, b: 0x9a, a: 0xff },
                 };
                 let font = if row.option.is_some() { layout.font } else { layout.bold };
@@ -528,11 +534,13 @@ impl Page {
         let rect = Rect::new(x, y, width, height);
         let radii = Radii([(4.0, 4.0); 4]);
         out.push(shadow(rect, radii));
-        out.push(DisplayItem::Rect { rect, color: Color::WHITE, radii });
+        let dark = style.inherited.dark;
+        let (surface, _, border) = colors(dark);
+        out.push(DisplayItem::Rect { rect, color: surface, radii });
         // A bar in the color of a warning at the left side.
         out.push(DisplayItem::Rect { rect: Rect::new(x, y, 4.0, height), color: Color { r: 0xf2, g: 0x99, b: 0x00, a: 0xff }, radii: Radii([(4.0, 4.0), (0.0, 0.0), (0.0, 0.0), (4.0, 4.0)]) });
         out.push(DisplayItem::Border { rect, widths: Edges::new(1.0, 1.0, 1.0, 1.0), colors: [border; 4], styles: [BorderStyle::Solid; 4], radii });
-        let color = Color { r: 0x20, g: 0x21, b: 0x24, a: 0xff };
+        let color = if dark { Color::WHITE } else { Color::rgb(0x20, 0x21, 0x24) };
         super::text::push_line(out, self.c.hosts.text.as_mut(), font, size, &message, Point::new(x + pad_x, y + pad_y + m.ascent), color);
     }
 }

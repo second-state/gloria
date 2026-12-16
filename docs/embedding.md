@@ -479,6 +479,13 @@ of the request; the script then gets an exception. The page keeps the events of 
 query `(prefers-reduced-motion: reduce)` matches, and the style sheet of a page can turn its animations off. The
 page does not stop animations itself.
 
+`Page::set_color_scheme(ColorScheme)` tells the page that the user prefers a light or a dark color scheme. The start
+value is `Light`. The media feature `prefers-color-scheme` has this value. Only a page that states that it supports
+the dark color scheme (the property `color-scheme`, or `<meta name=color-scheme>`) gets a dark canvas, dark form controls,
+and dark scroll bars; `DisplayList::background` is then the dark color. `Page::set_contrast(Contrast)` gives the media
+feature `prefers-contrast` its value. The host can call these functions at each time: the next `pump` gives the new styles,
+and `matchMedia` gives its `change` event.
+
 `Page::set_online(bool)` sets `navigator.onLine` and sends the `online` or `offline` event to the scripts. The
 page does not stop requests while the value is false.
 

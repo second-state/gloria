@@ -88,6 +88,8 @@ pub struct Ctx {
     pub rem: f32,
     pub vw: f32,
     pub vh: f32,
+    /// True if the used color scheme of the element is dark: for `light-dark()` and the system colors.
+    pub dark: bool,
 }
 
 /// A specified length.
@@ -185,7 +187,7 @@ pub fn parse_calc_size(input: &mut Parser) -> PR<CalcSizeSv> {
     input.expect_exhausted().map_err(|_| ())?;
     calc.size_use().ok_or(())?;
     // The type of the result is a length.
-    let unit = Ctx { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0 };
+    let unit = Ctx { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0, dark: false };
     if !matches!(calc.eval(&unit), CalcValue::Len(_)) {
         return Err(());
     }
@@ -563,6 +565,7 @@ pub fn parse_number(input: &mut Parser) -> PR<f32> {
                 rem: 16.0,
                 vw: 0.0,
                 vh: 0.0,
+                dark: false,
             };
             match calc.eval(&ctx) {
                 CalcValue::Num(n) => Ok(n),

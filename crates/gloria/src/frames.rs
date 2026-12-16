@@ -21,7 +21,7 @@ use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::{Url, MAX_URL_LEN};
-use crate::page::{Core, Creator, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::page::{ColorScheme, Core, Creator, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Prefs, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
 use crate::worker::Home;
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
@@ -477,6 +477,7 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         third_party,
         csp: Rc::new(csp),
         viewport: Viewport { width: 300.0, height: 150.0, device_pixel_ratio: core.viewport.device_pixel_ratio },
+        prefs: prefs_of(vm, core, element),
         time_origin: core.time.now_ms(),
         style_dirty: true,
         ..Default::default()
@@ -493,6 +494,18 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
     vm.document_data_mut().ready_state = ReadyState::Complete;
     vm.leave_realm(from);
     Some(realm)
+}
+
+/// What the user prefers, for the document of a frame. The color scheme is the used color scheme of the `iframe`
+/// element (CSS Color Adjustment 1, section 2.1). Before the first styles of the document around the frame, it is
+/// the color scheme that its `meta` element gives.
+fn prefs_of(dom: &Dom, core: &Core, element: NodeId) -> Prefs {
+    let prefers = core.prefs.color_scheme == ColorScheme::Dark;
+    let dark = match dom.style(element).or_else(|| dom.style(dom.root_element()?)) {
+        Some(style) => style.inherited.dark,
+        None => prefers && crate::page::document_schemes(dom).is_dark(Default::default(), prefers),
+    };
+    Prefs { color_scheme: if dark { ColorScheme::Dark } else { ColorScheme::Light }, ..core.prefs }
 }
 
 /// The numbers of a page for the tests of the GC.
@@ -914,6 +927,7 @@ impl Page {
             url: url.to_string(),
             base_url: url.to_string(),
             viewport: old.viewport,
+            prefs: old.prefs,
             sandbox,
             doc_id,
             origin,
@@ -1212,10 +1226,12 @@ impl Page {
         for (id, element) in kids {
             let content = boxes.get(&element).map(|b| b.content());
             let focused = has_focus && focus == Some(element);
+            let prefs = prefs_of(&self.dom, &self.c, element);
             let list = self.in_frame(id, |page| {
                 if let Some(r) = content {
                     page.apply_viewport(Viewport { width: r.width.max(0.0), height: r.height.max(0.0), device_pixel_ratio: ratio });
                 }
+                page.set_prefs(prefs);
                 if page.c.has_focus != focused {
                     page.c.has_focus = focused;
                     page.c.paint_dirty = true;

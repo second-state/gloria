@@ -7,6 +7,7 @@
 
 use crate::css::cascade::{Origin, RuleSet, Scopes};
 use crate::css::invalidate;
+pub use crate::css::sheet::{ColorScheme, Contrast};
 use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
 use crate::css::ua::{self, QUIRKS_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
@@ -887,6 +888,8 @@ frame_core! {
     scrolled: ScrollTargets = Default::default(),
     scroll_ends: ScrollTargets = Default::default(),
     media_device: Option<Device> = None,
+    prefs: Prefs = Prefs::default(),
+    schemes: crate::style::ColorSchemes = Default::default(),
     sheet_done: Vec<(usize, bool)> = Vec::new(),
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
@@ -1218,8 +1221,11 @@ pub(crate) struct Core {
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
     pub(crate) animator: crate::animate::Animator,
-    /// True if the user asked for less motion (`Page::set_reduced_motion`).
-    pub(crate) reduced_motion: bool,
+    /// What the user prefers. The host states it for the document of the page, and each frame gets it from the
+    /// document around it (`Page::update_child_frames`).
+    pub(crate) prefs: Prefs,
+    /// The color schemes of `<meta name=color-scheme>` (`Core::collect`).
+    pub(crate) schemes: crate::style::ColorSchemes,
     pub(crate) clipboard: crate::input::editing::PageClipboard,
     /// The number of `Page::set_touch_points`. `DomState::touch_points` is the copy for the bindings.
     pub(crate) touch_points: u32,
@@ -1387,6 +1393,34 @@ fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
 /// True if the source of an `img` element comes from `srcset` or from a `picture` element.
 fn image_set(dom: &Dom, node: NodeId) -> bool {
     dom.has_attr(node, "srcset") || dom.parent(node).is_some_and(|p| dom.is_html(p, "picture"))
+}
+
+/// What the user of the device prefers: the values of the media features `prefers-*`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Prefs {
+    pub reduced_motion: bool,
+    pub color_scheme: ColorScheme,
+    pub contrast: Contrast,
+}
+
+/// The color schemes that the first `<meta name=color-scheme>` element of the document gives.
+pub(crate) fn document_schemes(dom: &Dom) -> crate::style::ColorSchemes {
+    schemes_of(dom, &dom.descendants(dom.document()))
+}
+
+fn schemes_of(dom: &Dom, nodes: &[NodeId]) -> crate::style::ColorSchemes {
+    nodes.iter().find_map(|n| meta_schemes(dom, *n)).unwrap_or_default()
+}
+
+/// The color schemes of an element `<meta name=color-scheme>` (HTML Standard, section 4.2.5.1). `None`: the element
+/// is another element, or its content is not a value of `color-scheme`.
+fn meta_schemes(dom: &Dom, n: NodeId) -> Option<crate::style::ColorSchemes> {
+    if !dom.is_html(n, "meta") || !dom.attr(n, "name")?.eq_ignore_ascii_case("color-scheme") || dom.containing_shadow_root(n).is_some() {
+        return None;
+    }
+    let mut input = cssparser::ParserInput::new(dom.attr(n, "content")?);
+    let text = crate::css::properties::parse_color_scheme(&mut cssparser::Parser::new(&mut input)).ok()?;
+    Some(crate::style::ColorSchemes::from_text(&text))
 }
 
 /// The referrer policy of a `<meta name=referrer>` element of the current document (see `Core::policy`).
@@ -2014,6 +2048,7 @@ impl Core {
         self.top_slots.clear();
         let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string();
         let mut has_title = false;
+        self.schemes = schemes_of(dom, &nodes);
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
             if dom.is_html(n, "title") && !has_title && scope.is_none() {
@@ -2165,8 +2200,11 @@ impl Core {
             width: self.viewport.width,
             height: self.viewport.height,
             device_pixel_ratio: self.viewport.device_pixel_ratio,
-            reduced_motion: self.reduced_motion,
+            reduced_motion: self.prefs.reduced_motion,
             touch: self.touch_points > 0,
+            color_scheme: self.prefs.color_scheme,
+            contrast: self.prefs.contrast,
+            schemes: self.schemes,
         }
     }
 
@@ -2932,7 +2970,8 @@ impl Page {
             quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
-            reduced_motion: false,
+            prefs: Prefs::default(),
+            schemes: Default::default(),
             clipboard: Default::default(),
             touch_points: 0,
             scrollbars: true,
@@ -4478,9 +4517,32 @@ impl Page {
     /// Tells the page if the user asked for less motion. The value is the answer of the media query
     /// `(prefers-reduced-motion: reduce)`. The page still runs transitions and animations: a style sheet turns
     /// them off with the media query.
+    ///
+    /// Call this function, `set_color_scheme`, and `set_contrast` for the document of the page. The documents of the
+    /// frames get the values at the next `pump`.
     pub fn set_reduced_motion(&mut self, reduce: bool) {
-        if self.c.reduced_motion != reduce {
-            self.c.reduced_motion = reduce;
+        self.set_prefs(Prefs { reduced_motion: reduce, ..self.c.prefs });
+    }
+
+    /// Tells the page which color scheme the user prefers: the answer of the media query
+    /// `(prefers-color-scheme: dark)`. The start value is `Light`.
+    ///
+    /// A document is dark only if it says that it supports the dark color scheme, with the property
+    /// `color-scheme` or with `<meta name=color-scheme>`. Then the canvas, the form controls, the scroll bars, and
+    /// the system colors are dark.
+    pub fn set_color_scheme(&mut self, color_scheme: ColorScheme) {
+        self.set_prefs(Prefs { color_scheme, ..self.c.prefs });
+    }
+
+    /// Tells the page which contrast the user prefers: the answer of the media feature `prefers-contrast`. The
+    /// page changes no color: a style sheet uses the media feature.
+    pub fn set_contrast(&mut self, contrast: Contrast) {
+        self.set_prefs(Prefs { contrast, ..self.c.prefs });
+    }
+
+    pub(crate) fn set_prefs(&mut self, prefs: Prefs) {
+        if self.c.prefs != prefs {
+            self.c.prefs = prefs;
             self.c.style_dirty = true;
         }
     }
@@ -4583,7 +4645,10 @@ impl Page {
                     Some((mut list, bytes)) => {
                         core.list_charge = Some(crate::budget::Charge::force(&core.layout_held, bytes * copies, foreign));
                         // The canvas of a frame has no color of its own: the document around the frame shows through it.
-                        if !top && !crate::paint::build::has_canvas_color(f, &self.dom) {
+                        // The canvas is opaque if its color scheme is not the color scheme of the `iframe` element
+                        // (CSS Color Adjustment 1, section 2.4). The element gives the frame its preference.
+                        let same = crate::paint::build::is_dark(&self.dom) == (core.prefs.color_scheme == ColorScheme::Dark);
+                        if !top && same && !crate::paint::build::has_canvas_color(f, &self.dom) {
                             list.background = Color::TRANSPARENT;
                         }
                         list

@@ -1136,6 +1136,7 @@ impl Computed<'_> {
                 Quotes::Pairs(pairs) => quotes_text(pairs),
             },
             P::CaptionSide => kw(&s.caption_side),
+            P::ColorScheme => s.inherited.color_scheme.text(),
             P::Fill => self.svg(prop, &s.inherited.fill),
             P::Stroke => self.svg(prop, &s.inherited.stroke),
             P::FillOpacity => self.svg(prop, &s.inherited.fill_opacity),

@@ -353,15 +353,88 @@ impl FromSv for TransitionProperty {
     }
 }
 
+/// The value of `color-scheme` (CSS Color Adjustment 1, section 2.2), and the value of `<meta name=color-scheme>`.
+/// The default value is `normal`. The engine knows `light` and `dark`; it keeps no other name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColorSchemes(u8);
+
+impl ColorSchemes {
+    const LIGHT: u8 = 1;
+    const DARK: u8 = 2;
+    /// `dark` comes before `light`.
+    const DARK_FIRST: u8 = 4;
+    const ONLY: u8 = 8;
+    /// The list has no name that the engine knows.
+    const OTHER: u8 = 16;
+
+    /// The value of a list of names in lowercase that the parser accepted.
+    pub fn from_text(text: &str) -> ColorSchemes {
+        let mut bits = 0;
+        for name in text.split_ascii_whitespace() {
+            bits |= match name {
+                "normal" => 0,
+                "light" => ColorSchemes::LIGHT,
+                "dark" if bits & ColorSchemes::LIGHT == 0 => ColorSchemes::DARK | ColorSchemes::DARK_FIRST,
+                "dark" => ColorSchemes::DARK,
+                "only" => ColorSchemes::ONLY,
+                _ => ColorSchemes::OTHER,
+            };
+        }
+        if bits & (ColorSchemes::LIGHT | ColorSchemes::DARK) != 0 {
+            bits &= !ColorSchemes::OTHER;
+        }
+        ColorSchemes(bits)
+    }
+
+    pub fn text(self) -> String {
+        let has = |bit: u8| self.0 & bit != 0;
+        let mut names = match (has(ColorSchemes::LIGHT), has(ColorSchemes::DARK)) {
+            (true, true) if has(ColorSchemes::DARK_FIRST) => "dark light",
+            (true, true) => "light dark",
+            (_, true) => "dark",
+            // A list of unknown names has the used color scheme `light`.
+            (true, _) | (_, false) if self.0 != 0 => "light",
+            _ => "normal",
+        }
+        .to_string();
+        if has(ColorSchemes::ONLY) {
+            names.push_str(" only");
+        }
+        names
+    }
+
+    /// True if the used color scheme is dark. `page` has the color schemes of the document, and `prefers` is true
+    /// if the user prefers the dark one.
+    pub fn is_dark(self, page: ColorSchemes, prefers: bool) -> bool {
+        let list = if self.0 == 0 { page.0 } else { self.0 };
+        match (list & ColorSchemes::LIGHT != 0, list & ColorSchemes::DARK != 0) {
+            (true, true) => prefers,
+            (_, dark) => dark,
+        }
+    }
+}
+
+impl FromSv for ColorSchemes {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<ColorSchemes> {
+        match sv {
+            Sv::Kw(text) => Some(ColorSchemes::from_text(text)),
+            _ => None,
+        }
+    }
+}
+
 /// The value of a presentation property of SVG (`fill`, `stroke-width`, and the others): the text of the
 /// declaration, or `None` if no declaration gives a value. The SVG renderer parses the text (`crate::svg::style`).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SvgValue(pub Option<Rc<str>>);
 
 impl FromSv for SvgValue {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<SvgValue> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<SvgValue> {
         match sv {
-            Sv::Str(s) => Some(SvgValue(Some(Rc::from(s.as_str())))),
+            Sv::Str(s) => Some(SvgValue(Some(match crate::css::color::scheme_text(s, ctx.dark) {
+                Some(color) => color.into(),
+                None => Rc::from(s.as_str()),
+            }))),
             _ => None,
         }
     }
@@ -673,9 +746,9 @@ impl FromSv for Color {
 }
 
 impl FromSv for CssColor {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CssColor> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<CssColor> {
         match sv {
-            Sv::Color(c) => Some(c.clone()),
+            Sv::Color(c) => Some(c.in_scheme(ctx.dark)),
             _ => None,
         }
     }
@@ -683,9 +756,9 @@ impl FromSv for CssColor {
 
 /// `auto` is `None`.
 impl FromSv for Option<CssColor> {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<CssColor>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Option<CssColor>> {
         match sv {
-            Sv::Color(c) => Some(Some(c.clone())),
+            Sv::Color(c) => Some(Some(c.in_scheme(ctx.dark))),
             Sv::Kw(_) => Some(None),
             _ => None,
         }
@@ -829,8 +902,18 @@ pub enum BgImage {
 }
 
 impl FromSv for BgImage {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BgImage> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<BgImage> {
+        let has_scheme = |s: &GradientStop| matches!(s, GradientStop::Color(c, _) if c.has_scheme());
         match sv {
+            Sv::Image(BgImage::Gradient(g)) if g.stops.iter().any(has_scheme) => {
+                let mut g = (**g).clone();
+                for stop in &mut g.stops {
+                    if let GradientStop::Color(c, _) = stop {
+                        *c = c.in_scheme(ctx.dark);
+                    }
+                }
+                Some(BgImage::Gradient(Rc::new(g)))
+            }
             Sv::Image(i) => Some(i.clone()),
             _ => None,
         }
@@ -938,7 +1021,7 @@ impl FromSv for Rc<[Shadow]> {
                         y: s.y.to_lp(ctx).px,
                         blur: s.blur.to_lp(ctx).px.max(0.0),
                         spread: s.spread.to_lp(ctx).px,
-                        color: s.color.clone(),
+                        color: s.color.in_scheme(ctx.dark),
                         inset: s.inset,
                     })
                     .collect(),
@@ -1069,7 +1152,7 @@ impl FromSv for Rc<[FilterFn<f32>]> {
                     FilterFn::Opacity(a) => FilterFn::Opacity(a.min(1.0)),
                     FilterFn::Saturate(a) => FilterFn::Saturate(*a),
                     FilterFn::Sepia(a) => FilterFn::Sepia(a.min(1.0)),
-                    FilterFn::DropShadow(x, y, b, c) => FilterFn::DropShadow(px(x), px(y), px(b).max(0.0), c.clone()),
+                    FilterFn::DropShadow(x, y, b, c) => FilterFn::DropShadow(px(x), px(y), px(b).max(0.0), c.in_scheme(ctx.dark)),
                     FilterFn::Url(u) => FilterFn::Url(u.clone()),
                 })
                 .collect(),
@@ -1555,6 +1638,10 @@ pub struct InheritedStyle {
     pub text_fill_color: CssColor,
     /// `accent-color`. `auto` is `None`.
     pub accent_color: Option<CssColor>,
+    pub color_scheme: ColorSchemes,
+    /// True if the used color scheme of the element is dark. The cascade calculates it from `color_scheme`, from
+    /// the color schemes of the document, and from the preference of the user (`ColorSchemes::is_dark`).
+    pub dark: bool,
     // The presentation properties of SVG elements (`crate::svg::inline`).
     pub fill: SvgValue,
     pub stroke: SvgValue,
@@ -1974,6 +2061,8 @@ impl ComputedStyle {
             text_emphasis_color: CssColor::Current,
             text_fill_color: CssColor::Current,
             accent_color: None,
+            color_scheme: ColorSchemes::default(),
+            dark: false,
             fill: SvgValue::default(),
             stroke: SvgValue::default(),
             fill_opacity: SvgValue::default(),

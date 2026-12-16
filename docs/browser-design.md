@@ -382,17 +382,16 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 
 ### Parsing
 
-- A media query reads the width, the height, the aspect ratio, the resolution, the orientation, and
-  `prefers-reduced-motion`; other features have a fixed answer. A length can be a math function (`calc()`,
+- A media query reads the width, the height, the aspect ratio, the resolution, the orientation,
+  `prefers-reduced-motion`, `prefers-color-scheme`, and `prefers-contrast`; other features have a fixed answer. A length can be a math function (`calc()`,
   `min()`, `max()`, `clamp()`). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
   nested parentheses are read (Media Queries 4, section 3).
 - A `MediaQueryList` gives `change` (`MediaQueryListEvent`) when its answer is not the answer of the last frame
   (CSSOM View, section 4.2; `Page::media_events`, `hooks.mediaUpdate` in `js/dom.js`). The step runs only after a
-  change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`, or
-  `Page::set_touch_points`. It is after the scroll events and before the animation frame callbacks, in the order in
-  which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away. The
-  color scheme is always `light`: the host has no setting for it. The tests are
-  `crates/gloria/tests/media_query_list.rs`.
+  change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`,
+  `Page::set_color_scheme`, `Page::set_contrast`, or `Page::set_touch_points`. It is after the scroll events and before the animation frame callbacks, in the order in
+  which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away.
+  The tests are `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
   `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), and `@starting-style` (the section
@@ -650,14 +649,14 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 | Form | State |
 |---|---|
 | Names, hex numbers, `transparent`, `currentColor` | done |
-| The system colors of CSS Color 4 and the old names of CSS 2 | done, with fixed values of a light color scheme |
+| The system colors of CSS Color 4 and the old names of CSS 2 | done, with one value for a light and one for a dark color scheme |
 | `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
 | `lab()`, `lch()`, `oklab()`, `oklch()` | done |
 | `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
 | `none` as a component; `calc()`, `min()`, `max()`, `clamp()` in a component | done |
 | `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
 | The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
-| `light-dark()` | the first color: the engine has only the light color scheme |
+| `light-dark()` | done; only with two colors, not with two images |
 | `color-mix()` with more than two colors, `display-p3-linear`, `color-contrast()`, `contrast-color()`, `device-cmyk()`, `@color-profile` | do not parse |
 
 - The conversions follow the sample code of CSS Color 4 (`conversions.js`). The matrices in `css/color.rs` are copies
@@ -670,6 +669,8 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   parse. An expression with `currentColor` stays as a tree (`color::Node`), and each use calculates it with the color of
   the element. Thus the value follows a change of `color`, and it inherits as an expression. For the `color` property,
   `currentColor` is the inherited color, and the cascade calculates the expression.
+- `light-dark()` and a system color are nodes of the specified value only. `CssColor::in_scheme` replaces them in the
+  cascade with the color for the used color scheme of the element (see "The color scheme").
 - A component expression of a relative color is a list of steps in postfix order, not a tree: a long `calc()` makes no
   deep recursion. One component has at most 256 steps. The nesting of color functions has the limit of each
   declaration value (`css::MAX_NESTING`).
@@ -692,6 +693,28 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   stops in sRGB. An SVG paint (`fill`, `stroke`, `stop-color`) takes each color without `currentColor` in an
   expression; `fill: color-mix(in srgb, currentColor, red)` does not parse. A canvas takes all forms, and it
   serializes `fillStyle` as an sRGB color.
+
+### The color scheme
+
+CSS Color Adjustment 1. The tests are `crates/gloria/tests/color_scheme.rs`; their values are the ones of Chrome.
+
+- The host states the preference of the user with `Page::set_color_scheme`. The start value is `Light`. The answer of
+  `prefers-color-scheme` is this value (`css::sheet::Device`).
+- `color-scheme` is inherited. `ColorSchemes::is_dark` gives the used color scheme of an element: the preference of the
+  user if the list has it, else the one scheme that the list has. `normal` is the list of the first
+  `<meta name=color-scheme>` element of the document, or `light` without one. Thus a page that does not know the dark
+  color scheme is light for each user. The computed value keeps `light`, `dark`, and `only`; it drops other names.
+- `ComputedStyle::inherited.dark` is the used color scheme. The cascade calculates it before the other properties
+  (step 3 of `apply_declarations`), because `light-dark()` and the system colors need it. It is a property of paint.
+- The text of the root element is white in the dark scheme: the initial value of `color` is `CanvasText`. An element
+  with another color scheme than its parent keeps the color that it inherits, as in Chrome.
+- The style sheet of the engine gives the controls and the links their colors with `light-dark()`. The page paints
+  the track of a slider and of a gauge, the list of a `select`, the validation message, and the thumbs of the scroll
+  bars in the color scheme of their element. Code that paints a control with a color of its own reads `inherited.dark`.
+- The canvas has the color scheme of the root element: white, or `#121212` (`paint::build::canvas_color`).
+- The document of a frame prefers the used color scheme of its `iframe` element (`frames::prefs_of`). Its canvas is
+  transparent if the two color schemes are the same, else it is opaque.
+- `prefers-contrast` is only an answer for a style sheet (`Page::set_contrast`): the page changes no color.
 
 ### Properties
 
@@ -3541,6 +3564,8 @@ impl Page {
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
     pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
     pub fn set_reduced_motion(&mut self, reduce: bool);          // the answer of `(prefers-reduced-motion: reduce)`
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme);     // the answer of `prefers-color-scheme`; `Light` at the start
+    pub fn set_contrast(&mut self, contrast: Contrast);          // the answer of `prefers-contrast`
     pub fn set_touch_points(&mut self, points: u32);             // the fingers that the touch screen sees; 0 at the start
     pub fn touch_scrolls(&self) -> bool;                         // a finger scrolls now
     pub fn content_size(&self) -> Size;

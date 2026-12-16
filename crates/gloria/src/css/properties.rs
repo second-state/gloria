@@ -165,6 +165,8 @@ pub enum Syn {
     BoxSize,
     Margin,
     Color,
+    /// The value of `color-scheme`.
+    ColorScheme,
     /// `auto` or a color.
     AutoColor,
     Num,
@@ -498,6 +500,7 @@ properties! {
     Hyphens, "hyphens", hyphens, true, kw!(Hyphens);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
     AccentColor, "accent-color", inherited.accent_color, true, Syn::AutoColor;
+    ColorScheme, "color-scheme", inherited.color_scheme, true, Syn::ColorScheme;
     Appearance, "appearance", appearance, false, kw!(Appearance);
     UserSelect, "user-select", user_select, false, kw!(UserSelect);
     TouchAction, "touch-action", touch_action, false, Syn::TouchAction;
@@ -925,6 +928,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }),
         Syn::Margin => kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)),
         Syn::Color => parse_color(input).map(Sv::Color),
+        Syn::ColorScheme => parse_color_scheme(input).map(Sv::Kw),
         Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
         Syn::Num => parse_number(input).map(Sv::Num),
         Syn::NumNN => {
@@ -1896,6 +1900,28 @@ fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
         color: color.unwrap_or(CssColor::Current),
         inset,
     })
+}
+
+/// Parses `normal`, or a list of color schemes with `only` at one of its ends (CSS Color Adjustment 1, section
+/// 2.2). The text of the value has `only` at the end. The content of `<meta name=color-scheme>` has this syntax too.
+pub(crate) fn parse_color_scheme(input: &mut Parser) -> PR<String> {
+    let mut names = Vec::new();
+    while !input.is_exhausted() {
+        names.push(parse_ident(input)?);
+    }
+    if names == ["normal"] {
+        return Ok("normal".to_string());
+    }
+    let only = names.len() > 1 && (names[0] == "only" || names[names.len() - 1] == "only");
+    if only && names[0] == "only" {
+        names.rotate_left(1);
+    }
+    let list = &names[..names.len() - usize::from(only)];
+    let bad = |name: &String| ["normal", "only", "inherit", "initial", "unset", "revert", "revert-layer", "default"].contains(&name.as_str());
+    if list.is_empty() || list.iter().any(bad) {
+        return Err(());
+    }
+    Ok(names.join(" "))
 }
 
 /// Parses `none` or a list of filter functions (Filter Effects 1, section 5). `none` is an empty list.

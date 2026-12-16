@@ -492,6 +492,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`CssColor::Expr`) and each use calculates it, so `CssColor` is not `Copy`. The display list has sRGB colors with
   8 bits: `CssColor::resolve` maps a color into the gamut (CSS Color 4, section 13.2). The tests are the unit tests
   of the module and `crates/gloria/tests/css_color.rs`.
+- The color scheme is done (`docs/browser-design.md`, section 5, "The color scheme"; tests:
+  `crates/gloria/tests/color_scheme.rs`): `Page::set_color_scheme`, `Page::set_contrast`, `color-scheme`, `light-dark()`,
+  `<meta name=color-scheme>`, and the dark look of the canvas, the controls, and the scroll bars. The used color scheme
+  of an element is `style.inherited.dark`. A new color of the style sheet of the engine (`css/ua.rs`) uses
+  `light-dark()`, and code that paints with a color of its own reads `inherited.dark`. A computed value that holds a
+  color comes from `CssColor::in_scheme`. A new setting of the user is a field of `page::Prefs`: the frames get it too.
 - Bidirectional text is done (`crates/gloria/src/bidi/`, `direction.rs`, `layout/inline.rs`; `docs/browser-design.md`,
   section 6, "Inline layout", has the rules and what is not done for `direction: rtl`). `bidi` is UAX 9 of Unicode
   17.0.0; `scripts/gen-bidi-tables.py` writes `bidi/tables.rs`, and `tests/bidi_conformance.rs` runs the two test files

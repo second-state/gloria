@@ -3,8 +3,9 @@
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
 use super::select::{Impl, Matcher};
-use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Stylesheet};
+use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Stylesheet};
 use super::values::{CssColor, Ctx};
+use crate::geom::Color;
 use crate::animate::{Animator, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
@@ -698,6 +699,7 @@ impl RuleSet {
                 rem: 16.0,
                 vw: self.device.width,
                 vh: self.device.height,
+                dark: false,
             },
             initial: ComputedStyle::initial(),
             quirks: dom.quirks_mode() == QuirksMode::Quirks,
@@ -1350,15 +1352,16 @@ impl<'a> Cx<'a> {
         // The rollback of the properties that step 3 reads. The rollback of the other properties is after the
         // change of the flow-relative longhands: a `revert` of `margin-left` finds a declaration of
         // `margin-inline-start` only if that is the left side for the element.
-        let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode);
+        let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme);
         let reverts = longhands.iter().any(|l| matches!(*l.value, PValue::Revert | PValue::RevertLayer));
         let key = |l: &Longhand| decls[l.from as usize].key().copied();
         if reverts {
             roll_back_longhands(&mut longhands, key, first);
         }
 
-        // Step 3: the font size, the font weight, the direction, and the writing mode first. Other lengths in
-        // `em` need the font size, and the flow-relative longhands need the direction and the writing mode.
+        // Step 3: the font size, the font weight, the direction, the writing mode, and the color scheme first.
+        // Other lengths in `em` need the font size, the flow-relative longhands need the direction and the writing
+        // mode, and the colors need the color scheme.
         let mut ctx = self.ctx;
         ctx.em = parent.font_size;
         if is_root {
@@ -1375,12 +1378,24 @@ impl<'a> Cx<'a> {
                 (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "lighter" => {
                     style.font_weight = lighter(parent.font_weight)
                 }
-                (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode, v) => {
+                (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme, v) => {
                     self.apply(style, l.prop, v, parent, &ctx)
                 }
                 _ => {}
             }
         }
+        // Most elements have the color scheme of their parent, and they share its group.
+        if is_root || style.inherited.color_scheme != parent.inherited.color_scheme {
+            let device = &self.rules.device;
+            let dark = style.inherited.color_scheme.is_dark(device.schemes, device.color_scheme == ColorScheme::Dark);
+            if style.inherited.dark != dark {
+                style.inherited.dark = dark;
+                if is_root {
+                    style.color = canvas_text(dark);
+                }
+            }
+        }
+        ctx.dark = style.inherited.dark;
         // The flow-relative longhands, for the writing mode and the direction of the element.
         let mode = crate::writing::Mode::of(style.writing_mode);
         if style.direction == crate::style::Direction::Rtl || mode.is_vertical() {
@@ -1432,7 +1447,8 @@ impl<'a> Cx<'a> {
             let from = match v {
                 PValue::Value(Sv::Color(c)) => {
                     // `currentColor` in the value of `color` is the inherited color.
-                    let wide = match c {
+                    let c = c.in_scheme(ctx.dark);
+                    let wide = match &c {
                         CssColor::Current => parent.inherited.color_wide,
                         CssColor::Rgba(_) => None,
                         CssColor::Abs(c) => Some(*c),
@@ -1443,7 +1459,10 @@ impl<'a> Cx<'a> {
                     return;
                 }
                 PValue::Value(_) => return,
-                PValue::Initial => &self.initial,
+                PValue::Initial => {
+                    style.color = canvas_text(ctx.dark);
+                    return set_wide(style, None);
+                }
                 PValue::Inherit | PValue::Unset | PValue::Revert | PValue::RevertLayer => parent,
             };
             style.color = from.color;
@@ -1465,6 +1484,11 @@ impl<'a> Cx<'a> {
             }
         }
     }
+}
+
+/// The system color `CanvasText`: the initial value of `color`.
+fn canvas_text(dark: bool) -> Color {
+    if dark { Color::WHITE } else { Color::BLACK }
 }
 
 impl KeyframeSource for Cx<'_> {
