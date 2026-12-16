@@ -6266,7 +6266,7 @@ interfaces are in `js/common.js`. The tests are `crates/gloria/tests/resource_ti
 - If the host followed a redirect itself, the page did not see each response, so it hides the details.
 - A sheet that the document must not read (another origin without CORS) loads its files without entries, as in Chrome. The
   page keeps the hashes of the URLs of such a sheet (`HiddenFiles`). An entry of the same URL in another sheet goes away too. If such a
-  sheet has a `url()` in a custom property or next to `var()`, no file of a sheet has an entry.
+  sheet has a `url()` in a custom property, in the initial value of an `@property` rule, or next to `var()`, no file of a sheet has an entry.
 - A document gets no entry for a navigation that its frame started itself, and no entry of the document in the frame.
 - The times are times of `Core::script_clock` (the grid of 0.1 ms).
 - The page gives the entries to the bindings when a script reads them. Before that, Rust keeps at most 250 entries and
@@ -7175,6 +7175,8 @@ elements (`ariaLabelledByElements`, `ariaDescribedByElements`, `ariaControlsElem
   later write or removal of the attribute in the tree removes them. `popoverTargetElement` and `commandForElement` use the same functions.
 - The getter gives only elements in the tree of the element or in a tree around it (a shadow-including ancestor). Thus a property
   does not give an element of a shadow tree to the code outside. An element that comes back into the scope shows again.
+- The collector keeps the elements of such a property as long as the element lives. The references of the standard are weak; a script sees
+  the difference only with `WeakRef` and `FinalizationRegistry`.
 - Without such elements, the getter finds the IDs of the attribute in the tree of the element. It walks the tree one time for more than two IDs.
 - A getter gives the same frozen array until the list changes.
 - Two differences from Chrome: `ElementInternals` has the same rule for the scope (HTML Standard, "reflecting content attributes in
@@ -7193,17 +7195,22 @@ resolver of the script for the namespace of each prefix, one time, after the par
 `xpath::eval` calculates the value. It calls no script, so the tree does not change while it runs. A node set is a list
 of `Item` (a node, or an attribute of an element) in document order without a double entry.
 
-**HTML documents.** A name without a prefix is the name of an HTML element. Such a name, and the name of an attribute of
-an HTML element, match without the case of the ASCII letters. An element of another namespace (`svg`) needs a prefix
-or `local-name()`. In an XML document, a name without a prefix has no namespace, and the case counts.
+**HTML documents.** A name without a prefix is the name of an HTML element. The names of HTML elements match without the
+case of the ASCII letters, also with a prefix. An element of another namespace (`svg`) or without a namespace needs a prefix
+or `local-name()`. The name of an attribute of an HTML element matches in lower case, as `getAttribute` reads it: `@ID` finds
+`id`. With a prefix, the case of an attribute counts. In an XML document, a name without a prefix has no namespace, and
+the case counts.
 
 **The result.** An iterator is invalid when a node, an attribute, or a text of its document changed
 (`DocumentData::tree_changes`). A snapshot keeps its nodes.
 
 **The limits.** An expression has at most 64 KiB and 128 levels of parentheses, predicates, and calls: more is a
-RangeError. A list of operators or of steps has no depth. Each node that the evaluation visits is a step of the task,
-and the bytes of the texts count too. `Eval::held` counts the bytes of the lists and of the texts that are in memory:
-they must fit below the heap limit (`Vm::heap_room`).
+RangeError. A list of operators or of steps has no depth. Each node that the evaluation visits is a step of the task, and
+each expression that it calculates for a node too. The bytes of the texts count. `Eval::held` counts the bytes of the lists and of
+the texts that are in memory: they must fit below the heap limit (`Vm::heap_room`). `id()` uses `dom::id_element`, which
+counts the walk that it needs for a shadow tree or for an ID that two elements have: a native function that finds an
+element by its ID uses it too. `tests/dom_review.rs` has the attack tests of an independent review. Its random expressions are
+compared with the results of Chrome (`tests/dom_review/xpath.txt`).
 
 **The time.** `//a` is one walk of the tree: the parser makes `descendant::a` from the two steps if no predicate reads the
 position. For many context nodes, a walk of an axis stops where another walk was before. Thus `//div//span`,
@@ -7217,6 +7224,7 @@ An expression that reads a set for each node (`//a[. = //b]`) has the product of
 - `string-length`, `substring`, and `translate` count the characters of Unicode (section 3.6), not UTF-16 units.
 - An exception of the resolver goes to the caller. Chrome gives a `NamespaceError`.
 - An `Attr` object without an element cannot be the context: `NotSupportedError`.
+- The root of a path that starts at an attribute is the document (XPath 1.0, section 2). In Chrome, the attribute is the root.
 
 The namespace axis is always empty, as in Chrome. A variable (`$x`) is an empty string: the interfaces give no
 variables.
@@ -7366,7 +7374,8 @@ Implemented:
   order (`js::window::show_picker`): a control that the user can change, the origin, the action of the user, and the box of a `select`.
   In a document whose origin is not the origin of the page, only the file type and the color type have a picker.
   The call uses the action of the user (`Core::picker_spent`), also for a control without a picker. The page opens the picker after the
-  task (`Page::show_picker`): a date field without a box opens none, and a `select` opens its list.
+  task (`Page::show_picker`): a date field without a box opens none, and a `select` opens its list. A script can change the
+  type after the call, so the page examines the type again.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
   - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
     children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
@@ -7435,6 +7444,8 @@ Implemented:
   the entry list in Rust, put it into a `FormData`, and dispatch the event (`constructList` in `js/net.js`). The submission sends the
   list after the listeners. While the event runs, the form submits nothing, and `new FormData(form)` gives `InvalidStateError`
   (`js::net::constructing`; the state ends with the task). The method `dialog` gives the event too, as the standard says; Chrome gives none.
+  A listener can remove the form, and its actions can run other tasks: the page holds the form and the button until the submission
+  ends (`Page::holding`).
 - Form-associated custom elements take part in the entry list, in validation, and in reset (section 12, "Scripts and
   the DOM bindings").
 - Navigation: links, fragments with `:target`, cookies on documents and sub-resources, redirects (301, 302, 303, 307, 308),

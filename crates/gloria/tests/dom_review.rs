@@ -345,3 +345,161 @@ fn a_layout_for_each_hit_test_counts_as_steps() {
         assert!(got.is_err(), "{name}: {got:?}");
     }
 }
+
+/// The function of one document and the shadow root of another document: the layout is not the one of the root.
+#[test]
+fn a_shadow_root_of_another_document_gives_no_element() {
+    let mut h = harness("<!doctype html><div style='height:90px'>x</div><iframe id=f srcdoc='<div id=host style=height:90px></div>'></iframe>");
+    settle(&mut h);
+    let code = "{
+        const root = f.contentDocument.getElementById('host').attachShadow({ mode: 'open' }); root.innerHTML = '<b>text</b>';
+        const own = document.createElement('div').attachShadow({ mode: 'open' });
+        [ShadowRoot.prototype.elementsFromPoint.call(root, 20, 20).length, ShadowRoot.prototype.elementFromPoint.call(root, 20, 20), own.elementsFromPoint(20, 20).length,
+            root.elementsFromPoint(20, 20).length > 2, Document.prototype.elementsFromPoint.call(f.contentDocument, 20, 20).length].join();
+    }";
+    assert_eq!(js(&mut h, code), "0,,0,true,0");
+}
+
+// ---- The receivers and the arguments ----
+
+/// Each new member with a wrong `this`, a proxy, and an object with the prototype of the interface.
+#[test]
+fn a_member_with_a_wrong_receiver_is_an_error() {
+    let mut h = open(&format!("<link rel=stylesheet href={ORIGIN}/a.css><p id=p>"), |h| {
+        h.net.respond("GET", &format!("{ORIGIN}/a.css"), ScriptedResponse::new(200, "text/css", b""));
+    });
+    let code = "{
+        const entry = performance.getEntriesByType('resource')[0], result = document.evaluate('//p', document, null, 7), out = [];
+        const members = [[XPathResult, result], [XPathEvaluator, new XPathEvaluator()], [XPathExpression, new XPathEvaluator().createExpression('1')], [PerformanceResourceTiming, entry],
+            [FormDataEvent, new FormDataEvent('x', { formData: new FormData() })]];
+        for (const [C, good] of members) {
+            for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(C.prototype))) {
+                if (key === 'constructor' || (!d.get && typeof d.value !== 'function')) continue;
+                for (const bad of [undefined, null, {}, Object.create(C.prototype), new Proxy(good, {}), C.prototype, p, document, 1]) {
+                    try { const v = (d.get ?? d.value).call(bad, p, p, null); out.push(`${C.name}.${key}: ${v}`); } catch (e) { if (!(e instanceof TypeError)) out.push(`${C.name}.${key}: ${e}`); }
+                }
+            }
+        }
+        const element = ['ariaOwnsElements', 'ariaActiveDescendantElement'].map((k) => Object.getOwnPropertyDescriptor(Element.prototype, k));
+        const attempts = {
+            refs: () => element[0].get.call({}), ref: () => element[1].get.call(document), setRefs: () => element[0].set.call(new Proxy(p, {}), [p]), proxy: () => { p.ariaOwnsElements = [new Proxy(p, {})]; },
+            text: () => { p.ariaOwnsElements = [document.createTextNode('x')]; }, one: () => { p.ariaActiveDescendantElement = {}; }, notList: () => { p.ariaOwnsElements = 3; },
+            picker: () => HTMLInputElement.prototype.showPicker.call(p), select: () => HTMLSelectElement.prototype.showPicker.call(document.createElement('input')),
+            data: () => new FormData(p), submitter: () => new FormData(document.createElement('form'), p), points: () => Document.prototype.elementsFromPoint.call(p, 1, 1), shadow: () => ShadowRoot.prototype.elementsFromPoint.call(document, 1, 1),
+            entry: () => new PerformanceResourceTiming(), result: () => new XPathResult(), expression: () => new XPathExpression(), context: () => document.evaluate('1', {}), event: () => new FormDataEvent('x'), list: () => new FormDataEvent('x', { formData: {} }),
+        };
+        for (const [name, f] of Object.entries(attempts)) { try { f(); out.push(name); } catch (e) { if (!(e instanceof TypeError)) out.push(name + ' ' + e.name); } }
+        out.join('; ');
+    }";
+    assert_eq!(js(&mut h, code), "");
+}
+
+/// A script changes the prototypes of the usual classes. The interfaces do not see it.
+#[test]
+fn a_changed_prototype_gives_nothing_and_changes_nothing() {
+    let mut h = open(&format!("<link rel=stylesheet href={B}/a.css><p id=p><form id=f><input name=a value=1>"), |h| {
+        h.net.respond("GET", &format!("{B}/a.css"), ScriptedResponse::new(200, "text/css", b""));
+    });
+    let code = "{
+        const seen = [];
+        for (const key of [0, 1, 2, 3, 'name', 'entryType', 'ready', 'prefix']) Object.defineProperty(Object.prototype, key, { set(v) { seen.push(key); }, get() { return undefined; }, configurable: true });
+        for (const P of [Array.prototype, Map.prototype, WeakMap.prototype, String.prototype]) {
+            for (const key of Reflect.ownKeys(P)) {
+                const old = Object.getOwnPropertyDescriptor(P, key).value;
+                if (typeof old === 'function' && key !== 'constructor' && key !== Symbol.iterator) P[key] = function (...a) { seen[seen.length] = String(key); return Reflect.apply(old, this, a); };
+            }
+        }
+        seen.length = 0;
+        const r = document.evaluate('//x:p | //p', document, (x) => 'http://www.w3.org/1999/xhtml', 7); r.snapshotItem(0);
+        const it = document.evaluate('//p', document, null, 4); it.iterateNext(); it.invalidIteratorState;
+        performance.getEntriesByType('resource')[0].toJSON(); performance.getEntriesByType('resource')[0].transferSize;
+        document.elementsFromPoint(1, 1); p.ariaOwnsElements = [p]; p.ariaOwnsElements; p.ariaActiveDescendantElement = p;
+        f.onformdata = (e) => { e.formData; }; new FormData(f).get('a'); try { f.elements; document.createElement('input').showPicker(); } catch {}
+        const all = seen.length; String(all) + (all ? ' ' + seen[0] : '');
+    }";
+    assert_eq!(js(&mut h, code), "0");
+}
+
+// ---- The requests that a policy blocks ----
+
+#[test]
+fn a_blocked_request_gives_no_fact_of_its_redirect() {
+    let mut h = empty();
+    let (go, secret) = (format!("{ORIGIN}/go"), format!("{B}/secret?token=1"));
+    h.net.respond("GET", &format!("{ORIGIN}/"), ScriptedResponse::html("<!doctype html><script>0</script>").header("Content-Security-Policy", "connect-src 'self'"));
+    h.net.respond("GET", &go, ScriptedResponse::redirect(302, &secret));
+    h.net.respond("GET", &secret, ScriptedResponse::new(200, "text/plain", b"x").header("Access-Control-Allow-Origin", "*").header("Timing-Allow-Origin", "*"));
+    h.page.navigate(&format!("{ORIGIN}/"));
+    settle(&mut h);
+    js(&mut h, "globalThis.got = []; new PerformanceObserver((l) => got.push(...l.getEntries())).observe({ type: 'resource' }); for (const u of ['/go', 'http://b.test/direct']) fetch(u).catch(() => 0); 0");
+    settle(&mut h);
+    let all = js(&mut h, "JSON.stringify(got.concat(performance.getEntriesByType('resource')).map((e) => [e.name, e.responseStatus, e.transferSize, e.redirectStart, e.redirectEnd, e.contentType]))");
+    assert!(!all.contains("secret") && !all.contains("token"), "{all}");
+    assert!(!all.contains("302") && !all.contains("text/plain"), "{all}");
+    assert!(!h.net.requests().iter().any(|r| r.url.starts_with(B)), "the policy blocks the two requests");
+}
+
+// ---- FormData ----
+
+#[test]
+fn a_form_data_with_many_entries_stays_below_the_limits() {
+    let mut h = harness(DOC);
+    js(&mut h, "{ const f = document.createElement('form'); f.id = 'f'; for (let i = 0; i < 3000; i++) { const x = document.createElement('input'); x.name = 'n' + i; x.value = 'v'; f.append(x); } document.body.append(f); } 0");
+    stops(&mut h, "new FormData", "for (let i = 0; i < 100000; i++) new FormData(f)");
+    let mut h = harness(&format!("<!doctype html>{PLAIN}<form id=f method=post action=/n><input name=a></form>"));
+    h.page.set_message_limit(1 << 20);
+    js(&mut h, "f.onformdata = (e) => { const t = 'x'.repeat(1 << 16); for (let i = 0; i < 64; i++) e.formData.append('k', t); }; f.submit(); 0");
+    settle(&mut h);
+    assert_eq!(h.net.requests().len(), 0, "the body is above the limit of the messages");
+}
+
+/// A listener that always submits again, and one that navigates: the page comes to an end and follows the last navigation.
+#[test]
+fn a_listener_that_submits_again_or_navigates() {
+    let mut h = harness(&format!("<!doctype html>{PLAIN}<form id=f action=/n><input name=a value=1></form>"));
+    h.net.respond("GET", &format!("{ORIGIN}/other"), ScriptedResponse::html("other"));
+    js(&mut h, "globalThis.n = 0; f.onformdata = () => { if (n++ < 5000) { f.submit(); f.requestSubmit(); new FormData(document.createElement('form')); } }; f.submit(); 0");
+    settle(&mut h);
+    let urls: Vec<String> = h.net.requests().into_iter().map(|r| r.url).collect();
+    assert!(urls.len() <= 1, "one navigation: {urls:?}");
+}
+
+// ---- XPath and the documents ----
+
+/// The resolver of a script navigates, removes the frame of the context, or throws its own value.
+#[test]
+fn a_resolver_that_removes_the_document_is_safe() {
+    let mut h = harness("<!doctype html><p id=p>text</p><iframe id=f srcdoc='<i>in</i>'></iframe>");
+    settle(&mut h);
+    let code = "{
+        const d = f.contentDocument, w = f.contentWindow, i = d.querySelector('i'), out = [];
+        const kept = d.evaluate('//i', d, null, 7), iterator = d.evaluate('//i', d, null, 4);
+        out.push(d.evaluate('count(//i[self::i or self::x:i])', d, () => { f.remove(); return 'u'; }, 1).numberValue);
+        out.push(kept.snapshotItem(0) === i, iterator.iterateNext() === i, iterator.invalidIteratorState, document.evaluate('string(.)', i, null, 2).stringValue);
+        try { document.evaluate('//x:i', document, () => { throw p; }); } catch (e) { out.push(e === p); }
+        try { document.evaluate('//x:i', document, { lookupNamespaceURI: 1 }); } catch (e) { out.push(e.name); }
+        try { document.evaluate('//x:i', document, () => null); } catch (e) { out.push(e.name); }
+        document.adoptNode(i); out.push(kept.snapshotItem(0) === i, iterator.invalidIteratorState);
+        try { iterator.iterateNext(); } catch (e) { out.push(e.name); }
+        out.join();
+    }";
+    assert_eq!(js(&mut h, code), "1,true,true,false,in,true,TypeError,NamespaceError,true,true,InvalidStateError");
+}
+
+// ---- The memory of the timeline ----
+
+/// The entries are in the heap with their long names, also the ones for which no script asked.
+#[test]
+fn long_names_of_entries_stay_below_the_heap_limit() {
+    let mut h = harness(DOC);
+    js(&mut h, "0");
+    h.page.set_heap_limit(32 << 20);
+    let code = "performance.setResourceTimingBufferSize(1e9); new PerformanceObserver(() => 0).observe({ type: 'resource' }); const long = 'http://portal.test/?' + 'x'.repeat(1 << 19); for (let i = 0; i < 20; i++) fetch(long + (globalThis.k = (globalThis.k ?? 0) + 1)).catch(() => 0); 0";
+    let mut stopped = false;
+    for _ in 0..40 {
+        stopped |= h.page.eval(code).is_err();
+        settle(&mut h);
+        stopped |= h.page.take_events().iter().any(|e| matches!(e, PageEvent::OutOfMemory { .. }));
+    }
+    assert!(stopped, "the entries hold 400 MB");
+}

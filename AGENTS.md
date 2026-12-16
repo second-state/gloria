@@ -569,7 +569,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - XPath 1.0 is done (`crates/gloria/src/xpath/`, `js/xpath.js`; `docs/browser-design.md`, section 12, "XPath", has the
   rules, the limits, and the differences from Chrome; tests: `crates/gloria/tests/xpath.rs`, whose pages in
   `tests/xpath/` run in Chrome too). The evaluation calls no script. A new loop over nodes calls `Eval::work`, and a new
-  list calls `Eval::grow`.
+  list calls `Eval::grow`. A native function that finds an element by its ID calls `dom::id_element`, which counts its walk.
+  `tests/dom_review.rs` has the attack tests of a review of XPath, the resource timing, the hit list, `showPicker`, and `formdata`.
+- Rust code that reads a node after a task holds it (`Page::holding`): the actions of a listener run other tasks, and the collector
+  can free a removed node. `Page::dispatch_event` holds its target.
 - The hit test is the paint builder with a `HitState` (`paint::build::hit_test`, `hit_list`; `docs/browser-design.md`,
   section 7; tests: `crates/gloria/tests/elements_from_point.rs`). `elementsFromPoint` reads each layer of the same walk
   (`Core::hit_list`), so a new thing that the pointer can hit needs no other code. The owner of a pseudo-element gets the point.
