@@ -123,7 +123,8 @@ impl Builder<'_> {
     pub(super) fn parts(&mut self, f: &Fragment, pos: Point) {
         let Some(b) = f.as_box() else { return };
         let viewport = b.role == "viewport";
-        if b.inline || (b.style.visibility != Visibility::Visible && !viewport) {
+        // Most boxes end here: a box that does not clip its content has no parts.
+        if b.inline || !(viewport || (b.style.clips_overflow() && b.style.visibility == Visibility::Visible)) {
             return;
         }
         if let Some(h) = &self.hit {
