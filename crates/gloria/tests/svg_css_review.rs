@@ -279,3 +279,179 @@ fn the_parts_of_a_calculation_count() {
         });
     }
 }
+
+// The border between a file and the page.
+
+/// A file reads no state of the page. Each rect is lime if its selector or its value sees only the file.
+#[test]
+fn a_file_does_not_read_the_page() {
+    let bad = ["a:visited rect", "a:any-link:visited rect", ":hover", "rect:active", ":focus", ":focus-within rect", ":focus-visible", "html rect", "body rect", "img rect", ".page rect", ":host rect", ":host-context(*) rect", "::slotted(rect)", ":root:has(.page) rect", "#img rect", "svg:target rect", ":popover-open", ":modal", "a:link:hover rect", "* > svg rect", ":lang(de)", ":defined:hover", ":state(x)"];
+    let good = [
+        "rect { fill: var(--page, lime) }",
+        "@container (width > 1px) { rect { fill: red } } rect { fill: lime }",
+        "@container style(--page: red) { rect { fill: red } } rect { fill: lime }",
+        "@container page (width > 1px) { rect { fill: red } } rect { fill: lime }",
+        "rect { fill: lime; width: 50cqw; height: 50cqh; x: 0 }",
+        "rect { fill: var(--reg, lime) }",
+        "rect { fill: lime; width: 1rem } rect { width: calc(1.25rem) }",
+        "svg { color: lime } rect { fill: currentColor }",
+        "rect { fill: lime; animation: page 1s infinite }",
+        "rect { fill: light-dark(lime, red) }",
+        "@media (prefers-color-scheme: dark) { rect { fill: red } } rect { fill: lime }",
+    ];
+    let cases = bad.iter().map(|s| format!("rect {{ fill: lime }} {s} {{ fill: red }}")).chain(good.map(String::from)).collect::<Vec<_>>();
+    let page = "<html lang=de><style>@property --reg { syntax: '<color>'; inherits: true; initial-value: red } @keyframes page { from, to { fill: red } }
+        html { font-size: 2px; color: red; --page: red } rect { fill: red !important; width: 0 !important } .page { container: page / size; width: 100px; height: 30px }</style>";
+    let files: Vec<(String, String)> = cases.iter().enumerate().map(|(i, css)| (format!("/{i}.svg"), file(css, "<a href='http://a.test/page'><rect width='20' height='20'/></a>"))).collect();
+    let files: Vec<(&str, String)> = files.iter().map(|(p, f)| (&**p, f.clone())).collect();
+    let body: String = files.iter().map(|(p, _)| format!("<div class=page><a href={ORIGIN}/page><img id=img tabindex=0 src={p}></a></div>")).collect();
+    let mut h = load(&format!("{page}{body}"), &files);
+    run(&mut h, "e('img').focus()");
+    for (i, css) in cases.iter().enumerate() {
+        run(&mut h, &format!("document.images[{i}].focus(); document.images[{i}].scrollIntoView()"));
+        h.settle();
+        let y: f64 = run(&mut h, &format!("return '' + (document.images[{i}].getBoundingClientRect().top + 5)")).parse().unwrap();
+        h.moved(5.0, y as f32);
+        wait(&mut h, 50.0);
+        assert_eq!(centers(&h)[i], [0, 255, 0], "{css}");
+    }
+}
+
+/// A file changes nothing of the page: no registered property, no animation, no event, no font, no counter style.
+#[test]
+fn a_file_does_not_change_the_page() {
+    let css = "@property --reg { syntax: '<color>'; inherits: false; initial-value: red } @keyframes k { to { fill: lime; color: red } } @counter-style page { system: cyclic; symbols: XXXXXXXXXXXXXXXX }
+        @font-face { font-family: pagefont; src: url(/f.ttf) } @container (width > 0px) { p { color: red } } @layer page { p { color: red } } p, html, rect, * { color: red; --x: 1; animation: k 1s infinite; transition: all 1s; anchor-name: --a; position: fixed; left: anchor(--a left) }
+        @starting-style { * { color: blue } } @scope (html) { p { color: red } } :root { --reg: red; counter-reset: c 5; font-size: 90px; zoom: 3 }";
+    let read = "const p = document.getElementById('p'), s = getComputedStyle(p); return JSON.stringify([s.color, s.getPropertyValue('--reg'), s.fontSize, s.animationName, s.left, s.zoom, document.getAnimations().length, document.fonts.size, document.styleSheets.length, p.getBoundingClientRect().width, document.timeline.currentTime > 0, window.log])";
+    let page = "<script>log = []; for (const t of ['animationstart', 'animationend', 'animationiteration', 'animationcancel', 'transitionrun', 'transitionstart', 'transitionend', 'error']) addEventListener(t, e => log.push(e.type), true)</script>
+        <style>ol { list-style: page; font-family: pagefont }</style><p id=p style='width:min-content'>abc</p><ol><li>x</ol>";
+    let mut results = Vec::new();
+    for images in ["", "<img src=/a.svg><div style='width:20px;height:20px;background:url(/a.svg);mask:url(/a.svg)'></div><input type=image src=/a.svg><svg width=20 height=20><image href=/a.svg width=20 height=20 /></svg>"] {
+        let mut h = load(&format!("{page}{images}"), &[("/a.svg", file(css, "R"))]);
+        (0..5).for_each(|_| _ = wait(&mut h, 400.0));
+        let texts: Vec<String> = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Text { text, .. } = i { Some(format!("{text:?}")) } else { None }).collect();
+        let urls: Vec<String> = h.net.take_requests().into_iter().map(|r| r.url).filter(|u| !u.ends_with("a.svg")).collect();
+        results.push((run(&mut h, read), texts, urls));
+    }
+    println!("{:?}", results[0]);
+    assert_eq!(results[0], results[1]);
+}
+
+// The links in the copies of `use` elements.
+
+/// The link at a point follows the transforms, the clip paths, and the copies around it. A copy of a copy has an end.
+#[test]
+fn the_link_at_a_point_of_a_copy() {
+    let a = "<a id=l href='#x'><rect width=20 height=20 /></a>";
+    let b = "<a href='#y'><rect x=40 width=20 height=20 /></a>";
+    for (what, content, points) in [
+        ("transform", format!("<defs>{a}</defs><use href='#l' transform='translate(100 50) rotate(45) scale(2)'/>"), vec![((10.0, 10.0), ""), ((100.0, 80.0), "#x"), ((100.0, 45.0), "")]),
+        ("nested transform", format!("<defs><g id=g transform='scale(2)'>{a}{b}</g><use id=v href='#g' x=10 /></defs><use href='#v' y=30 transform='scale(.5)'/>"), vec![((4.0, 20.0), ""), ((10.0, 20.0), "#x"), ((50.0, 20.0), "#y"), ((35.0, 20.0), "")]),
+        ("clip path", format!("<defs><g id=g>{a}{b}</g><clipPath id=c><rect x=50 width=50 height=9 /></clipPath></defs><use href='#g' clip-path='url(#c)'/>"), vec![((5.0, 5.0), ""), ((55.0, 5.0), "#y"), ((55.0, 15.0), ""), ((45.0, 5.0), "")]),
+        ("clip path of the link", format!("<defs><g id=g style='clip-path:circle(5px at 10px 10px)'>{a}</g></defs><use href='#g'/>"), vec![((10.0, 10.0), "#x")]),
+        ("covered", format!("<defs><g id=g>{a}<rect width=10 height=20 /></g></defs><use href='#g'/>"), vec![((5.0, 5.0), ""), ((15.0, 5.0), "#x")]),
+        ("covered, no events", format!("<defs><g id=g>{a}<rect width=10 height=20 pointer-events=none /></g></defs><use href='#g'/>"), vec![((5.0, 5.0), "#x")]),
+        ("symbol", format!("<symbol id=g viewBox='0 0 60 20'>{a}{b}</symbol><use href='#g' x=50 width=120 height=40 />"), vec![((60.0, 10.0), "#x"), ((140.0, 10.0), "#y"), ((100.0, 10.0), "")]),
+        ("link in a link", format!("<defs><g id=g><a href='#z'>{a}</a></g></defs><use href='#g'/>"), vec![((5.0, 5.0), "#x")]),
+        ("cycle", format!("<defs><g id=g>{a}<use href='#g' x=50 /></g></defs><use href='#g'/>"), vec![((5.0, 5.0), "#x"), ((150.0, 5.0), "")]),
+        ("hidden link", "<defs><g id=g><a href='#x' visibility=hidden><rect width=20 height=20 /></a></g></defs><use href='#g'/>".into(), vec![((5.0, 5.0), "")]),
+        ("two copies", format!("<defs>{a}</defs><use href='#l'/><use href='#l' x=100 />"), vec![((5.0, 5.0), "#x"), ((105.0, 5.0), "#x"), ((60.0, 5.0), "")]),
+    ] {
+        for ((x, y), hash) in points {
+            let mut h = load(&format!("<style>body {{ margin: 0 }}</style><svg width=300 height=200 style='display:block'>{content}</svg>"), &[]);
+            h.click(x, y);
+            h.settle();
+            assert_eq!(run(&mut h, "return location.hash"), hash, "{what} {x},{y}");
+        }
+    }
+}
+
+/// A listener of an event of the click changes the link, the copy, or the document. The click never follows a link that is
+/// not there before the `click` event, and an event of a script is never a click in the copy.
+#[test]
+fn a_listener_changes_the_link_of_a_copy() {
+    let body = "<style>body { margin: 0 }</style><svg id=s width=300 height=200 style='display:block'><defs><a id=l href='#x'><rect width=20 height=20 /></a><a id=m href='#m'><rect width=20 height=20 /></a></defs><use id=u href='#l'/></svg><iframe id=f></iframe>";
+    for (script, hash) in [
+        ("e('u').onmousedown = () => e('l').remove()", ""),
+        ("e('u').onmouseup = () => e('u').setAttribute('href', '#m')", "#m"),
+        ("e('u').onmouseup = () => e('u').remove()", ""),
+        ("e('u').onclick = () => e('l').setAttribute('href', '#z')", "#z"),
+        ("e('u').onclick = () => e('l').removeAttribute('href')", ""),
+        ("e('u').onclick = () => { const l = e('l'); e('f').contentDocument.adoptNode(l); e('f').remove() }", "#x"),
+        ("e('u').onclick = () => { e('s').innerHTML = ''; document.body.textContent = '' }", "#x"),
+        ("e('u').onclick = ev => { ev.target.onclick = null; e('m').dispatchEvent(new MouseEvent('click')); ev.preventDefault() }", "#m"),
+        // An inner click in the listener does not take the link.
+        ("e('u').onclick = ev => { e('u').onclick = null; e('u').dispatchEvent(new MouseEvent('click', { bubbles: true })); ev.preventDefault() }", ""),
+        ("e('u').onmouseup = () => { e('u').dispatchEvent(new MouseEvent('click', { bubbles: true })); e('u').remove() }", ""),
+        ("e('u').onclick = ev => { if (!ev.isTrusted) throw 1 }", "#x"),
+        ("e('u').setAttribute('tabindex', 0); e('u').onfocus = () => e('l').remove()", ""),
+    ] {
+        let mut h = load(body, &[]);
+        run(&mut h, script);
+        h.click(5.0, 5.0);
+        h.settle();
+        assert_eq!(run(&mut h, "return location.hash"), hash, "{script}");
+        wait(&mut h, 100.0);
+    }
+}
+
+/// A link that a listener gives to another document acts as a link without a copy.
+#[test]
+fn a_listener_gives_the_link_of_a_copy_to_a_frame() {
+    let link = "<a id=l href='#x'><rect width=20 height=20 /></a>";
+    let results = [format!("<defs>{link}</defs><use id=u href='#l'/>"), format!("<g id=u>{link}</g>")].map(|content| {
+        ["", "; e('f').remove()"].map(|then| {
+            let mut h = load(&format!("<style>body {{ margin: 0 }}</style><svg width=300 height=200 style='display:block'>{content}</svg><iframe id=f></iframe>"), &[]);
+            run(&mut h, &format!("e('u').onclick = () => {{ e('f').contentDocument.adoptNode(e('l')){then} }}"));
+            h.click(5.0, 5.0);
+            h.settle();
+            run(&mut h, "return location.hash + ' ' + document.getElementById('f')?.contentDocument.URL")
+        })
+    });
+    assert_eq!(results[0], results[1]);
+    println!("{results:?}");
+}
+
+/// A copied link has the limits of its document.
+#[test]
+fn a_copied_link_in_a_sandbox() {
+    for (sandbox, href, ran) in [("", "javascript:parent.ran=1;void 0", "1"), ("sandbox='allow-same-origin'", "javascript:parent.ran=1;void 0", "0"), ("sandbox='allow-same-origin allow-scripts'", "javascript:parent.ran=1;void 0", "1")] {
+        for key in [false, true] {
+            let mut h = load(&format!("<script>ran = 0</script><style>body {{ margin: 0 }} iframe {{ border: 0 }}</style><iframe {sandbox} srcdoc=\"<style>body {{ margin: 0 }}</style><svg width=99 height=99><defs><a id=l target=_self href='{href}'><rect width=20 height=20 /></a></defs><use href='#l'/></svg>\"></iframe>"), &[]);
+            if key {
+                h.key("Tab");
+                h.key("Enter");
+            } else {
+                h.click(5.0, 5.0);
+            }
+            h.settle();
+            assert_eq!(run(&mut h, "return String(ran)"), ran, "{sandbox} {key}");
+        }
+    }
+    let mut h = load("<style>body { margin: 0 } iframe { border: 0 }</style><iframe sandbox='allow-scripts allow-popups-to-escape-sandbox' srcdoc=\"<style>body { margin: 0 }</style><svg width=99 height=99><defs><a id=l target=_top href='http://a.test/'><rect width=20 height=20 /></a></defs><use href='#l'/></svg>\"></iframe>", &[]);
+    h.click(5.0, 5.0);
+    h.settle();
+    assert_eq!(run(&mut h, "return location.pathname"), "/page");
+}
+
+/// The order of the focus, and the trees of the copies.
+#[test]
+fn the_focus_order_of_copies() {
+    let svg = |content: &str| format!("<svg width=20 height=20>{content}</svg>");
+    for (what, body, order) in [
+        ("order", format!("<button id=a></button>{}<button id=b></button>", svg("<defs><a id=l href='#x'><rect width=9 height=9 /></a></defs><use id=u href='#l'/><use id=v href='#none'/><use id=w href='#l'/><a id=k href='#k'><rect width=9 height=9 /></a>")), "a,u,w,k,b"),
+        ("tabindex", format!("<button id=a></button>{}", svg("<defs><a id=l href='#x'><rect width=9 height=9 /></a></defs><use id=u href='#l' tabindex=-1 /><use id=w href='#l' tabindex=3 />")), "w,a"),
+        ("inert", format!("<button id=a></button><div inert>{}</div>", svg("<defs><a id=l href='#x'><rect width=9 height=9 /></a></defs><use id=u href='#l'/>")), "a"),
+        ("not rendered", format!("<button id=a></button>{}", svg("<defs><a id=l href='#x'><rect width=9 height=9 /></a><use id=u href='#l'/></defs><g style='display:none'><use id=v href='#l'/></g>")), "a"),
+        ("another tree", format!("<button id=a></button>{}<div><template shadowrootmode=open>{}</template></div>", svg("<defs><a id=l href='#x'><rect width=9 height=9 /></a></defs>"), svg("<use id=u href='#l'/>")), "a"),
+    ] {
+        let mut h = load(&body, &[]);
+        let count = order.split(',').count();
+        let ids: Vec<String> = (0..count).map(|_| {
+            h.key("Tab");
+            run(&mut h, "let a = document.activeElement; while (a.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a.id")
+        }).collect();
+        assert_eq!(ids.join(","), order, "{what}");
+    }
+}
