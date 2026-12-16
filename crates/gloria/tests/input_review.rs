@@ -272,6 +272,25 @@ fn a_popstate_listener_that_navigates_does_not_stop_the_page() {
     }
 }
 
+/// The page does the navigation of a `popstate` listener after the events of the navigation before it, not in them.
+/// Thus each event comes, the stack does not grow, and `pump` ends.
+#[test]
+fn a_navigation_of_a_popstate_listener_is_no_recursion() {
+    let mut h = open("<script>var n = 0, log = [];
+        addEventListener('popstate', () => { if (n < 3) log.push('pop' + n); if (++n <= 1000) location.hash = '#' + n; });
+        addEventListener('hashchange', () => { if (n < 3) log.push('hash' + n); });</script>", &[]);
+    h.page.eval("location.hash = 'a'; 0").unwrap();
+    let after_one = h.page.eval("n").unwrap().parse::<u32>().unwrap();
+    assert!((1..=100).contains(&after_one), "{after_one}");
+    for _ in 0..20 {
+        if h.page.pump().next_timer.is_none() {
+            break;
+        }
+    }
+    assert_eq!(h.page.eval("n").unwrap(), "1001");
+    assert_eq!(h.page.eval("log.join()").unwrap(), "pop0,hash1,pop1,hash2,pop2");
+}
+
 /// Each move of the mouse has six kinds of events. The page makes no object for them if nothing listens, and it
 /// gives them to a listener that comes later, also to one in a shadow tree or an attribute.
 #[test]

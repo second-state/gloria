@@ -127,7 +127,9 @@ fn each_call_with_a_large_input_counts_its_work() {
         let start = Instant::now();
         let ended = h.page.eval(&format!("globalThis.count = 0; for (; count < 1000; count++) {call}; 0"));
         // 20 million steps are about 0.1 s. `S.copyBuffer` is slower than its steps.
-        assert!(start.elapsed() < Duration::from_secs(5), "{call}: {:?}", start.elapsed());
+        // The ciphers and the hashes of a debug build are much slower.
+        let limit = if cfg!(debug_assertions) { 60 } else { 5 };
+        assert!(start.elapsed() < Duration::from_secs(limit), "{call}: {:?}", start.elapsed());
         assert!(ended.is_err(), "{call}: 1000 calls need less than 20 million steps");
     }
 }

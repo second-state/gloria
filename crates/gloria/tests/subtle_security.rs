@@ -280,7 +280,9 @@ fn the_work_of_an_operation_counts_as_steps_of_the_task() {
         h.page.take_log();
         let start = Instant::now();
         let _ = h.page.eval(&format!("globalThis.count = 0; for (; count < 1e6; count++) {call}; 0"));
-        assert!(start.elapsed() < Duration::from_secs(30), "{call}: {:?}", start.elapsed());
+        // The ciphers and the hashes of a debug build are much slower.
+        let limit = if cfg!(debug_assertions) { 300 } else { 30 };
+        assert!(start.elapsed() < Duration::from_secs(limit), "{call}: {:?}", start.elapsed());
         let count: f64 = h.page.eval("count").unwrap().parse().unwrap();
         assert!((1.0..1000.0).contains(&count), "{call}: {count}");
     }

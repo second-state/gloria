@@ -5702,7 +5702,9 @@ Implemented:
 - `isTrusted` is true for each event that the page makes, also when a function of the bindings dispatches it: such a
   function uses `S.dispatch`, never `dispatchEvent`. The event of `element.click()` is not trusted. A navigation to a
   fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
-  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A method that dispatches a
+  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
+  of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
+  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. A method that dispatches a
   trusted event checks the interface of `this`, and `initEvent` makes an event not trusted (tests:
   `crates/gloria/tests/input_review.rs`).
 

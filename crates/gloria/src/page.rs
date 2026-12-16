@@ -870,6 +870,7 @@ frame_core! {
     time_origin: f64 = 0.0,
     parser: Option<DocumentParser> = None,
     actions: VecDeque<Action> = VecDeque::new(),
+    acting: bool = false,
     dynamic_scripts: Vec<NodeId> = Vec::new(),
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     referrer: String = String::new(),
@@ -899,6 +900,9 @@ frame_core! {
 
 /// The largest number of `@import` steps from a sheet of the document.
 const MAX_IMPORT_DEPTH: u32 = 8;
+/// The largest number of actions (`Action`) that the page does after one task. The others wait for the next `pump`:
+/// a listener that navigates to a fragment for each `popstate` event would not let the page end.
+const MAX_ACTIONS: usize = 100;
 
 /// The default number of interpreter steps for one task (one script, one callback of a timer, one event).
 pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
@@ -1242,6 +1246,8 @@ pub(crate) struct Core {
     /// `document.write` gives its text to the parser while a script runs.
     pub(crate) parser: Option<DocumentParser>,
     pub(crate) actions: VecDeque<Action>,
+    /// `Page::frame_work` does the actions now.
+    pub(crate) acting: bool,
     /// The `script` elements that a script put into the document and that the page must load or run.
     pub(crate) dynamic_scripts: Vec<NodeId>,
     pub(crate) task: Option<Task>,
@@ -2945,6 +2951,7 @@ impl Page {
             time_origin,
             parser: None,
             actions: VecDeque::new(),
+            acting: false,
             dynamic_scripts: Vec::new(),
             task: None,
             history_length: 0,
@@ -3332,8 +3339,18 @@ impl Page {
         if !unloading {
             self.drop_discarded_entries();
         }
+        // An event of an action runs a task, and the task can ask for an action. The outer loop does it, so a
+        // listener that navigates again and again does not make the stack grow. While the document unloads, the
+        // actions of its listeners run here: a navigation has no effect then.
+        if self.c.acting && !unloading {
+            return;
+        }
+        let outer = self.c.acting;
         let mut kept = VecDeque::new();
-        while let Some(action) = self.c.actions.pop_front() {
+        for _ in 0..MAX_ACTIONS {
+            let Some(action) = self.c.actions.pop_front() else { break };
+            // An action can give the frame another document, with another `Core`.
+            self.c.acting = true;
             match action {
                 action @ Action::PushState { .. } if unloading => kept.push_back(action),
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
@@ -3362,6 +3379,8 @@ impl Page {
                 Action::ReportValidity(node, message) => self.show_validation(node, message),
             }
         }
+        self.c.acting = outer;
+        kept.append(&mut self.c.actions);
         self.c.actions = kept;
     }
 
@@ -4167,7 +4186,8 @@ impl Page {
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
             let effect_timer = page.c.animator.next_wake().map(|t| page.c.time.wake_for(t));
-            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
+            let actions = (!page.c.actions.is_empty()).then(|| page.c.clock_now());
+            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, actions].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
