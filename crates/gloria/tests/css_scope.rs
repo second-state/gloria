@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{harness, Harness};
+use common::{harness, limit, Harness};
 
 fn eval(h: &mut Harness, js: &str) -> String {
     h.page.eval(js).unwrap_or_else(|e| panic!("{js}: {e}"))
@@ -155,7 +155,7 @@ fn nested_scopes_have_a_bounded_cost() {
     let start = std::time::Instant::now();
     let mut h = harness(&html);
     assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('p')).zIndex"), "3");
-    assert!(start.elapsed().as_secs_f64() < 20.0, "{:?}", start.elapsed());
+    assert!(start.elapsed() < limit(20), "{:?}", start.elapsed());
 }
 
 #[test]

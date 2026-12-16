@@ -3,25 +3,17 @@
 
 mod common;
 
-use common::{empty, harness, Harness, PLAIN};
+use common::{empty, harness, limit, Harness, PLAIN};
 use gloria::find::FindOptions;
 use gloria::host::ScriptedResponse;
 use gloria::navigate::PageEvent;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const A: &str = "http://a.test";
 const B: &str = "http://b.test";
 
 fn js(h: &mut Harness, code: &str) -> String {
     h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"))
-}
-
-/// The limit of a time. The code of a debug build is many times slower, and a test with GC stress has no limit.
-fn limit(seconds: u64) -> Duration {
-    if stress() {
-        return Duration::MAX;
-    }
-    Duration::from_secs(seconds * if cfg!(debug_assertions) { 20 } else { 1 })
 }
 
 fn stress() -> bool {

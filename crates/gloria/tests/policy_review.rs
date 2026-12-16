@@ -216,7 +216,7 @@ fn a_long_policy_takes_little_time() {
         let mut h = page(&policy, "<img src=http://b.test/i.svg><img src=http://b.test/j.svg>", &[]);
         eval(&mut h, "for (let i = 0; i < 50; i++) new Image().src = 'http://b.test/' + i");
     }
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    assert!(start.elapsed() < common::limit(20), "{:?}", start.elapsed());
 }
 
 #[test]

@@ -2088,7 +2088,7 @@ sizes with the axes exchanged.
 element if no `body` element is there (section 8 of the specification). The viewport, the initial containing
 block, and the box of the root element have it. The fragment of the viewport keeps the size of the viewport, and
 the content overflows at the block end: a `vertical-rl` document scrolls to the left with negative offsets
-("Overflow and scrolling"). `scrollIntoView` reads the writing mode of each scrollport.
+("Overflow and scrolling"). `scrollIntoView` reads the writing mode of the element.
 
 **Orthogonal flows.** A block container, a flex container, a grid, or a table whose writing mode is not the
 writing mode of the formatting context around it gets a second box in `tree::modes`: `BoxKind::Orthogonal`
@@ -2461,10 +2461,22 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   `overflow: visible` computes to `auto`. An `input` has no scroll bar. The caret moves the offset at the next paint;
   Chrome moves it in the call of the script. The values are the values of Chrome
   (`crates/gloria-ref/tests/chrome/textarea.html`); `clientWidth` of an `input` has its padding, and in Chrome it has not.
-- `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
-  `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
-  `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. A box with
-  `position: fixed` gets no special case.
+- `Core::show_rect` (`scroll.rs`) is the one function that scrolls so that a place shows. `scrollIntoView`, the focus, a
+  fragment, the caret, and the text search use it. It moves each scroll container around the element, from the inside
+  to the outside, and then the viewport. It follows the containing blocks: a container that does not move the element
+  does not scroll, and the viewport does not scroll for a box with `position: fixed`.
+  - `block` and `inline` of `scrollIntoView` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
+    `nearest`. The axes are the ones of the element, as in Chrome.
+  - The focus and the text search move a place to the center if no part of it shows, and to the nearest edge if a part
+    shows. `focus()` scrolls before the `focus` event, and `preventScroll` stops it. A popover or a dialog that closes
+    gives the focus back without a scroll.
+  - The documents around a frame scroll at the next `pump` (`Page::show_around`); in Chrome they scroll in the call. A
+    script moves only the documents with the origin of its frame. The focus of the user and the caret move each document
+    in which the frame has the focus. In Chrome, `scrollIntoView` in a frame of another origin
+    scrolls the page too, and `focus()` there does nothing before an action of the user.
+  - The transforms of the ancestors do not change the place.
+  - The values are the values of Chrome (`crates/gloria-ref/tests/chrome/show-element.html`); the tests for frames are
+    in `crates/gloria/tests/show_element.rs`.
 - The display list has the scroll bars (`Builder::bars` in `paint/build/parts.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{empty, harness, Harness, ORIGIN};
+use common::{empty, harness, limit, Harness, ORIGIN};
 use gloria::host::ScriptedResponse;
 use gloria::page::{DomEvent, LogLevel};
 
@@ -223,5 +223,5 @@ fn a_form_with_deep_fieldsets_is_not_slow() {
     )
     .expect("the script");
     assert_eq!(r, "2001,true,true,b,true");
-    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    assert!(start.elapsed() < limit(30), "{:?}", start.elapsed());
 }

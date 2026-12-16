@@ -148,7 +148,7 @@ fn focus_area(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn focus_any(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     if vm.is_connected(el) {
-        super::events::set_focus(vm, Some(el), false)?;
+        super::events::script_focus(vm, el, false)?;
     }
     Ok(Value::UNDEFINED)
 }

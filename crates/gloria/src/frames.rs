@@ -22,6 +22,7 @@ use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::{Url, MAX_URL_LEN};
 use crate::page::{ColorScheme, Core, Creator, CrossMessage, Initiator, Later, DocOrigin, FrameCore, FrameRec, InputEvent, LogLevel, Page, Phase, Prefs, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::scroll::{Around, Intent};
 use crate::worker::Home;
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
@@ -1305,6 +1306,30 @@ impl Page {
         let focus = self.dom.document_data().focus?;
         let me = self.frame;
         self.c.frames.iter().find(|f| f.element == focus && f.parent == me && f.realm.is_some()).map(|f| (f.id, f.element))
+    }
+
+    /// Scrolls the documents around the current frame, so that the place shows that the frame scrolled to.
+    pub(crate) fn show_around(&mut self) {
+        let Some(mut shown) = self.c.shown.take() else { return };
+        let (mut id, origin) = (self.frame, self.c.origin.clone());
+        // The tree of the frames has no circle, and each step goes to the parent.
+        while let Some((parent, element)) = self.c.frames.iter().find(|f| f.id == id).map(|f| (f.parent, f.element)) {
+            let next = self.in_frame(parent, |page| {
+                let focus = page.dom.document_data().focus == Some(element);
+                let go = page.c.origin.same(&origin) || shown.around == Around::All || (shown.around == Around::Focus && focus);
+                let frame = page.box_of(element).filter(|_| go)?;
+                if focus {
+                    // The place in the frame is more exact than the frame.
+                    page.input.reveal_focus = false;
+                }
+                let (slot, content) = (page.dom.layout_rect(element)?, frame.content());
+                let rect = shown.rect.translate(slot.x + content.x - frame.rect.x, slot.y + content.y - frame.rect.y);
+                page.c.show_rect(&mut page.dom, element, rect, shown.how, shown.behavior, Intent::End, shown.around);
+                Some(page.c.shown.take())
+            });
+            let Some(Some(Some(next))) = next else { return };
+            (shown, id) = (next, parent);
+        }
     }
 
     /// This frame or a child frame in which the pointer drags a scroll bar or a resize handle, and the place of its

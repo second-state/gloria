@@ -244,6 +244,99 @@ fn without(r: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
     Rect::new(r.x + left, r.y + top, (r.width - left - right).max(0.0), (r.height - top - bottom).max(0.0))
 }
 
+/// One axis of a scroll that shows a rectangle: the new scroll offset. `start` and `size` give the place of the element in the
+/// coordinates of the scroll offset, `view` is the size of the scrollport, and `now` is the current offset.
+/// `how` is 0 for the left or the top edge, 1 for the center, 2 for the right or the bottom edge, and 3 for
+/// the nearest edge. 4 is the rule of Chrome for the focus and for the text search: the center if no part of the
+/// rectangle shows, and the nearest edge if a part shows.
+fn into_view(how: u8, start: f32, size: f32, view: f32, now: f32) -> f32 {
+    match how {
+        0 => start,
+        1 => start + (size - view) / 2.0,
+        2 => start + size - view,
+        4 if (start < now || start + size > now + view) && (start + size <= now || start >= now + view) => start + (size - view) / 2.0,
+        _ => {
+            let (before, after) = (start < now, start + size > now + view);
+            // CSSOM View, "scroll a target into view": an element that is larger than the scrollport and that
+            // fills it does not move.
+            if before == after {
+                now
+            } else if (before && size <= view) || (after && size > view) {
+                start
+            } else {
+                start + size - view
+            }
+        }
+    }
+}
+
+/// The alignments of a scroll on the horizontal axis and on the vertical axis (`into_view`).
+pub(crate) type Align = (u8, u8);
+
+/// The center if no part shows, and the nearest edge if a part shows, on both axes.
+pub(crate) const IF_NEEDED: Align = (4, 4);
+/// The nearest edge on both axes.
+pub(crate) const NEAREST: Align = (3, 3);
+
+/// The alignments for the block axis and the inline axis of an element: 0 for `start`, 1 for `center`, 2 for `end`, and
+/// 3 for `nearest`. The axes are the ones of the element in each container, as in Chrome.
+pub(crate) fn aligned(dom: &Dom, n: NodeId, block: u8, inline: u8) -> Align {
+    let (mode, rtl) = dom.style(n).map_or((Mode::Htb, false), |s| (Mode::of(s.writing_mode), s.direction == Direction::Rtl));
+    let flip = |how: u8, yes: bool| match how {
+        0 if yes => 2,
+        2 if yes => 0,
+        other => other,
+    };
+    match mode {
+        Mode::Htb => (flip(inline, rtl), block),
+        Mode::Vrl => (flip(block, true), flip(inline, rtl)),
+        Mode::Vlr => (block, flip(inline, rtl)),
+        Mode::Slr => (block, flip(inline, !rtl)),
+    }
+}
+
+/// The documents around a frame that scroll too, so that a place in the frame shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Around {
+    /// A script asked: only the documents with the origin of the frame.
+    SameOrigin,
+    /// The user works in the element with the focus: the document of another origin too, if the frame has the focus.
+    Focus,
+    /// The host asked.
+    All,
+}
+
+/// A rectangle of a frame that the documents around the frame must show (`Page::show_around`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shown {
+    /// The place in the viewport of the frame.
+    pub rect: Rect,
+    pub how: Align,
+    pub behavior: Behavior,
+    pub around: Around,
+}
+
+/// The element whose box is, or contains, the containing block of an element. `None` is the viewport. The second value is
+/// true if the element has `position: fixed`.
+pub(crate) fn containing_block(dom: &Dom, n: NodeId) -> (Option<NodeId>, bool) {
+    let position = dom.style(n).map_or(Position::Static, |s| s.position);
+    // The box of an element of the top layer is a child of the viewport.
+    let top = dom.state(n).intersects(crate::dom::ElementState::TOP_LAYER);
+    let mut cur = dom.flat_parent_element(n).filter(|_| !top);
+    while let Some(p) = cur {
+        let found = match position {
+            Position::Fixed => dom.contains_fixed(p),
+            Position::Absolute => dom.contains_absolute(p),
+            _ => true,
+        };
+        if found {
+            break;
+        }
+        cur = dom.flat_parent_element(p);
+    }
+    (cur, position == Position::Fixed)
+}
+
 /// The time of a smooth scroll in milliseconds. A long scroll is faster, and no scroll is longer than 1.5 seconds.
 /// The times are near the ones of Chrome.
 fn duration(from: Point, to: Point) -> f64 {
@@ -401,6 +494,53 @@ impl Core {
         // The task of now can remove the element and collect. The next tasks read `held_nodes`.
         dom.document_data_mut().pinned.extend(target);
         steps
+    }
+
+    /// Scrolls so that an element shows: its box with `scroll-margin`, or its place in the drawing of an `svg` element. The
+    /// layout must be current. Returns the steps of `move_scroll`.
+    pub(crate) fn show_element(&mut self, dom: &mut Dom, n: NodeId, how: Align, behavior: Behavior, intent: Intent, around: Around) -> u64 {
+        let Some(rect) = dom.layout_rect(n).or_else(|| Some(self.svg_rect(dom, n)?.0?.1)) else { return 0 };
+        let rect = dom.style(n).map_or(rect, |s| with_margin(s, rect));
+        self.show_rect(dom, n, rect, how, behavior, intent, around)
+    }
+
+    /// Scrolls each scroll container around a node, and then the viewport, so that a rectangle of the layout shows. The
+    /// rectangle has no scroll offset. The documents around the frame follow in `Page::show_around`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show_rect(&mut self, dom: &mut Dom, n: NodeId, rect: Rect, how: Align, behavior: Behavior, intent: Intent, around: Around) -> u64 {
+        let (mut rect, mut steps, mut at) = (rect, 0, n);
+        // The part of the rectangle that shows in a container with a new offset, at its place after the scroll. All of it, if
+        // no part shows.
+        let moved = |rect: Rect, port: Rect, to: Point| {
+            let rect = rect.translate(-to.x, -to.y);
+            Some(rect.intersect(&port)).filter(|r| r.width > 0.0 && r.height > 0.0).unwrap_or(rect)
+        };
+        let fixed = loop {
+            let (next, fixed) = containing_block(dom, at);
+            let Some(p) = next else { break fixed };
+            at = p;
+            let Some(style) = dom.style(p).filter(|s| s.scrolls()).cloned() else { continue };
+            let Some(port) = self.snapport(dom, Some(p), &style) else { continue };
+            let now = dom.scroll_offset(p);
+            let to = Point::new(into_view(how.0, rect.x - port.x, rect.width, port.width, now.x), into_view(how.1, rect.y - port.y, rect.height, port.height, now.y));
+            steps += self.move_scroll(dom, Some(p), to, behavior, intent);
+            rect = moved(rect, port, self.destination(dom, Some(p)));
+        };
+        // A box with `position: fixed` does not move with the viewport.
+        if !fixed {
+            let (port, now) = (self.view_port(dom), self.view_scroll());
+            let to = Point::new(into_view(how.0, rect.x - port.x, rect.width, port.width, now.x), into_view(how.1, rect.y - port.y, rect.height, port.height, now.y));
+            steps += self.move_view(dom, to, behavior, intent);
+            let to = self.destination(dom, None);
+            rect = moved(rect, Rect::new(0.0, 0.0, self.viewport.width, self.viewport.height), to);
+        }
+        self.shown = (self.frame_id != 0).then_some(Shown { rect, how, behavior, around });
+        steps
+    }
+
+    /// The scroll offset of a container at the end of its smooth scroll.
+    fn destination(&self, dom: &Dom, target: Option<NodeId>) -> Point {
+        self.motion.smooth.iter().find(|s| s.target == target).map_or_else(|| self.scroll_offset_of(dom, target), |s| s.to)
     }
 
     /// Puts the end of a scroll at a snap position, and records its areas.

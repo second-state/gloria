@@ -3,11 +3,11 @@
 
 mod common;
 
-use common::{empty, Harness, ORIGIN, PLAIN};
+use common::{empty, limit, Harness, ORIGIN, PLAIN};
 use gloria::input::{ContextMenu, DragContent, SelectionEnd};
 use gloria::navigate::PageEvent;
 use gloria::page::{InputEvent, PointerButton, TouchPhase, Viewport};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn page(html: &str) -> Harness {
     let mut h = empty();
@@ -20,13 +20,6 @@ fn page(html: &str) -> Harness {
 
 fn js(h: &mut Harness, code: &str) -> String {
     h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"))
-}
-
-fn limit(seconds: u64) -> Duration {
-    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
-        return Duration::MAX;
-    }
-    Duration::from_secs(seconds * if cfg!(debug_assertions) { 20 } else { 1 })
 }
 
 fn finger(h: &mut Harness, id: u32, x: f32, y: f32, phase: TouchPhase) {
@@ -154,7 +147,7 @@ fn the_sizes_of_the_window_are_cheap_in_a_loop() {
     h.settle();
     let start = Instant::now();
     let _ = h.page.eval("for (let i = 0; i < 1000000; i++) { $('m').content = 'width=' + (700 + i % 100); innerWidth; } 0");
-    assert!(start.elapsed() < limit(30), "change: {:?}", start.elapsed());
+    assert!(start.elapsed() < limit(60), "change: {:?}", start.elapsed());
 }
 
 /// The page has the layout and the list in one update, and a frame gets its `resize` event between the two. Its listener

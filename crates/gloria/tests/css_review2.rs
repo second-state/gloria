@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{empty, harness, Harness};
+use common::{empty, harness, limit, Harness};
 use gloria::host::{
     FixedText, FontError, FontFormats, FontId, FontMetrics, FontQuery, ManualClock, ScriptedNetwork, ScriptedResponse, TestEntropy, TextHost, WebFontFace, WebFontId,
 };
@@ -42,14 +42,6 @@ fn framed(page: &str, frame: &str) -> Harness {
         h.settle();
     }
     h
-}
-
-/// The limit of a time. The code of a debug build is many times slower, and a test with GC stress has no limit.
-fn limit(seconds: u64) -> Duration {
-    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
-        return Duration::MAX;
-    }
-    Duration::from_secs(seconds * if cfg!(debug_assertions) { 20 } else { 1 })
 }
 
 /// The lengths of a page had their formulas in one table for all documents: a frame removed them.

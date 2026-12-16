@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{harness, Harness};
+use common::{harness, limit, Harness};
 use gloria::geom::Color;
 use gloria::page::{InputEvent, PointerButton};
 use gloria::paint::DisplayItem;
@@ -142,5 +142,5 @@ fn many_anchors_and_many_options_have_a_limit() {
     let mut h = harness(&format!("{STYLE}<div class=a></div><div id=t class=t style='position-area:top;position-try-fallbacks:{fallbacks}'><p>{}</p></div>", "a <b>b</b> ".repeat(3000)));
     h.settle();
     h.page.check_incremental().unwrap();
-    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    assert!(start.elapsed() < limit(60), "{:?}", start.elapsed());
 }

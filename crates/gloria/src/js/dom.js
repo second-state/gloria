@@ -20,8 +20,8 @@
     if (!values.includes(t)) throw new TypeError(`'${t}' is not a valid value of ${name}`);
     return t;
   };
-  // `FocusOptions`: the engine does not use the members, but their conversion runs.
-  const focusOptions = (options) => { member(options, 'focusVisible'); member(options, 'preventScroll'); };
+  // `preventScroll` of `FocusOptions`. The engine does not use `focusVisible`, but its conversion runs.
+  const preventScroll = (options) => { member(options, 'focusVisible'); return !!member(options, 'preventScroll'); };
   const node = (v) => {
     if (!isNode(v)) throw new TypeError('Illegal invocation');
     return v;
@@ -821,7 +821,7 @@
     get outerText() { return $.innerText(this); },
     get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) || $.editable(this) === 2 ? 0 : -1); },
     set tabIndex(v) { setTabIndex(this, v); },
-    focus(options) { focusOptions(options); $.focus(this); },
+    focus(options) { $.focus(this, preventScroll(options)); },
     blur() { $.blur(this); },
     click() {
       if ($.attr(this, 'disabled') !== null && ['button', 'input', 'select', 'textarea'].includes(localNameOf(this))) return;
@@ -836,7 +836,7 @@
     // The SVG `a` element is focusable without the attribute.
     get tabIndex() { return tabIndexOf(this) ?? (localNameOf(this) === 'a' ? 0 : -1); },
     set tabIndex(v) { setTabIndex(this, v); },
-    focus(options) { focusOptions(options); $.focus(this); },
+    focus(options) { $.focus(this, preventScroll(options)); },
     blur() { $.blur(this); },
     get ownerSVGElement() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 ? EP.closest.call(p, 'svg') : null; },
   });

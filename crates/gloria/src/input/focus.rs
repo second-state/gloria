@@ -161,7 +161,7 @@ impl Page {
             if let Some(n) = node {
                 self.dom.document_data_mut().pinned.push(n);
             }
-            self.task(move |vm| crate::js::events::set_focus(vm, node, true));
+            self.task(move |vm| crate::js::events::set_focus(vm, node, true, false));
         }
         if let Some(n) = node.filter(|n| self.dom.document_data().focus == Some(*n)) {
             self.dom.set_state(n, ElementState::FOCUS_VISIBLE, ring);
@@ -180,6 +180,7 @@ impl Page {
     /// The work of the page after the focus moved. The user or a script (`focus()`, `blur()`) moved it.
     pub(crate) fn sync_focus(&mut self) {
         let now = self.dom.document_data().focus;
+        let script = std::mem::take(&mut self.c.script_focus);
         if now == self.input.focus_seen {
             return;
         }
@@ -196,8 +197,10 @@ impl Page {
         self.input.column = None;
         self.input.focus_value = now.map(|n| self.dom.control_value(n));
         if now.is_some() {
-            self.input.reveal_focus = true;
-            self.input.reveal_caret = true;
+            // `focus()` of a script scrolled already, or the script did not want it.
+            self.input.reveal_focus = !script;
+            // A text control always shows its caret in its own box.
+            self.input.reveal_caret = !script || self.editable_focus().is_some();
         }
         self.input.blink_start = self.c.hosts.clock.now();
         self.c.paint_dirty = true;

@@ -1,0 +1,42 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><script src=lib.js></script>
+<style>body { margin: 0; height: 12000px } .s { height: 100px; width: 200px; overflow: auto; scrollbar-width: none } .p { height: 500px; width: 900px }
+input, button { height: 20px; width: 100px; box-sizing: border-box; display: block; margin: 0 } .far { margin-left: 400px }</style>
+<div style="height: 1000px"></div>
+<div class=s id=one><div class=p></div><input id=input class=far><div class=p></div></div>
+<div class=s id=two><div style="height: 800px"></div><div class=s id=in style="height: 60px"><div class=p></div><input id=nested><div class=p></div></div><div class=p></div></div>
+<div style="height: 3000px"></div><button id=button>b</button>
+<div id=fixed class=s style="position: fixed; top: 10px; left: 10px"><div class=p></div><input id=x><div class=p></div></div>
+<div id=three class=s><div class=p></div><div style="position: absolute; left: 300px"><input id=abs></div></div>
+<div id=hidden style="height: 50px; width: 100px; overflow: hidden"><div class=p></div><input id=h class=far></div>
+<div tabindex=0 id=tall style="height: 2000px">t</div>
+<div id=margin class=s><div class=p></div><input id=m style="scroll-margin: 15px"><div class=p></div></div>
+<div id=vertical class=s style="writing-mode: vertical-rl"><div style="width: 600px"></div><div tabindex=0 id=v style="width: 100px; height: 20px"></div><div style="width: 600px"></div></div>
+<script>
+// The focus and `scrollIntoView` scroll each container around the element.
+const boxes = [one, two, document.querySelector('#in'), fixed, three, hidden, margin, vertical];
+// The place of an element in the view: the nearest of the top, the middle, and the bottom, with the distance.
+const place = (e) => {
+    const r = e.getBoundingClientRect(), all = [['top', r.top], ['middle', (r.top + r.bottom - innerHeight) / 2], ['bottom', r.bottom - innerHeight]];
+    const [name, d] = all.sort((a, b) => Math.abs(a[1]) - Math.abs(b[1]))[0];
+    return Math.abs(d) > 40 ? 'other' : name + ':' + Math.round(d);
+};
+const state = (e) => [scrollX, scrollY === 0 ? 'start' : place(e), ...boxes.map((b) => b.scrollLeft + ':' + b.scrollTop)].map((v) => typeof v === 'number' ? round(v) : v).join(' ');
+const reset = () => { document.activeElement.blur(); scrollTo(0, 0); for (const b of boxes) b.scrollTo(0, 0); };
+const go = (name, f, e) => { reset(); f(); out(name, state(e)); };
+test(() => {
+    for (const e of [input, nested, button, x, abs, h, tall, m, v]) {
+        go(e.id + ' focus', () => e.focus(), e);
+        go(e.id + ' still', () => e.focus({ preventScroll: true }), e);
+        for (const block of ['start', 'center', 'end', 'nearest']) go(e.id + ' ' + block, () => e.scrollIntoView({ block }), e);
+        go(e.id + ' inline', () => e.scrollIntoView({ block: 'nearest', inline: 'center' }), e);
+    }
+    // A part of the element shows: the nearest edge. All of it shows: no scroll.
+    for (const y of [380, 400, 410, 430, 500, 510, 519, 520]) go('part ' + y, () => { scrollTo(0, 950); one.scrollTo(380, y); input.focus(); }, input);
+    go('again', () => { input.focus(); scrollTo(0, 0); input.focus(); }, input);
+    const at = button.getBoundingClientRect().top + scrollY;
+    const all = innerHeight;
+    for (const d of [-all - 10, 10 - all, 0, 10, 20]) go('view ' + (d < -400 ? d + all : d), () => { scrollTo(0, at + d); button.focus(); }, button);
+    go('listener', () => { input.addEventListener('focus', () => button.focus(), { once: true }); input.focus(); }, button);
+    reset();
+});
+</script>

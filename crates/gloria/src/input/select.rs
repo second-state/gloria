@@ -251,7 +251,7 @@ impl Page {
         self.input.blink_start = self.c.hosts.clock.now();
         self.c.paint_dirty = true;
         if let Some(rect) = rect {
-            self.scroll_rect_into_view(rect.translate(self.c.scroll.x, self.c.scroll.y), crate::scroll::Behavior::Instant);
+            self.show_caret(rect);
         }
         true
     }

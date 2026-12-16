@@ -14,7 +14,7 @@ use crate::host::TextHost;
 use crate::input::{text_control_kind, TextInputKind};
 use crate::navigate::PageEvent;
 use crate::page::{Core, DomEvent, Page};
-use crate::style::{ComputedStyle, Display, TextCase, TextTransform, Visibility, WhiteSpaceCollapse};
+use crate::style::{Display, TextCase, TextTransform, Visibility, WhiteSpaceCollapse};
 use gloria_js::normalize::{normalize, Form};
 use gloria_js::unicode;
 use std::collections::HashMap;
@@ -1013,48 +1013,12 @@ impl Page {
             }
             Some((node, rect?))
         });
-        let Some(Some((mut node, mut rect))) = target else { return };
-        let mut id = frame;
-        loop {
-            let shown = self.in_frame(id, |page| page.show_rect(node, rect));
-            let Some(f) = self.c.frames.iter().find(|f| f.id == id) else { return };
-            let (parent, element) = (f.parent, f.element);
-            let Some(inner) = shown else { return };
-            let outer = self.in_frame(parent, |page| {
-                let style: std::rc::Rc<ComputedStyle> = page.dom.style(element)?.clone();
-                let border = page.dom.layout_rect(element)?;
-                let content = page.box_of(element).map(|b| (b.content(), b.rect)).map_or(Point::default(), |(c, r)| Point::new(c.x - r.x, c.y - r.y));
-                let full = border.inset(&style.border_widths());
-                let at = inner.translate(border.x + content.x, border.y + content.y);
-                Some(at.intersect(&full)).filter(|r| r.width > 0.0 && r.height > 0.0).or(Some(full))
-            });
-            let Some(Some(outer)) = outer else { return };
-            (id, node, rect) = (parent, element, outer);
-        }
-    }
-
-    /// Scrolls each scroll container around a node, and then the viewport, so that a rectangle of the layout shows. A
-    /// rectangle that does not show moves to the center. Returns the rectangle in the viewport.
-    fn show_rect(&mut self, node: NodeId, rect: Rect) -> Rect {
-        use crate::scroll::{Behavior, Intent};
-        let axis = |start: f32, size: f32, view: f32, now: f32| if start >= now && start + size <= now + view { now } else { start + (size - view) / 2.0 };
-        let mut inner = rect;
-        let mut at = self.dom.flat_parent_element(node);
-        while let Some(p) = at {
-            at = self.dom.flat_parent_element(p);
-            let Some(style) = self.dom.style(p).cloned().filter(|s| s.scrolls()) else { continue };
-            let Some(port) = self.c.snapport(&self.dom, Some(p), &style) else { continue };
-            let now = self.dom.scroll_offset(p);
-            let to = Point::new(axis(rect.x - port.x, rect.width, port.width, now.x), axis(rect.y - port.y, rect.height, port.height, now.y));
-            self.c.move_scroll(&mut self.dom, Some(p), to, Behavior::Instant, Intent::End);
-            let now = self.dom.scroll_offset(p);
-            inner = inner.translate(-now.x, -now.y);
-        }
-        // The user sees the visual viewport: with a zoom, it is smaller than the layout viewport.
-        let (port, now) = (self.c.view_port(&self.dom), self.c.view_scroll());
-        let to = Point::new(axis(inner.x - port.x, inner.width, port.width, now.x), axis(inner.y - port.y, inner.height, port.height, now.y));
-        self.c.move_view(&mut self.dom, to, Behavior::Instant, Intent::End);
-        inner.translate(-self.c.scroll.x, -self.c.scroll.y)
+        let Some(Some((node, rect))) = target else { return };
+        self.in_frame(frame, |page| {
+            let steps = page.c.show_rect(&mut page.dom, node, rect, crate::scroll::IF_NEEDED, crate::scroll::Behavior::Instant, crate::scroll::Intent::End, crate::scroll::Around::All);
+            page.show_around();
+            steps
+        });
     }
 
     /// Scrolls the text of a control so that a byte offset of its value shows.

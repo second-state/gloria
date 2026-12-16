@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{harness, Harness, PLAIN};
+use common::{harness, limit, Harness, PLAIN};
 use gloria::paint::DisplayItem;
 
 fn page(html: &str) -> Harness {
@@ -149,7 +149,7 @@ fn a_shape_of_a_large_float_has_a_limit_of_work() {
         "<b style='display:inline-block;width:50px'>x</b>".repeat(5)
     ));
     assert!(h.page.display_list().items.len() > 1);
-    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    assert!(start.elapsed() < limit(5), "{:?}", start.elapsed());
     // A shape with too many points is the margin box.
     let path = "L 10 0 L 10 100 ".repeat(3000);
     assert_eq!(lines(&format!("shape-outside:path(&quot;M0 0{path}&quot;)")), lines("shape-outside:none"));

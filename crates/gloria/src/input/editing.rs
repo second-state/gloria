@@ -747,7 +747,8 @@ impl Page {
             }
             out.insert(n, items);
         }
-        self.input.reveal_caret = false;
+        // The caret of an editing host comes into view after the layout (`input_after_update`).
+        self.input.reveal_caret &= self.editing_focus().is_some();
         // This paint has the new offsets.
         self.c.paint_dirty = false;
         out

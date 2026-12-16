@@ -49,7 +49,7 @@ use crate::host::Clipboard;
 use crate::layout::fragment::Fragment;
 use crate::page::{Key, Modifiers, Page, PointerButton};
 use crate::paint::{build, DisplayItem};
-use crate::scroll::Behavior;
+use crate::scroll::{Around, Behavior, Intent};
 use crate::style::{ComputedStyle, Position};
 use std::collections::HashMap;
 
@@ -656,41 +656,29 @@ impl Page {
         if self.input.reveal_caret && self.c.fragment.is_some() && self.editing_focus().is_some() {
             self.input.reveal_caret = false;
             if let Some(rect) = self.document_caret_rect() {
-                self.scroll_rect_into_view(rect.translate(self.c.scroll.x, self.c.scroll.y), Behavior::Instant);
+                self.show_caret(rect);
             }
         }
         if self.input.reveal_focus && self.c.fragment.is_some() {
             self.input.reveal_focus = false;
-            if let Some((n, rect)) = self.dom.document_data().focus.and_then(|n| Some((n, self.page_rect(n)?))) {
-                let rect = self.dom.style(n).map_or(rect, |s| crate::scroll::with_margin(s, rect));
-                self.scroll_rect_into_view(rect, Behavior::Auto);
+            if let Some(n) = self.dom.document_data().focus {
+                self.c.show_element(&mut self.dom, n, crate::scroll::IF_NEEDED, Behavior::Auto, Intent::End, Around::Focus);
             }
         }
     }
 
-    /// The rectangle of an element in the coordinates of the page: its box, or its place in the drawing of an
-    /// `svg` element.
-    pub(crate) fn page_rect(&self, n: NodeId) -> Option<Rect> {
-        self.dom.layout_rect(n).or_else(|| Some(self.c.svg_rect(&self.dom, n)?.0?.1))
-    }
-
-    /// Scrolls the viewport by the smallest distance that shows a rectangle of the page.
-    pub(crate) fn scroll_rect_into_view(&mut self, rect: Rect, behavior: Behavior) {
-        let margin = 8.0;
-        let port = self.c.view_port(&self.dom);
-        let now = self.c.view_scroll();
-        let (rect, w, h) = (rect.translate(-port.x, -port.y), port.width, port.height);
-        let axis = |start: f32, size: f32, scroll: f32, view: f32| {
-            if start - margin < scroll || size + 2.0 * margin > view {
-                start - margin
-            } else if start + size + margin > scroll + view {
-                start + size + margin - view
-            } else {
-                scroll
-            }
-        };
-        let to = Point::new(axis(rect.x, rect.width, now.x, w), axis(rect.y, rect.height, now.y, h));
-        self.c.move_view(&mut self.dom, to, behavior, crate::scroll::Intent::End);
+    /// Scrolls so that the caret of the document shows. `rect` is its place in the viewport.
+    pub(crate) fn show_caret(&mut self, rect: Rect) {
+        let Some((_, at)) = self.dom.doc_selection() else { return };
+        let mut rect = rect.translate(self.c.scroll.x, self.c.scroll.y);
+        // The offsets of the containers around the text go away from the place.
+        let mut n = at.node;
+        while let (Some(p), _) = crate::scroll::containing_block(&self.dom, n) {
+            let offset = self.dom.scroll_offset(p);
+            rect = rect.translate(offset.x, offset.y);
+            n = p;
+        }
+        self.c.show_rect(&mut self.dom, at.node, rect, crate::scroll::NEAREST, Behavior::Instant, Intent::End, Around::Focus);
     }
 
     /// The time of the next change of the caret, if a caret shows.
@@ -707,7 +695,7 @@ impl Page {
         let names = ["input", "textarea", "progress", "meter"];
         let controls = self.dom.composed_elements(self.dom.document(), |e| names.iter().any(|n| e.is_html(n)));
         if controls.is_empty() {
-            self.input.reveal_caret = false;
+            self.input.reveal_caret &= self.editing_focus().is_some();
             self.c.text_ranges.clear();
             return HashMap::new();
         }

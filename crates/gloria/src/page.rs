@@ -956,6 +956,8 @@ frame_core! {
     deferred: VecDeque<usize> = VecDeque::new(),
     load_reported: bool = true,
     has_focus: bool = false,
+    shown: Option<crate::scroll::Shown> = None,
+    script_focus: bool = false,
     viewport: Viewport = Viewport { width: 300.0, height: 150.0, device_pixel_ratio: 1.0 },
     url: String = String::new(),
     base_url: String = String::new(),
@@ -1322,6 +1324,10 @@ pub(crate) struct Core {
     /// True if the keyboard goes to this frame: it is the top frame, or its `iframe` element has the focus in
     /// a frame for which this is true.
     pub(crate) has_focus: bool,
+    /// The place that the last scroll to an element shows. The documents around this frame did not scroll yet.
+    pub(crate) shown: Option<crate::scroll::Shown>,
+    /// True if `focus()` of a script moved the focus in this task: it scrolls itself.
+    pub(crate) script_focus: bool,
     /// The place holder VMs of parsers (see `DocumentParser`) that no parser uses now. A parser holds its VM
     /// in a `Box`, so the list keeps the boxes.
     #[allow(clippy::vec_box)]
@@ -3675,6 +3681,8 @@ impl Page {
             module_wait: None,
             deferred: VecDeque::new(),
             load_reported: true,
+            shown: None,
+            script_focus: false,
             has_focus: true,
             spares: Vec::new(),
             url: String::new(),
@@ -5289,6 +5297,7 @@ impl Page {
         self.font_events();
         self.visual_viewport_events();
         self.nav_after_update();
+        self.show_around();
         // The events of the transitions and the animations that the update started.
         self.dispatch_effect_events();
     }
@@ -5946,8 +5955,12 @@ impl Page {
 
     /// The next `pump` scrolls the text control with the focus into view.
     pub(crate) fn reveal_focus(&mut self) {
-        if self.editable_focus().is_some() {
+        if let Some((id, _)) = self.focused_frame() {
+            self.in_frame(id, |page| page.reveal_focus());
+        } else if self.editable_focus().is_some() {
             self.input.reveal_focus = true;
+        } else if self.editing_focus().is_some() {
+            self.input.reveal_caret = true;
         }
     }
 

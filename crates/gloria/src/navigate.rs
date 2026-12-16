@@ -1835,11 +1835,6 @@ impl Page {
         }
     }
 
-    fn scroll_to_place(&mut self, y: f32) {
-        let to = Point::new(self.c.view_scroll().x, y);
-        self.c.move_view(&mut self.dom, to, crate::scroll::Behavior::Auto, crate::scroll::Intent::End);
-    }
-
     /// The work of `pump` after style and layout: the scroll to the target of the fragment, the scroll offset of
     /// a history entry, and the `LoadFinished` event.
     pub(crate) fn nav_after_update(&mut self) {
@@ -1851,16 +1846,17 @@ impl Page {
             if self.nav.target.is_some_and(|n| self.reveal(n)) {
                 self.update_layout();
             }
-            match self.nav.target.and_then(|n| self.page_rect(n)) {
-                Some(rect) => {
-                    let margin = self.nav.target.and_then(|n| self.dom.style(n)).map_or(0.0, |s| s.scroll_margin_top);
-                    let port = self.c.scroll_style(&self.dom, None).and_then(|s| self.c.snapport(&self.dom, None, &s)).map_or(0.0, |r| r.y);
-                    self.scroll_to_place(rect.y - margin - port);
+            use crate::scroll::{aligned, Around, Behavior, Intent};
+            match self.nav.target {
+                Some(n) => {
+                    let how = aligned(&self.dom, n, 0, 3);
+                    self.c.show_element(&mut self.dom, n, how, Behavior::Auto, Intent::End, Around::SameOrigin);
                 }
                 // An empty fragment and `#top` name the top of the document.
                 None => {
                     if matches!(fragment_of(&self.c.url), Some("" | "top")) {
-                        self.scroll_to_place(0.0);
+                        let to = Point::new(self.c.view_scroll().x, 0.0);
+                        self.c.move_view(&mut self.dom, to, Behavior::Auto, Intent::End);
                     }
                 }
             }

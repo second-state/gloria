@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{empty, harness, Harness};
+use common::{empty, harness, limit, Harness};
 use gloria::host::ScriptedResponse;
 use std::time::{Duration, Instant};
 
@@ -16,14 +16,6 @@ fn eval(h: &mut Harness, js: &str) -> String {
 
 fn stress() -> bool {
     std::env::var_os("GLORIA_GC_STRESS").is_some()
-}
-
-/// The limit of a time. The code of a debug build is many times slower, and a test with GC stress has no limit.
-fn limit(seconds: u64) -> Duration {
-    if stress() {
-        return Duration::MAX;
-    }
-    Duration::from_secs(seconds * if cfg!(debug_assertions) { 20 } else { 1 })
 }
 
 /// The model: a copy of the trees, and the boundary points of the ranges as a node and an offset. Each operation changes

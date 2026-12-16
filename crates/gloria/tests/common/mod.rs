@@ -190,6 +190,15 @@ impl Harness {
     }
 }
 
+/// The limit of a time. The code of a debug build is many times slower, and other programs can use the processor. With
+/// `GLORIA_GC_STRESS`, there is no limit.
+pub fn limit(seconds: u64) -> Duration {
+    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
+        return Duration::MAX;
+    }
+    Duration::from_secs(seconds * if cfg!(debug_assertions) { 20 } else { 1 })
+}
+
 /// Fails if the time of `run` with a large input is more than `limit` times its time with a small input. Use a
 /// count of `gloria::work` and not this function when the code has a loop that can count: this function is for a
 /// search in a collection of the standard library, which counts nothing.

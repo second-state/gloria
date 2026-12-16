@@ -3,11 +3,11 @@
 
 mod common;
 
-use common::{empty, Harness, ORIGIN, PLAIN};
+use common::{empty, limit, Harness, ORIGIN, PLAIN};
 use gloria::host::{Clock, ScriptedResponse};
 use gloria::page::Pump;
 use gloria::paint::{DisplayItem, Image};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn load(body: &str, file: &str) -> Harness {
     let mut h = empty();
@@ -181,7 +181,7 @@ fn survives(body: &str) {
     for ms in [16.0, 1000.0, 3_600_000.0, 16.0, 16.0] {
         wait(&mut h, ms);
     }
-    assert!(start.elapsed() < Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 8 }), "{:?}", start.elapsed());
+    assert!(start.elapsed() < limit(8), "{:?}", start.elapsed());
 }
 
 #[test]

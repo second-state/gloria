@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{harness, Harness};
+use common::{harness, limit, Harness};
 use std::time::{Duration, Instant};
 
 fn eval(h: &mut Harness, js: &str) -> String {
@@ -25,11 +25,6 @@ fn color(h: &mut Harness, selector: &str) -> String {
 }
 
 const RED: &str = "rgb(255, 0, 0)";
-
-/// The limit of a time. The code of a debug build is many times slower.
-fn limit(seconds: u64) -> Duration {
-    Duration::from_secs(seconds * if cfg!(debug_assertions) { 20 } else { 1 })
-}
 
 /// Each `and` copied the text of the condition before it.
 #[test]
@@ -97,7 +92,7 @@ fn many_registered_properties_need_one_map() {
     eval(&mut h, "document.body.innerHTML = '<div style=\"--a1-1: 2\">' + '<p>x</p>'.repeat(5000) + '</div>'; 0");
     let start = Instant::now();
     h.settle();
-    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    assert!(start.elapsed() < limit(4), "{:?}", start.elapsed());
     assert_eq!(eval(&mut h, "['div', 'p'].map((s) => getComputedStyle(document.querySelector(s)).getPropertyValue('--a1-1')).join()"), "2,1");
     assert_ne!(eval(&mut h, "document.querySelector('p').getBoundingClientRect().height"), "0");
     assert!(h.page.layout_memory().1 < 64 << 20, "{:?}", h.page.layout_memory());

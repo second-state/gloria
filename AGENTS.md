@@ -433,7 +433,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`Page::scroll_events`; `docs/browser-design.md`, section 6; tests: `crates/gloria/tests/scroll_events.rs`).
   Scroll snapping, `scroll-behavior`, and `overscroll-behavior` are done (`scroll.rs`; `docs/browser-design.md`,
   section 6, "Scroll snapping and smooth scrolling"; tests: `tests/scroll_snap.rs`). A new scroll of a script or of
-  the page calls `Core::move_scroll`, and a new scroll of the user calls `Core::user_scrolled` after its write. A gesture that holds the scroll (a finger, the
+  the page calls `Core::move_scroll`, and a scroll that shows an element or a caret calls `Core::show_element` or
+  `Core::show_rect` (tests: `tests/show_element.rs`); the documents around a frame follow in `Page::show_around`. A new scroll of the user calls `Core::user_scrolled` after its write. A gesture that holds the scroll (a finger, the
   thumb of a scroll bar) is in `Page::holds_scroll`.
   After them `Page::media_events` dispatches `change` at the `MediaQueryList` objects if `Core::device` changed: a new
   setting that a media query reads must be a field of `css::sheet::Device` (tests: `tests/media_query_list.rs`).

@@ -284,7 +284,7 @@
       state.previous = null;
       if (previous !== null && focus) {
         const now = $.focused();
-        if (now !== null && $.composedContains(el, now)) $.focus(previous);
+        if (now !== null && $.composedContains(el, now)) $.focus(previous, true);
       }
     } finally {
       if (!nested) state.busy = false;
@@ -407,7 +407,7 @@
     s.previous = null;
     if (previous !== null) {
       const now = $.focused();
-      if (modal || (now !== null && $.composedContains(el, now))) $.focus(previous);
+      if (modal || (now !== null && $.composedContains(el, now))) $.focus(previous, true);
     }
     // The `close` event comes before the `toggle` event, as in Chrome.
     setTimer(false, () => dispatch.call(el, new Event('close')), 0, []);

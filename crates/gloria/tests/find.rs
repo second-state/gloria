@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{harness, Harness, PLAIN};
+use common::{harness, limit, Harness, PLAIN};
 use gloria::find::{FindOptions, FindResult};
 use gloria::geom::{Color, Rect};
 use gloria::navigate::PageEvent;
@@ -294,7 +294,7 @@ fn a_large_document_takes_more_calls_and_limits() {
     let start = std::time::Instant::now();
     let r = h.page.find("needle", FindOptions::default());
     assert!(!r.complete, "{r:?}");
-    assert!(start.elapsed().as_secs() < 20);
+    assert!(start.elapsed() < limit(20));
     let mut calls = 0;
     while !h.page.find_result().unwrap().complete {
         let next = h.page.pump().next_timer;
@@ -318,5 +318,5 @@ fn a_large_document_takes_more_calls_and_limits() {
     for _ in 0..5 {
         h.page.pump();
     }
-    assert!(start.elapsed().as_secs() < 30);
+    assert!(start.elapsed() < limit(30));
 }

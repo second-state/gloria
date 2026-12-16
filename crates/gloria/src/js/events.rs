@@ -4,6 +4,7 @@
 
 use super::{arg, core, define, dom_err, hook, js, string, R};
 use crate::dom::{self, DomTree, ElementState, Listener, NodeId, NodeKind};
+use crate::scroll::{Around, Behavior, Intent};
 use gloria_js::heap::WEC;
 use gloria_js::{HostObject, JsResult, ObjId, ObjectKind, Tracer, Value, Vm};
 use std::cell::Cell;
@@ -1122,7 +1123,7 @@ fn dispatch_as(vm: &mut Vm, this: Value, args: &[Value], trusted: bool) -> R {
 }
 
 /// Moves the focus to an element, or away from all elements. The function dispatches the focus events.
-pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> JsResult<()> {
+pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool, show: bool) -> JsResult<()> {
     let old = vm.document_data().focus;
     // A script can call `focus` of its document for an element of another document, or the element moved to it.
     let other = to.is_some_and(|n| vm.document_of(n) != vm.document());
@@ -1153,6 +1154,14 @@ pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> Js
         fire_with(vm, o.value(), "FocusEvent", "focusout", init, checkpoint)?;
     }
     if let Some(n) = to.filter(|n| vm.document_data().focus == Some(*n)) {
+        if show {
+            super::node::count_ancestors(vm, n)?;
+            let steps = super::with_core(vm, |vm, c| {
+                c.update_layout(vm);
+                c.show_element(vm, n, crate::scroll::IF_NEEDED, Behavior::Auto, Intent::End, Around::SameOrigin)
+            });
+            vm.tick(steps.unwrap_or(0))?;
+        }
         let init = related(vm, old);
         fire_with(vm, n.value(), "FocusEvent", "focus", init, checkpoint)?;
         let init = related(vm, old);
@@ -1174,7 +1183,7 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
         || (crate::navigate::link_href(vm, n).is_some() && !crate::editing::is_editable(vm, n))
 }
 
-/// `$.focus(el)` and `$.blur(el)`.
+/// `$.focus(el, preventScroll)`.
 fn internal_focus(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = super::this_el(vm, arg(args, 0))?;
     // The content that `content-visibility: hidden` skips does not get the focus. The styles can be old: a script
@@ -1187,9 +1196,16 @@ fn internal_focus(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         }
     }
     if let Some(el) = focus_target(vm, el) {
-        set_focus(vm, Some(el), false)?;
+        let still = vm.to_boolean(arg(args, 1));
+        script_focus(vm, el, still)?;
     }
     Ok(Value::UNDEFINED)
+}
+
+/// Moves the focus for a script (HTML Standard, `focus()`). `still` is `preventScroll`.
+pub(crate) fn script_focus(vm: &mut Vm, el: NodeId, still: bool) -> JsResult<()> {
+    super::with_core(vm, |_, c| c.script_focus = true);
+    set_focus(vm, Some(el), false, !still)
 }
 
 /// The element that gets the focus when a script or the user gives the focus to `el`: the element, or the first
@@ -1214,7 +1230,7 @@ pub(crate) fn focus_target(vm: &Vm, el: NodeId) -> Option<NodeId> {
 fn internal_blur(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = super::this_el(vm, arg(args, 0))?;
     if vm.document_data().focus == Some(el) {
-        set_focus(vm, None, false)?;
+        set_focus(vm, None, false, false)?;
     }
     Ok(Value::UNDEFINED)
 }

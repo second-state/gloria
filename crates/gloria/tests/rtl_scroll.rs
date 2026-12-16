@@ -175,12 +175,12 @@ fn scroll_into_view_scrolls_the_scroll_containers_and_the_viewport() {
          <div style='height:500px'></div><div id=s><div id=in><div id=t></div></div></div><div id=tall></div>",
     );
     // The default: the top edge in the block axis, and the nearest edge in the inline axis.
-    assert_eq!(js(&mut p, "t.scrollIntoView(); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,120,620");
-    assert_eq!(js(&mut p, "t.scrollIntoView(); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,120,620");
-    assert_eq!(js(&mut p, "t.scrollIntoView({ block: 'end', inline: 'start' }); [s.scrollLeft, s.scrollTop, scrollY].join()"), "150,100,340");
-    assert_eq!(js(&mut p, "t.scrollIntoView({ block: 'center', inline: 'center' }); [s.scrollLeft, s.scrollTop, scrollY].join()"), "110,110,480");
-    assert_eq!(js(&mut p, "scrollTo(0, 0); s.scrollTo(0, 0); t.scrollIntoView({ block: 'nearest' }); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,100,340");
-    assert_eq!(js(&mut p, "t.scrollIntoView(false); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,100,340");
+    assert_eq!(js(&mut p, "t.scrollIntoView(); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,120,500");
+    assert_eq!(js(&mut p, "t.scrollIntoView(); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,120,500");
+    assert_eq!(js(&mut p, "t.scrollIntoView({ block: 'end', inline: 'start' }); [s.scrollLeft, s.scrollTop, scrollY].join()"), "150,100,240");
+    assert_eq!(js(&mut p, "t.scrollIntoView({ block: 'center', inline: 'center' }); [s.scrollLeft, s.scrollTop, scrollY].join()"), "110,110,370");
+    assert_eq!(js(&mut p, "scrollTo(0, 0); s.scrollTo(0, 0); t.scrollIntoView({ block: 'nearest' }); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,100,240");
+    assert_eq!(js(&mut p, "t.scrollIntoView(false); [s.scrollLeft, s.scrollTop, scrollY].join()"), "70,100,240");
     assert_eq!(js(&mut p, "try { t.scrollIntoView({ block: 'top' }); 'no error' } catch (e) { e.name }"), "TypeError");
 }
 

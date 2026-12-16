@@ -8,8 +8,8 @@ use crate::geom::{Point, Rect};
 use crate::net::url::Url;
 use crate::page::{LogLevel, Timer};
 use crate::paint::build::Map;
-use crate::scroll::{Behavior, Intent};
-use crate::style::{ComputedStyle, Position};
+use crate::scroll::{aligned, Around, Behavior, Intent};
+use crate::style::ComputedStyle;
 use gloria_js::{JsResult, ObjId, Value, Vm};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -255,25 +255,11 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
     let mut scroll = scroll;
     let mut at = n;
     loop {
-        let position = vm.style(at).map_or(Position::Static, |s| s.position);
-        // The box of an element of the top layer is a child of the viewport.
-        let top = vm.state(at).intersects(crate::dom::ElementState::TOP_LAYER);
-        let mut cur = vm.flat_parent_element(at).filter(|_| !top);
-        while let Some(p) = cur {
-            let found = match position {
-                Position::Fixed => vm.contains_fixed(p),
-                Position::Absolute => vm.contains_absolute(p),
-                _ => true,
-            };
-            if found {
-                break;
-            }
-            cur = vm.flat_parent_element(p);
-        }
+        let (cur, fixed) = crate::scroll::containing_block(vm, at);
         match cur {
             Some(p) => chain.push(p),
             None => {
-                if position == Position::Fixed {
+                if fixed {
                     scroll = Point::default();
                 }
                 break;
@@ -489,86 +475,18 @@ fn zoom_of(vm: &Vm, el: NodeId) -> f32 {
     vm.style(el).map_or(1.0, |s| s.used_zoom())
 }
 
-/// One axis of `scrollIntoView`: the new scroll offset. `start` and `size` give the place of the element in the
-/// coordinates of the scroll offset, `view` is the size of the scrollport, and `now` is the current offset.
-/// `how` is 0 for the left or the top edge, 1 for the center, 2 for the right or the bottom edge, and 3 for
-/// the nearest edge.
-fn into_view(how: u8, start: f32, size: f32, view: f32, now: f32) -> f32 {
-    match how {
-        0 => start,
-        1 => start + (size - view) / 2.0,
-        2 => start + size - view,
-        _ => {
-            let (before, after) = (start < now, start + size > now + view);
-            // CSSOM View, "scroll a target into view": an element that is larger than the scrollport and that
-            // fills it does not move.
-            if before == after {
-                now
-            } else if (before && size <= view) || (after && size > view) {
-                start
-            } else {
-                start + size - view
-            }
-        }
-    }
-}
-
 /// `$.scrollIntoView(el, block, inline)`: scrolls each scroll container around the element, and then the
 /// viewport, so that the element shows (CSSOM View, section 6). `block` and `inline` are 0 for `start`, 1 for
-/// `center`, 2 for `end`, and 3 for `nearest`. The start of the inline axis is the right edge in a scroll
-/// container from right to left, and the block axis is the horizontal axis in a vertical scroll container.
+/// `center`, 2 for `end`, and 3 for `nearest`. The start of the inline axis is the right edge for an element from
+/// right to left, and the block axis is the horizontal axis for a vertical element.
 fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let block = vm.to_number(arg(args, 1))? as u8;
     let inline = vm.to_number(arg(args, 2))? as u8;
     let (behavior, intent) = scroll_kind(vm, arg(args, 3), Value::FALSE)?;
     with_core(vm, |vm, c| c.update_layout(vm));
-    let Some(target) = vm.layout_rect(el) else { return Ok(Value::UNDEFINED) };
-    let target = vm.style(el).map_or(target, |s| crate::scroll::with_margin(s, target));
-    let mut steps = 0;
     super::node::count_ancestors(vm, el)?;
-    // The alignments on the horizontal axis and on the vertical axis for the writing mode and the direction
-    // of a scrollport.
-    let physical = |mode: crate::writing::Mode, rtl: bool| {
-        use crate::writing::Mode;
-        let flip = |how: u8, yes: bool| match how {
-            0 if yes => 2,
-            2 if yes => 0,
-            other => other,
-        };
-        match mode {
-            Mode::Htb => (flip(inline, rtl), block),
-            Mode::Vrl => (flip(block, true), flip(inline, rtl)),
-            Mode::Vlr => (block, flip(inline, rtl)),
-            Mode::Slr => (block, flip(inline, !rtl)),
-        }
-    };
-    let rtl_of = |s: &crate::style::ComputedStyle| s.direction == crate::style::Direction::Rtl;
-    // The rectangles of the layout have no scroll offsets. Thus the offset of each scroll container that puts
-    // the element at its place does not depend on the offsets of the other scroll containers.
-    let mut cur = vm.flat_parent_element(el);
-    while let Some(p) = cur {
-        cur = vm.flat_parent_element(p);
-        let Some(style) = vm.style(p).cloned() else { continue };
-        if !style.scrolls() {
-            continue;
-        }
-        let Some(port) = with_core(vm, |vm, c| c.snapport(vm, Some(p), &style)).flatten() else { continue };
-        let now = vm.scroll_offset(p);
-        let (how_x, how_y) = physical(crate::writing::Mode::of(style.writing_mode), rtl_of(&style));
-        let x = into_view(how_x, target.x - port.x, target.width, port.width, now.x);
-        let y = into_view(how_y, target.y - port.y, target.height, port.height, now.y);
-        steps += with_core(vm, |vm, c| c.move_scroll(vm, Some(p), Point::new(x, y), behavior, intent)).unwrap_or(0);
-    }
-    let rtl = crate::direction::principal(vm) == crate::style::Direction::Rtl;
-    let (how_x, how_y) = physical(crate::direction::principal_mode(vm), rtl);
-    steps += with_core(vm, |vm, c| {
-        let (port, now) = (c.view_port(vm), c.view_scroll());
-        let x = into_view(how_x, target.x - port.x, target.width, port.width, now.x);
-        let y = into_view(how_y, target.y - port.y, target.height, port.height, now.y);
-        c.move_view(vm, Point::new(x, y), behavior, intent)
-    })
-    .unwrap_or(0);
+    let steps = with_core(vm, |vm, c| c.show_element(vm, el, aligned(vm, el, block, inline), behavior, intent, Around::SameOrigin)).unwrap_or(0);
     vm.tick(steps)?;
     Ok(Value::UNDEFINED)
 }
