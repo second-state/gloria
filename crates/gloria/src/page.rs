@@ -3714,7 +3714,7 @@ impl Page {
         let dom: &Dom = &self.dom;
         let gone = |n: &NodeId| !dom.is_connected(*n);
         // A script often makes a link or a file control only to click it: the element is not in the tree.
-        let loose = |n: &NodeId| dom.is_html(*n, "a") || (dom.is_html(*n, "input") && crate::forms::input_type(dom, *n) == "file");
+        let loose = |n: &NodeId| dom.is_html(*n, "a") || crate::navigate::link_href(dom, *n).is_some() || (dom.is_html(*n, "input") && crate::forms::input_type(dom, *n) == "file");
         let (focus, hover, active) = {
             let d = dom.document_data();
             (d.focus.filter(gone), d.hover.filter(gone), d.active.filter(gone))
@@ -5347,7 +5347,7 @@ impl Page {
         }
         let mut cur = Some(n);
         while let Some(e) = cur {
-            if dom.is_html(e, "a") && dom.has_attr(e, "href") {
+            if !dom.is_html(e, "area") && crate::navigate::link_href(dom, e).is_some() {
                 return Cursor::Pointer;
             }
             cur = dom.flat_parent_element(e);

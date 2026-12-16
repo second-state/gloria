@@ -645,11 +645,17 @@ impl Page {
         }
         if self.input.reveal_focus && self.c.fragment.is_some() {
             self.input.reveal_focus = false;
-            if let Some((n, rect)) = self.dom.document_data().focus.and_then(|n| Some((n, self.dom.layout_rect(n)?))) {
+            if let Some((n, rect)) = self.dom.document_data().focus.and_then(|n| Some((n, self.page_rect(n)?))) {
                 let rect = self.dom.style(n).map_or(rect, |s| crate::scroll::with_margin(s, rect));
                 self.scroll_rect_into_view(rect, Behavior::Auto);
             }
         }
+    }
+
+    /// The rectangle of an element in the coordinates of the page: its box, or its place in the drawing of an
+    /// `svg` element.
+    pub(crate) fn page_rect(&self, n: NodeId) -> Option<Rect> {
+        self.dom.layout_rect(n).or_else(|| Some(self.c.svg_rect(&self.dom, n)?.0?.1))
     }
 
     /// Scrolls the viewport by the smallest distance that shows a rectangle of the page.

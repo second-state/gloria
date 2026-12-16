@@ -28,17 +28,17 @@ pub(crate) fn has_default_summary(dom: &Dom, n: NodeId) -> bool {
     dom.is_html(n, "details") && !dom.children(n).any(|c| dom.is_html(c, "summary"))
 }
 
-/// True if the element can get the focus: it has a box, it is not disabled, and it is a link with `href`,
+/// True if the element can get the focus: it has a box or a drawing shows it, it is not disabled, and it is a link,
 /// a form control, the `summary` of a `details`, or an element with `tabindex`.
 pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
-    if !dom.is_element(n) || dom.layout_rect(n).is_none() || forms::is_disabled(dom, n) || crate::toplayer::is_inert(dom, n) {
+    if !dom.is_element(n) || forms::is_disabled(dom, n) || crate::toplayer::is_inert(dom, n) {
         return false;
     }
     if dom.style(n).is_some_and(|s| s.visibility != Visibility::Visible) {
         return false;
     }
     // A link in an editing host is text: its host gets the focus.
-    let native = ((dom.is_html(n, "a") || dom.is_html(n, "area")) && dom.has_attr(n, "href") && !crate::editing::is_editable(dom, n))
+    let native = (crate::navigate::link_href(dom, n).is_some() && !crate::editing::is_editable(dom, n))
         || dom.is_html(n, "button")
         || dom.is_html(n, "iframe")
         || dom.is_html(n, "select")
@@ -46,7 +46,7 @@ pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
         || (dom.is_html(n, "input") && !dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
         || is_details_summary(dom, n);
     // An editing host is focusable (HTML Standard, "focusable area").
-    native || tab_index(dom, n).is_some() || crate::editing::editing_host(dom, n) == Some(n)
+    (native || tab_index(dom, n).is_some() || crate::editing::editing_host(dom, n) == Some(n)) && (dom.layout_rect(n).is_some() || crate::svg::inline::rendered(dom, n))
 }
 
 /// The elements that the Tab key visits, in order: first the elements with a positive `tabindex` in the order of
