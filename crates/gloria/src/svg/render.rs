@@ -63,6 +63,7 @@ pub(super) struct State {
     pub(super) markers: [Rc<str>; 3],
     order: [Part; 3],
     pub(super) pointer: PointerEvents,
+    crisp: bool,
 }
 
 impl State {
@@ -88,6 +89,7 @@ impl State {
             markers: [Rc::from(""), Rc::from(""), Rc::from("")],
             order: [Part::Fill, Part::Stroke, Part::Markers],
             pointer: PointerEvents::Auto,
+            crisp: false,
         }
     }
 
@@ -129,6 +131,7 @@ impl State {
             markers: std::array::from_fn(|i| spec.markers[i].clone().unwrap_or_else(|| self.markers[i].clone())),
             order: spec.paint_order.unwrap_or(self.order),
             pointer: spec.pointer.unwrap_or(self.pointer),
+            crisp: spec.crisp.unwrap_or(self.crisp),
         }
     }
 }
@@ -170,6 +173,10 @@ pub(super) struct Renderer<'a> {
     /// The number of characters that the drawing can still lay out.
     pub(super) chars: usize,
     pub(super) work: u64,
+    /// The link around the shape that the hit test found, also in the copy of a `use` element.
+    pub(super) link: Option<u32>,
+    /// True if a bounding box has the strokes of the shapes.
+    pub(super) strokes: bool,
     /// The targets of the references that are open. A target that is in the list is not opened again, so a
     /// reference cycle ends.
     pub(super) open: Vec<u32>,
@@ -190,6 +197,8 @@ struct Lines {
     even_odd: bool,
     /// True if the transform does not change the width of the stroke.
     fixed_stroke: bool,
+    /// True if the sides are not soft (`shape-rendering`).
+    crisp: bool,
 }
 
 /// A renderer for an image of `w` by `h` pixels. `tf` moves CSS pixels to the pixels of the image.
@@ -208,6 +217,8 @@ pub(super) fn renderer<'a>(doc: &'a Document, env: Env<'a>, (w, h): (usize, usiz
         points: MAX_POINTS,
         chars: super::text::MAX_CHARS,
         work: MAX_WORK,
+        link: None,
+        strokes: false,
         open: Vec::new(),
         files: 0,
         base: State::initial(doc),
@@ -257,8 +268,7 @@ pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_w
     }
     let tf = Tf::scale(w as f32 / width, h as f32 / height);
     let mut r = renderer(doc, env, (w, h), Viewport { w: width, h: height }, tf);
-    let state = r.base.clone();
-    r.node(0, tf, &state, r.outer, None, true);
+    r.file(tf);
     let image = match r.layers.pop() {
         Some(layer) => Image { width: w as u32, height: h as u32, rgba: layer.into_rgba() },
         None => empty(w, h),
@@ -475,6 +485,34 @@ impl<'a> Renderer<'a> {
         Tf::translate(ox, oy).then(&own).then(&Tf::translate(-ox, -oy))
     }
 
+    /// Draws the document from its root. `tf` moves the box of the document to pixels.
+    pub(super) fn file(&mut self, tf: Tf) {
+        let (doc, state, vp) = (self.doc, self.base.clone(), self.outer);
+        if doc.background.a > 0 {
+            // The background of the root covers the full box, with no effect of the other properties of the root.
+            let mut edges = Vec::new();
+            add_polygon(&mut edges, &[(0.0, 0.0), (vp.w, 0.0), (vp.w, vp.h), (0.0, vp.h)], &tf);
+            let Color { r, g, b, a } = doc.background;
+            if let Some(layer) = self.layers.last_mut() {
+                layer.fill(&mut edges, false, &Paint::Solid([r, g, b, a].map(|v| v as f32 / 255.0)), 1.0, &mut self.work);
+            }
+        }
+        // The box of the page has the transform of an `svg` element of a page.
+        let own = if doc.image { self.root_transform(vp) } else { Tf::IDENTITY };
+        self.node(0, tf.then(&own), &state, vp, None, true);
+    }
+
+    /// The transform of the root element of a file. Without CSS, the origin is the middle of the box.
+    fn root_transform(&mut self, vp: Viewport) -> Tf {
+        let root = &self.doc.tree.nodes[0];
+        let Some(text) = root.attr("transform").filter(|_| root.spec.transform.is_none()) else {
+            let base = self.base.clone();
+            return self.transform_of(0, &base, vp);
+        };
+        let (x, y) = (vp.w / 2.0, vp.h / 2.0);
+        Tf::translate(x, y).then(&parse_transform(text)).then(&Tf::translate(-x, -y))
+    }
+
     /// Draws one element and its descendants. `tf` moves the coordinates of the parent to pixels.
     pub(super) fn node(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>, root: bool) {
         if crate::guard::stack_low() || !self.visit(id) {
@@ -486,7 +524,7 @@ impl<'a> Renderer<'a> {
             return;
         }
         let st = parent.with(&n.spec);
-        // The outermost `svg` element has no transform of its own: the box of the image places it.
+        // `file` applies the transform of the outermost `svg` element.
         let tf = if root { tf } else { tf.then(&self.transform_of(id, parent, vp)) };
         let opacity = n.spec.opacity.unwrap_or(1.0);
         if opacity <= 0.0 {
@@ -500,6 +538,9 @@ impl<'a> Renderer<'a> {
             match filters {
                 Some(filters) => self.filtered(id, tf, &st, vp, size, root, filters),
                 None => self.content(id, tf, &st, vp, size, root),
+            }
+            if n.spec.outline.is_some() {
+                self.element_outline(id, tf, &st, vp, size);
             }
             return;
         }
@@ -528,6 +569,9 @@ impl<'a> Renderer<'a> {
         };
         let Some(top) = self.layered(draw) else { return };
         self.put(&top, opacity.min(1.0), shape.as_ref(), n.spec.blend);
+        if n.spec.outline.is_some() {
+            self.element_outline(id, tf, &st, vp, size);
+        }
     }
 
     /// Draws an element with its filters. The element goes into a buffer with the axes of its user space, the filters
@@ -783,7 +827,7 @@ impl<'a> Renderer<'a> {
         if subs.is_empty() {
             return;
         }
-        let lines = Lines { bounds: bounds_of(&subs), subs, tolerance, even_odd: st.fill_rule, fixed_stroke: n.spec.fixed_stroke == Some(true) };
+        let lines = Lines { bounds: bounds_of(&subs), subs, tolerance, even_odd: st.fill_rule, fixed_stroke: n.spec.fixed_stroke == Some(true), crisp: st.crisp };
         for part in st.order {
             match part {
                 Part::Fill => self.fill(&lines, tf, st, vp),
@@ -804,7 +848,8 @@ impl<'a> Renderer<'a> {
             if subs.is_empty() {
                 continue;
             }
-            let lines = Lines { subs, tolerance, bounds, even_odd: false, fixed_stroke };
+            // `shape-rendering` has no effect on text.
+            let lines = Lines { subs, tolerance, bounds, even_odd: false, fixed_stroke, crisp: false };
             for part in run.state.order {
                 match part {
                     Part::Fill => self.fill(&lines, tf, &run.state, vp),
@@ -812,6 +857,10 @@ impl<'a> Renderer<'a> {
                     Part::Markers => {}
                 }
             }
+        }
+        if runs.iter().any(|r| r.node != id) {
+            let boxes: Vec<_> = runs.iter().map(|r| (r.node, r.corners())).collect();
+            self.text_outlines(id, &boxes, tf, st);
         }
     }
 
@@ -822,16 +871,23 @@ impl<'a> Renderer<'a> {
             add_polygon(&mut edges, &sub.pts, &tf);
         }
         if let Some(layer) = self.layers.last_mut() {
-            layer.fill(&mut edges, lines.even_odd, &paint, st.fill_opacity, &mut self.work);
+            layer.fill_edges(&mut edges, lines.even_odd, lines.crisp, &paint, st.fill_opacity, &mut self.work);
         }
     }
 
     fn stroke(&mut self, lines: &Lines, tf: Tf, st: &State, vp: Viewport) {
-        let style = st.stroke_style(vp);
+        let mut style = st.stroke_style(vp);
         if style.width.is_nan() || style.width <= 0.0 {
             return;
         }
         let Some(paint) = self.paint(&st.stroke, st, lines.bounds, &tf, vp) else { return };
+        // A crisp line that is thinner than one pixel gets the width of one pixel and less opacity, as in Skia.
+        let mut thin = 1.0;
+        let pixels = style.width * if lines.fixed_stroke { self.scale } else { tf }.mean_scale();
+        if lines.crisp && pixels > 0.0 && pixels < 1.0 {
+            thin = pixels;
+            style.width /= pixels;
+        }
         // A stroke that does not scale: the lines go to CSS pixels first, and the stroke has its width there.
         let polygons;
         let mut to_pixels = tf;
@@ -849,7 +905,7 @@ impl<'a> Renderer<'a> {
             add_polygon(&mut edges, &polygon, &to_pixels);
         }
         if let Some(layer) = self.layers.last_mut() {
-            layer.fill(&mut edges, false, &paint, st.stroke_opacity, &mut self.work);
+            layer.fill_edges(&mut edges, false, lines.crisp, &paint, st.stroke_opacity * thin, &mut self.work);
         }
     }
 
@@ -1099,7 +1155,7 @@ impl<'a> Renderer<'a> {
         self.bounds_within(id, tf, st, vp, None)
     }
 
-    fn bounds_within(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport, size: Option<UseSize>) -> Option<[f32; 4]> {
+    pub(super) fn bounds_within(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport, size: Option<UseSize>) -> Option<[f32; 4]> {
         if id == USER {
             return self.user;
         }
@@ -1135,6 +1191,11 @@ impl<'a> Renderer<'a> {
             }
             "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
                 let (subs, _) = self.lines(n, &tf, st, vp);
+                if self.strokes && !matches!(st.stroke, PaintSpec::None) {
+                    let [x, y, w, h] = box_of(subs.iter().flat_map(|s| &s.pts).copied())?;
+                    let d = self.stroke_reach(&n.name, &subs, st, vp);
+                    return box_of([(x - d, y - d), (x + w + d, y - d), (x - d, y + h + d), (x + w + d, y + h + d)].into_iter().map(|(x, y)| tf.apply(x, y)));
+                }
                 box_of(subs.iter().flat_map(|s| &s.pts).map(|p| tf.apply(p.0, p.1)))
             }
             "image" => {
@@ -1147,6 +1208,29 @@ impl<'a> Renderer<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The largest distance of a stroke from the lines of its shape. A corner can be far from them.
+    fn stroke_reach(&self, name: &str, subs: &[Sub], st: &State, vp: Viewport) -> f32 {
+        let half = st.stroke_width(vp).max(0.0) / 2.0;
+        let corners = matches!(name, "path" | "polyline" | "polygon") && st.join == Join::Miter && subs.iter().any(|s| s.pts.len() > 2);
+        half * if corners { st.miter_limit.max(1.0) } else { 1.0 }
+    }
+
+    /// The bounding box of the shapes of a `clipPath` element in the coordinates of the element `user`.
+    pub(super) fn clip_bounds(&mut self, clip: u32, user: u32, st: &State, vp: Viewport) -> Option<[f32; 4]> {
+        let doc = self.doc;
+        let n = &doc.tree.nodes[clip as usize];
+        self.read(clip);
+        let tf = self.units(n, "clipPathUnits", user, Tf::IDENTITY, st, vp)?;
+        let st = self.inherited(clip);
+        let tf = tf.then(&self.transform_of(clip, &st, vp));
+        if !self.enter(clip) {
+            return None;
+        }
+        let boxes: Vec<[f32; 4]> = n.children.iter().filter_map(|&c| self.child_bounds(c, tf, &st, vp, None)).collect();
+        self.open.pop();
+        box_of(boxes.into_iter().flat_map(|[x, y, w, h]| [(x, y), (x + w, y + h)]))
     }
 
     /// The bounding box of a child element in the coordinates of its parent.

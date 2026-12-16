@@ -5,18 +5,22 @@
 //! is different from the value of the parent. An element that a `use` element shows thus inherits from the `use`
 //! element, as SVG says.
 
-use super::style::{parse_len, parse_transform, Len, Spec, TransformSpec, Weight, PRESENTATION};
+use super::outline::Outline;
+use super::sheet::{document_bytes, styler_bytes, Css, Styler};
+use super::style::{mixed_color, parse_len, parse_transform, Len, PaintSpec, Spec, TransformSpec, Weight, MAX_STYLE_WORK, PRESENTATION};
 use super::smil::{Timeline, MAX_WORK};
-use super::{parse_view_box, xml, Document, Env, Fonts, Memory, Node, Picture, Tree};
+use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Memory, Node, Picture, Tree};
 use crate::budget::{Budget, Charge};
 use crate::css::cascade::{RuleSet, Scopes};
+use crate::css::sheet::{ColorScheme, Device};
 use crate::shape::Form;
-use crate::css::values::LP;
-use crate::style::{BgImage, FilterFn, TransformOp};
+use crate::css::values::{CssColor, LP};
+use crate::style::{BgImage, ColorSchemes, FilterFn, TransformOp};
 use crate::zoom::Scale;
 use super::SvgFilter;
 use crate::dom::{Dom, DomTree, ElementData, NodeId};
 use crate::font::{LoadedFace, PageText};
+use crate::layout::meter;
 use crate::layout::tree::{transform_text, ImageInfo};
 use crate::canvas::paint::Op;
 use crate::paint::{BlendMode, DisplayItem, DisplayList, Image, ImageId};
@@ -56,6 +60,58 @@ pub fn href_text(dom: &Dom, node: NodeId) -> Option<&str> {
 /// The URL of `href` or `xlink:href` of an element, if it is not empty and not a reference in the document.
 pub fn href(dom: &Dom, node: NodeId) -> Option<&str> {
     href_text(dom, node).map(crate::ascii::trim_c0_space).filter(|h| !h.is_empty() && !h.starts_with('#'))
+}
+
+/// The search for the links in the copies of `use` elements. It has a limit for the nodes that it reads.
+pub(crate) struct Copies {
+    /// The ids, for a search from many elements.
+    ids: Option<Ids>,
+    room: usize,
+}
+
+impl Copies {
+    /// For one element.
+    pub fn one() -> Copies {
+        Copies { ids: None, room: 1000 }
+    }
+
+    /// For the elements of a document.
+    pub fn many() -> Copies {
+        Copies { ids: Some(Ids::default()), room: 100_000 }
+    }
+
+    fn target(&mut self, dom: &Dom, node: NodeId) -> Option<NodeId> {
+        let id = href_text(dom, node)?.strip_prefix('#')?;
+        let scope = scope_of(dom, node);
+        match &mut self.ids {
+            Some(ids) => ids.get(dom, scope, id),
+            None => dom.element_by_id(scope, id),
+        }
+    }
+
+    /// The first link in the copy that a `use` element shows. The `use` element has the focus for it. `None` for another
+    /// element, and for a `use` element in an editing host.
+    pub fn link(&mut self, dom: &Dom, node: NodeId) -> Option<NodeId> {
+        if !is_svg(dom, node, "use") || crate::editing::is_editable(dom, node) {
+            return None;
+        }
+        let mut work: Vec<NodeId> = self.target(dom, node).into_iter().collect();
+        // The limit ends a cycle of references too.
+        while let Some(n) = work.pop().filter(|_| self.room > 0) {
+            self.room -= 1;
+            if is_svg(dom, n, "a") && href_text(dom, n).is_some() {
+                return Some(n);
+            }
+            if is_svg(dom, n, "use") {
+                work.extend(self.target(dom, n));
+            } else {
+                let children: Vec<NodeId> = dom.children(n).take(self.room).collect();
+                self.room -= children.len();
+                work.extend(children.into_iter().rev());
+            }
+        }
+        None
+    }
 }
 
 /// The elements whose content does not show at its own place.
@@ -130,21 +186,28 @@ fn scope_of(dom: &Dom, el: NodeId) -> NodeId {
     dom.containing_shadow_root(el).unwrap_or_else(|| dom.document_of(el))
 }
 
+/// The tree for the references of an HTML box: the shadow tree of its element or the document, as in Chrome.
+fn tree_of(dom: &Dom, owner: Option<NodeId>) -> NodeId {
+    owner.and_then(|n| dom.containing_shadow_root(n)).unwrap_or_else(|| dom.document())
+}
+
 /// The largest number of elements whose hidden styles a page keeps.
-const MAX_HIDDEN: usize = 20_000;
+pub(super) const MAX_HIDDEN: usize = 20_000;
+/// The largest number of bytes of the styles that one hidden element and its descendants get.
+const MAX_HIDDEN_BYTES: usize = 64 * 1024 * 1024;
 
 /// The styles of the elements that have no box because an element around them has `display: none`, for one version
 /// of the tree and of the rules. A `symbol` in a hidden `svg` element is the usual case.
 #[derive(Default)]
 pub(crate) struct Hidden {
-    styles: HashMap<NodeId, Rc<ComputedStyle>>,
+    pub(super) styles: HashMap<NodeId, Rc<ComputedStyle>>,
     /// The elements whose descendants have their styles too. An element around a target has only its own style.
     whole: HashSet<NodeId>,
     key: Option<(u64, Rc<RuleSet>)>,
 }
 
 impl Hidden {
-    fn style<'a>(&'a self, dom: &'a Dom, node: NodeId) -> Option<&'a Rc<ComputedStyle>> {
+    pub(super) fn style<'a>(&'a self, dom: &'a Dom, node: NodeId) -> Option<&'a Rc<ComputedStyle>> {
         dom.style(node).or_else(|| self.styles.get(&node))
     }
 
@@ -154,7 +217,7 @@ impl Hidden {
         let room = MAX_HIDDEN.saturating_sub(self.styles.len());
         if room > 0 {
             self.whole.insert(node);
-            rules.hidden_styles(dom, scopes, node, &mut self.styles, room);
+            meter::within(MAX_HIDDEN_BYTES, || rules.hidden_styles(dom, scopes, node, &mut self.styles, room));
         }
     }
 }
@@ -169,10 +232,12 @@ pub(crate) struct Surroundings<'a> {
     /// The budget for the memory of the documents, and true for a foreign document.
     pub held: &'a Rc<Budget>,
     pub foreign: bool,
+    /// The numbers that the media queries of the document read.
+    pub device: Device,
 }
 
 /// The presentation properties that an element specifies, from its computed style and the style of its parent.
-fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: bool) -> Spec {
+pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: bool) -> Spec {
     let mut spec = Spec::default();
     let Some(s) = hidden.style(dom, node) else {
         // The cascade gave the element no style. The attributes of the element give the properties.
@@ -183,17 +248,27 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
     };
     let parent: Option<&ComputedStyle> = if root { None } else { dom.parent(node).and_then(|p| hidden.style(dom, p)).map(|p| &**p) };
     macro_rules! text {
-        ($($field:ident $name:literal)*) => {
+        ($($field:ident $name:literal $initial:literal)*) => {
             $(if let Some(value) = &s.inherited.$field.0 {
-                if parent.is_none_or(|p| p.inherited.$field != s.inherited.$field) {
+                let mixed = if value.contains('(') { mixed_color(value, s.color) } else { None };
+                if parent.is_none_or(|p| p.inherited.$field != s.inherited.$field || (mixed.is_some() && p.color != s.color)) {
                     spec.set($name, value);
+                    match (mixed, $name) {
+                        (Some(color), "fill") => spec.fill = Some(PaintSpec::Color(color)),
+                        (Some(color), "stroke") => spec.stroke = Some(PaintSpec::Color(color)),
+                        _ => {}
+                    }
                 }
+            } else if parent.is_some_and(|p| p.inherited.$field.0.is_some()) {
+                // `initial` on an element whose parent has a value.
+                spec.set($name, $initial);
             })*
         };
     }
-    text!(fill "fill" stroke "stroke" fill_opacity "fill-opacity" stroke_opacity "stroke-opacity" stroke_width "stroke-width"
-        stroke_linecap "stroke-linecap" stroke_linejoin "stroke-linejoin" stroke_miterlimit "stroke-miterlimit"
-        stroke_dasharray "stroke-dasharray" stroke_dashoffset "stroke-dashoffset" fill_rule "fill-rule" clip_rule "clip-rule");
+    text!(fill "fill" "black" stroke "stroke" "none" fill_opacity "fill-opacity" "1" stroke_opacity "stroke-opacity" "1"
+        stroke_width "stroke-width" "1" stroke_linecap "stroke-linecap" "butt" stroke_linejoin "stroke-linejoin" "miter"
+        stroke_miterlimit "stroke-miterlimit" "4" stroke_dasharray "stroke-dasharray" "none"
+        stroke_dashoffset "stroke-dashoffset" "0" fill_rule "fill-rule" "nonzero" clip_rule "clip-rule" "nonzero");
     if parent.is_none_or(|p| p.color != s.color) {
         spec.color = Some(s.color);
     }
@@ -213,6 +288,7 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
     }
     if let Some(value) = &s.stop_color.0 {
         spec.set("stop-color", value);
+        spec.stop_color = mixed_color(value, s.color).map(CssColor::Rgba).or(spec.stop_color);
     }
     if let Some(value) = &s.stop_opacity.0 {
         spec.set("stop-opacity", value);
@@ -235,14 +311,20 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
             spec.hidden = Some(true);
         }
         let origin = [s.transform_origin[0].clone(), s.transform_origin[1].clone()];
-        let attribute = el.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == "transform");
-        if s.has_transform() || (attribute.is_some() && origin != [LP::ZERO; 2]) {
-            // The attribute gives the value of `transform` if no declaration gives one.
-            let attribute = attribute.filter(|_| s.transform.is_empty()).map(|a| parse_transform(&a.value));
-            let k = 1.0 / s.used_zoom();
-            let mut list: Vec<TransformOp<LP>> = [&s.translate, &s.rotate, &s.scale, &s.transform].into_iter().flat_map(|l| l.iter().cloned()).collect();
+        let k = 1.0 / s.used_zoom();
+        let attribute = el.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == "transform").map(|a| parse_transform(&a.value));
+        // The attribute gives the value of `transform` if no declaration gives one (`svg_hints` of the cascade).
+        let by_attribute = attribute.is_some_and(|t| match s.transform[..] {
+            [] => t == Tf::IDENTITY,
+            [TransformOp::Matrix([a, b, c, d, e, f])] => [(a, t.a), (b, t.b), (c, t.c), (d, t.d), (e * k, t.e), (f * k, t.f)].iter().all(|(x, y)| (x - y).abs() <= y.abs() * 1e-5),
+            _ => false,
+        });
+        let others = [&s.translate, &s.rotate, &s.scale];
+        // Without other properties, the drawing reads the attribute: an animation of SVG can change it.
+        let plain = by_attribute && origin == [LP::ZERO; 2] && others.iter().all(|l| l.is_empty());
+        if !plain && (s.has_transform() || attribute.is_some()) {
+            let mut list: Vec<TransformOp<LP>> = others.into_iter().chain([&s.transform]).flat_map(|l| l.iter().cloned()).collect();
             list.iter_mut().for_each(|f| f.scale(k));
-            list.extend(attribute.map(|t| TransformOp::Matrix([t.a, t.b, t.c, t.d, t.e, t.f])));
             let origin = origin.map(|mut l| {
                 l.scale(k);
                 l
@@ -252,7 +334,11 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
                 spec.set("transform-box", value);
             }
         }
-        let id = |url: &str| url.strip_prefix('#').map(Rc::from);
+        if s.outline_style.is_visible() && s.outline_width > 0.0 {
+            let color = s.outline_color.resolve(s.color);
+            spec.outline = Some(Box::new(Outline { width: s.outline_width * k, offset: s.outline_offset * k, color, style: s.outline_style }));
+        }
+        let id = |url: &str| url.strip_prefix('#').filter(|id| id.len() <= 1024).map(Rc::from);
         if let Some(Form::Url(url)) = s.clip_path.as_ref().map(|c| &c.form) {
             spec.clip_path = id(url);
         }
@@ -296,6 +382,14 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
     if differs(|a, b| a.white_space_collapse == b.white_space_collapse) {
         spec.text().preserve = Some(s.keeps_spaces());
     }
+    // The value `initial` has no text.
+    let initial = |name: &str| match name {
+        "text-anchor" => "start",
+        "dominant-baseline" | "shape-rendering" => "auto",
+        "paint-order" => "normal",
+        "color-interpolation-filters" => "linearRGB",
+        _ => "none",
+    };
     let values = [
         ("text-anchor", &s.inherited.svg.text_anchor, parent.map(|p| &p.inherited.svg.text_anchor)),
         ("dominant-baseline", &s.inherited.svg.dominant_baseline, parent.map(|p| &p.inherited.svg.dominant_baseline)),
@@ -306,6 +400,7 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
         ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end)),
         ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order)),
         ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters)),
+        ("shape-rendering", &s.inherited.svg.shape_rendering, parent.map(|p| &p.inherited.svg.shape_rendering)),
         ("vector-effect", &s.rarer.svg.vector_effect, None),
         ("mask-type", &s.rarer.svg.mask_type, None),
         ("flood-color", &s.rarer.svg.flood_color, None),
@@ -313,8 +408,15 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
         ("lighting-color", &s.rarer.svg.lighting_color, None),
     ];
     for (name, value, parent) in values {
-        if let Some(text) = value.0.as_ref().filter(|_| parent != Some(value)) {
-            spec.set(name, text);
+        match &value.0 {
+            Some(text) if parent != Some(value) => spec.set(name, text),
+            None if parent.is_some_and(|p| p.0.is_some()) => spec.set(name, initial(name)),
+            _ => {}
+        }
+    }
+    for (value, slot) in [(&s.rarer.svg.flood_color, &mut spec.flood_color), (&s.rarer.svg.lighting_color, &mut spec.lighting_color)] {
+        if let Some(color) = value.0.as_ref().and_then(|v| mixed_color(v, s.color)) {
+            *slot = Some(CssColor::Rgba(color));
         }
     }
 }
@@ -338,7 +440,7 @@ fn node_of(dom: &Dom, hidden: &Hidden, n: NodeId, el: &ElementData, root: bool) 
 }
 
 /// The memory of a node of a tree in bytes.
-fn bytes_of(node: &Node) -> usize {
+pub(super) fn bytes_of(node: &Node) -> usize {
     let attrs: usize = node.attrs.iter().map(|a| std::mem::size_of_val(a) + a.0.len() + a.1.len()).sum();
     std::mem::size_of::<Node>() + node.name.len() + attrs + node.text.len()
 }
@@ -512,13 +614,14 @@ pub fn viewport_around(dom: &Dom, node: NodeId) -> Option<NodeId> {
 /// What a drawing shows: an SVG file by the id of its image, or an `svg` element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
-    File(ImageId),
+    /// The file reads the color scheme of the element that shows it: `color-scheme` of the element.
+    File(ImageId, ColorSchemes),
     Element(NodeId),
     /// The bitmap of a `canvas` element (`crate::canvas`). The store only gives the image its id.
     Canvas(NodeId),
     /// An SVG file as a mask of one color (`mask-image`): each pixel has the color (red, green, blue, alpha) times
     /// the alpha of the file.
-    Mask(ImageId, [u8; 4]),
+    Mask(ImageId, [u8; 4], ColorSchemes),
     /// The coverage that a `mask` or a `clipPath` element gives an HTML box, in the alpha of the image.
     Cover(Cover),
 }
@@ -528,6 +631,13 @@ impl Source {
     fn element(&self) -> Option<NodeId> {
         match self {
             Source::Element(node) | Source::Cover(Cover { element: node, .. }) => Some(*node),
+            _ => None,
+        }
+    }
+    /// The id of the image of the SVG file that the drawing shows.
+    fn file(&self) -> Option<u32> {
+        match self {
+            Source::File(id, _) | Source::Mask(id, ..) => Some(id.0),
             _ => None,
         }
     }
@@ -576,10 +686,10 @@ enum Use {
 /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
 pub type Drawing = Option<Option<(ImageId, u32, u32)>>;
 
-/// The thing that has a timeline: an SVG file by the id of its image, or an `svg` element.
+/// The thing that has a timeline: an SVG file by the id of its image and the number of its look, or an `svg` element.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Clocked {
-    File(u32),
+    File(u32, u32),
     Element(NodeId),
 }
 
@@ -675,6 +785,28 @@ struct Painted {
     foreign: bool,
 }
 
+/// An SVG file of a page.
+struct File {
+    /// The document with the styles for its natural size and the light color scheme (`Css::device`). A file in a file,
+    /// and a file that a script draws into a canvas, has these styles.
+    document: Rc<Document>,
+    looks: Vec<Look>,
+    /// The time of the page at which the animations started: the first paint of the file.
+    start: Option<f64>,
+}
+
+/// An SVG file with the styles for another device: an image of another size, or an image in the dark color scheme.
+struct Look {
+    number: u32,
+    device: Device,
+    document: Rc<Document>,
+    /// The styles of a file with CSS animations, while one of them runs.
+    styler: Option<Box<Styler>>,
+    /// The time of the page that the document shows.
+    seen: f64,
+    _held: Charge,
+}
+
 /// The SVG documents of a page and their drawings.
 ///
 /// A drawing is an image of the page (`Page::image`) for one source at one size in pixels. The paint of the page
@@ -682,10 +814,12 @@ struct Painted {
 /// drawings that the display list does not use (`sweep`).
 #[derive(Default)]
 pub struct Store {
-    files: HashMap<u32, Rc<Document>>,
+    files: HashMap<u32, File>,
     elements: HashMap<NodeId, Rc<Document>>,
-    /// The id of the image of a drawing.
-    drawings: HashMap<(Source, u32, u32), u32>,
+    /// The id of the image of a drawing. The second part of the key is the number of the look of an SVG file.
+    drawings: HashMap<(Source, u32, u32, u32), u32>,
+    /// The number of the last look.
+    looks: u32,
     /// The number of pixels of each image that is a drawing, and true for a drawing of a foreign document.
     pixels: HashMap<u32, (usize, bool)>,
     /// The sums of `pixels`: the documents of the origin of the page, and the foreign documents.
@@ -731,9 +865,9 @@ pub struct Store {
 }
 
 /// The picture of the URL of an `image` element.
-fn picture(files: &HashMap<u32, Rc<Document>>, around: &Surroundings, url: &str) -> Option<Picture> {
+fn picture(files: &HashMap<u32, File>, around: &Surroundings, url: &str) -> Option<Picture> {
     let info = (around.picture)(url)?;
-    Some(files.get(&info.id.0).map_or(Picture::Page(info.id, info.width, info.height), |d| Picture::Drawing(d.clone())))
+    Some(files.get(&info.id.0).map_or(Picture::Page(info.id, info.width, info.height), |f| Picture::Drawing(f.document.clone())))
 }
 
 impl Store {
@@ -793,18 +927,18 @@ impl Store {
 
     /// Keeps the document of an SVG file. `id` is the id of the image of the file.
     pub fn add_file(&mut self, id: u32, document: Document) {
-        self.files.insert(id, Rc::new(document));
+        self.files.insert(id, File { document: Rc::new(document), looks: Vec::new(), start: None });
     }
 
     /// The document of an SVG file.
     pub fn file(&self, id: ImageId) -> Option<Rc<Document>> {
-        self.files.get(&id.0).cloned()
+        self.files.get(&id.0).map(|f| f.document.clone())
     }
 
     /// The image of the bitmap of a `canvas` element. `version` changes when the bitmap changes: the image gets
     /// another id then, so a host that keeps its own form of an image by its id makes a new one.
     pub fn request_canvas(&mut self, node: NodeId, version: u64, width: u32, height: u32) -> (ImageId, u32, u32) {
-        let key = (Source::Canvas(node), width, height);
+        let key = (Source::Canvas(node), 0, width, height);
         if self.canvases.get(&node) == Some(&version) {
             if let Some(&id) = self.drawings.get(&key) {
                 return (ImageId(id), width, height);
@@ -828,7 +962,7 @@ impl Store {
 
     pub fn remove_file(&mut self, id: u32) {
         self.files.remove(&id);
-        self.moving.remove(&Clocked::File(id));
+        self.moving.retain(|key, _| !matches!(key, Clocked::File(i, _) if *i == id));
     }
 
     pub fn clear(&mut self) {
@@ -837,7 +971,7 @@ impl Store {
 
     /// The natural size of an SVG file in CSS pixels, rounded up.
     pub fn natural(&self, id: ImageId) -> Option<(u32, u32)> {
-        let n = self.files.get(&id.0)?.natural();
+        let n = self.files.get(&id.0)?.document.natural();
         Some((n.width.ceil() as u32, n.height.ceil() as u32))
     }
 
@@ -934,7 +1068,11 @@ impl Store {
     fn frame(&mut self, clocked: Clocked, base: Rc<Document>, nodes: &[NodeId]) -> Rc<Document> {
         let now = self.now;
         let (mut spent, left) = (0.0, self.timeline_work);
-        let moving = self.moving.entry(clocked).or_insert_with(|| Moving::new(now));
+        let start = match clocked {
+            Clocked::File(id, _) => self.files.get_mut(&id).map(|f| *f.start.get_or_insert(now)),
+            Clocked::Element(_) => None,
+        };
+        let moving = self.moving.entry(clocked).or_insert_with(|| Moving { start: start.unwrap_or(now), ..Moving::new(now) });
         let frame = moving.step(base, |i| nodes.get(i as usize).map_or(i, |n| n.0), now, &mut self.timeline_work, &mut spent);
         self.load[usize::from(self.foreign)] += spent + (left - self.timeline_work) as f64;
         let wake = moving.wake(now);
@@ -944,21 +1082,85 @@ impl Store {
         frame
     }
 
-    /// The document of an SVG file at the time of this paint.
-    fn file_now(&mut self, id: u32) -> Option<Rc<Document>> {
-        let base = self.files.get(&id)?.clone();
-        if !base.animated {
-            return Some(base);
+    /// The document of an SVG file with the styles for an image of `width` by `height` CSS pixels, and the number of its
+    /// look. `schemes` is `color-scheme` of the element that shows the image.
+    fn look(&mut self, id: u32, schemes: ColorSchemes, width: f32, height: f32, around: &Surroundings) -> Option<(u32, Rc<Document>)> {
+        let file = self.files.get(&id)?;
+        let base = file.document.clone();
+        let Some(css) = base.css.0.clone() else { return Some((0, base)) };
+        let dark = schemes.image_is_dark(around.device.schemes, around.device.color_scheme == ColorScheme::Dark);
+        let device = css.device_of(&around.device, dark, width, height);
+        let moves = css.moves();
+        if device == css.device && !moves {
+            return Some((0, base));
         }
-        let old = self.moving.get(&Clocked::File(id)).and_then(|m| Some((m.seen, m.frame.clone()?)));
+        if let Some(at) = file.looks.iter().position(|l| l.device == device) {
+            return self.look_now(id, at, &css);
+        }
+        // Without time or memory for other styles, the image shows the styles of the file.
+        if self.must_wait() {
+            return Some((0, base));
+        }
+        let bytes = document_bytes(&base) + if moves { styler_bytes(base.tree.nodes.len()) } else { 0 };
+        let Some(held) = Charge::take(around.held, bytes, around.foreign) else { return Some((0, base)) };
+        let (now, mut work) = (self.now, MAX_STYLE_WORK);
+        let start = *self.files.get_mut(&id)?.start.get_or_insert(now);
+        let mut document = (*base).clone();
+        let styler = css.style(&mut document, device, moves.then_some((start, now)), &mut work);
+        self.count((MAX_STYLE_WORK - work) as f64);
+        self.looks = self.looks.wrapping_add(1).max(1);
+        let look = Look { number: self.looks, device, document: Rc::new(document), styler, seen: now, _held: held };
+        let looks = &mut self.files.get_mut(&id)?.looks;
+        looks.push(look);
+        let at = looks.len() - 1;
+        self.look_now(id, at, &css)
+    }
+
+    /// The look of a file at the time of this paint.
+    fn look_now(&mut self, id: u32, at: usize, css: &Css) -> Option<(u32, Rc<Document>)> {
+        let now = self.now;
+        let due = |l: &Look| l.seen != now && l.styler.as_ref().is_some_and(|s| s.next().is_some_and(|t| t <= now));
+        let wait = due(self.files.get(&id)?.looks.get(at)?) && self.must_wait();
+        let look = self.files.get_mut(&id)?.looks.get_mut(at)?;
+        let (number, mut spent, mut changed) = (look.number, 0.0, false);
+        if let Some(styler) = look.styler.as_mut().filter(|s| !wait && look.seen != now && s.next().is_some_and(|t| t <= now)) {
+            let mut work = MAX_STYLE_WORK;
+            // An animation of SVG keeps the document of the last frame: this one is a copy then.
+            let copy = if Rc::strong_count(&look.document) > 1 { document_bytes(&look.document) } else { 0 };
+            changed = css.step(styler, Rc::make_mut(&mut look.document), now, &mut work);
+            spent = (MAX_STYLE_WORK - work + copy as u64 / 16) as f64;
+            look.seen = now;
+        }
+        let (document, next) = (look.document.clone(), look.styler.as_ref().and_then(|s| s.next()));
+        if next.is_none() {
+            // The animations are at their end.
+            look.styler = None;
+        }
+        self.count(spent);
+        if changed {
+            self.drawings.retain(|key, _| key.1 != number || key.0.file() != Some(id));
+        }
+        if let Some(next) = next.filter(|_| !wait) {
+            self.wake_at(next.max(now + crate::animate::FRAME_MS));
+        }
+        Some((number, document))
+    }
+
+    /// The document of an SVG file at the time of this paint.
+    fn file_now(&mut self, id: u32, number: u32, base: Rc<Document>) -> Rc<Document> {
+        if !base.animated {
+            return base;
+        }
+        let clocked = Clocked::File(id, number);
+        let old = self.moving.get(&clocked).and_then(|m| Some((m.seen, m.frame.clone()?)));
         match old {
-            Some((seen, frame)) if seen == self.now || self.must_wait() => Some(frame),
+            Some((seen, frame)) if seen == self.now || self.must_wait() => frame,
             old => {
-                let new = self.frame(Clocked::File(id), base, &[]);
+                let new = self.frame(clocked, base, &[]);
                 if old.is_none_or(|(_, frame)| *frame != *new) {
-                    self.drawings.retain(|key, _| !matches!(key.0, Source::File(i) | Source::Mask(i, _) if i.0 == id));
+                    self.drawings.retain(|key, _| key.1 != number || key.0.file() != Some(id));
                 }
-                Some(new)
+                new
             }
         }
     }
@@ -996,8 +1198,8 @@ impl Store {
     /// element, or the filters of the page need too much work. The box shows without the filter. `ratio` is the
     /// device pixel ratio.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn filter(&mut self, dom: &Dom, id: &str, [width, height]: [f32; 2], zoom: f32, ratio: f32, around: &Surroundings, mut env: Env) -> Option<Rc<SvgFilter>> {
-        let node = self.ids.get(dom, dom.document(), id).filter(|n| is_svg(dom, *n, "filter"))?;
+    pub(crate) fn filter(&mut self, dom: &Dom, id: &str, owner: Option<NodeId>, [width, height]: [f32; 2], zoom: f32, ratio: f32, around: &Surroundings, mut env: Env) -> Option<Rc<SvgFilter>> {
+        let node = self.ids.get(dom, tree_of(dom, owner), id).filter(|n| is_svg(dom, *n, "filter"))?;
         let key = (node, [width, height, zoom].map(f32::to_bits));
         let filter = match self.filters.get(&key) {
             Some(filter) => filter.clone(),
@@ -1015,23 +1217,28 @@ impl Store {
         fits.then_some(filter)
     }
 
-    /// The `mask` or the `clipPath` element with this id.
-    pub(crate) fn cover(&mut self, dom: &Dom, id: &str, name: &str) -> Option<NodeId> {
-        self.ids.get(dom, dom.document(), id).filter(|n| is_svg(dom, *n, name))
+    /// The `mask` or the `clipPath` element with this id in the tree of the element `owner`.
+    pub(crate) fn cover(&mut self, dom: &Dom, id: &str, name: &str, owner: Option<NodeId>) -> Option<NodeId> {
+        self.ids.get(dom, tree_of(dom, owner), id).filter(|n| is_svg(dom, *n, name))
     }
 
     /// The drawing of a source for a box of `width` by `height` CSS pixels: the image and its size in pixels.
     /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
-    pub(crate) fn request(&mut self, dom: &Dom, source: Source, width: f32, height: f32, device_pixel_ratio: f32, around: &Surroundings) -> Drawing {
-        if let Source::Mask(from, color) = source {
+    pub(crate) fn request(&mut self, dom: &Dom, mut source: Source, width: f32, height: f32, device_pixel_ratio: f32, around: &Surroundings) -> Drawing {
+        let mut schemes = ColorSchemes::default();
+        if let Source::File(_, s) | Source::Mask(.., s) = &mut source {
+            // The look has the color scheme, so the key of the drawing does not need it.
+            schemes = std::mem::take(s);
+        }
+        if let Source::Mask(from, color, _) = source {
             if !self.files.contains_key(&from.0) {
                 // A decoded image as a mask: the mask has the pixels of the image. The size 0 by 0 tells the
                 // caller that the item keeps its source rectangle.
-                let id = match self.drawings.get(&(source, 0, 0)) {
+                let id = match self.drawings.get(&(source, 0, 0, 0)) {
                     Some(&id) => id,
                     None => {
                         let id = self.new_id();
-                        self.drawings.insert((source, 0, 0), id);
+                        self.drawings.insert((source, 0, 0, 0), id);
                         self.pixels.insert(id, (0, self.foreign));
                         self.copies.push((id, from.0, color));
                         id
@@ -1040,8 +1247,13 @@ impl Store {
                 return Some(Some((ImageId(id), 0, 0)));
             }
         }
+        let mut number = 0;
         let document = match source {
-            Source::File(id) | Source::Mask(id, _) => self.file_now(id.0)?,
+            Source::File(id, _) | Source::Mask(id, ..) => {
+                let (look, base) = self.look(id.0, schemes, width, height, around)?;
+                number = look;
+                self.file_now(id.0, look, base)
+            }
             Source::Canvas(_) => return None,
             Source::Element(node) | Source::Cover(Cover { element: node, .. }) => {
                 match self.element(dom, node, around) {
@@ -1051,7 +1263,7 @@ impl Store {
             }
         };
         let Some((w, h)) = super::raster_size(width, height, device_pixel_ratio) else { return Some(None) };
-        if let Some(&id) = self.drawings.get(&(source, w, h)) {
+        if let Some(&id) = self.drawings.get(&(source, number, w, h)) {
             return Some(Some((ImageId(id), w, h)));
         }
         let count = w as usize * h as usize;
@@ -1059,12 +1271,12 @@ impl Store {
             return Some(None);
         }
         let id = self.new_id();
-        self.drawings.insert((source, w, h), id);
+        self.drawings.insert((source, number, w, h), id);
         self.hold(id, count);
         // A `zoom` makes the units of the drawing larger.
         let zoom = if let Source::Element(node) = source { dom.style(node).map_or(1.0, |s| s.used_zoom()) } else { 1.0 };
         let purpose = match source {
-            Source::Mask(_, color) => Use::Mask(color),
+            Source::Mask(_, color, _) => Use::Mask(color),
             Source::Cover(cover) => Use::Cover(cover),
             _ => Use::Image,
         };
@@ -1156,6 +1368,12 @@ impl Store {
         let shown: HashSet<Source> = self.drawings.keys().map(|key| key.0).collect();
         let elements: HashSet<NodeId> = shown.iter().filter_map(Source::element).collect();
         self.elements.retain(|node, _| elements.contains(node));
+        // A look of a file stays while a drawing of it shows.
+        let looks: HashSet<(u32, u32)> = self.drawings.keys().filter_map(|key| Some((key.0.file()?, key.1))).collect();
+        for (id, file) in &mut self.files {
+            file.looks.retain(|look| looks.contains(&(*id, look.number)));
+        }
+        self.moving.retain(|key, _| if let Clocked::File(id, number) = key { *number == 0 || looks.contains(&(*id, *number)) } else { true });
         self.canvases.retain(|node, _| shown.contains(&Source::Canvas(*node)));
     }
 }

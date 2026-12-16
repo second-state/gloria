@@ -1261,6 +1261,8 @@ pub(crate) struct Core {
     pub(crate) style_version: u64,
     /// The work of the hit tests in drawings since the last hit test of a script, in steps of a task.
     pub(crate) hit_steps: std::cell::Cell<u64>,
+    /// The `use` element that the last hit test found, and the link around the shape at the point in the copy.
+    pub(crate) copied_link: std::cell::Cell<Option<(NodeId, NodeId)>>,
     /// The gaps of the underlines of the page.
     pub(crate) ink: RefCell<crate::paint::decoration::InkCache>,
     image_urls: HashMap<String, ImageState>,
@@ -3071,17 +3073,23 @@ impl Core {
             let zoom = dom.style(node).map_or(1.0, |s| s.used_zoom());
             let mut text = self.hosts.text.borrow_mut();
             let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &self.images, languages: &self.settings.accept_language };
-            let (found, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom), all);
+            let (found, link, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom), all);
             self.hit_steps.set(self.hit_steps.get() + steps);
-            found.into_iter().filter_map(|index| nodes.get(index as usize).copied()).collect()
+            let found: Vec<NodeId> = found.into_iter().filter_map(|index| nodes.get(index as usize).copied()).collect();
+            if let Some(&top) = found.first() {
+                let link = link.and_then(|l| nodes.get(l as usize)).filter(|_| crate::svg::inline::is_svg(dom, top, "use"));
+                self.copied_link.set(link.map(|l| (top, *l)));
+            }
+            found
         };
+        self.copied_link.set(None);
         let input = PaintInput {
             dom,
             background: &|_| None,
             image_size: &|_| None,
             svg: &|_, _, _| None,
-            filter: &|_, _, _| None,
-            cover: &|_, _| None,
+            filter: &|_, _, _, _| None,
+            cover: &|_, _, _| None,
             shape: &shape,
             canvas: &|_| None,
             outline: &|_, _| None,
@@ -3148,7 +3156,7 @@ impl Core {
     /// What a document of an `svg` element reads from this document.
     fn svg_surroundings<'a>(&'a self, dom: &Dom, picture: &'a dyn Fn(&str) -> Option<ImageInfo>) -> crate::svg::inline::Surroundings<'a> {
         let foreign = crate::frames::foreign_core(dom, self);
-        crate::svg::inline::Surroundings { picture, rules: self.rules.as_ref(), scopes: &self.scope_rules, held: &self.layout_held, foreign }
+        crate::svg::inline::Surroundings { picture, rules: self.rules.as_ref(), scopes: &self.scope_rules, held: &self.layout_held, foreign, device: self.device() }
     }
 
     /// Calls `f` with the clock of an outermost `svg` element and the time of the page. The page then paints the element
@@ -3521,6 +3529,7 @@ impl Page {
             svgs: RefCell::default(),
             style_version: 0,
             hit_steps: Default::default(),
+            copied_link: Default::default(),
             ink: RefCell::default(),
             image_urls: HashMap::new(),
             tainted_images: HashSet::new(),
@@ -5345,7 +5354,7 @@ impl Page {
                 };
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio);
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
-                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign };
+                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign, device: core.device() };
                 let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around);
                 let canvas = |node: NodeId| {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
@@ -5354,12 +5363,12 @@ impl Page {
                 let host = RefCell::new(core.hosts.text.get_mut().as_mut());
                 let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
                 let ink = |item: &DisplayItem, band: (f32, f32)| crate::paint::decoration::gaps(&core.ink, &outline, item, band);
-                let filter = |id: &str, size: [f32; 2], zoom: f32| {
+                let filter = |id: &str, owner: Option<NodeId>, size: [f32; 2], zoom: f32| {
                     let mut host = host.borrow_mut();
                     let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(&mut **host), images, languages: &core.settings.accept_language };
-                    svgs.borrow_mut().filter(&self.dom, id, size, zoom, ratio, &around, env)
+                    svgs.borrow_mut().filter(&self.dom, id, owner, size, zoom, ratio, &around, env)
                 };
-                let cover = |id: &str, name: &str| svgs.borrow_mut().cover(&self.dom, id, name);
+                let cover = |id: &str, name: &str, owner: Option<NodeId>| svgs.borrow_mut().cover(&self.dom, id, name, owner);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
@@ -5725,6 +5734,9 @@ impl Page {
             Some(Cursor::Auto) | None => {}
             Some(c) => return c,
         }
+        if self.link_in_copy(n, x, y).is_some() {
+            return Cursor::Pointer;
+        }
         let mut cur = Some(n);
         while let Some(e) = cur {
             if !dom.is_html(e, "area") && crate::navigate::link_href(dom, e).is_some() {
@@ -5743,6 +5755,16 @@ impl Page {
         } else {
             Cursor::Default
         }
+    }
+
+    /// The link at a point in the copy that a `use` element shows. `None`: the element is not a `use` element, or the point
+    /// is in no link. A `use` element in an editing host is content.
+    pub(crate) fn link_in_copy(&self, node: NodeId, x: f32, y: f32) -> Option<NodeId> {
+        if !crate::svg::inline::is_svg(&self.dom, node, "use") || crate::editing::is_editable(&self.dom, node) {
+            return None;
+        }
+        self.hit_test(x, y)?;
+        self.c.copied_link.take().filter(|l| l.0 == node).map(|l| l.1)
     }
 
     /// The element at a point, or the parent element of the text at the point. The element can be in a shadow
@@ -5984,7 +6006,9 @@ impl Page {
                     // The element that captured the mouse gets the `click` too.
                     let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
                     let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);
+                    self.dom.document_data_mut().copied_link = self.link_in_copy(target, x, y).map(|link| (target, link));
                     self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false));
+                    self.dom.document_data_mut().copied_link = None;
                 }
             }
             InputEvent::Wheel { x, y, dx, dy } => {

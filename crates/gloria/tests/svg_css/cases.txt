@@ -1,0 +1,108 @@
+# The style sheets of an SVG file. Each line is: the sheet | the content | the color at the center.
+# The file has 20 by 20 units, and the page shows it in 20 by 20 pixels. R is a rectangle over the full file.
+# Chrome gives the same colors (headless Chrome 159).
+rect { fill: lime } | R | lime
+/* c */ #a { fill: lime } rect { fill: red } | <rect id='a' width='20' height='20'/> | lime
+.x.y { fill: lime } .x { fill: red } | <rect class='y x' width='20' height='20'/> | lime
+rect { fill: red } rect:not(.b) { fill: lime } | <rect class='a' width='20' height='20'/> | lime
+:is(circle, rect) { fill: lime } rect { fill: red } :where(#a) { fill: red } | <rect id='a' width='20' height='20'/> | red
+:is(.k, rect) { fill: lime } rect { fill: red } | R | lime
+rect:nth-child(3) { fill: lime } | <rect/>R | lime
+rect:nth-of-type(2n) { fill: lime } | <g/>RR | lime
+rect:last-child { fill: lime } rect:first-child { fill: red } | <g/>RR | lime
+g rect:nth-last-child(1 of .z) { fill: lime } | <g><rect class='z' width='20' height='20'/><path/></g> | lime
+[x] { fill: lime } | <rect x='0' width='20' height='20'/> | lime
+[data-a="B" i] { fill: lime } | <rect data-a='b' width='20' height='20'/> | lime
+[data-a|=en] { fill: lime } [data-a^=fr] { fill: red } | <rect data-a='en-US' width='20' height='20'/> | lime
+:root { fill: lime } | R | lime
+svg:root > rect { fill: lime } | R | lime
+g + rect { fill: lime } | <g/>R | lime
+g ~ rect { fill: lime } | <g/><path/>R | lime
+g:has(> path) rect { fill: lime } | <g><path/>R</g> | lime
+g:empty + rect { fill: lime } | <g></g>R | lime
+RECT { fill: red } rect { fill: lime } | R | lime
+rect:hover, rect:focus, rect::before { fill: red } | <rect fill='lime' width='20' height='20'/> | lime
+g { & rect { fill: lime } } | <g>R</g> | lime
+g { fill: red; rect& { fill: red } > rect { fill: lime } } | <g>R</g> | lime
+@layer a, b; @layer b { rect { fill: lime } } @layer a { #a { fill: red } } | <rect id='a' width='20' height='20'/> | lime
+@layer a { #a { fill: red } } rect { fill: lime } | <rect id='a' width='20' height='20'/> | lime
+@media screen { rect { fill: lime } } @media print { rect { fill: red } } | R | lime
+@supports (fill: red) { rect { fill: lime } } @supports (nope: red) { rect { fill: red } } | R | lime
+@supports not selector(:nope) { rect { fill: lime } } | R | lime
+@scope (g) to (a) { rect { fill: lime } } | <g><a/>R</g> | lime
+rect { fill: lime } @import url(x.css); @font-face { font-family: a; src: url(a.ttf) } | R | lime
+:root { --c: lime } rect { fill: var(--c) } | R | lime
+:root { --c: lime } | <rect style='fill: var(--c)' width='20' height='20'/> | lime
+:root { --c: lime } | <rect fill='var(--c)' width='20' height='20'/> | lime
+rect { fill: var(--none, lime) } | R | lime
+rect { fill: lime; fill: nope } | R | lime
+rect { fill: red } rect { fill: var(--none) } g { fill: lime } | <g>R</g> | lime
+@property --c { syntax: "<color>"; inherits: false; initial-value: lime } rect { fill: var(--c) } | R | lime
+rect { fill: lime !important } | <rect style='fill: red' width='20' height='20'/> | lime
+rect { fill: lime } | <rect fill='red' width='20' height='20'/> | lime
+g { fill: lime } rect { fill: inherit } | <g><rect fill='red' width='20' height='20'/></g> | lime
+g { fill: red } rect { fill: initial } | <g>R</g> | black
+g { fill: lime } rect { fill: unset } | <g><rect fill='red' width='20' height='20'/></g> | lime
+rect { fill: red } rect { fill: revert } | <rect fill='lime' width='20' height='20'/> | black
+g { color: lime } rect { fill: currentColor } | <g>R</g> | lime
+rect { fill: color-mix(in srgb, lime 50%, blue) } | R | rgb(0,128,128)
+g { color: lime } rect { fill: color-mix(in srgb, currentColor 50%, blue) } | <g>R</g> | rgb(0,128,128)
+rect { fill: light-dark(lime, red) } | R | lime
+svg { color-scheme: dark } rect { fill: light-dark(red, lime) } | R | lime
+line { stroke: lime; stroke-width: calc(5px * 4) } | <line y1='10' x2='20' y2='10'/> | lime
+line { stroke: lime; stroke-width: calc(5px + 100%) } | <line y1='0' x2='20' y2='0'/> | lime
+line { stroke: lime; stroke-width: 50vw } | <line y1='6' x2='20' y2='6'/> | lime
+line { stroke: lime; stroke-width: calc(5 * 4) } | <line y1='1' x2='20' y2='1'/> | lime
+line { stroke: lime; stroke-width: max(1px, 25px) } | <line y1='0' x2='20' y2='0'/> | lime
+line { stroke: lime; stroke-width: 20; stroke-dasharray: calc(4px * 3) 8px; stroke-dashoffset: calc(-1px * 6) } | <line y1='10' x2='20' y2='10'/> | lime
+rect { fill: lime; fill-opacity: calc(1 - .5) } | R | rgb(128,255,128)
+rect { fill: lime; opacity: calc(50%) } | R | rgb(128,255,128)
+g { display: none } .b { display: inline } | R<g class='b'><rect fill='lime' width='20' height='20'/></g> | lime
+rect { display: none } | R | white
+g { visibility: hidden } rect { visibility: visible; fill: lime } | <g>R</g> | lime
+g { font-size: 10px } line { stroke: lime; stroke-width: 2em } | <g><line y1='1' x2='20' y2='1'/></g> | lime
+svg { fill: lime; display: none } | R | lime
+svg { visibility: hidden } | R | white
+svg { opacity: .5; fill: lime } | R | rgb(128,255,128)
+svg { background: lime } | <g/> | lime
+svg { background: lime; opacity: 0 } | R | lime
+svg { background-color: rgb(0 255 0 / 50%) } rect { fill: none } | R | rgb(128,255,128)
+svg { transform: translate(15px); fill: red } | R | white
+rect { transform: translate(0, 5px) scale(.2); fill: lime } | <rect x='40' y='20' width='20' height='20'/> | lime
+rect { transform: rotate(180deg); transform-origin: 20px 20px; fill: lime } | <rect x='25' y='25' width='10' height='10'/> | lime
+rect { transform: scale(2); transform-box: fill-box; transform-origin: center; fill: lime } | <rect x='7' y='7' width='3' height='3'/> | lime
+stop { stop-color: lime } | <linearGradient id='g'><stop/></linearGradient><rect fill='url(#g)' width='20' height='20'/> | lime
+stop:first-child { stop-color: red; stop-opacity: calc(0) } | <linearGradient id='g'><stop/></linearGradient><rect fill='url(#g)' width='20' height='20'/> | white
+symbol rect { fill: lime } | <symbol id='s'>R</symbol><use href='#s'/> | lime
+use { fill: lime } | <defs><g id='s'>R</g></defs><use href='#s'/> | lime
+.h { display: none } rect { fill: lime } | <g class='h'><g id='s'>R</g></g><use href='#s'/> | lime
+rect { filter: invert(1); fill: #f0f } | R | lime
+rect { clip-path: url(#c); fill: red } | <clipPath id='c'><rect width='5' height='5'/></clipPath>R | white
+rect { mask: url(#m); fill: red } mask rect { fill: black } | <mask id='m'>R</mask>R | white
+circle { mix-blend-mode: difference; fill: #f0f } rect { fill: white } | R<circle r='30'/> | lime
+rect { transform: none; fill: lime } | <rect transform='translate(15)' width='20' height='20'/> | lime
+rect { fill: lime; translate: 5px } | <rect transform='translate(5)' width='4' height='20'/> | lime
+rect { transform-origin: 10px 0; fill: lime } | <rect transform='rotate(180)' y='-20' x='8' width='5' height='20'/> | lime
+svg { transform: none; fill: lime } | <rect x='8' width='5' height='20'/> | lime
+text { fill: lime; text-anchor: initial } | <g text-anchor='end'><rect fill='lime' width='20' height='20'/></g> | lime
+g { stroke: red; stroke-width: 20 } line { stroke: initial } | R<g><line y1='10' x2='20' y2='10'/></g> | black
+rect { fill: url(#premium) } | <linearGradient id='premium'><stop stop-color='lime'/></linearGradient>R | lime
+:root { font-size: 10px } g { font-size: 1px } line { stroke: lime; stroke-width: 2rem } | <g><line y1='10' x2='20' y2='10'/></g> | lime
+@keyframes k { to { fill: lime } } rect { animation: k 1s -1s both paused; fill: red } | R | lime
+@keyframes k { from { fill: blue } to { fill: lime } } rect { animation: k 1s -.5s linear paused } | R | rgb(0,128,128)
+@keyframes k { to { transform: rotate(360deg) } } rect { animation: k 1s -.5s linear paused; transform-origin: 20px 20px; fill: lime } | <rect x='25' y='25' width='10' height='10'/> | lime
+@keyframes k { to { transform: rotate(1turn) } } rect { animation: k 1s -.25s linear paused; transform-box: fill-box; transform-origin: center; fill: lime } | <rect x='8' width='4' height='20'/> | lime
+@keyframes k { to { transform: rotate(1turn) } } rect { animation: k 1s -.25s linear paused; transform-box: fill-box; transform-origin: center; fill: lime } | <rect y='8' x='-11' width='42' height='4'/><rect x='8' y='0' fill-opacity='0' width='4' height='20'/> | lime
+@keyframes k { 50% { transform: translate(15px) } } rect { animation: k 1s -.5s linear paused } | <rect transform='translate(99)' width='20' height='20'/> | white
+@keyframes k { to { color: lime } } g { animation: k 1s -1s both paused } rect { fill: currentColor } | <g>R</g> | lime
+@keyframes k { to { fill: lime } } svg { animation: k 1s -1s both paused } | R | lime
+@keyframes k { to { background: lime } } svg { animation: k 1s -1s both paused } | <g/> | lime
+@keyframes k { to { stroke-dashoffset: 0 } } line { animation: k 1s -1s both paused; stroke: lime; stroke-width: 20; stroke-dasharray: 20; stroke-dashoffset: 20 } | <line y1='10' x2='20' y2='10'/> | lime
+@keyframes k { to { stop-color: lime } } stop { animation: k 1s -1s both paused } | <linearGradient id='g'><stop/></linearGradient><rect fill='url(#g)' width='20' height='20'/> | lime
+@keyframes k { to { fill: lime } } #s rect { animation: k 1s -1s both paused } | <defs><g id='s'>R</g></defs><use href='#s'/> | lime
+@property --c { syntax: "<color>"; inherits: true; initial-value: red } @keyframes k { to { --c: lime } } g { animation: k 1s -1s both paused } rect { fill: var(--c) } | <g>R</g> | lime
+@keyframes k { to { fill: red } } @media print { rect { animation: k 1s -1s both paused } } rect { fill: lime } | R | lime
+@keyframes k { to { opacity: .5 } } rect { fill: lime; animation: k 1s -1s both paused } | R | rgb(128,255,128)
+rect { fill: lime; transition: fill 100000s -50000s linear } @starting-style { rect { fill: blue } } | R | rgb(0,128,128)
+rect { fill: lime; transition: fill 100000s } g { fill: blue } | <g>R</g> | lime
+@keyframes k { from { fill: blue } to { fill: blue } } g { animation: k 1s infinite } rect { transition: fill 100000s -50000s linear } svg { fill: red } | <g>R</g> | rgb(0,0,255)

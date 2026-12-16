@@ -703,6 +703,7 @@ properties! {
     MarkerEnd, "marker-end", inherited.svg.marker_end, true, Syn::Svg("marker-end");
     PaintOrder, "paint-order", inherited.svg.paint_order, true, Syn::Svg("paint-order");
     ColorInterpolationFilters, "color-interpolation-filters", inherited.svg.color_interpolation_filters, true, Syn::Svg("color-interpolation-filters");
+    ShapeRendering, "shape-rendering", inherited.svg.shape_rendering, true, Syn::Svg("shape-rendering");
     VectorEffect, "vector-effect", rarer.svg.vector_effect, false, Syn::Svg("vector-effect");
     MaskType, "mask-type", rarer.svg.mask_type, false, Syn::Svg("mask-type");
     TransformBox, "transform-box", rarer.svg.transform_box, false, Syn::Svg("transform-box");
@@ -1159,20 +1160,52 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
     sourced(input, |i| parse_longhand_value(syn, i, quirk))
 }
 
+/// Parses the numbers and the lengths of a presentation property of SVG that the parser of SVG does not read: the math
+/// functions and the units of CSS. A length can be a number without a unit.
+fn parse_svg_math(name: &str, input: &mut Parser) -> PR<Sv> {
+    let length = |i: &mut Parser, least: f32| {
+        let len = i.try_parse(|i| if least == 0.0 { parse_len_nonneg(i, true) } else { parse_len(i, true, false) });
+        len.or_else(|_| parse_number_in(i, least, f32::INFINITY).map(Len::Px)).map(Sv::Len)
+    };
+    match name {
+        "stroke-width" => length(input, 0.0),
+        "stroke-dashoffset" | "baseline-shift" => length(input, f32::NEG_INFINITY),
+        "stroke-dasharray" => {
+            let mut list = Vec::new();
+            while !input.is_exhausted() && list.len() < crate::svg::style::MAX_DASHES {
+                if !list.is_empty() {
+                    let _ = input.try_parse(|i| i.expect_comma());
+                }
+                list.push(length(input, 0.0)?);
+            }
+            if list.is_empty() { Err(()) } else { Ok(Sv::List(list)) }
+        }
+        "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" => parse_number_or_percent(input).map(|n| Sv::Num(n.clamp(0.0, 1.0))),
+        "stroke-miterlimit" => parse_number_in(input, 1.0, f32::INFINITY).map(Sv::Num),
+        _ => Err(()),
+    }
+}
+
 fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
     let kw =
         |input: &mut Parser, words: &[&str]| ident_in(input, |s| words.contains(&s)).map(Sv::Kw);
     match syn {
         Syn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
         Syn::Svg(name) => {
-            let start = input.position();
+            let (start, state) = (input.position(), input.state());
             while input.next().is_ok() {}
             let text = input.slice_from(start).trim_ascii();
-            if crate::svg::style::is_valid(name, text) {
-                Ok(Sv::Str(text.to_string()))
-            } else {
-                Err(())
+            // Each element has a copy of its value.
+            if text.len() > 1024 {
+                return Err(());
             }
+            // The parser of SVG does not know the font size of the root element.
+            let root = matches!(name, "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" | "baseline-shift") && text.to_ascii_lowercase().contains("rem");
+            if !root && crate::svg::style::is_valid(name, text) {
+                return Ok(Sv::Str(text.to_string()));
+            }
+            input.reset(&state);
+            parse_svg_math(name, input)
         }
         Syn::Len => parse_len(input, false, quirk).map(Sv::Len),
         Syn::Lp => parse_len(input, true, quirk).map(Sv::Len),

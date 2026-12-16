@@ -1,9 +1,7 @@
-//! The presentation properties of SVG elements: their values, and the style rules of an SVG file.
+//! The presentation properties of SVG elements and their values.
 //!
-//! An SVG file has its own small cascade: the presentation attributes, the rules of its `style` elements, and the
-//! `style` attributes. A selector of a rule has type, class, id, and universal parts, with descendant and child
-//! combinators. A rule with another kind of selector, and each at-rule, is dropped.
-//! An `svg` element of an HTML document does not use this cascade: the cascade of the document gives its values.
+//! The cascade of CSS gives the values for an `svg` element of an HTML document (`super::inline`) and for an SVG file with
+//! CSS (`super::sheet`). In a file without CSS, the presentation attributes give them (`apply_attributes`).
 
 use super::path::numbers;
 use super::stroke::{Cap, Join};
@@ -23,6 +21,8 @@ pub enum Len {
     Px(f32),
     Percent(f32),
     Em(f32),
+    /// A percentage and a number of pixels: `calc(50% + 5px)`.
+    Sum(f32, f32),
 }
 
 impl Len {
@@ -32,6 +32,7 @@ impl Len {
             Len::Px(v) => v,
             Len::Percent(p) => p / 100.0 * base,
             Len::Em(v) => v * font_size,
+            Len::Sum(p, v) => p / 100.0 * base + v,
         }
     }
 }
@@ -44,9 +45,16 @@ pub fn parse_angle(text: &str) -> Option<f32> {
     number.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v * k)
 }
 
-/// Parses a length: a number with an optional unit.
+/// Parses a length: a number with an optional unit. A computed value can be the sum of a percentage and of pixels.
 pub fn parse_len(text: &str) -> Option<Len> {
     let text = text.trim_ascii();
+    if let Some(sum) = text.strip_prefix("calc(") {
+        let (percent, rest) = sum.strip_suffix("px)")?.split_once("% ")?;
+        let (sign, px) = rest.split_at_checked(2)?;
+        let k = match sign { "+ " => 1.0, "- " => -1.0, _ => return None };
+        let sum = Len::Sum(percent.parse().ok()?, k * px.parse::<f32>().ok()?);
+        return matches!(sum, Len::Sum(p, v) if p.is_finite() && v.is_finite()).then_some(sum);
+    }
     let end = text.find(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E') || c == '%').unwrap_or(text.len());
     // The letter `e` starts an exponent or the unit `em` or `ex`.
     let (number, unit) = match text[..end].rfind(['e', 'E']) {
@@ -74,8 +82,7 @@ pub fn parse_len(text: &str) -> Option<Len> {
 }
 
 /// Parses a color in a form of CSS. `currentColor` is `CssColor::Current`; each other color is
-/// `CssColor::Rgba`. An expression with `currentColor` in it (`color-mix(in srgb, currentColor, red)`) is not
-/// implemented for SVG: it does not parse.
+/// `CssColor::Rgba`. An expression with `currentColor` in it does not parse: see `mixed_color`.
 pub fn parse_color(text: &str) -> Option<CssColor> {
     let mut input = cssparser::ParserInput::new(text);
     let mut parser = cssparser::Parser::new(&mut input);
@@ -255,6 +262,8 @@ pub struct Spec {
     pub markers: [Option<Rc<str>>; 3],
     pub paint_order: Option<[Part; 3]>,
     pub pointer: Option<PointerEvents>,
+    /// True for `shape-rendering: crispEdges` and `optimizeSpeed`.
+    pub crisp: Option<bool>,
     /// True for `color-interpolation-filters: linearRGB`.
     pub linear_filters: Option<bool>,
     // Properties that are not inherited.
@@ -270,6 +279,7 @@ pub struct Spec {
     pub opacity: Option<f32>,
     /// The operator of `mix-blend-mode`.
     pub blend: Option<Op>,
+    pub outline: Option<Box<super::outline::Outline>>,
     /// True for `isolation: isolate`.
     pub isolate: Option<bool>,
     /// True for `display: none`.
@@ -337,6 +347,7 @@ pub const PRESENTATION: &[&str] = &[
     "marker-end",
     "paint-order",
     "vector-effect",
+    "shape-rendering",
     "mask-type",
     "color-interpolation-filters",
     "flood-color",
@@ -362,7 +373,12 @@ pub fn parse_dashes(text: &str) -> Option<Shared<Len>> {
     if text.trim_ascii().eq_ignore_ascii_case("none") {
         return Some(Rc::from([]));
     }
-    let lens: Option<Vec<Len>> = text.split([',', ' ', '\t', '\n', '\r']).filter(|p| !p.is_empty()).take(MAX_DASHES).map(parse_len).collect();
+    let mut open = false;
+    let between = |c: char| {
+        open = c == '(' || (open && c != ')');
+        !open && matches!(c, ',' | ' ' | '\t' | '\n' | '\r')
+    };
+    let lens: Option<Vec<Len>> = text.split(between).filter(|p| !p.is_empty()).take(MAX_DASHES).map(parse_len).collect();
     lens.filter(|l| !l.is_empty()).map(Rc::from)
 }
 
@@ -575,6 +591,13 @@ impl Spec {
                     _ => self.fixed_stroke,
                 }
             }
+            "shape-rendering" => {
+                self.crisp = match lower.as_str() {
+                    "auto" | "geometricprecision" => Some(false),
+                    "crispedges" | "optimizespeed" => Some(true),
+                    _ => self.crisp,
+                }
+            }
             "transform" | "transform-origin" => {
                 let mut style = ComputedStyle::initial();
                 for d in crate::css::sheet::parse_declaration(name, value, false).unwrap_or_default() {
@@ -633,7 +656,16 @@ fn parse_filter(text: &str) -> Option<Shared<FilterFn<f32>>> {
 pub fn is_valid(name: &str, value: &str) -> bool {
     let mut spec = Spec::default();
     spec.set(name, value);
-    spec != Spec::default()
+    spec != Spec::default() || (matches!(name, "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color") && mixed_color(value, Color::BLACK).is_some())
+}
+
+/// The color of an expression with `currentColor` in it (`color-mix(in srgb, currentColor, red)`). `color` is the value of
+/// `color` of the element.
+pub fn mixed_color(text: &str, color: Color) -> Option<Color> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let mixed = crate::css::values::parse_color(&mut parser).ok().filter(|_| parser.is_exhausted())?;
+    matches!(mixed, CssColor::Expr(_)).then(|| mixed.resolve(color))
 }
 
 /// Parses a list of transform functions of the `transform` attribute. An error ends the list.
@@ -666,248 +698,22 @@ pub fn parse_transform(text: &str) -> Tf {
     tf
 }
 
-/// One part of a selector: the conditions for one element.
-#[derive(Debug, Default, PartialEq)]
-struct Compound {
-    name: Option<String>,
-    id: Option<String>,
-    classes: Vec<String>,
-}
-
-/// A selector: the compounds from the subject to the outermost ancestor. `child` is true if the next
-/// compound must match the parent.
-#[derive(Debug, PartialEq)]
-struct Selector {
-    parts: Vec<(Compound, bool)>,
-    specificity: (u32, u32, u32),
-}
-
-fn parse_compound(text: &str) -> Option<Compound> {
-    let mut out = Compound::default();
-    let mut rest = text;
-    let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii();
-    let name_end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
-    if name_end > 0 {
-        out.name = Some(rest[..name_end].to_string());
-        rest = &rest[name_end..];
-    } else if let Some(after) = rest.strip_prefix('*') {
-        rest = after;
-    }
-    while !rest.is_empty() {
-        let kind = rest.as_bytes()[0];
-        let body = &rest[1..];
-        let end = body.find(|c| !is_name(c)).unwrap_or(body.len());
-        if end == 0 {
-            return None;
-        }
-        match kind {
-            b'.' => out.classes.push(body[..end].to_string()),
-            b'#' => out.id = Some(body[..end].to_string()),
-            // An attribute selector, a pseudo-class, or a pseudo-element.
-            _ => return None,
-        }
-        rest = &body[end..];
-    }
-    Some(out)
-}
-
-fn parse_selector(text: &str) -> Option<Selector> {
-    let mut parts: Vec<(Compound, bool)> = Vec::new();
-    let mut child = false;
-    for token in text.replace('>', " > ").split_ascii_whitespace() {
-        if token == ">" {
-            if parts.is_empty() || child {
-                return None;
-            }
-            child = true;
-            continue;
-        }
-        if let Some(last) = parts.last_mut() {
-            last.1 = child;
-        }
-        child = false;
-        parts.push((parse_compound(token)?, false));
-    }
-    if parts.is_empty() || child {
-        return None;
-    }
-    let mut specificity = (0, 0, 0);
-    for (c, _) in &parts {
-        specificity.0 += c.id.is_some() as u32;
-        specificity.1 += c.classes.len() as u32;
-        specificity.2 += c.name.is_some() as u32;
-    }
-    // `parts[i].1` says how the compound relates to the compound after it. The matcher starts at the subject.
-    parts.reverse();
-    let mut relations: Vec<bool> = parts.iter().map(|p| p.1).collect();
-    relations.rotate_left(1);
-    for (p, r) in parts.iter_mut().zip(relations) {
-        p.1 = r;
-    }
-    Some(Selector { parts, specificity })
-}
-
-struct Rule {
-    selector: Selector,
-    /// The index of the declarations in the list of blocks.
-    block: usize,
-}
-
-/// The largest number of style rules of an SVG file. Each selector of a list counts.
-const MAX_RULES: usize = 1024;
-/// The largest number of steps of the match of the rules of an SVG file and of the files in it. The other rules do not
-/// apply.
+/// The largest number of steps of the matcher of the selectors for an SVG file and for the files in it (`sheet`). The
+/// other rules do not apply.
 pub(super) const MAX_STYLE_WORK: u64 = 200_000_000;
 
-/// Parses the text of a style sheet into rules and blocks of declarations (the name, the value, `!important`).
-fn parse_sheet(text: &str, rules: &mut Vec<Rule>, blocks: &mut Vec<Vec<(String, String, bool)>>) {
-    // Comments go away first.
-    let mut clean = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("/*") {
-        clean.push_str(&rest[..at]);
-        rest = rest[at + 2..].split_once("*/").map_or("", |p| p.1);
-    }
-    clean.push_str(rest);
-    let mut rest = clean.as_str();
-    while rules.len() < MAX_RULES {
-        let Some(at) = rest.find(['{', ';']) else { break };
-        let prelude = rest[..at].trim_ascii();
-        let is_block = rest.as_bytes()[at] == b'{';
-        rest = &rest[at + 1..];
-        if !is_block {
-            continue;
-        }
-        // The end of the block: the brace that closes it. An at-rule can have blocks in its block.
-        let mut depth = 1;
-        let end = rest.find(|c| {
-            depth += (c == '{') as i32 - (c == '}') as i32;
-            depth == 0
-        });
-        let body = &rest[..end.unwrap_or(rest.len())];
-        rest = end.map_or("", |e| &rest[e + 1..]);
-        if prelude.starts_with('@') || body.contains('{') {
-            continue;
-        }
-        blocks.push(parse_declarations(body));
-        for selector in prelude.split(',').filter_map(parse_selector).take(MAX_RULES - rules.len()) {
-            rules.push(Rule { selector, block: blocks.len() - 1 });
-        }
-    }
-}
-
-fn parse_declarations(text: &str) -> Vec<(String, String, bool)> {
-    let mut out = Vec::new();
-    for declaration in text.split(';') {
-        let Some((name, value)) = declaration.split_once(':') else { continue };
-        let (value, important) = match value.rsplit_once('!') {
-            Some((v, flag)) if flag.trim_ascii().eq_ignore_ascii_case("important") => (v, true),
-            _ => (value, false),
-        };
-        out.push((name.trim_ascii().to_ascii_lowercase(), value.trim_ascii().to_string(), important));
-    }
-    out
-}
-
-fn matches_compound(tree: &Tree, node: u32, c: &Compound, work: &mut u64) -> bool {
-    let n = &tree.nodes[node as usize];
-    *work = work.saturating_sub(2);
-    if c.name.as_deref().is_some_and(|name| &*n.name != name) {
-        return false;
-    }
-    if c.id.is_some() || !c.classes.is_empty() {
-        *work = work.saturating_sub(n.attrs.len() as u64 + (c.classes.len() * n.attr("class").map_or(0, str::len)) as u64);
-    }
-    c.id.as_deref().is_none_or(|id| n.attr("id") == Some(id))
-        && (c.classes.is_empty() || {
-            let classes = n.attr("class").unwrap_or("");
-            c.classes.iter().all(|class| classes.split_ascii_whitespace().any(|k| k == class))
-        })
-}
-
-/// True if the selector matches the node. `ancestors` has the ancestors of the node from the root to its parent.
-fn matches(tree: &Tree, node: u32, ancestors: &[u32], selector: &Selector, work: &mut u64) -> bool {
-    let (subject, mut child) = (&selector.parts[0].0, selector.parts[0].1);
-    if !matches_compound(tree, node, subject, work) {
-        return false;
-    }
-    // The first ancestor that matches a compound is enough for a descendant combinator: the ancestors of that
-    // ancestor are all the candidates for the next compound.
-    let mut ancestors = ancestors.iter().rev();
-    for (compound, next_child) in &selector.parts[1..] {
-        loop {
-            let Some(&ancestor) = ancestors.next() else { return false };
-            if matches_compound(tree, ancestor, compound, work) {
-                break;
-            }
-            if child {
-                return false;
-            }
-        }
-        child = *next_child;
-    }
-    true
-}
-
-/// Gives each node of the tree of an SVG file its presentation properties: the presentation attributes, then
-/// the rules of the `style` elements in the order of their specificity, then the `style` attribute, then the
-/// declarations with `!important`. `work` is the number of steps that the caller still accepts.
-pub fn apply_sheets(tree: &mut Tree, work: &mut u64) {
-    let (mut rules, mut blocks) = (Vec::new(), Vec::new());
-    for node in &tree.nodes {
-        let is_css = node.attr("type").is_none_or(|t| t.trim_ascii().is_empty() || t.trim_ascii().eq_ignore_ascii_case("text/css"));
-        if &*node.name == "style" && is_css {
-            parse_sheet(&node.text, &mut rules, &mut blocks);
-        }
-    }
-    // The walk keeps the ancestors of the node: (the node, the index of its next child).
-    let mut stack: Vec<(u32, usize)> = vec![(0, 0)];
-    let mut ancestors: Vec<u32> = Vec::new();
-    let mut found: Vec<((u32, u32, u32), usize, usize)> = Vec::new();
-    let mut specs: Vec<(u32, Spec)> = Vec::new();
-    while let Some((node, next)) = stack.pop() {
-        if next == 0 {
-            let n = &tree.nodes[node as usize];
-            let mut spec = Spec::default();
-            for (name, value) in &n.attrs {
-                if PRESENTATION.contains(&&**name) {
-                    spec.set(name, value);
-                } else if &**name == "xml:space" {
-                    spec.text().preserve = Some(value.trim_ascii() == "preserve");
-                }
-            }
-            found.clear();
-            for (order, rule) in rules.iter().enumerate().take_while(|_| !n.is_text()) {
-                if *work > 0 && matches(tree, node, &ancestors, &rule.selector, work) {
-                    let size: usize = blocks[rule.block].iter().map(|d| 64 + d.1.len()).sum();
-                    *work = work.saturating_sub(size as u64);
-                    found.push((rule.selector.specificity, order, rule.block));
-                }
-            }
-            found.sort();
-            let own = n.attr("style").map(parse_declarations).unwrap_or_default();
-            let declarations = || found.iter().flat_map(|f| blocks[f.2].iter()).chain(own.iter());
-            for (name, value, _) in declarations().filter(|d| !d.2) {
+/// Gives each node of the tree of an SVG file without CSS its presentation properties.
+pub fn apply_attributes(tree: &mut Tree) {
+    for node in &mut tree.nodes {
+        let mut spec = Spec::default();
+        for (name, value) in &node.attrs {
+            if PRESENTATION.contains(&&**name) {
                 spec.set(name, value);
-            }
-            for (name, value, _) in declarations().filter(|d| d.2) {
-                spec.set(name, value);
-            }
-            specs.push((node, spec));
-        }
-        match tree.nodes[node as usize].children.get(next) {
-            Some(&child) => {
-                stack.push((node, next + 1));
-                stack.push((child, 0));
-                ancestors.push(node);
-            }
-            None => {
-                ancestors.pop();
+            } else if &**name == "xml:space" {
+                spec.text().preserve = Some(value.trim_ascii() == "preserve");
             }
         }
-    }
-    for (node, spec) in specs {
-        tree.nodes[node as usize].spec = spec;
+        node.spec = spec;
     }
 }
 
@@ -999,48 +805,5 @@ mod tests {
         let inverse = parse_transform("translate(10 20) scale(2 4)").invert().unwrap();
         assert_eq!(inverse.apply(12.0, 24.0), (1.0, 1.0));
         assert!(Tf::scale(0.0, 1.0).invert().is_none());
-    }
-
-    fn styled(text: &str) -> Tree {
-        let mut tree = crate::svg::xml::parse(text).unwrap();
-        apply_sheets(&mut tree, &mut MAX_STYLE_WORK.clone());
-        tree
-    }
-
-    fn fill(tree: &Tree, node: usize) -> Option<Color> {
-        match tree.nodes[node].spec.fill {
-            Some(PaintSpec::Color(c)) => Some(c),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn rules_of_a_style_element() {
-        let (red, green, blue) = (Color::rgb(255, 0, 0), Color::rgb(0, 128, 0), Color::rgb(0, 0, 255));
-        let tree = styled(
-            "<svg><style>/* c */ rect { fill: red } .a { fill: green } #b { fill: blue } g > circle, g path.x.y { fill: blue }\
-             @media print { rect { fill: blue } } rect:hover { fill: blue } [x] { fill: blue }</style>\
-             <rect/><rect class='z a'/><rect class='a' id='b'/><g><g><circle/></g><a><path class='y x'/><path class='x'/></a></g><circle/></svg>",
-        );
-        let names: Vec<&str> = tree.nodes.iter().map(|n| &*n.name).collect();
-        assert_eq!(names, ["svg", "style", "rect", "rect", "rect", "g", "g", "circle", "a", "path", "path", "circle"]);
-        assert_eq!(fill(&tree, 2), Some(red));
-        assert_eq!(fill(&tree, 3), Some(green));
-        assert_eq!(fill(&tree, 4), Some(blue));
-        assert_eq!(fill(&tree, 7), Some(blue));
-        assert_eq!(fill(&tree, 9), Some(blue));
-        assert_eq!(fill(&tree, 10), None);
-        assert_eq!(fill(&tree, 11), None);
-    }
-
-    #[test]
-    fn the_order_of_the_cascade() {
-        let (red, green, blue) = (Color::rgb(255, 0, 0), Color::rgb(0, 128, 0), Color::rgb(0, 0, 255));
-        // A rule wins over a presentation attribute, and the `style` attribute wins over a rule.
-        let tree = styled("<svg><style>rect { fill: green }</style><rect fill='red'/><rect fill='red' style='fill: blue'/><circle fill='red'/></svg>");
-        assert_eq!([fill(&tree, 2), fill(&tree, 3), fill(&tree, 4)], [Some(green), Some(blue), Some(red)]);
-        // `!important` wins over the `style` attribute, and the later rule wins at the same specificity.
-        let tree = styled("<svg><style>rect { fill: green !important } circle { fill: red } circle { fill: blue }</style><rect style='fill: blue'/><circle/></svg>");
-        assert_eq!([fill(&tree, 2), fill(&tree, 3)], [Some(green), Some(blue)]);
     }
 }

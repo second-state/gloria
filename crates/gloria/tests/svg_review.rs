@@ -127,6 +127,129 @@ fn the_selectors_of_a_file_count_their_work() {
     });
 }
 
+/// Each case has many elements and a sheet that makes the work for each of them large.
+#[test]
+fn the_sheets_of_a_file_count_their_work() {
+    let g = |n: usize| "<g/>".repeat(n);
+    let deep = |n: usize, x: &str| format!("{}{x}{}", "<g>".repeat(n), "</g>".repeat(n));
+    let cases: Vec<(&str, String)> = vec![
+        ("many universal rules", format!("<style>{}</style>{}", "*{x:y;r:1}".repeat(100_000), g(90_000))),
+        ("many declarations", format!("<style>g{{{}}}</style>{}", "fill:red;stroke:red;".repeat(50_000), g(90_000))),
+        ("a long selector", format!("<style>:is({}g){{fill:red}}</style>{}", ":not(*),".repeat(120_000), g(90_000))),
+        ("a long attribute", format!("<style>{}</style><g x='{}'/>{}", "[x*=zzzzzzzzzzy]{fill:red}".repeat(30_000), "z".repeat(8_000_000), "<g x='zzzzzzzz'/>".repeat(40_000))),
+        ("many classes", format!("<style>{}</style><g class='{}'/>", (0..60_000).map(|i| format!(".a{i}.b{{fill:red}}")).collect::<String>(), (0..900_000).map(|i| format!("a{i} ")).collect::<String>())),
+        (":nth-child of a list", format!("<style>{}</style>{}", (0..2000).map(|i| format!(":nth-child({i}n + 1 of :nth-last-child({i}n + 2 of g)){{fill:red}}")).collect::<String>(), g(90_000))),
+        (":has()", format!("<style>{}</style>{}", (0..500).map(|i| format!("g:has(g ~ .a{i}){{fill:red}}")).collect::<String>(), deep(400, &g(80_000)))),
+        ("sibling combinators", format!("<style>{}</style>{}", (0..500).map(|i| format!(".a{i} ~ g ~ g{{fill:red}}")).collect::<String>(), g(90_000))),
+        ("nested rules", format!("<style>{}fill:red{}</style>{}", "g, g g{".repeat(500), "}".repeat(500), deep(400, &g(10_000)))),
+        ("a large value of var()", format!("<style>g{{--a:{};{}}} g g{{--c:var(--b9)var(--b9)}}</style>{}", "x ".repeat(5000), (0..10).map(|i| format!("--b{i}:var(--{0})var(--{0})var(--{0});", if i == 0 { "a".into() } else { format!("b{}", i - 1) })).collect::<String>(), deep(400, &g(50_000)))),
+        ("var() in each element", format!("<style>g{{--a:{};--b:var(--a)var(--a)}}</style>{}", "x ".repeat(400_000), "<g style='--c:var(--b)'/>".repeat(40_000))),
+        ("many @media rules", format!("<style>{}</style>{}", "@media (width > 1px) and (height > 1px) { * { fill: red } }".repeat(15_000), g(50_000))),
+        ("scopes", format!("<style>{}</style>{}", "@scope (g) to (a) { g g { fill: red } }".repeat(2000), deep(400, &g(50_000)))),
+        ("many style elements", format!("{}{}", "<style>g{fill:red}</style>".repeat(45_000), g(45_000))),
+        ("many style attributes", "<g style='fill:red;stroke:calc(1px + 2px)'/>".repeat(90_000)),
+        ("an inherited list", format!("<style>g{{stroke-dasharray:{}calc(1px + 1em)}}</style>{}", "1 ".repeat(400_000), deep(400, &g(90_000)))),
+        ("many keyframes", format!("<style>@keyframes k{{{}}}g{{animation:k 1s infinite}}</style>{}", (0..5000).map(|i| format!("{}%{{fill:red;stroke:blue;--a:{i}}}", i as f32 / 50.0)).collect::<String>(), g(50_000))),
+        ("many animations", format!("<style>@keyframes k{{to{{fill:red}}}}g{{animation:{}}}</style>{}", ["k 1s infinite"; 500].join(","), g(50_000))),
+        ("large lists in keyframes", format!("<style>@keyframes k{{to{{stroke-dasharray:{}calc(1em)}}}}g{{animation:k 1s infinite}}</style>{}", "1em ".repeat(2000), g(50_000))),
+        ("layers", format!("<style>{}</style>{}", (0..30_000).map(|i| format!("@layer a{i}.b{{g{{fill:red}}}}")).collect::<String>(), g(50_000))),
+    ];
+    for (name, content) in cases {
+        println!("{name}");
+        within(10, move || drop(file(&content)));
+    }
+}
+
+/// The document of the cascade has a price, so a file cannot make many of them.
+#[test]
+fn the_files_in_a_file_share_the_limit_for_their_styles() {
+    within(10, || {
+        let inner = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E%3Cstyle%3Eg{fill:red}%3C/style%3E%3C/svg%3E";
+        file(&(0..45_000).map(|i| format!("<image width='9' height='9' href='{inner}%3C!--{i}--%3E'/>")).collect::<String>());
+    });
+}
+
+/// The outline of an element reads all elements in it.
+#[test]
+fn the_outlines_of_a_file_count_their_work() {
+    let r = "<rect width='9' height='9' stroke='red'/>";
+    for (css, content) in [
+        ("g { outline: 1px solid red }", format!("{}{}{}", "<g>".repeat(250), r.repeat(50_000), "</g>".repeat(250))),
+        ("* { outline: 9999px dotted red }", r.repeat(50_000)),
+        ("tspan { outline: 1px dashed red }", format!("<text>{}{}{}</text>", "<tspan>".repeat(250), "<tspan x='1'>a</tspan>".repeat(20_000), "</tspan>".repeat(250))),
+        ("g { outline: 1px solid red; clip-path: url(#c) }", format!("<clipPath id='c'>{}</clipPath>{}", r.repeat(10_000), format!("<g>{r}</g>").repeat(10_000))),
+    ] {
+        within(10, move || drop(file(&format!("<style>{css}</style>{content}"))));
+    }
+}
+
+/// The Tab key looks for links in the copies of `use` elements.
+#[test]
+fn many_copies_do_not_stop_the_tab_key() {
+    within(15, || {
+        let uses = "<use href='#g'/>".repeat(20_000);
+        let body = format!("<svg><defs><g id=g>{}</g><g id=h><use href='#h'/></g></defs>{uses}<use href='#h'/><use href='#none'/></svg>", "<rect/>".repeat(50_000));
+        for body in [body.clone(), format!("<div><template shadowrootmode=open>{body}</template></div>"), format!("{body}<i id=g></i>")] {
+            let mut h = load(&body, "");
+            h.key("Tab");
+            h.key("Tab");
+        }
+    });
+}
+
+/// A name of a box is a name of its own tree. Each tree has its own names, and each paint finds them.
+#[test]
+fn many_shadow_trees_with_masks_have_an_end() {
+    within(15, || {
+        let tree = "<style>b::before{content:'';display:block;width:3px;height:3px;filter:url(#f);mask:url(#m);clip-path:url(#c)}</style><svg width=0 height=0><filter id=f><feOffset/></filter><mask id=m><use href=#m /></mask><clipPath id=c><use href=#r /></clipPath><rect id=r width=3 height=3 /></svg><b></b>";
+        let host = format!("<div><template shadowrootmode=open>{tree}</template></div>");
+        let mut h = load(&format!("<div id=x></div>{}", host.repeat(2_000)), "");
+        for i in 0..3 {
+            h.page.eval(&format!("document.getElementById('x').style.background = 'rgb({i}, 0, 0)'")).unwrap();
+            h.settle();
+        }
+    });
+}
+
+/// Each size of an image can need its own styles.
+#[test]
+fn the_looks_of_a_file_share_the_limits_of_the_page() {
+    within(15, || {
+        let css = "@media (min-width: 50px) { rect { fill: red } }".repeat(200);
+        let text = format!("<svg {NS} width='20' height='20'><style>{css}</style>{}</svg>", "<rect width='20' height='20'/>".repeat(20_000));
+        let images: String = (0..300).map(|i| format!("<img src=a.svg width={} height=20>", 20 + i)).collect();
+        let mut h = load(&images, &text);
+        wait(&mut h, 200.0);
+        assert!(h.page.layout_memory().0 <= 256 << 20);
+    });
+}
+
+/// Each frame of the CSS animations counts, also when no property of the drawing changes.
+#[test]
+fn the_css_animations_of_a_file_count_their_work() {
+    let many = "<g><rect width='9' height='9'/></g>".repeat(10_000);
+    let lists = format!("stroke-dasharray:{}calc(1em)", "1em 2em ".repeat(100));
+    for css in [
+        "@keyframes k { to { fill: red } } g { animation: k 1s infinite }".to_string(),
+        "@keyframes k { to { font-size: 90px } } svg { animation: k 1s infinite } g { stroke-width: calc(1em + 1px) }".to_string(),
+        "@keyframes k { to { --a: 1 } } svg { animation: k 10ms infinite } rect { x: var(--a) }".to_string(),
+        "@keyframes k { to { left: 9px } } * { animation: k 1s infinite }".to_string(),
+        format!("@keyframes k {{ from {{ {lists} }} to {{ {lists}; color: red }} }} g {{ animation: k 1s infinite }}"),
+        "@starting-style { * { fill: red } } * { transition: all 100s }".to_string(),
+    ] {
+        println!("{css:.80}");
+        let many = many.clone();
+        within(20, move || {
+            let images: String = (0..20).map(|i| format!("<img src=a.svg width={} height=20>", 20 + i)).collect();
+            let mut h = load(&images, &format!("<svg {NS} width='20' height='20'><style>@media (width > 1px) {{ {css} }}</style>{many}</svg>"));
+            for _ in 0..60 {
+                wait(&mut h, 16.0);
+            }
+            assert!(h.page.layout_memory().0 <= 256 << 20);
+        });
+    }
+}
+
 #[test]
 fn a_usual_file_with_many_references_still_shows() {
     let uses: String = (0..1000).map(|i| format!("<use href='#p' x='{}' clip-path='url(#c)' fill='url(#g)'/>", i % 100)).collect();
@@ -284,7 +407,7 @@ impl Random {
             "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "stroke-linejoin", "stroke-linecap", "fill", "stroke", "opacity", "fill-opacity", "offset", "clip-path", "mask", "filter", "marker-mid", "marker-start", "markerWidth", "markerHeight",
             "refX", "refY", "orient", "href", "stdDeviation", "radius", "scale", "baseFrequency", "numOctaves", "seed", "stitchTiles", "order", "kernelMatrix", "divisor", "bias", "targetX", "targetY", "edgeMode", "surfaceScale", "specularExponent", "diffuseConstant", "azimuth", "elevation", "z", "limitingConeAngle",
             "tableValues", "type", "values", "in", "in2", "result", "operator", "k1", "k2", "k3", "k4", "mode", "patternUnits", "patternContentUnits", "gradientUnits", "maskUnits", "primitiveUnits", "filterUnits", "clipPathUnits", "spreadMethod", "font-size", "letter-spacing", "text-anchor", "writing-mode", "lengthAdjust",
-            "begin", "dur", "end", "repeatCount", "from", "to", "by", "keyTimes", "keySplines", "keyPoints", "calcMode", "attributeName", "additive", "accumulate", "path", "display", "overflow", "preserveAspectRatio", "xlink:href", "vector-effect", "paint-order", "baseline-shift", "min", "max", "repeatDur", "fill", "style",
+            "begin", "dur", "end", "repeatCount", "from", "to", "by", "keyTimes", "keySplines", "keyPoints", "calcMode", "attributeName", "additive", "accumulate", "path", "display", "overflow", "preserveAspectRatio", "xlink:href", "vector-effect", "shape-rendering", "paint-order", "baseline-shift", "min", "max", "repeatDur", "fill", "style",
         ]);
         self.attribute_of(name)
     }
@@ -300,11 +423,12 @@ impl Random {
             "type" => self.of(&["translate", "rotate", "scale", "matrix", "saturate", "hueRotate", "fractalNoise", "turbulence", "table", "discrete", "gamma", "linear"]).to_string(),
             "in" | "in2" | "result" => self.of(&["SourceGraphic", "SourceAlpha", "a", "b"]).to_string(),
             "operator" | "mode" => self.of(&["over", "in", "arithmetic", "dilate", "erode", "multiply", "color", "xor"]).to_string(),
-            "stitchTiles" | "edgeMode" | "orient" | "spreadMethod" | "calcMode" | "additive" | "accumulate" | "lengthAdjust" | "stroke-linejoin" | "stroke-linecap" | "writing-mode" | "overflow" | "preserveAspectRatio" | "vector-effect" => {
-                self.of(&["stitch", "wrap", "none", "duplicate", "auto", "auto-start-reverse", "reflect", "repeat", "paced", "spline", "discrete", "sum", "spacingAndGlyphs", "round", "square", "miter", "vertical-rl", "visible", "xMaxYMin slice", "non-scaling-stroke"]).to_string()
+            "stitchTiles" | "edgeMode" | "orient" | "spreadMethod" | "calcMode" | "additive" | "accumulate" | "lengthAdjust" | "stroke-linejoin" | "stroke-linecap" | "writing-mode" | "overflow" | "preserveAspectRatio" | "vector-effect" | "shape-rendering" => {
+                self.of(&["stitch", "wrap", "none", "duplicate", "auto", "auto-start-reverse", "reflect", "repeat", "paced", "spline", "discrete", "sum", "spacingAndGlyphs", "round", "square", "miter", "vertical-rl", "visible", "crispEdges", "optimizeSpeed", "xMaxYMin slice", "non-scaling-stroke"]).to_string()
             }
             "patternUnits" | "patternContentUnits" | "gradientUnits" | "maskUnits" | "primitiveUnits" | "filterUnits" | "clipPathUnits" => self.of(&["userSpaceOnUse", "objectBoundingBox"]).to_string(),
             "begin" | "end" => format!("{}.{}{}", self.next(12), self.of(&["begin", "end", "click", "repeat(1)"]), self.of(&["", "+1s", "-1e30s", "+1e30s"])) + self.of(&["", ";0", ";1s", ";-3e38s"]),
+            "style" => self.of(&["fill:calc(1px)", "stroke-width:calc(2px*3);stroke:red", "display:inline", "--a:1;opacity:var(--a)", "transform:translate(50%)", "all:unset", "font:inherit", "filter:blur(1e30px)", "fill:initial", "outline:2px dashed red", "outline:1e30px double;outline-offset:-1e30px"]).to_string(),
             "dur" | "min" | "max" | "repeatDur" => format!("{}{}", self.number(), self.of(&["s", "ms", "h", ""])),
             "repeatCount" => self.of(&["indefinite", "1e30", "0.1", "3", "-1"]).to_string(),
             "values" | "keyTimes" | "keySplines" | "keyPoints" | "from" | "to" | "by" | "points" | "viewBox" | "stroke-dasharray" | "tableValues" | "kernelMatrix" | "dx" | "dy" | "rotate" | "stdDeviation" | "radius" | "baseFrequency" | "order" => self.numbers(),
@@ -365,6 +489,23 @@ impl Random {
     }
 }
 
+const SHEETS: &[&str] = &[
+    "#1, #2 > * { fill: calc(1px); stroke-width: calc(1px + 10%) }",
+    ":root { --a: 10px; --b: var(--c, red); --c: var(--b) } * { stroke-width: var(--a); fill: var(--b) }",
+    "@media (min-width: 60px) { * { stroke: blue; stroke-dasharray: calc(1vw * 3) 2% 1e30vw } }",
+    "@media (prefers-color-scheme: dark) { svg { background: rgb(0 0 0 / 50%); color-scheme: dark } }",
+    "g:has(rect) ~ :not(path):nth-child(2n + 1 of .x, g) { opacity: calc(0.5 * 1); transform: rotate(calc(1turn / 7)) scale(1e30) }",
+    "@layer a { * { fill: light-dark(red, blue) } } @layer b { g { & > * { stroke: color-mix(in oklab, currentColor, red) } } }",
+    "* { transform-box: fill-box; transform-origin: 50% 1e30px; translate: 10% 1px; scale: -1; mix-blend-mode: screen }",
+    ":root { transform: scale(0); display: none; width: 1px } svg svg { transform: none; overflow: visible }",
+    "@scope (g) to (rect) { :scope > * { visibility: hidden } } text { text-transform: uppercase; font: 1e30px/2 serif }",
+    "* { outline: 3px solid red; outline-offset: -2px } text * { outline: 1e-30px dotted blue }",
+    "@keyframes a { 10% { fill: lime; transform: rotate(1turn) } 50% { --p: 1e30px; stroke-dasharray: 1 2 3; opacity: 0 } } * { animation: a 70ms infinite alternate }",
+    "@keyframes b { from { color: red; font-size: 1px } to { transform: scale(1e30); display: none; visibility: hidden; d: none } } g, svg { animation: b 1s -300ms 2 both, a 1ms 3 }",
+    "@starting-style { * { fill: lime; opacity: 0 } } rect { transition: all 100ms }",
+    "@property --p { syntax: '<length>'; inherits: true; initial-value: 4px } * { --p: 1em; stroke-dashoffset: var(--p) } * { font-size: 200% }",
+];
+
 /// Random drawings do not stop the process: as a file, as an element, with their animations, and with the geometry that a
 /// script asks for.
 #[test]
@@ -380,8 +521,9 @@ fn random_drawings_do_not_stop_the_process() {
         }
         let start = Instant::now();
         let root = format!("width='{}' height='{}' {}", 40 + random.next(100), 40 + random.next(100), if random.next(2) == 0 { format!("viewBox='{} {} {} {}'", random.number(), random.number(), random.number(), random.number()) } else { String::new() });
-        let text = format!("<svg {NS} {root}>{content}</svg>");
-        let mut h = load(&format!("<img src=a.svg><svg id=s {root}>{content}</svg><p style='filter:url(#1);clip-path:url(#2);mask:url(#3)'>x</p>"), &text);
+        let sheet: String = (0..random.next(4)).map(|_| random.of(SHEETS)).collect();
+        let text = format!("<svg {NS} {root}><style>{}</style>{content}</svg>", sheet.replace('&', "&amp;"));
+        let mut h = load(&format!("<img src=a.svg><img src=a.svg width=77 height=50 style='color-scheme:dark'><svg id=s {root}>{content}</svg><p style='filter:url(#1);clip-path:url(#2);mask:url(#3)'>x</p>"), &text);
         if std::env::var_os("GLORIA_SVG_SHOW").is_some() {
             println!("{seed} {:?} {text}", images(&h).iter().map(|i| (i.width, i.height, i.rgba.iter().filter(|v| **v > 0).count())).collect::<Vec<_>>());
         }

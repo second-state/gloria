@@ -11,10 +11,12 @@ mod filter;
 pub(crate) mod geometry;
 pub mod inline;
 mod marker;
+mod outline;
 pub mod path;
 pub mod raster;
 mod render;
 mod server;
+mod sheet;
 mod smil;
 pub mod stroke;
 pub mod style;
@@ -263,6 +265,10 @@ pub struct Document {
     costs: Vec<u32>,
     /// The memory of the document in the budget of the page, if it is the document of an element.
     memory: Memory,
+    /// The style sheets of an SVG file with CSS.
+    css: sheet::Sheet,
+    /// The background of the root element of an SVG file.
+    background: Color,
 }
 
 /// The part of a budget that a document and its copies hold. It is not a part of the identity of the document.
@@ -317,12 +323,12 @@ impl Document {
             return None;
         }
         let text = std::str::from_utf8(data).ok()?;
-        let mut tree = xml::parse(text)?;
+        let tree = xml::parse(text)?;
         if &*tree.nodes[0].name != "svg" {
             return None;
         }
-        style::apply_sheets(&mut tree, &mut room.style);
         let mut document = Document::new(tree, true, Color::BLACK, 16.0);
+        sheet::apply(&mut document, &mut room.style);
         document.read_pictures(room);
         Some(document)
     }
@@ -375,7 +381,7 @@ impl Document {
         let view_box = root.attr("viewBox").and_then(parse_view_box);
         let animated = tree.nodes.iter().any(smil::is_animation);
         let costs = tree.nodes.iter().map(reading_cost).collect();
-        Document { tree, ids, parents, width, height, view_box, image, color, font_size, pictures: HashMap::new(), animated, costs, memory: Memory::default() }
+        Document { tree, ids, parents, width, height, view_box, image, color, font_size, pictures: HashMap::new(), animated, costs, memory: Memory::default(), css: sheet::Sheet::default(), background: Color::TRANSPARENT }
     }
 
     /// The `width` and the `height` attributes of the root as absolute lengths, and the ratio of the width to
@@ -431,9 +437,10 @@ impl Document {
         render::cover(self, env, size, part, alpha, w, h)
     }
 
-    /// The indexes of the elements that show at a point of the box of the root, from the top, and the work in steps of a
-    /// task. The size is the one of the box. Without `all`, the list has only the first element.
-    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32), all: bool) -> (Vec<u32>, u64) {
+    /// The indexes of the elements that show at a point of the box of the root, from the top, the index of the link around
+    /// the first of them, and the work in steps of a task. The size is the one of the box. Without `all`, the list has
+    /// only the first element.
+    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32), all: bool) -> (Vec<u32>, Option<u32>, u64) {
         geometry::hit(self, env, size, at, all)
     }
 

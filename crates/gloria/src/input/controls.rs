@@ -463,6 +463,11 @@ impl Page {
         {
             self.click_element(n);
             return true;
+        } else if let Some(link) = (*key == Key::Enter).then(|| crate::svg::inline::Copies::one().link(dom, n)).flatten() {
+            self.dom.document_data_mut().copied_link = Some((n, link));
+            self.click_element(n);
+            self.dom.document_data_mut().copied_link = None;
+            return true;
         }
         false
     }

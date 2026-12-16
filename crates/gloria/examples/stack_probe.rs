@@ -363,6 +363,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("xpath-deep-tree", "js:var e=document.body;for(var i=0;i<20000;i++){var c=document.createElement('b');e.append(c);e=c}try{document.evaluate('count(//b[ancestor::body]/..)',e).numberValue}catch(e){e.name}".to_string()),
         ("svg-deep-groups", format!("html:<svg width=20 height=20>{}<rect width=9 height=9 />{}</svg>", rep("<g opacity=.9>", 5000), rep("</g>", 5000))),
         ("svg-deep-fill-box", format!("html:<style>g{{rotate:1deg;transform-origin:center;transform-box:fill-box}}</style><svg width=20 height=20>{}<rect width=9 height=9 />{}</svg>", rep("<g>", 5000), rep("</g>", 5000))),
+        ("svg-deep-outlines", format!("html:<style>g,tspan{{outline:1px solid red}}</style><svg width=20 height=20>{}<rect width=9 height=9 /><text y=9>{}x{}</text>{}</svg>", rep("<g>", 2500), rep("<tspan x=1>", 2500), rep("</tspan>", 2500), rep("</g>", 2500))),
         ("svg-deep-text", format!("html:<svg width=20 height=20><text y=9>{}x{}</text></svg>", rep("<tspan x=1>", 5000), rep("</tspan>", 5000))),
         ("svg-deep-svg", format!("html:<svg width=20 height=20>{}<rect width=9 height=9 />{}</svg>", rep("<svg viewBox='0 0 9 9'>", 5000), rep("</svg>", 5000))),
         ("svg-use-chain", format!("html:<svg width=20 height=20>{}<rect id=u3000 width=9 height=9 /><use href='%23u0' /></svg>", (0..3000).map(|i| format!("<g id=u{i}><use href='%23u{}' /></g>", i + 1)).collect::<String>()).replace("%23", "#")),

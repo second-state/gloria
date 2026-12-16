@@ -269,3 +269,69 @@ fn an_anchor_in_an_svg_file_is_not_a_link_of_the_page() {
     click(&mut h);
     assert_eq!(url(&mut h), format!("{ORIGIN}/page"));
 }
+
+/// The focus ring is around the link. Only the keyboard shows it.
+#[test]
+fn a_link_with_the_focus_has_a_ring() {
+    use gloria::paint::DisplayItem;
+    let blue = |h: &Harness| {
+        let image = h.page.display_list().items.iter().find_map(|i| if let DisplayItem::Image { image, .. } = i { h.page.image(*image) } else { None }).unwrap();
+        let at = |x: usize| &image.rgba[(30 * 100 + x) * 4..][..3];
+        (0..100).filter(|x| at(*x) == [0x1a, 0x73, 0xe8]).collect::<Vec<_>>()
+    };
+    let mut h = page(&format!("{PLAIN}<body><svg width=100 height=100><a href='#x'><rect x=20 y=20 width=40 height=30 fill=silver /></a></svg>"));
+    assert_eq!(blue(&h), []);
+    h.key("Tab");
+    h.settle();
+    assert_eq!(blue(&h), [17, 18, 61, 62]);
+    h.page.focus_element(None, false);
+    h.settle();
+    h.click(30.0, 30.0);
+    h.settle();
+    assert_eq!((eval(&mut h, "return document.activeElement.localName"), blue(&h)), ("a".to_string(), vec![]));
+}
+
+/// The copy of a link in a `use` element is a link: the `use` element gets the events and the focus, as in Chrome.
+#[test]
+fn a_link_in_a_copy_is_a_link() {
+    let r = "<rect id=r width=100 height=100 />";
+    let cases = [
+        (format!("<defs><a id=l href='#x'>{r}</a></defs><use id=u href='#l' />"), "#x", "u", "u", "#x"),
+        (format!("<defs><g id=g><a id=l href='#x'>{r}</a></g></defs><use id=u href='#g' />"), "#x", "u", "u", "#x"),
+        (format!("<defs><a id=l href='#x'>{r}</a></defs><use id=u href='#r' />"), "", "", "", ""),
+        (format!("<defs><a id=l href='#x'>{r}</a></defs><a id=o href='#outer'><use id=u href='#l' /></a>"), "#x", "u", "o", "#outer"),
+        (format!("<defs>{r}</defs><a id=o href='#outer'><use id=u href='#r' /></a>"), "#outer", "o", "o", "#outer"),
+        (format!("<defs><a id=l href='#x'>{r}</a><use id=v href='#l' /></defs><use id=u href='#v' />"), "#x", "u", "u", "#x"),
+        (format!("<symbol id=g><a id=l href='#x'>{r}</a></symbol><use id=u href='#g' />"), "#x", "u", "u", "#x"),
+        (format!("<defs><a id=l xlink:href='#x'>{r}</a></defs><use id=u href='#l' />"), "#x", "u", "u", "#x"),
+        // The link at the point counts, not the first one.
+        (format!("<defs><g id=g><a href='#far'><rect x=150 width=9 height=9 /></a><a href='#x'>{r}</a></g></defs><use id=u href='#g' />"), "#x", "u", "u", "#far"),
+    ];
+    for (content, clicked, focus, tab, entered) in cases {
+        let text = format!("{PLAIN}<body><svg width=200 height=200>{content}</svg><script>var log = []; document.onclick = (e) => log.push(e.target.id)</script>");
+        let mut h = page(&text);
+        click(&mut h);
+        assert_eq!(eval(&mut h, "return [location.hash, document.activeElement.id, log].join()"), format!("{clicked},{focus},u"), "{content}");
+        assert_eq!(h.page.cursor_at(50.0, 50.0) == gloria::style::Cursor::Pointer, !clicked.is_empty(), "{content}");
+        let mut h = page(&text);
+        h.key("Tab");
+        assert_eq!(eval(&mut h, "return document.activeElement.id"), tab, "{content}");
+        h.key("Enter");
+        h.settle();
+        assert_eq!(eval(&mut h, "return location.hash"), entered, "{content}");
+    }
+    // A listener cancels the click. An event of a script does not go into the copy.
+    let text = format!("{PLAIN}<body><svg width=200 height=200><defs><a id=l href='#x'>{r}</a></defs><use id=u href='#l' /></svg>");
+    let mut h = page(&text);
+    h.page.eval("var [u, l] = ['u', 'l'].map((id) => document.getElementById(id)); 0").unwrap();
+    eval(&mut h, "u.onclick = (e) => e.preventDefault()");
+    click(&mut h);
+    assert_eq!(eval(&mut h, "u.onclick = null; return location.hash"), "");
+    eval(&mut h, "u.dispatchEvent(new MouseEvent('click', { bubbles: true }))");
+    h.settle();
+    assert_eq!(eval(&mut h, "return location.hash"), "");
+    // A link that goes away during the click is followed, as each other link.
+    eval(&mut h, "u.onclick = () => { l.remove(); l = null; for (let i = 0; i < 30000; i++) ({ i }) }");
+    click(&mut h);
+    assert_eq!(eval(&mut h, "return location.hash"), "#x");
+}

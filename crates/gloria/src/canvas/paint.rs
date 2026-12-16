@@ -346,7 +346,7 @@ fn metered_scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work:
     let allowed = (*lines).min(work.left / SCAN_WORK);
     let most_pixels = work.left / cost.max(1);
     let (mut rest, mut pixels) = (allowed, 0u64);
-    scan(edges, even_odd, w, h, &mut rest, &mut |y, x0, cov| {
+    scan(edges, even_odd, false, w, h, &mut rest, &mut |y, x0, cov| {
         if pixels <= most_pixels {
             pixels += cov.len() as u64;
             row(y, x0, cov);

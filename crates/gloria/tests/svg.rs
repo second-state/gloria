@@ -623,6 +623,67 @@ fn a_mask_element_and_a_clip_path_element_cut_an_html_box() {
     assert_eq!(eval(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.clipPath, CSS.supports('clip-path', 'url(#c)'), CSS.supports('clip-path', 'url(c.svg#c)')]"), r##"["url(\"#c\")",true,false]"##);
 }
 
+/// The names of an HTML box are names of the tree of its element. The results are the ones of Chrome.
+#[test]
+fn a_box_in_a_shadow_tree_names_the_elements_of_its_tree() {
+    // The document has the elements with the place 0 and the color red, and the shadow tree has 20 and lime.
+    let elements = |x: u32, color: &str| {
+        format!(
+            "<svg width=0 height=0 style='position:absolute'><filter id=f color-interpolation-filters=sRGB x=0 y=0 width=1 height=1><feFlood flood-color='{color}' /></filter>
+            <clipPath id=c><rect x={x} width=20 height=40 /></clipPath><mask id=m style='mask-type:alpha'><rect x={x} width=20 height=40 /></mask></svg>"
+        )
+    };
+    let (outer, inner) = (elements(0, "red"), elements(20, "lime"));
+    let size = "position:absolute;top:0;left:0;width:40px;height:40px;background:gray;";
+    // What the box shows: `d` is an element of the document, and `s` is one of the shadow tree.
+    let shown = |h: &Harness, filter: bool| {
+        let groups = groups(h);
+        if filter {
+            return match &groups[..] {
+                [] => "no group",
+                _ => match px(&filtered(h), 5, 5) {
+                    RED => "d",
+                    [0, 255, 0, 255] => "s",
+                    _ => "other",
+                },
+            };
+        }
+        let Some(mask) = groups.iter().find_map(|g| g.2) else { return "no group" };
+        let [DisplayItem::Image { image, .. }] = &mask.layers[0].items[..] else { return "other" };
+        let image = h.page.image(*image).expect("the picture of the mask");
+        match (px(image, 5, 5)[3], px(image, 25, 5)[3]) {
+            (255, 0) => "d",
+            (0, 255) => "s",
+            _ => "other",
+        }
+    };
+    for (style, filter) in [("filter:url(#f)", true), ("clip-path:url(#c)", false), ("mask:url(#m)", false)] {
+        let cases = [
+            ("style attribute", &outer, format!("{inner}<div id=a style='{size}{style}'></div>"), String::new(), "s"),
+            ("a sheet of the shadow tree", &outer, format!("<style>div{{{size}{style}}}</style>{inner}<div></div>"), String::new(), "s"),
+            ("a pseudo-element", &outer, format!("<style>b::before{{content:'';{size}{style}}}</style>{inner}<b></b>"), String::new(), "s"),
+            ("a pseudo-element in vertical text", &outer, format!("<style>b{{writing-mode:vertical-rl}}b::before{{content:'';{size}{style}}}</style>{inner}<b></b>"), String::new(), "s"),
+            ("a pseudo-element in the flow", &outer, format!("<style>b::before{{content:'';display:block;height:40px;{style}}}</style>{inner}<b></b>"), String::new(), "s"),
+            ("only in the document", &outer, format!("<div style='{size}{style}'></div>"), String::new(), "no group"),
+            ("a box of the document", &String::new(), inner.clone(), format!("<i style='{size}{style}'></i>"), "no group"),
+            ("`:host`", &outer, format!("<style>:host{{{style}}}</style>{inner}<div style='{size}'></div>"), String::new(), "d"),
+            ("`::slotted()`", &outer, format!("<style>::slotted(i){{{style}}}</style>{inner}<slot></slot>"), format!("<i style='{size}'></i>"), "d"),
+            ("`::part()`", &format!("{outer}<style>#a::part(x){{{style}}}</style>"), format!("{inner}<p part=x style='margin:0;{size}'></p>"), String::new(), "s"),
+        ];
+        for (name, document, shadow, light, result) in cases {
+            let html = format!("<style>body{{margin:0}} #a{{position:absolute;width:40px;height:40px}}</style>{document}<div id=a><template shadowrootmode=open>{shadow}</template>{light}</div>");
+            let mut h = load(&html, &[]);
+            assert_eq!(shown(&h, filter), result, "{style}: {name}");
+            if result == "s" {
+                // A change in the shadow tree changes the box.
+                eval(&mut h, "const r = document.getElementById('a').shadowRoot; for (const i of 'fcm') r.getElementById(i).id = 'none'");
+                assert_ne!(shown(&h, filter), "s", "{style}: {name}");
+                h.page.check_incremental().expect("the incremental update");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_styles_of_css_filter_and_cut_the_elements_of_a_drawing() {
     let h = load(
@@ -681,6 +742,10 @@ fn the_transform_properties_of_css_move_the_elements_of_a_drawing() {
     assert_eq!(eval(&mut h, code), "[\"0px 0px\",\"fill-box\",\"view-box\",false]");
     // The functions of the DOM read the same transform.
     assert_eq!(eval(&mut h, "const r = document.querySelector('#a rect'); return [r.getCTM().e, r.getBoundingClientRect().x, document.elementFromPoint(25, 5) === r];"), "[20,20,true]");
+    h.page.check_incremental().expect("the incremental update");
+    // The attribute is a presentational hint: `none` wins over it, and the box of an outermost element has it too.
+    eval(&mut h, "const r = document.querySelector('#e rect'); r.style.translate = 'none'; r.style.transform = 'none'; document.querySelector('#a rect').removeAttribute('class'); document.querySelector('#a rect').setAttribute('transform', 'translate(3)'); return 0;");
+    assert_eq!((full(&h, "e")[0], full(&h, "a")[0]), (0, 3));
     h.page.check_incremental().expect("the incremental update");
     // A file has the same properties in its style sheet.
     let file = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><style>.t { transform: translate(50%); transform-box: fill-box } .n { transform: none }</style><rect width='10' height='10' class='t'/><rect width='10' height='10' class='n' transform='translate(30)' fill='red'/></svg>";

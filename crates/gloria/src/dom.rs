@@ -521,6 +521,8 @@ pub struct DocumentData {
     pub hover: Option<NodeId>,
     pub active: Option<NodeId>,
     pub focus: Option<NodeId>,
+    /// During the `click` event that the page dispatches at a `use` element: the element, and the link in its copy.
+    pub(crate) copied_link: Option<(NodeId, NodeId)>,
     /// The `script` element that runs now.
     pub current_script: Option<NodeId>,
     /// The nodes that the HTML parser holds while it is paused for a script. They are roots until the parse ends.
@@ -1095,6 +1097,7 @@ impl DocumentData {
             hover: None,
             active: None,
             focus: None,
+            copied_link: None,
             current_script: None,
             parser_nodes: Vec::new(),
             pinned: Vec::new(),

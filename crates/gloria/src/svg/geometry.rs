@@ -217,19 +217,28 @@ impl Renderer<'_> {
             }
         }
         // The last child is above the other children.
-        let mut among = |r: &mut Self, children: &[u32], tf: Tf, vp: Viewport| children.iter().rev().any(|&c| r.hit(c, tf, &st, vp, None, at, all, out));
+        let among = |r: &mut Self, children: &[u32], tf: Tf, vp: Viewport, out: &mut Vec<u32>| children.iter().rev().any(|&c| r.hit(c, tf, &st, vp, None, at, all, out));
         match &*n.name {
             "svg" | "symbol" => {
                 let Some((inner, area, inner_vp)) = self.viewport_of(n, &st, vp, size, root) else { return false };
                 if !root && n.spec.overflow != Some(true) && !in_box(&tf, area, at) {
                     return false;
                 }
-                among(self, &n.children, tf.then(&inner), inner_vp)
+                among(self, &n.children, tf.then(&inner), inner_vp, out)
             }
-            "g" | "a" => among(self, &n.children, tf, vp),
+            "g" => among(self, &n.children, tf, vp, out),
+            "a" => {
+                let first = out.is_empty();
+                let end = among(self, &n.children, tf, vp, out);
+                // The innermost link around the first element counts.
+                if first && !out.is_empty() && self.link.is_none() && (n.attr("href").is_some() || n.attr("xlink:href").is_some()) {
+                    self.link = Some(id);
+                }
+                end
+            }
             "switch" => {
                 let Some(child) = self.switched(id) else { return false };
-                among(self, &[child], tf, vp)
+                among(self, &[child], tf, vp, out)
             }
             "use" => {
                 let Some((target, size, shift)) = self.used(id, &st, vp) else { return false };
@@ -301,13 +310,14 @@ impl Renderer<'_> {
     }
 }
 
-/// `Document::hit`: the indexes of the elements at a point of the box of the root, and the work in steps of a task.
-pub(super) fn hit<'a>(doc: &'a Document, env: Env<'a>, [w, h]: [f32; 2], at: (f32, f32), all: bool) -> (Vec<u32>, u64) {
+/// `Document::hit`: the indexes of the elements at a point of the box of the root, the index of the link around the
+/// first of them, and the work in steps of a task.
+pub(super) fn hit<'a>(doc: &'a Document, env: Env<'a>, [w, h]: [f32; 2], at: (f32, f32), all: bool) -> (Vec<u32>, Option<u32>, u64) {
     let mut r = renderer(doc, env, (1, 1), Viewport { w, h }, Tf::IDENTITY);
     let state = r.base.clone();
     let mut out = Vec::new();
     r.hit(0, Tf::IDENTITY, &state, r.outer, None, at, all, &mut out);
-    (out, r.steps())
+    (out, r.link, r.steps())
 }
 
 /// True if a point is in a rectangle (x, y, width, height) after the transform.
