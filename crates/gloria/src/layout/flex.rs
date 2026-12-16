@@ -364,7 +364,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 _ if row => match cx.control_size(c).0 {
                     Some(w) => w,
                     None => {
-                        let (min, max) = cx.intrinsic_in(c, cross);
+                        let (min, mut max) = cx.intrinsic_in(c, cross);
+                        // An old flexible box gives an item at most its own width.
+                        if style.legacy_box {
+                            max = max.min(stretch.unwrap_or(max));
+                        }
                         cx.limit_by_ratio(cs, max, item_cb.height, &idims).max(min)
                     }
                 },

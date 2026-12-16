@@ -267,7 +267,7 @@ fn the_values_have_a_serialization() {
     let mut get = |css: &str, name: &str| js(&mut h, &format!("e.style.cssText = '{css}'; getComputedStyle(e).getPropertyValue('{name}')"));
     assert_eq!(get("", "tab-size"), "8");
     assert_eq!(get("tab-size:2.5", "tab-size"), "2.5");
-    assert_eq!(get("-moz-tab-size:1em", "tab-size"), "24px");
+    assert_eq!(get("tab-size:1em", "tab-size"), "24px");
     assert_eq!(get("", "text-align-last"), "auto");
     assert_eq!(get("", "text-justify"), "auto");
     assert_eq!(get("text-indent:10% hanging", "text-indent"), "10% hanging");

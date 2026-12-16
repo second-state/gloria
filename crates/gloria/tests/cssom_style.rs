@@ -354,14 +354,22 @@ fn a_computed_style_gives_each_longhand() {
 #[test]
 fn a_computed_style_enumerates_the_longhands() {
     let mut h = page();
-    // `length` and `item` give each longhand in lexicographical order. There is no shorthand in the list, and
+    // `length` and `item` give each longhand in lexicographical order, with the names with a prefix at
+    // the end, as in Chrome. There is no shorthand in the list, and
     // each name has a value. `cssText` is empty (CSSOM, section 6.6).
     assert_eq!(
         eval(&mut h, "a.style.cssText = '--mine: 1'; const c = getComputedStyle(a); const list = [...c];
-            return [c.length === list.length, c.length > 150, c[0] === c.item(0), c.item(0) === list[0], list.every((n, i) => i === 0 || list[i - 1] < n),
+            return [c.length === list.length, c.length > 150, c[0] === c.item(0), c.item(0) === list[0], list.every((n, i) => i === 0 || (n[0] === '-') > (list[i - 1][0] === '-') || list[i - 1] < n),
                 list.includes('margin-left'), list.includes('margin-inline-start'), list.includes('margin'), list.includes('border'),
                 list.filter((n) => c.getPropertyValue(n) === ''), c.item(100000), c[100000], c.cssText, Object.keys(c).slice(0, 2), c.getPropertyValue('--mine')]"),
         r#"[true,true,true,true,true,true,true,false,false,[],"",null,"",["0","1"],"1"]"#
+    );
+    // Each style object has a member for each property, with the names of CSSOM.
+    let names = "const names = (o) => { const out = []; for (const k in o) out.push(k); return ['accentColor', 'webkitTransform', 'margin', 'inlineSize', 'float', 'cssFloat', 'wordWrap', 'WebkitTransform', 'margin-left', 'webkitWidth'].map((n) => out.includes(n)); };
+        a.style.cssText = 'color: red'; return [names(a.style), names(getComputedStyle(a)), Object.keys(a.style).slice(0, 2), 'webkitWidth' in a.style, CSS.supports('-webkit-width', '1px')]";
+    assert_eq!(
+        eval(&mut h, names),
+        r#"[[true,true,true,true,true,true,true,false,false,false],[true,true,true,true,true,true,true,false,false,false],["0","accentColor"],false,false]"#
     );
     // Each shorthand has a value too.
     assert_eq!(

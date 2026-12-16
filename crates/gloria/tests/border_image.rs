@@ -247,5 +247,5 @@ fn the_text_of_the_shorthand() {
     assert_eq!(eval(&mut h, "b.style.cssText = 'border:1px solid red'; b.style.border"), "1px solid red");
     assert_eq!(eval(&mut h, "b.style.borderImage = 'url(/a.bmp) 1'; b.style.border"), "");
     assert_eq!(eval(&mut h, "b.style.border = '1px solid red'; b.style.borderImage"), "none");
-    assert_eq!(eval(&mut h, "getComputedStyle(b).borderImage"), "none 100% / 1 / 0 stretch");
+    assert_eq!(eval(&mut h, "getComputedStyle(b).borderImage"), "none");
 }

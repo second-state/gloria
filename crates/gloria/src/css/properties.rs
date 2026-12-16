@@ -1189,6 +1189,50 @@ pub(crate) fn position_try_property(name: &str) -> bool {
     Prop::from_name(canonical_name(name)).is_some_and(|p| takes(&p)) || shorthand(name).is_some_and(|l| l.iter().all(takes))
 }
 
+/// The other names of properties with the prefix `-webkit-`, as Chrome has them, in lexicographical order.
+const WEBKIT_ALIASES: [&str; 111] = [
+    "-webkit-align-content", "-webkit-align-items", "-webkit-align-self", "-webkit-animation", "-webkit-animation-delay",
+    "-webkit-animation-direction", "-webkit-animation-duration", "-webkit-animation-fill-mode", "-webkit-animation-iteration-count",
+    "-webkit-animation-name", "-webkit-animation-play-state", "-webkit-animation-timing-function", "-webkit-appearance",
+    "-webkit-backface-visibility", "-webkit-background-clip", "-webkit-background-origin", "-webkit-background-size", "-webkit-border-after",
+    "-webkit-border-after-color", "-webkit-border-after-style", "-webkit-border-after-width", "-webkit-border-before", "-webkit-border-before-color",
+    "-webkit-border-before-style", "-webkit-border-before-width", "-webkit-border-bottom-left-radius", "-webkit-border-bottom-right-radius",
+    "-webkit-border-end", "-webkit-border-end-color", "-webkit-border-end-style", "-webkit-border-end-width", "-webkit-border-image",
+    "-webkit-border-radius", "-webkit-border-start", "-webkit-border-start-color", "-webkit-border-start-style", "-webkit-border-start-width",
+    "-webkit-border-top-left-radius", "-webkit-border-top-right-radius", "-webkit-box-decoration-break", "-webkit-box-shadow", "-webkit-box-sizing",
+    "-webkit-clip-path", "-webkit-column-break-after", "-webkit-column-break-before", "-webkit-column-break-inside", "-webkit-column-count",
+    "-webkit-column-gap", "-webkit-column-rule", "-webkit-column-rule-color", "-webkit-column-rule-style", "-webkit-column-rule-width",
+    "-webkit-column-span", "-webkit-column-width", "-webkit-columns", "-webkit-filter", "-webkit-flex", "-webkit-flex-basis",
+    "-webkit-flex-direction", "-webkit-flex-flow", "-webkit-flex-grow", "-webkit-flex-shrink", "-webkit-flex-wrap", "-webkit-font-feature-settings",
+    "-webkit-hyphenate-character", "-webkit-justify-content", "-webkit-line-break", "-webkit-logical-height", "-webkit-logical-width",
+    "-webkit-margin-after", "-webkit-margin-before", "-webkit-margin-end", "-webkit-margin-start", "-webkit-mask", "-webkit-mask-clip",
+    "-webkit-mask-composite", "-webkit-mask-image", "-webkit-mask-origin", "-webkit-mask-position", "-webkit-mask-repeat", "-webkit-mask-size",
+    "-webkit-max-logical-height", "-webkit-max-logical-width", "-webkit-min-logical-height", "-webkit-min-logical-width", "-webkit-opacity",
+    "-webkit-order", "-webkit-padding-after", "-webkit-padding-before", "-webkit-padding-end", "-webkit-padding-start", "-webkit-perspective",
+    "-webkit-perspective-origin", "-webkit-ruby-position", "-webkit-shape-margin", "-webkit-shape-outside", "-webkit-text-emphasis",
+    "-webkit-text-emphasis-color", "-webkit-text-emphasis-position", "-webkit-text-emphasis-style", "-webkit-text-orientation", "-webkit-transform",
+    "-webkit-transform-origin", "-webkit-transform-style", "-webkit-transition", "-webkit-transition-delay", "-webkit-transition-duration",
+    "-webkit-transition-property", "-webkit-transition-timing-function", "-webkit-user-select", "-webkit-writing-mode",
+];
+
+/// The names of all properties in the members of a style object (CSSOM, "camel-cased attribute"), in lexicographical
+/// order.
+pub(crate) fn member_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let others = ["all", "word-wrap", "grid-gap", "grid-row-gap", "grid-column-gap", "page-break-after", "page-break-before", "page-break-inside"];
+        let names = Prop::ALL.iter().map(|p| p.name()).chain(LOGICAL_LONGHANDS).chain(SHORTHANDS).chain(WEBKIT_ALIASES).chain(others);
+        let member = |name: &str| {
+            let words = name.trim_start_matches('-').split('-').enumerate();
+            words.map(|(i, w)| if i == 0 { w.to_string() } else { w[..1].to_ascii_uppercase() + &w[1..] }).collect::<String>()
+        };
+        let mut names: Vec<String> = names.map(member).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    })
+}
+
 pub fn canonical_name(name: &str) -> &str {
     let name = match flow_alias(name).unwrap_or(name) {
         "word-wrap" => "overflow-wrap",
@@ -1260,7 +1304,7 @@ pub fn canonical_name(name: &str) -> &str {
         _ => name,
     };
     match name.strip_prefix("-webkit-") {
-        Some(rest) if Prop::from_name(rest).is_some() || shorthand(rest).is_some() => rest,
+        Some(rest) if WEBKIT_ALIASES.binary_search(&name).is_ok() => rest,
         _ => name,
     }
 }

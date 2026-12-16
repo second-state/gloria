@@ -547,10 +547,7 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         Syn::OffsetRotate => {
             let words = components(&text);
             let (names, angles): (Vec<&str>, Vec<&str>) = words.iter().partition(|w| matches!(**w, "auto" | "reverse"));
-            match (&names[..], &angles[..]) {
-                (["auto"], [angle]) if super::values::angle_of_text(angle) == Some(0.0) => "auto".to_string(),
-                _ => [names, angles].concat().join(" "),
-            }
+            [names, angles].concat().join(" ")
         }
         // A name that is one identifier has no quotation marks.
         Syn::Items(ItemSyn::AnimationName) => match value {

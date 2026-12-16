@@ -337,7 +337,7 @@ fn keyframes_have_offsets_names_and_checks() {
     );
     assert_eq!(
         out,
-        r#"["0 0.25 0.5 0.75 1","0 0.1 0.3 0.5 0.7 1","1","1","0 0.2 1","","0 1","0 1","offset,computedOffset,easing,composite,--x,backgroundColor,cssFloat,margin","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","no error"]"#
+        r#"["0 0.25 0.5 0.75 1","0 0.1 0.3 0.5 0.7 1","1","1","0 0.2 1","","0 1","0 1","offset,computedOffset,easing,composite,--x,backgroundColor,cssFloat,cssOffset,margin","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","no error"]"#
     );
 }
 

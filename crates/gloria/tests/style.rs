@@ -422,6 +422,8 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("mix-blend-mode", "color-dodge"),
         ("isolation", "isolate"),
         ("display", "ruby"),
+        ("flex-basis", "content"),
+        ("background-blend-mode", "multiply"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
@@ -437,7 +439,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("text-wrap", "pretty"),
         ("hyphens", "auto"),
         ("line-break", "tight"),
-        ("flex-basis", "content"),
         ("width", "none"),
         ("max-width", "auto"),
         ("background-image", "radial-gradient(red)"),
@@ -477,7 +478,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "polygon(0 0, 10px)"),
         ("clip-path", "inset()"),
         ("mix-blend-mode", "plus-lighter"),
-        ("background-blend-mode", "multiply"),
         ("filter", "url(f.svg#f)"),
         ("background-image", "linear-gradient(in oklch, red, blue)"),
         ("mask-clip", "text"),

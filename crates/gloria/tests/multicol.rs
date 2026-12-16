@@ -401,7 +401,7 @@ fn the_properties_parse_and_have_computed_values() {
         r#"["3","120px","8px","5px","dashed","rgb(1, 2, 3)","auto"]"#
     );
     assert_eq!(eval(&mut h, &format!("{get} return [cs('s','column-span'), cs('s','break-inside'), cs('n','column-count'), cs('n','column-width'), cs('n','column-gap'), cs('n','column-rule-width'), cs('n','column-span'), cs('n','column-fill')]")),
-        r#"["all","avoid","auto","auto","normal","0px","none","balance"]"#);
+        r#"["all","avoid","auto","auto","normal","3px","none","balance"]"#);
     assert_eq!(
         eval(
             &mut h,

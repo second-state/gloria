@@ -558,6 +558,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   shorthand must be in `properties::SHORTHANDS` and in `serialize::shorthand_text`. A new longhand must have a text in
   `computed_text` or in `serialize::Computed`. A layout mode that gives space to `auto` margins writes the used
   margins into `BoxFrag::margin`, and it places a relative box with `LayoutCx::relative`, which writes `BoxFrag::inset`.
+- The survey of CSS compares each property and value with Chrome (`crates/gloria-ref/tests/css_survey.rs`, `tests/chrome/survey/`;
+  `docs/browser-design.md`, section 5, "Properties", "The survey"). A new property or value needs a sample in `survey/values.js`, and
+  `chrome.py survey/*.html` writes the answers of Chrome. A difference that stays goes into `survey/accepted.txt` with its reason; a
+  difference that is gone must leave that file.
+- The shorthand `all` is one declaration (`Decl::All`): code that reads the declarations of a block must handle it. An important
+  declaration wins over an animation (`cascade::important`, `animate::Important`; `docs/browser-design.md`, section 5, "The cascade").
+- A geometry property of SVG (`cx`, `r`, `d`, and the others) can come from CSS. Code of the renderer that reads such an attribute calls
+  `len()` of `svg/render.rs` or `Node::path_data`, never `attr` (`svg::inline::fill_geometry`).
+- The motion path is done for `path()` (`style/motion.rs`; section 7, "The motion path"). Code that makes the matrix of a box uses
+  `paint::build::transform_matrix`, not the list of `transform`.
+- A media feature that the engine does not know has the answer "unknown" (`sheet::Feature::Unknown`), not false.
 - `var()` has limits (`crates/gloria/src/css/vars.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "The limits
   of `var()`"; tests: `crates/gloria/tests/css_var_limits.rs`). A sheet parses the references of a text one time
   (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. New code that

@@ -1526,8 +1526,14 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
             let names: Vec<String> = attrs.iter().filter(|a| a.name.ns.is_empty()).filter_map(|a| dataset_name(&a.name.local)).collect();
             return names.iter().map(|n| vm.key(n)).collect();
         }
-        Kind::Style | Kind::RuleStyle(_) => block(vm, o).ok().flatten().map_or(0, |b| b.len()),
-        Kind::Computed(_) => computed_names(c).len(),
+        Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_) => {
+            let descriptors = matches!(c.kind, Kind::RuleStyle(BlockKind::FontFace));
+            let count = if let Kind::Computed(_) = c.kind { computed_names(c).len() } else { block(vm, o).ok().flatten().map_or(0, |b| b.len()) };
+            let names = if descriptors { &[] } else { crate::css::properties::member_names() };
+            let mut keys: Vec<PropKey> = (0..count as u32).map(PropKey::Index).collect();
+            keys.extend(names.iter().map(|n| vm.key(n)));
+            return keys;
+        }
         Kind::Rules => rules(vm, c).len(),
         _ => count(vm, o),
     };
