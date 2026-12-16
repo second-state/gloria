@@ -81,7 +81,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("css-long-calc", js(format!("document.body.style.cssText='width:calc(1em{})';[document.body.style.width,getComputedStyle(document.body).width]", rep(" + 1em", 50000)))),
         ("css-deep-blocks", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@media all{", 5000), rep("}", 5000))),
         ("css-deep-scope", format!("html:<style>{}a{{color:red}}{}</style><a>x", rep("@scope (:scope, *) to (.x) {", 5000), rep("}", 5000))),
-        ("css-deep-supports", format!("html:<style>@supports {}(top:0){}{{a{{color:red}}}}</style><a>x", rep("(", 5000), rep(")", 5000))),
+        ("css-deep-property", format!("html:<style>@property --a{{syntax:'<length>';inherits:false;initial-value:calc({}1px{})}}b{{--a:calc({}1em{});width:var(--a)}}</style><b>x", rep("(", 5000), rep(")", 5000), rep("(", 5000), rep(")", 5000))),
         // ---- More cases of the parser and the compiler ----
         ("parse-unary", js(format!("{}1", rep("!", 1900)))),
         ("parse-new", js(format!("try{{{}Object}}catch(e){{e.name}}", rep("new ", 1900)))),

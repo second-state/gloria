@@ -540,6 +540,22 @@
       writable: true, enumerable: true, configurable: true,
     },
     escape: { value: cssEscape, writable: true, enumerable: true, configurable: true },
+    // CSS Properties and Values API 1, section 4.1.
+    registerProperty: {
+      value(definition) {
+        const inherits = member(definition, 'inherits');
+        if (inherits === undefined) throw new TypeError('The member inherits is missing');
+        const initial = member(definition, 'initialValue');
+        const initialText = initial === undefined ? null : str(initial);
+        const name = member(definition, 'name');
+        if (name === undefined) throw new TypeError('The member name is missing');
+        const nameText = str(name);
+        const syntax = member(definition, 'syntax');
+        const error = $.registerProperty(nameText, syntax === undefined ? '*' : str(syntax), !!inherits, initialText);
+        if (error !== null) fail(error, 'The custom property cannot be registered');
+      },
+      writable: true, enumerable: true, configurable: true,
+    },
     [Symbol.toStringTag]: { value: 'CSS', configurable: true },
   });
   expose('CSS', CSS);
@@ -742,6 +758,18 @@
     get fallback() { return CSSCounterStyleRule.#get(this, 'fallback'); }
     set fallback(v) { CSSCounterStyleRule.#set(this, 'fallback', v); }
   }
+  // `@property` (CSS Properties and Values API 1, section 6.1).
+  class CSSPropertyRule extends CSSRule {
+    #parts;
+    constructor(key, sheet, parent, parts) {
+      super(key, parts[0], sheet, parent);
+      this.#parts = parts;
+    }
+    get name() { return this.#parts[1]; }
+    get syntax() { return this.#parts[2]; }
+    get inherits() { return this.#parts[3]; }
+    get initialValue() { return this.#parts[4]; }
+  }
   class CSSLayerStatementRule extends CSSRule {
     #names;
     constructor(key, text, sheet, parent) {
@@ -774,6 +802,10 @@
       // The rule has the text of its valid descriptors. A text that is not such a rule is a rule without a class.
       const counter = $.counterRule(text);
       if (counter !== null) return new CSSCounterStyleRule(secret, counter, sheet, parent);
+    }
+    if (name === 'property') {
+      const parts = $.propertyRule(text);
+      if (parts !== null) return new CSSPropertyRule(secret, sheet, parent, parts);
     }
     const isStyle = at === null && text.includes('{') && text.endsWith('}');
     return new (name === 'import' ? CSSImportRule : isStyle ? CSSStyleRule : CSSRule)(secret, text, sheet, parent);
@@ -970,7 +1002,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSGroupingRule, CSSScopeRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSGroupingRule, CSSScopeRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

@@ -343,12 +343,16 @@ fn anim_keyframes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let Some(a) = animator(vm)? else { return Ok(Value::NULL) };
     let (Some(frames), Some(_)) = (a.css_frames(id), a.target(id)) else { return Ok(Value::NULL) };
     let mut out = Vec::with_capacity(frames.len());
-    for (offset, easing, style, props) in frames {
-        vm.tick(props.len() as u64 + 1)?;
+    for (offset, easing, style, props, customs) in frames {
+        vm.tick((props.len() + customs.len()) as u64 + 1)?;
         let mut values = Vec::with_capacity(props.len() * 2);
         for p in props {
             let text = super::collections::computed_text(vm, None, &style, p.name()).unwrap_or_default();
             values.push(vm.str(p.name()));
+            values.push(vm.str(&text));
+        }
+        for (name, text) in customs {
+            values.push(vm.str(&name));
             values.push(vm.str(&text));
         }
         let values = Value::obj(vm.new_array(values));
@@ -413,12 +417,16 @@ fn anim_commit(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if a.part(id).is_some_and(|part| part != Part::Element) {
         return Ok(vm.str("NoModificationAllowedError"));
     }
-    let Some((node, style, props)) = a.committed(id) else { return Ok(vm.str("InvalidStateError")) };
+    let Some((node, style, props, customs)) = a.committed(id) else { return Ok(vm.str("InvalidStateError")) };
     for p in props {
         vm.tick(4)?;
         if let Some(text) = super::collections::computed_text(vm, None, &style, p.name()) {
             super::collections::set_decl(vm, node, p.name(), &text, false)?;
         }
+    }
+    for (name, text) in customs {
+        vm.tick(4)?;
+        super::collections::set_decl(vm, node, &name, &text, false)?;
     }
     Ok(Value::NULL)
 }

@@ -222,6 +222,11 @@ fn normal(source: &str, rules: Rules) -> String {
     out
 }
 
+/// The normal form of the text of a value whose identifiers keep their case.
+pub(crate) fn normal_names(source: &str) -> String {
+    normal(source.trim_ascii(), Rules { zero: Zero::Number, names: true })
+}
+
 /// The parts of a text between the characters that `split` accepts, out of brackets and strings.
 fn split_top(text: &str, split: impl Fn(char) -> bool) -> Vec<&str> {
     let (mut depth, mut quote, mut escaped, mut from) = (0i32, None, false, 0);

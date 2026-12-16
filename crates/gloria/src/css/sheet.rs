@@ -1,6 +1,7 @@
 //! Style sheets: rules, at-rules, and media queries.
 
 use super::counter::{CounterStyleRule, Source};
+use super::registered::{PropertyRule, Registration};
 use super::font_face::FontFaceRule;
 use super::properties::{has_var, parse_property, Decl, Declaration};
 use super::select::{parse_scope_bounds, parse_scoped_selectors, parse_selectors, supports_selector, Impl};
@@ -252,15 +253,18 @@ fn feature_value(input: &mut Parser) -> Result<f32, ()> {
         }
         Token::Dimension {
             value, ref unit, ..
-        } => match unit.to_ascii_lowercase().as_str() {
-            "dppx" | "x" => Ok(value),
-            "dpi" => Ok(value / 96.0),
-            "dpcm" => Ok(value * 2.54 / 96.0),
-            u => dimension(value, u)
-                .map(|l: Len| l.to_px(&ctx, 0.0))
-                .ok_or(()),
-        },
+        } => dppx(value, unit).or_else(|| dimension(value, unit).map(|l: Len| l.to_px(&ctx, 0.0))).ok_or(()),
         _ => Err(()),
+    }
+}
+
+/// A resolution in `dppx`. `None`: the unit is not a unit of a resolution.
+pub(crate) fn dppx(value: f32, unit: &str) -> Option<f32> {
+    match unit.to_ascii_lowercase().as_str() {
+        "dppx" | "x" => Some(value),
+        "dpi" => Some(value / 96.0),
+        "dpcm" => Some(value * 2.54 / 96.0),
+        _ => None,
     }
 }
 
@@ -472,6 +476,8 @@ pub struct Stylesheet {
     pub font_faces: Vec<Rc<FontFaceRule>>,
     /// The `@counter-style` rules that define a counter style (`super::counter`).
     pub counter_styles: Vec<Rc<CounterStyleRule>>,
+    /// The `@property` rules that register a custom property (`super::registered`).
+    pub properties: Vec<Rc<PropertyRule>>,
     /// The names of the cascade layers of the sheet, below `layer_prefix`. Each name is in the list one time.
     pub layer_names: Vec<LayerName>,
     /// The layer declarations of the sheet, in the order of the text.
@@ -689,6 +695,7 @@ enum AtPrelude {
     StartingStyle,
     /// `@counter-style` with the name of the style.
     CounterStyle(Rc<str>),
+    Property(String),
     /// `@layer` with its names. The block form has one name or none (an anonymous layer).
     Layer(Vec<Vec<Rc<str>>>),
     /// A rule with a block of rules that always applies (`@document`).
@@ -981,6 +988,11 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 Ok(name) => AtPrelude::CounterStyle(name),
                 Err(()) => return Err(input.new_custom_error(())),
             },
+            "property" => {
+                let name = input.expect_ident()?.to_string();
+                input.expect_exhausted()?;
+                AtPrelude::Property(name)
+            }
             "layer" => {
                 if input.is_exhausted() {
                     AtPrelude::Layer(Vec::new())
@@ -1080,6 +1092,15 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 if self.sheet.counter_styles.len() < super::counter::MAX_COUNTER_STYLE_RULES {
                     let rule = CounterStyleRule::from_descriptors(name, &descriptors, self.media.clone(), self.layer_index, self.source);
                     self.sheet.counter_styles.extend(rule.map(Rc::new));
+                }
+            }
+            AtPrelude::Property(name) => {
+                let mut parser = FontFaceParser;
+                let descriptors: Vec<(String, String)> = RuleBodyParser::new(input, &mut parser).flatten().collect();
+                // A sheet with more rules than the limit keeps the first ones.
+                if self.sheet.properties.len() < super::registered::MAX_PROPERTY_RULES {
+                    let registration = Registration::from_descriptors(&name, &descriptors);
+                    self.sheet.properties.extend(registration.map(|r| Rc::new(PropertyRule { registration: Rc::new(r), media: self.media.clone(), layer: self.layer_index })));
                 }
             }
             AtPrelude::Keyframes(name) => {
@@ -1252,6 +1273,12 @@ pub(crate) fn parse_predefined_counter_styles(css: &str) -> Vec<Rc<CounterStyleR
 pub(crate) fn parse_counter_style_rule(css: &str) -> Option<Rc<CounterStyleRule>> {
     let mut rules = parse_sheet(css, false, Source::Cssom, FontFormats::NONE).counter_styles;
     (rules.len() == 1).then(|| rules.pop()).flatten()
+}
+
+/// Parses the text of one `@property` rule for `CSSPropertyRule`. `None`: the text is not such a rule.
+pub(crate) fn parse_property_rule(css: &str) -> Option<Rc<Registration>> {
+    let mut rules = parse_sheet(css, false, Source::Cssom, FontFormats::NONE).properties;
+    (rules.len() == 1).then(|| rules.remove(0).registration.clone())
 }
 
 /// The texts of the start and of the limits in the prelude of an `@scope` rule, for `CSSScopeRule`. `None`: the text is

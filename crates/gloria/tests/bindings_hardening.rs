@@ -944,6 +944,10 @@ try {
   own(scopeRule.cssRules[1]).selectorText = ':scope > u';
   scopeRule.deleteRule(0);
   say('own scope rule2 ' + scopeRule.cssText + ' ' + CSS.supports('selector(a:has(b))') + CSS.supports('font-format(woff2)'));
+  CSS.registerProperty({ name: '--own-length', syntax: '<length>', inherits: false, initialValue: '2px' });
+  scopeSheet.replaceSync('@property --own-number { syntax: "<number>"; inherits: true; initial-value: 1 }');
+  const propertyRule = own(scopeSheet.cssRules[0]);
+  say('own property rule ' + [propertyRule.name, propertyRule.syntax, propertyRule.inherits, propertyRule.initialValue, propertyRule.cssText].join());
   const csh = own(new CSSStyleSheet());
   csh.replaceSync('@layer l { @counter-style cs { system: cyclic; symbols: a b; suffix: ")" } }');
   const cr = own(own(csh.cssRules[0]).cssRules[0]);

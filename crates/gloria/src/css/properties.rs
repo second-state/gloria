@@ -2277,7 +2277,12 @@ fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
         ItemSyn::TimeNN => parse_time(input, 0.0).map(Sv::Num),
         ItemSyn::Easing => parse_easing(input).map(Sv::Easing),
         ItemSyn::TransitionProperty => {
-            let name = parse_ident(input)?;
+            let name = input.expect_ident().map_err(|_| ())?.clone();
+            // The names of custom properties have a case.
+            if name.starts_with("--") {
+                return Ok(Sv::Kw(name.to_string()));
+            }
+            let name = name.to_ascii_lowercase();
             if is_wide_keyword(&name) {
                 return Err(());
             }

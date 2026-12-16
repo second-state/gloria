@@ -558,6 +558,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
   `Cx::add_matches`, which examines the scope. `selector()` in a condition of `@supports` reads `select::has_effect`:
   a new pseudo-class or pseudo-element that parses and has no effect must be false there. CSS nesting is not done.
+- Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
+  (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
+  properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the
+  computed value as text. New code that resolves a custom property uses `custom::Customs`. The animator calculates the
+  custom properties before the other properties: an effect on a custom property makes the style of the cascade again
+  (`again` of `Animator::restyle`), and the property of a transition is an `animate::Name`.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
   and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:

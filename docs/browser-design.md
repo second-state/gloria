@@ -395,8 +395,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
-  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), and `@starting-style` (the
-  section "Transitions and animations"). Other at-rules are skipped.
+  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), `@property` (the section
+  "Registered custom properties"), and `@starting-style` (the section "Transitions and animations"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -517,7 +517,7 @@ For each element the cascade:
 
 1. collects the matching rules of the rule set, in cascade order;
 2. sorts the declarations;
-3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
+3. computes the custom properties (`css::custom`: inherited from the parent, then the declared ones, with `var()` substitution and cycle detection; the section "Registered custom properties" has the rules for a registered one);
 4. starts from the inherited properties of the parent and the initial values of the others;
 5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here, and `revert` and
    `revert-layer` roll back first (the section "Cascade layers"). `font-size` is applied first, because `em`
@@ -915,6 +915,43 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 Later rounds: 3D transforms,
 `@container`, `::first-line`.
 
+### Registered custom properties
+
+`css/registered.rs` has CSS Properties and Values API Level 1: the `@property` rule and `CSS.registerProperty`. The tests
+are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
+
+- **The registry.** The rule set of the document has the registrations (`cascade::RuleSet`, `registered::Registry`): the
+  `@property` rules whose media queries match, then the registrations of the scripts. The last one for a name wins, and a
+  later cascade layer wins. An `@property` rule in the sheet of a shadow tree registers nothing, as in Chrome. A
+  registration of a script stays while the document lives. A document without a registration does no work for this.
+- **The syntax.** All data types of the standard, `|`, `+`, `#`, identifiers, and `*`. A rule or a call with a syntax that
+  is not valid, with an initial value that is not valid for the syntax, or with an initial value that depends on an
+  element (`em`, `rem`, `lh`, a container unit, `var()`) registers nothing.
+- **The computed value.** `ComputedStyle::custom` keeps the computed value as text: a length is in pixels, a math function
+  has its result, and a color has its serialization. `var()` puts this text into a declaration. A value that is not valid
+  for the syntax is `unset`. A property with `inherits: false` has its initial value in each element without a
+  declaration (`Registry::reset_own`). A length in an initial value follows the size of the viewport.
+- **The units of the font.** A value with `em` needs the font size of the element, and the font size can need a custom
+  property. `Cx::font_units` first calculates the font size without the registered properties that have such a unit, then
+  the line height, and then these properties. If the font size reads one of them, the two are in a cycle: the
+  declaration of the font size and the value of the property are not valid.
+- **Transitions and animations.** `Animator::restyle` calculates the custom properties first (`compile_custom`,
+  `compose_custom`). If an effect changes one, the cascade makes the style of the element again with the new values
+  (the argument `again`), so a declaration with `var()` follows the animation, also in another custom property and in a
+  keyframe. The base style of the element stays without the effects: a transition of `width` goes to the width without
+  the transition of `--x`. `tick` asks for a new style of an element whose custom properties changed
+  (`dom::request_restyle`), because descendants can inherit them. A property without a registration changes at the middle of an animation, and
+  it has no transition. `transition-property: all` does not name the custom properties, as in Chrome.
+- **The values between two values.** Numbers, lengths, percentages, angles, times, resolutions, integers, colors (in
+  sRGB), transform functions, and lists with the same number of items. Other values change at the middle, and they have a
+  transition only with `allow-discrete`. Two transform lists with different functions become matrices.
+- **The limits.** A sheet has at most 4096 `@property` rules, and the scripts of a document register at most 4096
+  properties (a `RangeError` above this). The registrations of the scripts count in the Blob budget.
+
+Not implemented: the absolute URL in the computed value of `<url>` and `<image>` (`var()` makes the URL absolute where the
+declaration uses it); the lengths in a computed `<image>` keep their units, as in Chrome; `iterationComposite:
+'accumulate'` for a custom property; `composite: 'accumulate'` for a transform list is `add`.
+
 ### Counter styles
 
 `css/counter.rs` has CSS Counter Styles Level 3: the `@counter-style` rule, `symbols()`, the predefined styles, and
@@ -1062,7 +1099,7 @@ value changes at the middle of the transition, after the timing function. Such a
 each other one: it has the four events, an `Animation` object (`CSSTransition`), and the faster reverse. The
 `Animator` holds its two values as the two styles that have them (`animate::Value::Discrete`), and it compares
 them with `Prop::same`. With `transition-property: all`, `restyle` compares each longhand only if the style has
-`allow-discrete` or the element has a transition that runs. A custom property has no transition.
+`allow-discrete` or the element has a transition that runs.
 
 `display` is the exception (CSS Display 4, section 2.9): between `none` and another value, the box shows while
 the progress is between 0 and 1. Thus an element that changes to `display: none` with a transition of `display`
@@ -1250,12 +1287,12 @@ Animations 2 and CSS Transitions 2.
 
 Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and the group effects (they are not
 defined); effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
-(`pseudoElement` keeps its value, and the effect has its timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
+(`pseudoElement` keeps its value, and the effect has its timing but shows nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
 API is not in the global scope of a worker.
 
-Not implemented: `overlay` and `content-visibility`; a transition of a custom property;
+Not implemented: `overlay` and `content-visibility`;
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
 interpolation of gradients, `clip-path`, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
@@ -5924,7 +5961,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |

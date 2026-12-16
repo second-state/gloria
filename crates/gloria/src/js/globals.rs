@@ -109,6 +109,46 @@ fn scope_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::obj(vm.new_array(values)))
 }
 
+/// `$.propertyRule(text)`: `[cssText, name, syntax, inherits, initialValue]` of an `@property` rule, or `null` if the
+/// text is not such a rule. The initial value is `null` if the rule has none.
+fn property_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(r) = crate::css::sheet::parse_property_rule(&text) else { return Ok(Value::NULL) };
+    let initial = r.initial.as_ref().map_or(Value::NULL, |text| vm.str(text));
+    let values = vec![vm.str(&r.css_text()), vm.str(&r.name), vm.str(&r.syntax_text), Value::bool(r.inherits), initial];
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.registerProperty(name, syntax, inherits, initialValue)`: registers a custom property in the document of the
+/// caller. `initialValue` is `null` if the script gave none. The result is `null`, or the name of the exception.
+fn register_property(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    use crate::css::registered::{Registration, MAX_PROPERTY_RULES};
+    let name = string(vm, arg(args, 0))?;
+    let syntax = string(vm, arg(args, 1))?;
+    let initial = match arg(args, 3) {
+        v if v.is_nullish() => None,
+        v => Some(string(vm, v)?),
+    };
+    let bytes = name.len() + syntax.len() + initial.as_ref().map_or(0, String::len);
+    vm.tick(bytes as u64 / super::BYTES_PER_STEP + 1)?;
+    let foreign = super::worker::foreign(vm);
+    let Some(c) = core(vm) else { return Ok(Value::NULL) };
+    if c.registered.iter().any(|r| *r.name == *name) {
+        return Ok(vm.str("InvalidModificationError"));
+    }
+    let Some(registration) = Registration::new(&name, &syntax, arg(args, 2) == Value::TRUE, initial.as_deref()) else {
+        return Ok(vm.str("SyntaxError"));
+    };
+    let charge = crate::budget::Charge::take(&c.blob_held, 2 * bytes + std::mem::size_of::<Registration>(), foreign);
+    let (Some(charge), true) = (charge, c.registered.len() < MAX_PROPERTY_RULES) else {
+        return vm.range_err("The document has too many registered properties");
+    };
+    c.registered.push(std::rc::Rc::new(registration));
+    c.registered_charges.push(charge);
+    c.style_dirty = true;
+    Ok(Value::NULL)
+}
+
 /// `$.counterRule(text)`: the text of an `@counter-style` rule with its valid descriptors, or `null` if the text
 /// is not such a rule.
 fn counter_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -241,7 +281,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 2, selector_valid), ("scopeRule", 1, scope_rule), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 2, selector_valid), ("scopeRule", 1, scope_rule), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

@@ -863,6 +863,8 @@ frame_core! {
     dirty: bool = false,
     seen_tree: Option<u64> = None,
     rules: Option<Rc<RuleSet>> = None,
+    registered: Vec<Rc<crate::css::registered::Registration>> = Vec::new(),
+    registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
@@ -1213,6 +1215,10 @@ pub(crate) struct Core {
     seen_tree: Option<u64>,
     /// The rule set of the last cascade pass (`Core::rule_set`).
     rules: Option<Rc<RuleSet>>,
+    /// The custom properties that the scripts of the document registered (`CSS.registerProperty`), and their memory in
+    /// the Blob budget.
+    pub(crate) registered: Vec<Rc<crate::css::registered::Registration>>,
+    pub(crate) registered_charges: Vec<crate::budget::Charge>,
     /// The rule sets of the shadow trees (`Core::scope_rule_sets`).
     scope_rules: Scopes,
     quirks_sheet: Option<Rc<Stylesheet>>,
@@ -2126,13 +2132,15 @@ impl Core {
         let mut sets: HashMap<NodeId, Rc<RuleSet>> = HashMap::new();
         for (root, list) in sheets {
             // The shadow trees with the same sheets have one rule set.
-            let old = self.scope_rules.sets.get(&root).filter(|set| set.is_for(&list, device));
+            // An `@property` rule of a shadow tree registers nothing: only the rule set of the document has a registry
+            // that the cascade reads.
+            let old = self.scope_rules.sets.get(&root).filter(|set| set.is_for(&list, device, &[]));
             let set = match old {
                 Some(set) => set.clone(),
                 None => {
                     changed.push(root);
-                    let same = sets.values().chain(self.scope_rules.sets.values()).find(|set| set.is_for(&list, device));
-                    same.cloned().unwrap_or_else(|| Rc::new(RuleSet::new(&list, device)))
+                    let same = sets.values().chain(self.scope_rules.sets.values()).find(|set| set.is_for(&list, device, &[]));
+                    same.cloned().unwrap_or_else(|| Rc::new(RuleSet::new(&list, device, &[])))
                 }
             };
             sets.insert(root, set);
@@ -2185,15 +2193,15 @@ impl Core {
         }
         let device = self.device();
         if let Some(rules) = &self.rules {
-            if rules.is_for(&sheets, device) {
+            if rules.is_for(&sheets, device, &self.registered) {
                 return rules.clone();
             }
         }
         self.style_dirty = true;
         // A new size of the viewport changes the lengths, and most sizes give no media query a new answer.
         let mut rules = self.rules.take();
-        let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device));
-        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device)));
+        let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device, &self.registered));
+        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device, &self.registered)));
         self.rules = Some(rules.clone());
         rules
     }
@@ -2923,6 +2931,8 @@ impl Page {
             dirty: false,
             seen_tree: None,
             rules: None,
+            registered: Vec::new(),
+            registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),

@@ -1,11 +1,13 @@
 //! The cascade: from the style sheets and the DOM tree to one `ComputedStyle` for each element.
 
+use super::custom::{Customs, Effects};
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
+use super::registered::{self, Registration, Registry};
 use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{CssColor, Ctx, NORMAL_LINE_HEIGHT};
-use crate::animate::{Animator, KeyframeSource, Part, Who};
+use crate::animate::{Animator, CustomValue, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector, SelectorList};
@@ -119,6 +121,14 @@ impl<T> std::ops::Deref for Found<'_, T> {
 
 /// The declarations that apply to an element, with their keys.
 type Matched<'a> = Vec<(Key, Found<'a, Declaration>)>;
+
+/// The properties of the font that are in a cycle with a registered custom property: their declarations with `var()`
+/// are not valid.
+#[derive(Clone, Copy, Default)]
+struct Cycle {
+    size: bool,
+    line: bool,
+}
 
 /// A longhand that a declaration sets (`Cx::apply_declarations`).
 struct Longhand<'a> {
@@ -349,7 +359,7 @@ impl Stylist {
     /// The rule set of the style sheets for the device.
     pub(crate) fn rule_set(&self) -> RuleSet {
         let sheets: Sheets = self.sheets.iter().map(|(origin, sheet)| (*origin, sheet.clone(), None)).collect();
-        RuleSet::new(&sheets, self.device)
+        RuleSet::new(&sheets, self.device, &[])
     }
 
     /// Computes the style of each element of the document and puts it into the style slot.
@@ -432,6 +442,12 @@ pub(crate) struct RuleSet {
     counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
     pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
+    /// The registrations of custom properties: the `@property` rules whose media queries match, and then the ones of
+    /// the scripts. The last one for a name wins.
+    registrations: Vec<Rc<Registration>>,
+    /// The number of registrations of the scripts. A script cannot remove one.
+    scripts: usize,
+    registry: Registry,
     sheets: Sheets,
     device: Device,
     /// What the selectors read, for `invalidate`.
@@ -460,7 +476,8 @@ struct Partial {
 }
 
 impl RuleSet {
-    pub(crate) fn new(sheets: &Sheets, device: Device) -> RuleSet {
+    /// `scripts` has the custom properties that the scripts of the document registered: they win over the rules.
+    pub(crate) fn new(sheets: &Sheets, device: Device, scripts: &[Rc<Registration>]) -> RuleSet {
         let mut set = RuleSet {
             rules: Vec::new(),
             ids: HashMap::new(),
@@ -476,6 +493,9 @@ impl RuleSet {
             keyframes: HashMap::new(),
             counter_styles: HashMap::new(),
             font_faces: Vec::new(),
+            registrations: Vec::new(),
+            scripts: scripts.len(),
+            registry: Registry::default(),
             sheets: sheets.clone(),
             device,
             features: Features::default(),
@@ -484,6 +504,7 @@ impl RuleSet {
         // `@import` rule loaded comes before the importing sheet in `sheets`: it belongs to the next sheet that no
         // `@import` rule loaded, and its `import_path` gives its place in the text of that sheet. A declaration
         // in an `@media` rule that does not match declares nothing.
+        let mut properties: Vec<(u32, Rc<Registration>)> = Vec::new();
         let mut trees = [LayerTree::new(), LayerTree::new()];
         let mut decls: Vec<(usize, u32)> = Vec::new();
         for (i, (_, sheet, _)) in sheets.iter().enumerate() {
@@ -593,8 +614,21 @@ impl RuleSet {
                 }
             }
             set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
+            properties.extend(sheet.properties.iter().filter(|p| p.media.iter().all(|m| m.matches(&device))).map(|p| (layer_of(p.layer), p.registration.clone())));
         }
+        // A stable sort: the rule of the last layer wins, and in one layer the last rule wins.
+        properties.sort_by_key(|(layer, _)| *layer);
+        set.registrations = properties.into_iter().map(|(_, r)| r).chain(scripts.iter().cloned()).collect();
+        set.register();
         set
+    }
+
+    /// Calculates the registry from the registrations. An initial value can read the size of the viewport.
+    fn register(&mut self) {
+        if !self.registrations.is_empty() {
+            let ctx = Ctx::new(16.0, 16.0, self.device.width, self.device.height);
+            self.registry = Registry::new(self.registrations.iter().cloned(), &ctx);
+        }
     }
 
     /// The `@counter-style` rule of the set for a name.
@@ -681,8 +715,8 @@ impl RuleSet {
     }
 
     /// True if the rule set comes from these style sheets (the same objects) and this device.
-    pub(crate) fn is_for(&self, sheets: &Sheets, device: Device) -> bool {
-        self.device == device && self.has_sheets(sheets)
+    pub(crate) fn is_for(&self, sheets: &Sheets, device: Device, scripts: &[Rc<Registration>]) -> bool {
+        self.device == device && self.scripts == scripts.len() && self.has_sheets(sheets)
     }
 
     fn has_sheets(&self, sheets: &Sheets) -> bool {
@@ -692,7 +726,7 @@ impl RuleSet {
     /// Gives the rule set a new device, if the set comes from these style sheets and each media query has the same
     /// answer for the two devices: the rules and the index are the same then. Returns false if the caller must make
     /// a new rule set.
-    pub(crate) fn set_device(&mut self, sheets: &Sheets, device: Device) -> bool {
+    pub(crate) fn set_device(&mut self, sheets: &Sheets, device: Device, scripts: &[Rc<Registration>]) -> bool {
         let old = self.device;
         let same = |media: &[Rc<MediaList>]| media.iter().all(|m| m.matches(&old) == m.matches(&device));
         let same_rules = |s: &Stylesheet| {
@@ -700,11 +734,13 @@ impl RuleSet {
                 && s.keyframes.iter().all(|k| same(&k.media))
                 && s.font_faces.iter().all(|f| same(&f.media))
                 && s.counter_styles.iter().all(|c| same(&c.media))
+                && s.properties.iter().all(|p| same(&p.media))
                 && s.layer_decls.iter().all(|d| same(&d.media))
         };
-        let keep = self.has_sheets(sheets) && sheets.iter().all(|(_, s, _)| same_rules(s));
+        let keep = self.scripts == scripts.len() && self.has_sheets(sheets) && sheets.iter().all(|(_, s, _)| same_rules(s));
         if keep {
             self.device = device;
+            self.register();
         }
         keep
     }
@@ -718,6 +754,10 @@ impl RuleSet {
             }
             has_starting |= set.has_starting;
         }
+        let mut initial = ComputedStyle::initial();
+        if !self.registry.is_empty() {
+            initial.custom = self.registry.initial.clone();
+        }
         Cx {
             has_starting,
             starting: false,
@@ -729,7 +769,7 @@ impl RuleSet {
             rules: self,
             matcher: Matcher::new(),
             ctx: Ctx::new(16.0, 16.0, self.device.width, self.device.height),
-            initial: ComputedStyle::initial(),
+            initial,
             quirks: dom.quirks_mode() == QuirksMode::Quirks,
             candidates: Candidates::default(),
             scratch: Vec::new(),
@@ -750,7 +790,7 @@ impl RuleSet {
         let Some(root) = dom.root_element() else {
             return;
         };
-        let initial = Rc::new(ComputedStyle::initial());
+        let initial = Rc::new(cx.initial.clone());
         cx.style_element(dom, root, &initial, None, true);
         if let Some(a) = cx.animator {
             a.end_pass();
@@ -778,7 +818,7 @@ impl RuleSet {
         order.sort_unstable();
         let mut cx = self.context(dom, scopes, animator, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
         (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| (s.font_size, line_height(s)));
-        let initial = Rc::new(ComputedStyle::initial());
+        let initial = Rc::new(cx.initial.clone());
         for (_, node) in order {
             if cx.partial.as_ref().is_some_and(|p| p.done.contains(&node)) {
                 continue;
@@ -999,7 +1039,6 @@ impl<'a> Cx<'a> {
         }
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, parent, is_root);
-        self.recycle(decls);
         if is_root {
             (self.ctx.rem, self.ctx.rlh) = (style.font_size, line_height(&style));
         }
@@ -1025,13 +1064,19 @@ impl<'a> Cx<'a> {
                     fix_display(&mut s, is_root, parent_display);
                     s
                 });
-                style = animator.restyle(who, style, slot, starting, parent, &*self);
+                let again = |effects: &Effects| {
+                    let mut s = self.compute_with(&decls, parent, is_root, effects);
+                    fix_display(&mut s, is_root, parent_display);
+                    s
+                };
+                style = animator.restyle(who, style, slot, starting, parent, &*self, &again);
             }
             self.animator = Some(animator);
             if is_root {
                 (self.ctx.rem, self.ctx.rlh) = (style.font_size, line_height(&style));
             }
         }
+        self.recycle(decls);
         let old = dom.style(node).cloned();
         // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
         let style = match &old {
@@ -1081,8 +1126,9 @@ impl<'a> Cx<'a> {
                     Pseudo::Scrollbar => scrolls,
                 };
             let mut slot = None;
+            let mut decls = Vec::new();
             if wanted {
-                let decls = self.collect(dom, node, Some(pseudo));
+                decls = self.collect(dom, node, Some(pseudo));
                 if !decls.is_empty() {
                     let mut ps = self.compute(&decls, &style, false);
                     match pseudo {
@@ -1105,7 +1151,6 @@ impl<'a> Cx<'a> {
                         _ => slot = Some(Rc::new(ps)),
                     }
                 }
-                self.recycle(decls);
             }
             // ==== The hook of the transitions and the animations of a pseudo-element ====
             // A pseudo-element without a box has no effects. A pseudo-element has no starting style.
@@ -1114,7 +1159,14 @@ impl<'a> Cx<'a> {
                 slot = match slot {
                     Some(ps) if ps.has_effects() || animator.has(who) => {
                         let ps = Rc::try_unwrap(ps).unwrap_or_else(|shared| (*shared).clone());
-                        Some(Rc::new(animator.restyle(who, ps, dom.pseudo_style(node, pseudo), None, &style, &*self)))
+                        let again = |effects: &Effects| {
+                            let mut s = self.compute_with(&decls, &style, false, effects);
+                            if pseudo != Pseudo::Marker {
+                                fix_display(&mut s, false, Some(style.display));
+                            }
+                            s
+                        };
+                        Some(Rc::new(animator.restyle(who, ps, dom.pseudo_style(node, pseudo), None, &style, &*self, &again)))
                     }
                     Some(ps) => Some(ps),
                     None => {
@@ -1124,6 +1176,7 @@ impl<'a> Cx<'a> {
                 };
                 self.animator = Some(animator);
             }
+            self.recycle(decls);
             if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
                 crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
             }
@@ -1367,6 +1420,11 @@ impl<'a> Cx<'a> {
         parent: &ComputedStyle,
         is_root: bool,
     ) -> ComputedStyle {
+        self.compute_with(decls, parent, is_root, &[])
+    }
+
+    /// The style with the values that the effects of the element give to custom properties.
+    fn compute_with(&self, decls: &[(Key, Found<Declaration>)], parent: &ComputedStyle, is_root: bool, effects: &Effects) -> ComputedStyle {
         let mut style = ComputedStyle::inherit(parent);
 
         // Step 1: the custom properties.
@@ -1395,20 +1453,36 @@ impl<'a> Cx<'a> {
                 }
             }
         }
-        if !declared.is_empty() {
-            let mut map: HashMap<String, String> = (*parent.custom).clone();
-            let raw: HashMap<&str, &str> = declared.iter().copied().collect();
-            for (name, _) in &declared {
-                let mut visiting = Vec::new();
-                match resolve_custom(name, &raw, &parent.custom, &mut visiting) {
-                    Some(v) => map.insert(name.to_string(), v),
-                    None => map.remove(*name),
-                };
+        self.rules.registry.reset_own(&mut style.custom);
+        let mut cycle = Cycle::default();
+        if !declared.is_empty() || !effects.is_empty() {
+            let others = style.custom.clone();
+            let mut customs = Customs {
+                declared: declared.iter().copied().collect(),
+                others: &others,
+                parent: &parent.custom,
+                registry: &self.rules.registry,
+                ctx: self.ctx,
+                held: HashSet::new(),
+                effects,
+            };
+            let values = |customs: &Customs| -> Rc<HashMap<String, String>> {
+                let mut map = (*others).clone();
+                for name in declared.iter().map(|d| d.0).chain(effects.iter().map(|e| &*e.0)) {
+                    match customs.value(name) {
+                        Some(v) => map.insert(name.to_string(), v),
+                        None => map.remove(name),
+                    };
+                }
+                Rc::new(map)
+            };
+            if !self.rules.registry.is_empty() {
+                cycle = self.font_units(&mut customs, decls, parent, is_root, &values);
             }
-            style.custom = Rc::new(map);
+            style.custom = values(&customs);
         }
 
-        self.apply_declarations(&mut style, decls, parent, is_root, None);
+        self.apply_declarations(&mut style, decls, parent, is_root, None, cycle);
 
         // Step 5: the values that depend on other properties.
         let own = style.text_decoration_line;
@@ -1441,9 +1515,81 @@ impl<'a> Cx<'a> {
         style
     }
 
+    /// Gives the custom properties the units of the font of the element. A registered property with a length in `em` needs
+    /// the font size, which can need other custom properties. The two in a cycle are not valid
+    /// (CSS Properties and Values API, section 2.5). `values` makes the map of the values.
+    #[inline(never)]
+    fn font_units<'d>(
+        &self,
+        customs: &mut Customs<'d>,
+        decls: &[(Key, Found<Declaration>)],
+        parent: &ComputedStyle,
+        is_root: bool,
+        values: &dyn Fn(&Customs) -> Rc<HashMap<String, String>>,
+    ) -> Cycle {
+        // The registered properties with a text that has a unit of the font, also through `var()`.
+        let with_units = |customs: &Customs<'d>, relative: &dyn Fn(&str) -> bool| -> HashSet<&'d str> {
+            let wanted = customs.declared.iter().filter(|(name, text)| customs.registry.has_syntax(name) && customs.reaches(text, &|_, text| relative(text)));
+            wanted.map(|(name, _)| *name).collect()
+        };
+        let all = with_units(customs, &|text| registered::is_font_relative(text, is_root));
+        if all.is_empty() {
+            return Cycle::default();
+        }
+        // The text with `var()` that gives a property its value, and the properties of `list` that it reads.
+        let reads = |customs: &Customs<'d>, prop: Prop, name: &str, list: &HashSet<&'d str>| -> HashSet<&'d str> {
+            let last = decls.iter().rev().find(|(_, d)| match &d.decl {
+                Decl::Longhand(p, _) => *p == prop,
+                Decl::WithVar(n, ..) => n == name || n == "font",
+                Decl::Custom(..) => false,
+            });
+            match last.map(|(_, d)| &d.decl) {
+                Some(Decl::WithVar(_, text, _)) => list.iter().copied().filter(|q| customs.reaches(text, &|n, _| n == *q)).collect(),
+                _ => HashSet::new(),
+            }
+        };
+        let fonts: Vec<(Key, Found<Declaration>)> = decls
+            .iter()
+            .filter(|(_, d)| match &d.decl {
+                Decl::Longhand(p, _) => matches!(p, Prop::FontSize | Prop::LineHeight),
+                Decl::WithVar(n, ..) => matches!(&**n, "font" | "font-size" | "line-height"),
+                Decl::Custom(..) => false,
+            })
+            .cloned()
+            .collect();
+        let font_style = |customs: &Customs, cycle: Cycle| {
+            let mut style = ComputedStyle::inherit(parent);
+            style.custom = values(customs);
+            self.apply_declarations(&mut style, &fonts, parent, is_root, None, cycle);
+            style
+        };
+        // First the font size, without the properties that need it. Then the line height, without the properties that
+        // need that.
+        let mut cycle = Cycle::default();
+        customs.held = all.clone();
+        let mut stuck = reads(customs, Prop::FontSize, "font-size", &all);
+        cycle.size = !stuck.is_empty();
+        let size = font_style(customs, cycle).font_size;
+        customs.ctx.em = size;
+        if is_root {
+            customs.ctx.rem = size;
+        }
+        customs.held = with_units(customs, &registered::is_line_relative);
+        let lines = reads(customs, Prop::LineHeight, "line-height", &customs.held);
+        cycle.line = !lines.is_empty();
+        customs.held.extend(&stuck);
+        customs.ctx.lh = line_height(&font_style(customs, cycle));
+        if is_root {
+            customs.ctx.rlh = customs.ctx.lh;
+        }
+        stuck.extend(lines);
+        customs.held = stuck;
+        cycle
+    }
+
     /// Applies the declarations that are not custom properties to a style, in order. `style` has its custom
     /// properties. `props` gets the longhands that the declarations set.
-    fn apply_declarations<D: Cascaded>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool, props: Option<&mut Vec<Prop>>) {
+    fn apply_declarations<D: Cascaded>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool, props: Option<&mut Vec<Prop>>, cycle: Cycle) {
         // Step 2: the declarations with `var()` become longhands. Each longhand has the index of its declaration.
         // A longhand of a flow-relative name (`margin-inline-start`) is the longhand for `horizontal-tb` and
         // `ltr`: step 4 puts the physical longhand in its place.
@@ -1455,7 +1601,13 @@ impl<'a> Cx<'a> {
                 Decl::Longhand(p, v) => longhands.push(Longhand { prop: *p, logical, from, value: Found::Sheet(v) }),
                 Decl::WithVar(name, text, base) => {
                     let mut out = Vec::new();
-                    let ok = substitute(text, &|n| style.custom.get(n).cloned())
+                    let stuck = match &**name {
+                        "font" => cycle.size || cycle.line,
+                        "font-size" => cycle.size,
+                        "line-height" => cycle.line,
+                        _ => false,
+                    };
+                    let ok = !stuck && substitute(text, &|n| style.custom.get(n).cloned())
                         .is_some_and(|t| parse_property_text(name, &t, &mut out).is_ok());
                     if ok {
                         if let Some(base) = base {
@@ -1622,8 +1774,33 @@ impl KeyframeSource for Cx<'_> {
     fn keyframe_style(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> (ComputedStyle, Vec<Prop>) {
         let mut style = base.clone();
         let mut props = Vec::new();
-        self.apply_declarations(&mut style, decls, parent, false, Some(&mut props));
+        self.apply_declarations(&mut style, decls, parent, false, Some(&mut props), Cycle::default());
         (style, props)
+    }
+
+    fn keyframe_custom(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> Vec<(Rc<str>, CustomValue)> {
+        let declared: HashMap<&str, &str> = decls
+            .iter()
+            .filter_map(|d| match &d.decl {
+                Decl::Custom(name, value) => Some((name.as_str(), value.as_str())),
+                _ => None,
+            })
+            .collect();
+        let mut names: Vec<&str> = declared.keys().copied().collect();
+        names.sort_unstable();
+        let mut ctx = self.ctx;
+        (ctx.em, ctx.lh) = (base.font_size, line_height(base));
+        let customs = Customs { declared, others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[] };
+        names.into_iter().map(|name| (Rc::from(name), self.custom_value(name, customs.value(name)))).collect()
+    }
+
+    fn custom_value(&self, name: &str, text: Option<String>) -> CustomValue {
+        let value = text.as_ref().and_then(|text| self.rules.registry.get(name)?.def.syntax.value(text, &self.ctx));
+        CustomValue { text, value }
+    }
+
+    fn is_registered(&self, name: &str) -> bool {
+        self.rules.registry.get(name).is_some()
     }
 }
 
@@ -1781,42 +1958,6 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
             d => d,
         };
     }
-}
-
-/// Resolves the `var()` references in the value of a custom property. Returns `None` for a cycle, a missing name,
-/// or the guaranteed-invalid value.
-fn resolve_custom(
-    name: &str,
-    declared: &HashMap<&str, &str>,
-    inherited: &HashMap<String, String>,
-    visiting: &mut Vec<String>,
-) -> Option<String> {
-    let Some(raw) = declared.get(name) else {
-        return inherited.get(name).cloned();
-    };
-    // A CSS-wide keyword is the full value (CSS Custom Properties, section 2.3). The initial value of a custom
-    // property is the guaranteed-invalid value, so `var()` uses its fallback. A custom property inherits, and no
-    // style sheet of the user agent sets one, so `unset`, `revert`, and `revert-layer` give the inherited value.
-    let keyword = raw.trim_ascii();
-    if keyword.eq_ignore_ascii_case("initial") {
-        return None;
-    }
-    if ["inherit", "unset", "revert", "revert-layer"].iter().any(|k| keyword.eq_ignore_ascii_case(k)) {
-        return inherited.get(name).cloned();
-    }
-    // A chain of `var()` that is too long for the stack (`gloria_js::guard`) has no value, as a cycle.
-    if visiting.iter().any(|v| v == name) || crate::guard::stack_low() {
-        return None;
-    }
-    visiting.push(name.to_string());
-    let lookup = |n: &str| -> Option<String> {
-        // The closure cannot borrow `visiting` two times, so it uses a copy.
-        let mut inner = visiting.clone();
-        resolve_custom(n, declared, inherited, &mut inner)
-    };
-    let result = substitute(raw, &lookup);
-    visiting.pop();
-    result
 }
 
 /// Replaces each `var(--name, fallback)` in the text. Returns `None` if a name has no value and no fallback.
