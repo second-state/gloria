@@ -24,7 +24,7 @@ pub enum Sv {
     Origin([Len; 3]),
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
-    ClipPath(ClipPath<Len>),
+    Shape(ShapeValue<Len>),
     /// `clip`: `auto`, or the four offsets of `rect()`. An offset without a value is `auto`.
     ClipRect(Option<[Option<Len>; 4]>),
     Transform(Vec<TransformOp<Len>>),
@@ -80,6 +80,11 @@ pub enum LayerSyn {
     /// A box or `text`.
     Clip,
     Attachment,
+    MaskBox,
+    /// A box or `no-clip`.
+    MaskClip,
+    MaskComposite,
+    MaskMode,
 }
 
 /// The value of a declaration of a longhand.
@@ -117,12 +122,25 @@ impl Sv {
             }
         };
         match self {
-            Sv::Image(BgImage::Url(url)) => resolve(url),
+            Sv::Image(image) => resolve_image(image, &resolve),
             // The items of a list are values of one layer: they have no list in them.
-            Sv::List(items) => items.iter_mut().for_each(|v| if let Sv::Image(BgImage::Url(url)) = v { resolve(url) }),
+            Sv::List(items) => items.iter_mut().for_each(|v| if let Sv::Image(image) = v { resolve_image(image, &resolve) }),
             Sv::Content(items) => items.iter_mut().for_each(|v| if let ContentItem::Image(url) = v { resolve(url) }),
             _ => {}
         }
+    }
+}
+
+fn resolve_image(image: &mut BgImage, resolve: &dyn Fn(&mut String)) {
+    match image {
+        BgImage::Url(url) => resolve(url),
+        BgImage::Set(options, _) => {
+            // The options have no set in them.
+            let mut list = options.to_vec();
+            list.iter_mut().for_each(|o| if let BgImage::Url(url) = &mut o.image { resolve(url) });
+            *options = list.into();
+        }
+        BgImage::None | BgImage::Gradient(_) => {}
     }
 }
 
@@ -195,7 +213,8 @@ pub enum Syn {
     Shadows,
     /// `text-shadow`: shadows without a spread and without `inset`.
     TextShadows,
-    ClipPath,
+    /// A basic shape. True for `shape-outside`.
+    Shape(bool),
     ClipRect,
     /// `filter` and `backdrop-filter`: `none` or a list of filter functions.
     Filter,
@@ -390,6 +409,10 @@ properties! {
     MaskPosition, "mask-position", mask_position, false, Syn::Layers(LayerSyn::Position);
     MaskSize, "mask-size", mask_size, false, Syn::Layers(LayerSyn::Size);
     MaskRepeat, "mask-repeat", mask_repeat, false, Syn::Layers(LayerSyn::Repeat);
+    MaskOrigin, "mask-origin", mask_origin, false, Syn::Layers(LayerSyn::MaskBox);
+    MaskClip, "mask-clip", mask_clip, false, Syn::Layers(LayerSyn::MaskClip);
+    MaskComposite, "mask-composite", mask_composite, false, Syn::Layers(LayerSyn::MaskComposite);
+    MaskMode, "mask-mode", mask_mode, false, Syn::Layers(LayerSyn::MaskMode);
     TextDecorationLine, "text-decoration-line", text_decoration_line, false, Syn::DecorLine;
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
@@ -436,7 +459,9 @@ properties! {
     OutlineOffset, "outline-offset", outline_offset, false, Syn::Len;
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
     TextShadow, "text-shadow", text_shadow, true, Syn::TextShadows;
-    ClipPath, "clip-path", clip_path, false, Syn::ClipPath;
+    ClipPath, "clip-path", clip_path, false, Syn::Shape(false);
+    ShapeOutside, "shape-outside", shape_outside, false, Syn::Shape(true);
+    ShapeMargin, "shape-margin", shape_margin, false, Syn::LpNN;
     Clip, "clip", clip, false, Syn::ClipRect;
     Filter, "filter", filter, false, Syn::Filter;
     BackdropFilter, "backdrop-filter", backdrop_filter, false, Syn::Filter;
@@ -458,6 +483,7 @@ properties! {
     CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
+    ImageOrientation, "image-orientation", image_orientation, true, kw!(ImageOrientation);
     ObjectPosition, "object-position", object_position, false, Syn::Position2;
     AspectRatio, "aspect-ratio", aspect_ratio, false, Syn::Ratio;
     TransitionProperty, "transition-property", transition_property, false, Syn::Items(ItemSyn::TransitionProperty);
@@ -663,7 +689,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundAttachment,
             ]
         }
-        "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat],
+        "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat, P::MaskOrigin, P::MaskClip, P::MaskComposite, P::MaskMode],
         "font" => vec![
             P::FontStyle,
             P::FontWeight,
@@ -887,7 +913,7 @@ pub fn canonical_name(name: &str) -> &str {
     name
 }
 
-fn ident_in(input: &mut Parser, ok: impl Fn(&str) -> bool) -> PR<String> {
+pub(super) fn ident_in(input: &mut Parser, ok: impl Fn(&str) -> bool) -> PR<String> {
     input.try_parse(|i| {
         let s = parse_ident(i)?;
         if ok(&s) {
@@ -1124,7 +1150,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             Ok(Sv::Shadows(list))
         }
-        Syn::ClipPath => parse_clip_path(input).map(Sv::ClipPath),
+        Syn::Shape(outside) => super::shape::parse(input, outside).map(Sv::Shape),
         Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
         Syn::BorderSlice => {
             let fill = |i: &mut Parser| i.try_parse(|i| kw(i, &["fill"])).ok();
@@ -1534,8 +1560,31 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
             let y = input.try_parse(mode).unwrap_or(x);
             Ok(Sv::Repeat(x, y))
         }
-        LayerSyn::Box => ident_in(input, |s| s != "text" && BgBox::from_kw(s).is_some()).map(Sv::Kw),
-        LayerSyn::Clip => ident_in(input, |s| BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Box => ident_in(input, |s| !matches!(s, "text" | "no-clip") && BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Clip => ident_in(input, |s| s != "no-clip" && BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::MaskBox | LayerSyn::MaskClip => {
+            let clip = matches!(layer, LayerSyn::MaskClip);
+            // The boxes of SVG have a box of CSS for an element of HTML (CSS Masking 1, section 7.5).
+            let s = ident_in(input, |s| matches!(s, "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box") || (clip && s == "no-clip"))?;
+            Ok(Sv::Kw(match s.as_str() {
+                "fill-box" => "content-box".to_string(),
+                "stroke-box" | "view-box" => "border-box".to_string(),
+                _ => s,
+            }))
+        }
+        LayerSyn::MaskComposite => {
+            // The old names of `-webkit-mask-composite` are operators for pictures. A mask has only one channel,
+            // so four of them are the operators of `mask-composite`.
+            let s = ident_in(input, |s| MaskComposite::from_kw(s).is_some() || matches!(s, "source-over" | "source-out" | "source-in" | "xor"))?;
+            Ok(Sv::Kw(match s.as_str() {
+                "source-over" => "add".to_string(),
+                "source-out" => "subtract".to_string(),
+                "source-in" => "intersect".to_string(),
+                "xor" => "exclude".to_string(),
+                _ => s,
+            }))
+        }
+        LayerSyn::MaskMode => ident_in(input, |s| MaskMode::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
     }
 }
@@ -1551,6 +1600,11 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
         .expect_function()
         .map_err(|_| ())?
         .to_ascii_lowercase();
+    if matches!(name.as_str(), "image-set" | "-webkit-image-set") {
+        return input
+            .parse_nested_block(|i| parse_image_set(i).map_err(|_| i.new_custom_error::<(), ()>(())))
+            .map_err(|_| ());
+    }
     let (base, repeating) = match name.strip_prefix("repeating-") {
         Some(rest) => (rest, true),
         None => (name.as_str(), false),
@@ -1570,6 +1624,52 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
         })
         .map_err(|_| ())
         .map(|(kind, stops)| BgImage::Gradient(Rc::new(Gradient { kind, stops, repeating })))
+}
+
+/// Parses the options of `image-set()`. An option is an image or a string, with a resolution and a type.
+fn parse_image_set(input: &mut Parser) -> PR<BgImage> {
+    let mut options = Vec::new();
+    loop {
+        let image = match input.try_parse(|i| i.expect_string_cloned()) {
+            Ok(url) => BgImage::Url(url.to_string()),
+            Err(_) => match input.try_parse(parse_image)? {
+                BgImage::None | BgImage::Set(..) => return Err(()),
+                image => image,
+            },
+        };
+        let (mut density, mut kind) = (None, None);
+        loop {
+            if density.is_none() {
+                if let Ok(d) = input.try_parse(parse_resolution) {
+                    density = Some(d);
+                    continue;
+                }
+            }
+            if kind.is_none() && input.try_parse(|i| i.expect_function_matching("type")).is_ok() {
+                let text = input.parse_nested_block(|i| i.expect_string_cloned().map_err(cssparser::ParseError::<()>::from));
+                kind = Some(text.map_err(|_| ())?.to_string());
+                continue;
+            }
+            break;
+        }
+        options.push(SetOption { image, density: density.unwrap_or(1.0), kind });
+        if input.is_exhausted() {
+            return Ok(BgImage::Set(options.into(), 0));
+        }
+        input.expect_comma().map_err(|_| ())?;
+    }
+}
+
+/// Parses a resolution that is not negative. The result is in `dppx`.
+fn parse_resolution(input: &mut Parser) -> PR<f32> {
+    let cssparser::Token::Dimension { value, unit, .. } = input.next().map_err(|_| ())? else { return Err(()) };
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "x" | "dppx" => 1.0,
+        "dpi" => 1.0 / 96.0,
+        "dpcm" => 2.54 / 96.0,
+        _ => return Err(()),
+    };
+    if *value >= 0.0 { Ok(value * scale) } else { Err(()) }
 }
 
 /// Parses the shape, the size, and the center of a radial gradient, with the comma after them.
@@ -1733,7 +1833,7 @@ fn parse_linear_direction(input: &mut Parser, legacy: bool) -> PR<GradientKind> 
 /// Parses a position. With `max` 4 it has one to four values: with three or four values, a length after
 /// `left`, `right`, `top`, or `bottom` is the distance from that edge (`right 10px bottom 5px`).
 /// With `max` 2 the function reads two values at most.
-fn parse_position(input: &mut Parser, max: usize) -> PR<(Len, Len)> {
+pub(super) fn parse_position(input: &mut Parser, max: usize) -> PR<(Len, Len)> {
     if max > 2 {
         if let Ok(v) = input.try_parse(parse_position_edges) {
             return Ok(v);
@@ -1846,87 +1946,6 @@ fn parse_clip_rect(input: &mut Parser, quirk: bool) -> PR<Option<[Option<Len>; 4
             r.map_err(|()| i.new_custom_error::<_, ()>(()))
         })
         .map_err(|_| ())
-}
-
-/// Parses the value of `clip-path`: `none` or one basic shape. The reference box is always the border box.
-fn parse_clip_path(input: &mut Parser) -> PR<ClipPath<Len>> {
-    if ident_in(input, |s| s == "none").is_ok() {
-        return Ok(ClipPath::None);
-    }
-    let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
-    let center = || (Len::Pct(0.5), Len::Pct(0.5));
-    let radius = |i: &mut Parser| -> PR<ShapeRadius<Len>> {
-        if let Ok(k) = ident_in(i, |s| s == "closest-side" || s == "farthest-side") {
-            return Ok(if k == "closest-side" { ShapeRadius::ClosestSide } else { ShapeRadius::FarthestSide });
-        }
-        parse_len_nonneg(i, true).map(ShapeRadius::Length)
-    };
-    let at = |i: &mut Parser| -> PR<(Len, Len)> {
-        if i.try_parse(|i| i.expect_ident_matching("at")).is_ok() { parse_position(i, 4) } else { Ok(center()) }
-    };
-    // One to four values give four values, as in `margin`.
-    let four = |v: Vec<Len>| -> [Len; 4] {
-        let get = |i: usize, fallback: usize| v.get(i).unwrap_or(&v[fallback]).clone();
-        [v[0].clone(), get(1, 0), get(2, 0), v.get(3).or(v.get(1)).unwrap_or(&v[0]).clone()]
-    };
-    let lengths = |i: &mut Parser, nonneg: bool| -> PR<[Len; 4]> {
-        let mut v = Vec::new();
-        while v.len() < 4 {
-            let one = i.try_parse(|i| if nonneg { parse_len_nonneg(i, true) } else { parse_len(i, true, false) });
-            match one {
-                Ok(l) => v.push(l),
-                Err(()) => break,
-            }
-        }
-        if v.is_empty() { Err(()) } else { Ok(four(v)) }
-    };
-    input
-        .parse_nested_block(|i| {
-            let r: PR<ClipPath<Len>> = (|| {
-                let shape = match name.as_str() {
-                    "inset" => {
-                        let edges = lengths(i, false)?;
-                        let radii = if i.try_parse(|i| i.expect_ident_matching("round")).is_ok() {
-                            lengths(i, true)?
-                        } else {
-                            [Len::ZERO, Len::ZERO, Len::ZERO, Len::ZERO]
-                        };
-                        ClipPath::Inset(edges, radii)
-                    }
-                    "circle" => {
-                        let r = i.try_parse(radius).unwrap_or(ShapeRadius::ClosestSide);
-                        let (x, y) = at(i)?;
-                        ClipPath::Circle(r, [x, y])
-                    }
-                    "ellipse" => {
-                        let radii = i.try_parse(|i| Ok::<_, ()>((radius(i)?, radius(i)?)));
-                        let (rx, ry) = radii.unwrap_or((ShapeRadius::ClosestSide, ShapeRadius::ClosestSide));
-                        let (x, y) = at(i)?;
-                        ClipPath::Ellipse(rx, ry, [x, y])
-                    }
-                    "polygon" => {
-                        let rule = i.try_parse(|i| {
-                            let k = ident_in(i, |s| s == "nonzero" || s == "evenodd")?;
-                            i.expect_comma().map_err(|_| ())?;
-                            Ok::<_, ()>(k == "evenodd")
-                        });
-                        let mut points = Vec::new();
-                        loop {
-                            points.push([parse_len(i, true, false)?, parse_len(i, true, false)?]);
-                            if i.try_parse(|i| i.expect_comma()).is_err() {
-                                break;
-                            }
-                        }
-                        ClipPath::Polygon(points, rule.unwrap_or(false))
-                    }
-                    _ => return Err(()),
-                };
-                i.expect_exhausted().map_err(|_| ())?;
-                Ok(shape)
-            })();
-            r.map_err(|_| i.new_custom_error::<(), ()>(()))
-        })
-        .map_err(|_: cssparser::ParseError<()>| ())
 }
 
 fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
@@ -3052,30 +3071,63 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
 
 /// Parses the `background` shorthand: one or more layers. Only the last layer can have a color.
 fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
-    let layer_props = [
-        (P::BackgroundImage, LayerSyn::Image, Sv::Image(BgImage::None)),
-        (P::BackgroundPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
-        (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
-        (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
-        (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
-        (P::BackgroundClip, LayerSyn::Clip, kwv("border-box")),
-        (P::BackgroundAttachment, LayerSyn::Attachment, kwv("scroll")),
-    ];
+    let color = parse_layers(
+        input,
+        out,
+        &[
+            (P::BackgroundImage, LayerSyn::Image, Sv::Image(BgImage::None)),
+            (P::BackgroundPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+            (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
+            (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
+            (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
+            (P::BackgroundClip, LayerSyn::Clip, kwv("border-box")),
+            (P::BackgroundAttachment, LayerSyn::Attachment, kwv("scroll")),
+        ],
+        true,
+    )?;
+    out.push((P::BackgroundColor, color.unwrap_or(Sv::Color(CssColor::Rgba(crate::geom::Color::TRANSPARENT)))));
+    Ok(())
+}
+
+/// Parses the `mask` shorthand: one or more layers.
+fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
+    parse_layers(
+        input,
+        out,
+        &[
+            (P::MaskImage, LayerSyn::Image, Sv::Image(BgImage::None)),
+            (P::MaskPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+            (P::MaskSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
+            (P::MaskRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
+            (P::MaskOrigin, LayerSyn::MaskBox, kwv("border-box")),
+            (P::MaskClip, LayerSyn::MaskClip, kwv("border-box")),
+            (P::MaskComposite, LayerSyn::MaskComposite, kwv("add")),
+            (P::MaskMode, LayerSyn::MaskMode, kwv("match-source")),
+        ],
+        false,
+    )?;
+    Ok(())
+}
+
+/// Parses the layers of `background` or `mask`. `props` has the longhands with their initial values: the position,
+/// the size, the origin, and the clip are at fixed places. If `color` is true, the last layer can have a color: the
+/// result has it.
+fn parse_layers(input: &mut Parser, out: &mut Out, props: &[(Prop, LayerSyn, Sv)], color: bool) -> PR<Option<Sv>> {
     const POSITION: usize = 1;
     const SIZE: usize = 2;
     const ORIGIN: usize = 4;
     const CLIP: usize = 5;
-    let mut lists: Vec<Vec<Sv>> = vec![Vec::new(); layer_props.len()];
-    let mut color = None;
+    let mut lists: Vec<Vec<Sv>> = vec![Vec::new(); props.len()];
+    let mut found = None;
     loop {
         // A color is only in the last layer.
-        if color.is_some() {
+        if found.is_some() {
             return Err(());
         }
-        let mut values: Vec<Option<Sv>> = vec![None; layer_props.len()];
+        let mut values: Vec<Option<Sv>> = vec![None; props.len()];
         let mut any = false;
         'layer: loop {
-            for (k, (_, syn, _)) in layer_props.iter().enumerate() {
+            for (k, (_, syn, _)) in props.iter().enumerate() {
                 // The size comes only after the position. The second box is the clip, and `text` is always the clip.
                 if k == SIZE || values[k].is_some() {
                     continue;
@@ -3090,9 +3142,9 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
                     continue 'layer;
                 }
             }
-            if color.is_none() {
+            if color && found.is_none() {
                 if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {
-                    color = Some(v);
+                    found = Some(v);
                     any = true;
                     continue;
                 }
@@ -3107,74 +3159,16 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
             values[CLIP] = values[ORIGIN].clone();
         }
         for (k, v) in values.into_iter().enumerate() {
-            lists[k].push(v.unwrap_or_else(|| layer_props[k].2.clone()));
+            lists[k].push(v.unwrap_or_else(|| props[k].2.clone()));
         }
         if input.try_parse(|i| i.expect_comma()).is_err() {
             break;
         }
     }
-    out.push((P::BackgroundColor, color.unwrap_or(Sv::Color(CssColor::Rgba(crate::geom::Color::TRANSPARENT)))));
-    for ((prop, _, _), list) in layer_props.iter().zip(lists) {
+    for ((prop, _, _), list) in props.iter().zip(lists) {
         out.push((*prop, Sv::List(list)));
     }
-    Ok(())
-}
-
-/// Parses the `mask` shorthand: one or more layers. The engine keeps the image, the position, the size, and the
-/// repeat mode of a layer. It reads the boxes, the composite operator, and the mode, and it does not keep them.
-fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
-    let layer_props = [
-        (P::MaskImage, LayerSyn::Image, Sv::Image(BgImage::None)),
-        (P::MaskPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
-        (P::MaskSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
-        (P::MaskRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
-    ];
-    const POSITION: usize = 1;
-    const SIZE: usize = 2;
-    let mut lists: Vec<Vec<Sv>> = vec![Vec::new(); layer_props.len()];
-    loop {
-        let mut values: Vec<Option<Sv>> = vec![None; layer_props.len()];
-        let mut any = false;
-        'layer: loop {
-            for (k, (_, syn, _)) in layer_props.iter().enumerate() {
-                if k == SIZE || values[k].is_some() {
-                    continue;
-                }
-                if let Ok(v) = input.try_parse(|i| parse_layer(*syn, i)) {
-                    values[k] = Some(v);
-                    if k == POSITION && input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                        values[SIZE] = Some(parse_layer(LayerSyn::Size, input)?);
-                    }
-                    any = true;
-                    continue 'layer;
-                }
-            }
-            let other = |s: &str| {
-                matches!(
-                    s,
-                    "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "no-clip" | "add" | "subtract" | "intersect" | "exclude" | "alpha" | "luminance" | "match-source"
-                )
-            };
-            if ident_in(input, other).is_ok() {
-                any = true;
-                continue;
-            }
-            break;
-        }
-        if !any {
-            return Err(());
-        }
-        for (k, v) in values.into_iter().enumerate() {
-            lists[k].push(v.unwrap_or_else(|| layer_props[k].2.clone()));
-        }
-        if input.try_parse(|i| i.expect_comma()).is_err() {
-            break;
-        }
-    }
-    for ((prop, _, _), list) in layer_props.iter().zip(lists) {
-        out.push((*prop, Sv::List(list)));
-    }
-    Ok(())
+    Ok(found)
 }
 
 /// Parses the value of one property (a longhand or a shorthand) and adds the longhands to `out`.
@@ -3245,10 +3239,8 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(_))),
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
-        // The paint shows one mask layer, and only an image from a URL.
-        Decl::Longhand(P::MaskImage, PValue::Value(Sv::List(layers))) => {
-            layers.len() == 1 && layers.iter().all(|l| matches!(l, Sv::Image(BgImage::None)) || matches!(l, Sv::Image(BgImage::Url(u)) if !u.starts_with('#')))
-        }
+        // A mask that names an element of the document has no effect.
+        Decl::Longhand(P::MaskImage, PValue::Value(Sv::List(layers))) => !layers.iter().any(|l| matches!(l, Sv::Image(BgImage::Url(u)) if u.starts_with('#'))),
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
             (P::Display, "-webkit-box")

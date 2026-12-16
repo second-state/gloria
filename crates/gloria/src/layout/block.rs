@@ -274,6 +274,11 @@ impl<'a> LayoutCx<'a> {
         let mw = frag.rect.width + dims.margin.horizontal();
         let mh = frag.rect.height + dims.margin.vertical();
         let p = floats.place(c.style.float, mw, mh.max(0.0), origin.y + fy, origin.x, origin.x + cb.width);
+        if let (Some(shape), Some(b), crate::writing::Mode::Htb) = (&c.style.shape_outside, frag.as_box(), c.style.space) {
+            let border = crate::geom::Rect::new(p.x + dims.margin.left, p.y + dims.margin.top, frag.rect.width, frag.rect.height);
+            let boxes = crate::paint::build::shape_boxes(b, border);
+            floats.set_shape(c.style.float, crate::shape::FloatShape::new(shape, c.style.shape_margin.resolve(cb.width), &boxes));
+        }
         let (rx, ry) = self.relative(&mut frag, &c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;
         frag.rect.y = p.y - origin.y + dims.margin.top + ry;

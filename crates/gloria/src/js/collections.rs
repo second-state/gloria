@@ -934,6 +934,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "touch-action" => s.touch_action.text(),
         "appearance" => return kw(&s.appearance),
         "image-rendering" => return kw(&s.image_rendering),
+        "image-orientation" => return kw(&s.image_orientation),
         "font-style" => return kw(&s.font_style),
         "flex-direction" => return kw(&s.flex_direction),
         "flex-wrap" => return kw(&s.flex_wrap),
@@ -1123,7 +1124,7 @@ fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
     let core = dom::state(vm).page.as_deref();
     let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
     let (vw, vh) = core.map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
-    let ctx = crate::css::values::Ctx { em: s.font_size, rem, vw, vh };
+    let ctx = crate::css::values::Ctx { em: s.font_size, rem, vw, vh, dppx: 1.0 };
     let url = |url: &str| match core {
         Some(c) if !url.starts_with('#') => crate::navigate::resolve(&c.base_url, url),
         _ => url.to_string(),

@@ -116,14 +116,7 @@ fn segments(commands: &[OutlineCommand]) -> Vec<Seg> {
         .collect()
 }
 
-/// Adds contours to a polygon. A line goes from the first point of the polygon to each contour and back: the two
-/// ways cancel each other, so the polygon has the shape of all contours with the rule `nonzero`.
+/// Adds contours to a polygon (`crate::shape::join`).
 pub(super) fn join(polygon: &mut Vec<Point>, contours: &[Vec<Point>]) {
-    for c in contours {
-        let Some(&first) = c.first() else { continue };
-        let base = polygon.first().copied();
-        polygon.extend(c);
-        polygon.push(first);
-        polygon.extend(base);
-    }
+    contours.iter().for_each(|c| crate::shape::join(polygon, c));
 }

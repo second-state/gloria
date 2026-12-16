@@ -10,12 +10,29 @@ pub enum Seg {
     Close,
 }
 
-struct Scan<'a> {
+pub(crate) struct Scan<'a> {
     s: &'a [u8],
     i: usize,
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
+    pub(crate) fn new(text: &'a str) -> Scan<'a> {
+        Scan { s: text.as_bytes(), i: 0 }
+    }
+
+    /// Reads the letter of a command.
+    pub(crate) fn command(&mut self) -> Option<u8> {
+        self.skip();
+        let letter = self.s.get(self.i).copied().filter(u8::is_ascii_alphabetic)?;
+        self.i += 1;
+        Some(letter)
+    }
+
+    pub(crate) fn at_end(&mut self) -> bool {
+        self.skip();
+        self.i >= self.s.len()
+    }
+
     fn skip(&mut self) {
         while self.s.get(self.i).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0C | b',')) {
             self.i += 1;
@@ -31,7 +48,7 @@ impl Scan<'_> {
     }
 
     /// Reads a number: a sign, digits, a fraction, and an exponent.
-    fn number(&mut self) -> Option<f32> {
+    pub(crate) fn number(&mut self) -> Option<f32> {
         self.skip();
         let start = self.i;
         if matches!(self.s.get(self.i), Some(b'+' | b'-')) {
@@ -61,7 +78,7 @@ impl Scan<'_> {
     }
 
     /// Reads a flag of an arc: `0` or `1`. A flag needs no separator after it.
-    fn flag(&mut self) -> Option<bool> {
+    pub(crate) fn flag(&mut self) -> Option<bool> {
         self.skip();
         let flag = match self.s.get(self.i)? {
             b'0' => false,

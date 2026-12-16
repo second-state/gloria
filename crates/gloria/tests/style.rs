@@ -6,6 +6,7 @@ use gloria::css::ua::UA_CSS;
 use gloria::css::values::LP;
 use gloria::dom::{Dom, DomTree, NodeId};
 use gloria::geom::Color;
+use gloria::shape::{Form, ShapeRadius};
 use gloria::style::*;
 use std::rc::Rc;
 
@@ -385,6 +386,14 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "circle(closest-side at 10px 20px)"),
         ("clip-path", "ellipse(10px 40% at right 5px top)"),
         ("clip-path", "polygon(evenodd, 0 0, 100% 0, 50% 100%)"),
+        ("clip-path", "border-box"),
+        ("clip-path", "content-box circle(5px)"),
+        ("clip-path", "path(evenodd, 'M0 0h1v1z')"),
+        ("shape-outside", "circle() border-box"),
+        ("mask", "url(a.svg), url(b.svg)"),
+        ("-webkit-mask-image", "linear-gradient(red, blue)"),
+        ("-webkit-mask-composite", "source-in, xor"),
+        ("image-orientation", "from-image"),
         ("background-attachment", "fixed, local, scroll"),
         ("background-position", "right 10px bottom 5px"),
         ("background-position", "center top 10%"),
@@ -456,19 +465,29 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip", "rect(10%, 0, 0, 0)"),
         ("clip", "rect(1px 2px, 3px, 4px)"),
         ("clip", "inset(1px)"),
-        ("clip-path", "path('M0 0')"),
+        ("clip-path", "path('M0 0 X')"),
+        ("clip-path", "path('')"),
+        ("clip-path", "shape(line to 1px 1px)"),
+        ("clip-path", "shape(from 0 0, curve to 1px 1px)"),
+        ("shape-outside", "url(a.png)"),
+        ("shape-outside", "fill-box"),
+        ("shape-margin", "-1px"),
+        ("image-orientation", "none"),
+        ("background-image", "image-set(none 1x)"),
+        ("background-image", "image-set(url(a.png) -1x)"),
+        ("background-image", "image-set()"),
         ("clip-path", "circle(-1px)"),
         ("clip-path", "polygon(0 0, 10px)"),
-        ("clip-path", "border-box"),
         ("clip-path", "inset()"),
         ("mix-blend-mode", "plus-lighter"),
         ("background-blend-mode", "multiply"),
         ("filter", "url(#f)"),
         ("background-image", "linear-gradient(in oklch, red, blue)"),
         ("mask", "url(#a)"),
-        ("mask", "url(a.svg), url(b.svg)"),
-        ("mask-image", "linear-gradient(red, blue)"),
-        ("-webkit-mask-image", "linear-gradient(red, blue)"),
+        ("mask-clip", "text"),
+        ("mask-origin", "no-clip"),
+        ("-webkit-mask-composite", "destination-out"),
+        ("background-clip", "no-clip"),
         ("writing-mode", "diagonal"),
         ("text-combine-upright", "digits 2"),
         ("filter", "blur(-2px)"),
@@ -730,16 +749,17 @@ fn text_shadow_and_clip_path_parse_to_computed_values() {
     // `text-shadow` is inherited. `clip-path` is not inherited.
     let b = style(&dom, "b");
     assert_eq!(b.text_shadow.len(), 2);
-    assert_eq!(b.clip_path, ClipPath::None);
+    let form = |s: &gloria::style::ComputedStyle| s.clip_path.as_ref().expect("a shape").form.clone();
+    assert_eq!(b.clip_path, None);
     let (px, pct) = (LP::px, LP::percent);
-    assert_eq!(a.clip_path, ClipPath::Inset([px(10.0), pct(0.1), px(10.0), pct(0.1)], [px(2.0), pct(0.5), px(2.0), pct(0.5)]));
+    assert_eq!(form(&a), Form::Inset([px(10.0), pct(0.1), px(10.0), pct(0.1)], [[px(2.0); 2], [pct(0.5); 2], [px(2.0); 2], [pct(0.5); 2]]));
     assert!(a.is_stacking_context());
-    assert_eq!(style(&dom, "c").clip_path, ClipPath::Circle(ShapeRadius::Length(pct(0.4)), [px(10.0), pct(0.25)]));
+    assert_eq!(form(&style(&dom, "c")), Form::Circle(ShapeRadius::Length(pct(0.4)), [px(10.0), pct(0.25)]));
     assert_eq!(
-        style(&dom, "d").clip_path,
-        ClipPath::Ellipse(ShapeRadius::FarthestSide, ShapeRadius::Length(px(5.0)), [pct(0.5), pct(0.5)])
+        form(&style(&dom, "d")),
+        Form::Ellipse(ShapeRadius::FarthestSide, ShapeRadius::Length(px(5.0)), [pct(0.5), pct(0.5)])
     );
-    assert_eq!(style(&dom, "e").clip_path, ClipPath::Polygon(vec![[px(0.0), px(0.0)], [pct(1.0), px(0.0)], [pct(0.5), px(10.0)]], false));
+    assert_eq!(form(&style(&dom, "e")), Form::Polygon(vec![[px(0.0), px(0.0)], [pct(1.0), px(0.0)], [pct(0.5), px(10.0)]], false));
 }
 
 #[test]

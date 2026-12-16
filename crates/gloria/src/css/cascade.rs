@@ -698,6 +698,7 @@ impl RuleSet {
                 rem: 16.0,
                 vw: self.device.width,
                 vh: self.device.height,
+                dppx: self.device.device_pixel_ratio,
             },
             initial: ComputedStyle::initial(),
             quirks: dom.quirks_mode() == QuirksMode::Quirks,

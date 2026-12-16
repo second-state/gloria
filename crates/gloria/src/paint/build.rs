@@ -9,6 +9,7 @@ use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag}
 use crate::layout::tree::ImageInfo;
 use crate::matrix::Matrix4;
 use super::space::Plane;
+use crate::shape::{Outline, Shape};
 use crate::style::*;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -419,7 +420,7 @@ fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
 /// A stacking context is an isolated group (Compositing and Blending 1, section 3.2): a box with a blend mode
 /// blends only with the items of its stacking context. The builder makes a group for a stacking context only if
 /// a box of its `entries` has a blend mode; for the others the group changes no pixel.
-fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry]) -> Option<DisplayItem> {
+fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry], mask: Option<Box<super::GroupMask>>) -> Option<DisplayItem> {
     // A list with `url()` shows the box without the filter.
     let filters = paint_filters(&style.filter, style.color).unwrap_or_default();
     let backdrop = paint_filters(&style.backdrop_filter, style.color)
@@ -427,10 +428,66 @@ fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry])
         .map(|filters| Box::new(super::Backdrop { rect, radii: border_radii(style, &rect), filters }));
     let blend = style.mix_blend_mode;
     let isolates = entries.iter().any(|e| e.real && e.frag.as_box().is_some_and(|b| b.style.mix_blend_mode != BlendMode::Normal));
-    if filters.is_empty() && backdrop.is_none() && blend == BlendMode::Normal && !isolates {
+    if filters.is_empty() && backdrop.is_none() && blend == BlendMode::Normal && !isolates && mask.is_none() {
         return None;
     }
-    Some(DisplayItem::PushEffect { bounds, opacity: style.opacity, filters, blend, backdrop })
+    Some(DisplayItem::PushEffect { bounds, opacity: style.opacity, filters, blend, backdrop, mask })
+}
+
+/// The reference boxes of a shape. `rect` is the border box.
+pub(crate) fn shape_boxes(b: &BoxFrag, rect: Rect) -> crate::shape::Boxes {
+    let radii = border_radii(&b.style, &rect);
+    // The corners of the margin box (CSS Shapes 1, section 2.2): a corner without a radius stays without one.
+    // A radius that is smaller than the margin grows by less than the margin.
+    let one = |r: f32, m: f32| if r >= m { (r + m).max(0.0) } else { r + m * (1.0 + (r / m - 1.0).powi(3)) };
+    let grow = |r: (f32, f32), x: f32, y: f32| if r.0 > 0.0 && r.1 > 0.0 { (one(r.0, x), one(r.1, y)) } else { r };
+    let m = &b.margin;
+    let margin = Radii([grow(radii.0[0], m.left, m.top), grow(radii.0[1], m.right, m.top), grow(radii.0[2], m.right, m.bottom), grow(radii.0[3], m.left, m.bottom)]);
+    crate::shape::Boxes {
+        margin: (rect.inset(&Edges::new(-m.top, -m.right, -m.bottom, -m.left)), margin),
+        border: (rect, radii),
+        padding: layer_box(b, rect, radii, BgBox::PaddingBox),
+        content: layer_box(b, rect, radii, BgBox::ContentBox),
+    }
+}
+
+/// A box of a layer of a background or of a mask, with its corners. `rect` and `radii` are of the border box.
+fn layer_box(b: &BoxFrag, rect: Rect, radii: Radii, kind: BgBox) -> (Rect, Radii) {
+    let padding = || (rect.inset(&b.border), radii.shrink(&b.border));
+    match kind {
+        BgBox::BorderBox | BgBox::Text | BgBox::NoClip => (rect, radii),
+        BgBox::PaddingBox => padding(),
+        BgBox::ContentBox => (padding().0.inset(&b.padding), padding().1.shrink(&b.padding)),
+    }
+}
+
+/// The box that gives an image its place. A fragment of an inline box shows its part of the image of the full box.
+fn layer_origin(b: &BoxFrag, rect: Rect, kind: BgBox) -> Rect {
+    let Some(s) = &b.slice else { return layer_box(b, rect, Radii::ZERO, kind).0 };
+    let whole = rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left));
+    match kind {
+        BgBox::PaddingBox => whole.inset(&s.border),
+        BgBox::ContentBox => whole.inset(&s.border).inset(&s.padding),
+        _ => whole,
+    }
+}
+
+/// True for a box with a mask that is an icon: a box that shows only its background color through one image. The
+/// paint gives the image that color, so a host needs no group for it.
+fn tints(f: &Fragment, style: &ComputedStyle) -> bool {
+    let border = [style.border_top_style, style.border_right_style, style.border_bottom_style, style.border_left_style];
+    style.mask_image.0.len() == 1
+        && style.mask_image.0[0].url().is_some()
+        && *style.mask_mode.get(0) != MaskMode::Luminance
+        && *style.mask_origin.get(0) == BgBox::BorderBox
+        && *style.mask_clip.get(0) == BgBox::BorderBox
+        && style.background_image.0.iter().all(|i| matches!(i, BgImage::None))
+        && *style.background_clip.get(0) == BgBox::BorderBox
+        && f.children.iter().all(|c| matches!(c.kind, FragKind::Line) && c.children.is_empty())
+        && !border.iter().any(|b| b.is_visible())
+        && style.border_image_source == BgImage::None
+        && !style.outline_style.is_visible()
+        && style.box_shadow.is_empty()
 }
 
 /// The clip of the `clip` property, which applies only to an absolutely positioned box (CSS Masking 1, section 9).
@@ -489,7 +546,7 @@ fn is_separate(b: &BoxFrag) -> bool {
 /// The radii of the border box. A percentage is a fraction of the size of the box. Radii that overlap get smaller.
 fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
     let get = |v: &[crate::css::values::LP; 2]| (v[0].resolve(rect.width).max(0.0), v[1].resolve(rect.height).max(0.0));
-    let mut radii = [
+    let radii = [
         get(&style.border_top_left_radius),
         get(&style.border_top_right_radius),
         get(&style.border_bottom_right_radius),
@@ -498,21 +555,7 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
     if radii.iter().all(|r| r.0 == 0.0 || r.1 == 0.0) {
         return Radii::ZERO;
     }
-    let mut f = 1.0f32;
-    let mut limit = |sum: f32, side: f32| {
-        if sum > side && sum > 0.0 {
-            f = f.min(side / sum);
-        }
-    };
-    limit(radii[0].0 + radii[1].0, rect.width);
-    limit(radii[3].0 + radii[2].0, rect.width);
-    limit(radii[0].1 + radii[3].1, rect.height);
-    limit(radii[1].1 + radii[2].1, rect.height);
-    for r in &mut radii {
-        r.0 *= f;
-        r.1 *= f;
-    }
-    Radii(radii)
+    Radii(radii).fit(rect)
 }
 
 /// The matrix of the transforms of a box at `rect` (page coordinates), with all three dimensions.
@@ -635,52 +678,19 @@ impl<'a> Builder<'a> {
     }
 
     /// Starts the clip of `clip-path`. `rect` is the border box.
-    fn push_clip_path(&mut self, path: &ClipPath<LP>, rect: Rect) {
-        let (w, h) = (rect.width, rect.height);
-        let center = |at: &[LP; 2]| Point::new(rect.x + at[0].resolve(w), rect.y + at[1].resolve(h));
-        // The distances from the center to the two sides of one axis give a radius with a keyword.
-        let radius = |r: &ShapeRadius<LP>, near: f32, far: f32, base: f32| match r {
-            ShapeRadius::ClosestSide => near.abs().min(far.abs()),
-            ShapeRadius::FarthestSide => near.abs().max(far.abs()),
-            ShapeRadius::Length(l) => l.resolve(base).max(0.0),
-        };
-        let ellipse = |c: Point, rx: f32, ry: f32| (Rect::new(c.x - rx, c.y - ry, 2.0 * rx, 2.0 * ry), Radii([(rx, ry); 4]));
-        let (clip, radii) = match path {
-            ClipPath::None => return,
-            ClipPath::Inset(edges, radii) => {
-                let [top, right, bottom, left] = [edges[0].resolve(h), edges[1].resolve(w), edges[2].resolve(h), edges[3].resolve(w)];
-                let inner = Rect::new(rect.x + left, rect.y + top, (w - left - right).max(0.0), (h - top - bottom).max(0.0));
-                (inner, Radii(radii.each_ref().map(|r| (r.resolve(w), r.resolve(h)))))
-            }
-            ClipPath::Circle(r, at) => {
-                let c = center(at);
-                let near = [c.x - rect.x, rect.right() - c.x, c.y - rect.y, rect.bottom() - c.y];
-                let r = match r {
-                    ShapeRadius::ClosestSide => near.iter().fold(f32::MAX, |a, d| a.min(d.abs())),
-                    ShapeRadius::FarthestSide => near.iter().fold(0.0, |a: f32, d| a.max(d.abs())),
-                    // A percentage is a part of the diagonal of the box, divided by the square root of 2.
-                    ShapeRadius::Length(l) => l.resolve(w.hypot(h) / std::f32::consts::SQRT_2).max(0.0),
-                };
-                ellipse(c, r, r)
-            }
-            ClipPath::Ellipse(rx, ry, at) => {
-                let c = center(at);
-                ellipse(c, radius(rx, c.x - rect.x, rect.right() - c.x, w), radius(ry, c.y - rect.y, rect.bottom() - c.y, h))
-            }
-            ClipPath::Polygon(points, even_odd) => {
-                let points: Vec<Point> = points.iter().map(center).collect();
-                match &mut self.hit {
-                    Some(h) => {
-                        let inside = h.points.last().copied().flatten().is_some_and(|p| polygon_contains(&points, *even_odd, p));
-                        h.clips.push(inside);
-                        h.outside += usize::from(!inside);
-                    }
-                    None => self.items.push(DisplayItem::PushClipPolygon { points, even_odd: *even_odd }),
+    #[inline(never)]
+    fn push_clip_path(&mut self, shape: &Shape<LP>, b: &BoxFrag, rect: Rect) {
+        match shape.outline(&shape_boxes(b, rect)) {
+            Outline::Rounded(rect, radii) => self.push_clip(rect, radii),
+            Outline::Polygon(points, even_odd) => match &mut self.hit {
+                Some(h) => {
+                    let inside = h.points.last().copied().flatten().is_some_and(|p| polygon_contains(&points, even_odd, p));
+                    h.clips.push(inside);
+                    h.outside += usize::from(!inside);
                 }
-                return;
-            }
-        };
-        self.push_clip(clip, radii);
+                None => self.items.push(DisplayItem::PushClipPolygon { points, even_odd }),
+            },
+        }
     }
 
     /// Ends a clip. A clip without items is removed from the list.
@@ -906,15 +916,25 @@ impl<'a> Builder<'a> {
             // fragment keeps the order of its fragments.
             entries.sort_by_key(|e| (e.z, e.frag.as_box().map_or(0, |b| b.order)));
         }
-        let effect = if group && self.hit.is_none() && !split_planes { effect_of(style, rect, b.overflow.translate(pos.x, pos.y).union(&rect), &entries) } else { None };
+        let effect = if group && self.hit.is_none() && !split_planes {
+            let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
+            let mask = if style.has_mask() && !tints(f, style) { self.group_mask(b, rect, bounds) } else { None };
+            if mask.as_ref().is_some_and(|m| m.layers.iter().all(|l| l.items.is_empty())) {
+                // The mask covers nothing: the box and its descendants do not show.
+                return;
+            }
+            effect_of(style, rect, bounds, &entries, mask)
+        } else {
+            None
+        };
         let has_opacity = group && style.opacity < 1.0 && self.hit.is_none() && effect.is_none();
         let rect_clip = rect_clip(b, rect);
         if let Some(clip) = rect_clip {
             self.push_clip(clip, Radii::default());
         }
-        let has_clip_path = group && style.clip_path != ClipPath::None;
-        if has_clip_path {
-            self.push_clip_path(&style.clip_path, rect);
+        let clip_path = style.clip_path.as_ref().filter(|_| group);
+        if let Some(shape) = clip_path {
+            self.push_clip_path(shape, b, rect);
         }
         if has_opacity {
             let o = b.overflow.translate(pos.x, pos.y);
@@ -946,7 +966,7 @@ impl<'a> Builder<'a> {
         if has_effect {
             self.items.push(DisplayItem::PopEffect);
         }
-        if has_clip_path {
+        if clip_path.is_some() {
             self.pop_clip();
         }
         if rect_clip.is_some() {
@@ -1754,43 +1774,20 @@ impl<'a> Builder<'a> {
             self.text.fieldset = None;
             return;
         }
-        let padding_box = rect.inset(&b.border);
-        let padding_radii = radii.shrink(&b.border);
-        let box_of = |kind: BgBox| match kind {
-            BgBox::BorderBox | BgBox::Text => (rect, radii),
-            BgBox::PaddingBox => (padding_box, padding_radii),
-            BgBox::ContentBox => (padding_box.inset(&b.padding), padding_radii.shrink(&b.padding)),
-        };
-        // The border box of the full box, and the box that gives a background image its place. A fragment of an
-        // inline box shows its part of the background of the full box.
-        let whole = b.slice.as_ref().map_or(rect, |s| rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)));
-        let origin_of = |kind: BgBox| match &b.slice {
-            None => box_of(kind).0,
-            Some(_) if kind == BgBox::BorderBox => whole,
-            Some(s) if kind == BgBox::PaddingBox => whole.inset(&s.border),
-            Some(s) => whole.inset(&s.border).inset(&s.padding),
-        };
+        let box_of = |kind: BgBox| layer_box(b, rect, radii, kind);
+        let origin_of = |kind: BgBox| layer_origin(b, rect, kind);
         let layers = style.background_image.0.len();
         // The color is below the images. It has the clip of the last layer.
         let color = style.background_color.resolve(style.color);
-        // `mask-image` with an image: the engine implements one case, a box with only a background color.
-        // The mask image shows in that color. In each other case the background does not show. To show the full
-        // box is worse: an icon would be a square of one color.
-        // A gradient as a mask, and a mask that names an element of the document, have no effect.
-        if let BgImage::Url(url) = &style.mask_image.0[0] {
-            if !url.starts_with('#') {
-                let plain = style.background_image.0.iter().all(|i| matches!(i, BgImage::None));
-                match (self.input.background)(url) {
-                    Some(info) if plain && !color.is_transparent() && info.width > 0 && info.height > 0 && !rect.is_empty() => {
-                        self.mask = Some([color.r, color.g, color.b, color.a]);
-                        let layer = Layer { size: *style.mask_size.get(0), repeat: *style.mask_repeat.get(0), position: *style.mask_position.get(0) };
-                        self.background_layer(Tile::Image(info), style, layer, whole, rect, radii);
-                        self.mask = None;
-                    }
-                    _ => {}
-                }
-                return;
+        if style.has_mask() && tints(f, style) {
+            // An icon: the mask image shows in the color of the background, and no group is necessary.
+            if let Some(source) = self.tile(&style.mask_image.0[0]).filter(|_| !rect.is_empty()) {
+                self.mask = Some([color.r, color.g, color.b, color.a]);
+                let layer = Layer { size: *style.mask_size.get(0), repeat: *style.mask_repeat.get(0), position: *style.mask_position.get(0) };
+                self.background_layer(source, style, layer, origin_of(BgBox::BorderBox), rect, radii);
+                self.mask = None;
             }
+            return;
         }
         let (clip, clip_radii) = box_of(*style.background_clip.get(layers - 1));
         let is_text = |i: usize| *style.background_clip.get(i) == BgBox::Text;
@@ -1806,14 +1803,7 @@ impl<'a> Builder<'a> {
         }
         // The first layer of the list is the top layer.
         for i in (0..layers).rev() {
-            let source = match &style.background_image.0[i] {
-                BgImage::None => continue,
-                BgImage::Url(url) => match (self.input.background)(url) {
-                    Some(info) if info.width > 0 && info.height > 0 => Tile::Image(info),
-                    _ => continue,
-                },
-                BgImage::Gradient(g) => Tile::Gradient(g),
-            };
+            let Some(source) = self.tile(&style.background_image.0[i]) else { continue };
             let (mut clip, mut clip_radii) = box_of(*style.background_clip.get(i));
             let origin = origin_of(*style.background_origin.get(i));
             // The positioning area: the image has its place and its size in this rectangle.
@@ -1826,7 +1816,7 @@ impl<'a> Builder<'a> {
                     let scroll = self.scroll_of(f);
                     let range = scroll_range(f).unwrap_or_default();
                     if *style.background_clip.get(i) == BgBox::BorderBox {
-                        (clip, clip_radii) = (padding_box, padding_radii);
+                        (clip, clip_radii) = box_of(BgBox::PaddingBox);
                     }
                     let max = range.size();
                     Rect::new(origin.x + range.min.x - scroll.x, origin.y - scroll.y, origin.width + max.x, origin.height + max.y)
@@ -1842,8 +1832,8 @@ impl<'a> Builder<'a> {
                             let stops = resolve_gradient(g, style, area).stops;
                             stops.first().zip(stops.last()).map(|(a, b)| mix(a.1, b.1, 0.5))
                         }
-                        Tile::Image(_) if color.is_transparent() => Some(Color { a: 255, ..style.color }),
-                        Tile::Image(_) => None,
+                        Tile::Image(..) if color.is_transparent() => Some(Color { a: 255, ..style.color }),
+                        Tile::Image(..) => None,
                     };
                     self.text_layer(&text, one, |b| b.background_layer(source, style, layer, area, rect, radii));
                 } else {
@@ -1851,6 +1841,56 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// The picture of a layer of a background or of a mask. `None`: the layer shows nothing.
+    fn tile<'g>(&self, image: &'g BgImage) -> Option<Tile<'g>> {
+        let (image, density) = image.used();
+        match image {
+            BgImage::Url(url) => (self.input.background)(url).filter(|i| i.width > 0 && i.height > 0).map(|i| Tile::Image(i, density)),
+            BgImage::Gradient(g) => Some(Tile::Gradient(g)),
+            BgImage::None | BgImage::Set(..) => None,
+        }
+    }
+
+    /// The mask of a box at `rect` (its border box), or `None` if it has no layer. `bounds` has the items of the box.
+    #[inline(never)]
+    fn group_mask(&mut self, b: &BoxFrag, rect: Rect, bounds: Rect) -> Option<Box<super::GroupMask>> {
+        let style = &b.style;
+        let radii = border_radii(style, &rect);
+        self.full();
+        let outer = std::mem::take(&mut self.items);
+        self.seen = 0;
+        let mut layers = Vec::new();
+        for (i, image) in style.mask_image.0.iter().enumerate().rev() {
+            // A layer without an image is not there. A mask that names an element of the document is not
+            // implemented: the box shows without it.
+            if matches!(image, BgImage::None) || matches!(image, BgImage::Url(u) if u.starts_with('#')) {
+                continue;
+            }
+            if self.full() {
+                break;
+            }
+            let (clip, clip_radii) = match style.mask_clip.get(i) {
+                BgBox::NoClip => (bounds, Radii::ZERO),
+                kind => layer_box(b, rect, radii, *kind),
+            };
+            let area = layer_origin(b, rect, *style.mask_origin.get(i));
+            if let Some(source) = self.tile(image).filter(|_| !area.is_empty() && !clip.is_empty()) {
+                let layer = Layer { size: *style.mask_size.get(i), repeat: *style.mask_repeat.get(i), position: *style.mask_position.get(i) };
+                self.background_layer(source, style, layer, area, clip, clip_radii);
+            }
+            self.full();
+            self.seen = 0;
+            layers.push(super::MaskLayer {
+                items: std::mem::take(&mut self.items),
+                luminance: *style.mask_mode.get(i) == MaskMode::Luminance,
+                composite: *style.mask_composite.get(i),
+            });
+        }
+        self.items = outer;
+        self.seen = self.items.len();
+        (!layers.is_empty()).then(|| Box::new(super::GroupMask { layers }))
     }
 
     /// Paints a layer in the shape of the text. Without the shape, the text itself shows in the color `one`.
@@ -1949,13 +1989,13 @@ impl<'a> Builder<'a> {
     fn background_layer(&mut self, source: Tile, style: &ComputedStyle, layer: Layer, area: Rect, clip: Rect, clip_radii: Radii) {
         // The natural size of an image. A gradient has no natural size and no ratio.
         let natural = match source {
-            Tile::Image(info) => Some((info.width as f32, info.height as f32)),
+            Tile::Image(info, density) => Some((info.width as f32 / density, info.height as f32 / density)),
             Tile::Gradient(_) => None,
         };
         let size = layer.size;
         // An SVG image with a ratio and without a size is as large as the area lets it be.
         let size = match (size, source) {
-            (BgSize::Explicit(sw, sh), Tile::Image(info)) if info.ratio_only && sw.is_auto() && sh.is_auto() => BgSize::Contain,
+            (BgSize::Explicit(sw, sh), Tile::Image(info, _)) if info.ratio_only && sw.is_auto() && sh.is_auto() => BgSize::Contain,
             _ => size,
         };
         let (mut w, mut h) = match (size, natural) {
@@ -2030,12 +2070,12 @@ impl<'a> Builder<'a> {
                     self.items.push(DisplayItem::Gradient { rect: clip, radii: clip_radii, gradient });
                     return;
                 }
-                Tile::Image(info) if contains(&clip, &first) => {
+                Tile::Image(info, _) if contains(&clip, &first) => {
                     let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
                     self.image_item(first, info.id, source, clip_radii, style.image_rendering.sampling());
                     return;
                 }
-                Tile::Image(_) => {}
+                Tile::Image(..) => {}
             }
         }
         let last = tile(columns - 1, rows - 1);
@@ -2054,7 +2094,7 @@ impl<'a> Builder<'a> {
             for column in 0..columns {
                 let rect = tile(column, row);
                 match source {
-                    Tile::Image(info) => {
+                    Tile::Image(info, _) => {
                         let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
                         self.image_item(rect, info.id, source, Radii::ZERO, style.image_rendering.sampling());
                     }
@@ -2073,11 +2113,7 @@ impl<'a> Builder<'a> {
     /// The border image of a box, or `None` if the box has no image that can show. `rect` is the border box.
     fn border_image<'s>(&self, b: &'s BoxFrag, rect: Rect) -> Option<BorderImage<'s>> {
         let style = &b.style;
-        let source = match &style.border_image_source {
-            BgImage::None => return None,
-            BgImage::Url(url) => Tile::Image((self.input.background)(url).filter(|i| i.width > 0 && i.height > 0)?),
-            BgImage::Gradient(g) => Tile::Gradient(g),
-        };
+        let source = self.tile(&style.border_image_source)?;
         // The fragments of an inline box show parts of the image of the full box.
         let (whole, border) = match &b.slice {
             None => (rect, b.border),
@@ -2092,11 +2128,11 @@ impl<'a> Builder<'a> {
         let outset = [outset(0), outset(1), outset(2), outset(3)];
         let area = whole.inset(&Edges::new(-outset[0], -outset[1], -outset[2], -outset[3]));
         let size = match source {
-            Tile::Image(i) if i.ratio_only => {
+            Tile::Image(i, _) if i.ratio_only => {
                 let scale = (area.width / i.width as f32).min(area.height / i.height as f32);
                 (i.width as f32 * scale, i.height as f32 * scale)
             }
-            Tile::Image(i) => (i.width as f32, i.height as f32),
+            Tile::Image(i, density) => (i.width as f32 / density, i.height as f32 / density),
             Tile::Gradient(_) => (area.width, area.height),
         };
         let side = |i: usize, horizontal: f32, vertical: f32| if i % 2 == 1 { horizontal } else { vertical };
@@ -2110,7 +2146,7 @@ impl<'a> Builder<'a> {
             BorderImageEdge::Number(n) => n * border[i],
             BorderImageEdge::Lp(l) => l.resolve(side(i, area.width, area.height)),
             // The natural size of the slice. A gradient has no natural size.
-            BorderImageEdge::Auto if matches!(source, Tile::Image(_)) => slices[i].min(side(i, size.0, size.1)),
+            BorderImageEdge::Auto if matches!(source, Tile::Image(..)) => slices[i].min(side(i, size.0, size.1)),
             BorderImageEdge::Auto => border[i],
         };
         let widths = [width(0), width(1), width(2), width(3)];
@@ -2133,13 +2169,13 @@ impl<'a> Builder<'a> {
             self.push_clip(clip, Radii::ZERO);
         }
         match source {
-            Tile::Image(info) => {
+            Tile::Image(info, _) => {
                 // The engine draws an SVG file one time, in the size that gives the corners their size. A drawing
                 // keeps its ratio, so there is one scale.
                 let scale = (0..4).filter(|i| slices[*i] > 0.0).map(|i| widths[i] / slices[i]).fold(0.0, f32::max);
                 let scale = if scale > 0.0 && scale.is_finite() { scale } else { 1.0 };
                 let (id, w, h) = match (self.input.svg)(crate::svg::inline::Source::File(info.id), iw * scale, ih * scale) {
-                    None => (Some(info.id), iw, ih),
+                    None => (Some(info.id), info.width as f32, info.height as f32),
                     Some(Some((id, w, h))) => (Some(id), w as f32, h as f32),
                     Some(None) => (None, iw, ih),
                 };
@@ -2217,7 +2253,8 @@ struct Layer {
 /// The image of one background layer.
 #[derive(Clone, Copy)]
 enum Tile<'g> {
-    Image(ImageInfo),
+    /// An image and its pixel density.
+    Image(ImageInfo, f32),
     Gradient(&'g Gradient),
 }
 
@@ -2263,7 +2300,7 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 /// (one tile of the background).
 fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::Gradient {
     let (w, h) = (rect.width, rect.height);
-    let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0 };
+    let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0, dppx: 1.0 };
     let center = |at: &[crate::css::values::Len; 2]| Point::new(rect.x + at[0].to_px(&ctx, w), rect.y + at[1].to_px(&ctx, h));
     // The shape, and the length that is the base of a stop position with a length.
     let (shape, length) = match &g.kind {

@@ -37,6 +37,7 @@ pub mod microsyntax;
 pub mod navigate;
 pub mod net;
 pub mod paint;
+pub mod shape;
 pub mod srcset;
 pub mod page;
 mod policy;

@@ -234,6 +234,7 @@ fn feature_value(input: &mut Parser) -> Result<f32, ()> {
         rem: 16.0,
         vw: 0.0,
         vh: 0.0,
+        dppx: 1.0,
     };
     // A length with a math function: `calc(1rem * 2 + 31rem)`, `min()`, `max()`, `clamp()`.
     let state = input.state();

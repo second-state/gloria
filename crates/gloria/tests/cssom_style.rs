@@ -314,7 +314,7 @@ fn a_computed_style_gives_each_longhand() {
         ("outline-style: dashed", "outline-style", "dashed"),
         ("clip-path: inset(1px 2px round 3px)", "clip-path", "inset(1px 2px round 3px)"),
         ("clip-path: circle(10px at 1px 2px)", "clip-path", "circle(10px at 1px 2px)"),
-        ("clip-path: circle()", "clip-path", "circle(at 50% 50%)"),
+        ("clip-path: circle()", "clip-path", "circle()"),
         ("clip-path: polygon(evenodd, 0 0, 10px 5%)", "clip-path", "polygon(evenodd, 0px 0px, 10px 5%)"),
         ("content: 'a\"b' counter(x) open-quote", "content", "\"a\\\"b\" counter(x) open-quote"),
         ("", "content", "normal"),

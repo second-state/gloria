@@ -234,7 +234,7 @@ fn font_match(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     vm.tick((font.len() + text.len()) as u64 / super::BYTES_PER_STEP + 1)?;
     let mut parent = crate::style::ComputedStyle::initial();
     parent.font_size = 16.0;
-    let ctx = crate::css::values::Ctx { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0 };
+    let ctx = crate::css::values::Ctx { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0, dppx: 1.0 };
     let Some(style) = crate::css::cascade::canvas_font(&font, &parent, ctx) else { return Ok(Value::NULL) };
     current(vm);
     let Some(c) = core(vm) else { return Ok(Value::obj(vm.new_array(Vec::new()))) };

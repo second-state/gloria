@@ -2,7 +2,7 @@
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
 use gloria::host::{FontId, FontQuery, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
-use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling};
+use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, GroupMask, MaskComposite, MaskLayer, Filter, Gradient, GradientShape, Image, ImageId, Sampling};
 use gloria_ref::{CosmicText, FileNetwork, render, save_png};
 use tiny_skia::Pixmap;
 
@@ -915,7 +915,7 @@ fn a_polygon_clip_shows_only_the_inside_of_the_polygon() {
 }
 
 fn effect(bounds: Rect, opacity: f32, filters: Vec<Filter>, blend: BlendMode, backdrop: Option<Backdrop>) -> DisplayItem {
-    DisplayItem::PushEffect { bounds, opacity, filters, blend, backdrop: backdrop.map(Box::new) }
+    DisplayItem::PushEffect { bounds, opacity, filters, blend, backdrop: backdrop.map(Box::new), mask: None }
 }
 
 #[test]
@@ -949,6 +949,29 @@ fn an_effect_group_filters_and_blends_its_items() {
     // mode, and an opacity of 1 changes nothing.
     let p = draw(vec![effect(Rect::new(0.0, 0.0, 10.0, 10.0), 1.0, vec![], BlendMode::Normal, None), rect(0.0, 0.0, 10.0, 10.0, RED), DisplayItem::PopEffect], 10.0, 10.0, 1.0);
     assert_eq!(px(&p, 5, 5), (255, 0, 0));
+}
+
+#[test]
+fn a_mask_multiplies_the_group() {
+    let layer = |x: f32, width: f32, color: Color, luminance: bool, composite: MaskComposite| MaskLayer { items: vec![rect(x, 0.0, width, 20.0, color)], luminance, composite };
+    let black = Color::BLACK;
+    // The bottom layer covers 0 to 20, and the top layer covers 10 to 30.
+    let shown = |composite: MaskComposite| {
+        let mask = GroupMask { layers: vec![layer(0.0, 20.0, black, false, MaskComposite::Add), layer(10.0, 20.0, black, false, composite)] };
+        let push = DisplayItem::PushEffect { bounds: Rect::new(0.0, 0.0, 40.0, 20.0), opacity: 1.0, filters: vec![], blend: BlendMode::Normal, backdrop: None, mask: Some(Box::new(mask)) };
+        let p = draw(vec![push, rect(0.0, 0.0, 40.0, 20.0, RED), DisplayItem::PopEffect], 40.0, 20.0, 1.0);
+        [5, 15, 25, 35].map(|x| px(&p, x, 10) != WHITE)
+    };
+    assert_eq!(shown(MaskComposite::Add), [true, true, true, false]);
+    assert_eq!(shown(MaskComposite::Subtract), [false, false, true, false]);
+    assert_eq!(shown(MaskComposite::Intersect), [false, true, false, false]);
+    assert_eq!(shown(MaskComposite::Exclude), [true, false, true, false]);
+    // The luminance of white is one, and the luminance of black is zero.
+    let mask = GroupMask { layers: vec![layer(0.0, 10.0, black, true, MaskComposite::Add), layer(10.0, 10.0, Color::WHITE, true, MaskComposite::Add)] };
+    let push = DisplayItem::PushEffect { bounds: Rect::new(0.0, 0.0, 40.0, 20.0), opacity: 0.5, filters: vec![], blend: BlendMode::Normal, backdrop: None, mask: Some(Box::new(mask)) };
+    let p = draw(vec![push, rect(0.0, 0.0, 40.0, 20.0, RED), DisplayItem::PopEffect], 40.0, 20.0, 1.0);
+    assert_eq!((px(&p, 5, 10), px(&p, 25, 10)), (WHITE, WHITE));
+    assert!(near(px(&p, 15, 10), (255, 128, 128)), "{:?}", px(&p, 15, 10));
 }
 
 #[test]

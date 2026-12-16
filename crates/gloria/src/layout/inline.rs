@@ -885,7 +885,7 @@ pub fn layout_inline<'a>(
             if !width.is_finite() {
                 return (0.0, f32::INFINITY);
             }
-            let (l, r) = floats.band(origin.y + y, strut_lh, origin.x, origin.x + width);
+            let (l, r) = floats.line_band(origin.y + y, strut_lh, origin.x, origin.x + width);
             (l - origin.x, r - origin.x)
         };
         let (mut left, mut right) = band(floats, y);
@@ -1031,7 +1031,7 @@ pub fn layout_inline<'a>(
                             }
                         } else if !floats.is_empty() && (left > 0.0 || right < width) && !measuring {
                             // The first unit does not fit next to the floats: the line goes below a float.
-                            if let Some(next) = floats.next_bottom(origin.y + y) {
+                            if let Some(next) = floats.next_line(origin.y + y, strut_lh, w + uw, origin.x, origin.x + width) {
                                 y = next - origin.y;
                                 retry_lower = true;
                                 break;

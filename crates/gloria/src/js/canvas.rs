@@ -742,7 +742,7 @@ fn set_filter(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn length_context(vm: &mut Vm, this: Value) -> (crate::css::values::Ctx, Rc<crate::style::ComputedStyle>) {
     let canvas = vm.host_data::<Context>(this).and_then(|c| NodeId::from_value(vm, c.canvas));
     if canvas.is_none() {
-        return (crate::css::values::Ctx { em: 10.0, rem: 10.0, vw: 0.0, vh: 0.0 }, Rc::new(detached_style(10.0, 400)));
+        return (crate::css::values::Ctx { em: 10.0, rem: 10.0, vw: 0.0, vh: 0.0, dppx: 1.0 }, Rc::new(detached_style(10.0, 400)));
     }
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
@@ -750,7 +750,7 @@ fn length_context(vm: &mut Vm, this: Value) -> (crate::css::values::Ctx, Rc<crat
     let style = canvas.filter(|n| vm.is_connected(*n)).and_then(|n| vm.style(n)).cloned().unwrap_or_else(|| Rc::new(detached_style(10.0, 400)));
     let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
     let (vw, vh) = core(vm).map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
-    (crate::css::values::Ctx { em: style.font_size, rem, vw, vh }, style)
+    (crate::css::values::Ctx { em: style.font_size, rem, vw, vh, dppx: 1.0 }, style)
 }
 
 /// The style of a `canvas` element that has no style: the default font of a context.
@@ -779,7 +779,7 @@ fn set_font(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     // Drawing code sets the font often, and most values do not depend on the element: such a value needs no
     // current style. A value depends on the element if two different styles give two different fonts.
     let (vw, vh) = core(vm).map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
-    let probe = |size: f32, weight: u16| crate::css::cascade::canvas_font(&text, &detached_style(size, weight), crate::css::values::Ctx { em: size, rem: size, vw, vh });
+    let probe = |size: f32, weight: u16| crate::css::cascade::canvas_font(&text, &detached_style(size, weight), crate::css::values::Ctx { em: size, rem: size, vw, vh, dppx: 1.0 });
     let (Some(first), Some(second)) = (probe(10.0, 400), probe(20.0, 700)) else { return Ok(Value::UNDEFINED) };
     let fixed = first.font_size == second.font_size && first.font_weight == second.font_weight;
     let style = if fixed {

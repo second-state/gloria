@@ -134,6 +134,17 @@ impl Radii {
     pub fn is_zero(&self) -> bool {
         self.0.iter().all(|r| r.0 <= 0.0 || r.1 <= 0.0)
     }
+    /// The radii with a common factor, so that the corners of `rect` do not overlap (CSS Backgrounds 3, section 4.5).
+    pub fn fit(&self, rect: &Rect) -> Radii {
+        let r = &self.0;
+        let mut f = 1.0f32;
+        for (sum, side) in [(r[0].0 + r[1].0, rect.width), (r[3].0 + r[2].0, rect.width), (r[0].1 + r[3].1, rect.height), (r[1].1 + r[2].1, rect.height)] {
+            if sum > side && sum > 0.0 {
+                f = f.min(side / sum);
+            }
+        }
+        if f < 1.0 { Radii(r.map(|(x, y)| (x * f, y * f))) } else { *self }
+    }
     /// The radii of a rectangle that is inside this one by the edges.
     pub fn shrink(&self, e: &Edges) -> Radii {
         let f = |r: (f32, f32), dx: f32, dy: f32| ((r.0 - dx).max(0.0), (r.1 - dy).max(0.0));

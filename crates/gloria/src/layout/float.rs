@@ -1,7 +1,9 @@
 //! Floats: the float context of one block formatting context.
 
 use crate::geom::{Point, Rect};
+use crate::shape::FloatShape;
 use crate::style::{Clear, Float};
+use std::collections::BTreeMap;
 
 /// The floats of one block formatting context. A rectangle is the margin box of a float.
 /// The coordinates are relative to the content box of the box that makes the context.
@@ -11,6 +13,9 @@ pub struct FloatCtx {
     right: Vec<Rect>,
     /// The top of the float that was placed last: a later float cannot be higher.
     last_top: f32,
+    /// The shapes of the floats with `shape-outside`: true for a float at the right, and its index in the list of its
+    /// side. Only lines go around a shape. For a box and for another float, a float is its margin box.
+    shapes: BTreeMap<(bool, usize), FloatShape>,
 }
 
 /// The widths of the floats in a row, for a max-content width.
@@ -64,6 +69,50 @@ impl FloatCtx {
             right = right.min(r.x);
         }
         (left, right.max(left))
+    }
+
+    /// `band` for a line: the lines go around the shapes of the floats.
+    pub fn line_band(&self, y: f32, height: f32, x0: f32, x1: f32) -> (f32, f32) {
+        if self.shapes.is_empty() {
+            return self.band(y, height, x0, x1);
+        }
+        let h = height.max(0.01);
+        let edges = |side: bool, list: &[Rect]| -> Vec<(f32, f32)> {
+            let near = list.iter().enumerate().filter(|(_, r)| r.y < y + h && r.bottom() > y && r.width > 0.0);
+            near.filter_map(|(i, r)| match self.shapes.get(&(side, i)) {
+                Some(shape) => shape.extent(y, y + h),
+                None => Some((r.x, r.right())),
+            })
+            .collect()
+        };
+        let left = edges(false, &self.left).iter().fold(x0, |a, e| a.max(e.1));
+        let right = edges(true, &self.right).iter().fold(x1, |a, e| a.min(e.0));
+        (left, right.max(left))
+    }
+
+    /// The next position for a line that does not fit at `y`: below a float, or higher if the shape of a float has
+    /// room for `width` there.
+    pub fn next_line(&self, y: f32, height: f32, width: f32, x0: f32, x1: f32) -> Option<f32> {
+        let bottom = self.next_bottom(y)?;
+        if !self.shapes.is_empty() {
+            let step = ((bottom - y) / 1000.0).max(1.0);
+            let mut at = y + step;
+            while at < bottom {
+                let (l, r) = self.line_band(at, height, x0, x1);
+                if r - l >= width {
+                    return Some(at);
+                }
+                at += step;
+            }
+        }
+        Some(bottom)
+    }
+
+    /// Gives the float that was placed last on a side its shape.
+    pub fn set_shape(&mut self, side: Float, shape: FloatShape) {
+        let right = side == Float::Right;
+        let count = if right { self.right.len() } else { self.left.len() };
+        self.shapes.insert((right, count - 1), shape);
     }
 
     /// The lowest bottom edge of a float that is below `y`, or `None`.

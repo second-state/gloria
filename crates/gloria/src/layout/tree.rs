@@ -701,10 +701,7 @@ impl Builder<'_> {
                 }
             }
             _ => {
-                let image = match &style.list_style_image {
-                    BgImage::Url(url) => self.resources.image(url),
-                    _ => None,
-                };
+                let image = style.list_style_image.url().and_then(|url| self.resources.image(url));
                 let n = self.counters.borrow().value("list-item");
                 match (&style.list_style_type, image) {
                     (_, Some(info)) => Marker::Image(info),

@@ -596,6 +596,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   matrix with a perspective makes the item `PushProjection`; each other transform is `PushTransform`. Planes that
   intersect are not cut. New code that follows the transforms of the ancestors uses `paint::build::Map`, and new code
   that reads a transform function matches the variants of three dimensions of `TransformOp` too.
+- Masks, basic shapes, and `image-set()` are done (`docs/browser-design.md`, section 6, "Masks and shapes", has the
+  rules and the limits; tests: `crates/gloria/tests/masks.rs`, `tests/shapes.rs`). A mask is the field `mask` of the
+  group `PushEffect` (`Builder::group_mask`); the usual icon (`build::tints`) stays an image in the background color
+  and needs no group. `shape.rs` has the shapes of `clip-path` and `shape-outside`, and `css/shape.rs` is their parser.
+  New code that reads the image of a property matches `BgImage::used()` (the option of an `image-set()`), and
+  `BgImage::url()` for a file. A new loop over the lines next to a float uses `FloatCtx::line_band`.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the
@@ -685,8 +691,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
   does not show. Text in SVG, `image`, `filter`, `pattern`, `marker`, and animations are not drawn. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
-  `stack_probe.rs` has the cases `svg-*`. `mask-image` works for the usual icon only: a background color with an image
-  file as the mask. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
+  `stack_probe.rs` has the cases `svg-*`. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
 - Canvas: `HTMLCanvasElement` and `CanvasRenderingContext2D` are done (`crates/gloria/src/canvas/`, `js/canvas.rs`,
   `js/canvas.js`; `docs/browser-design.md`, section 6, "Canvas"). The context draws into an RGBA bitmap with the
   rasterizer of SVG. The bitmap is an `Image` item of the display list whose id changes with each draw; a draw asks

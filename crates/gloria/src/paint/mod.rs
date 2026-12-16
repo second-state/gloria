@@ -9,6 +9,7 @@ pub(crate) mod text_clip;
 
 use crate::geom::{Color, Edges, Point, Radii, Rect};
 use crate::host::FontId;
+pub use crate::style::MaskComposite;
 pub use crate::writing::TextFlow;
 
 /// A decoded image of the page. `Page::image` returns the pixels.
@@ -292,8 +293,9 @@ pub enum DisplayItem {
     ///    copy, and draws the copy into the new layer inside the rounded rectangle of the backdrop.
     /// 3. It draws the items up to the matching `PopEffect` into the new layer.
     /// 4. It applies `filters` to the layer, in order.
-    /// 5. It multiplies the layer by `opacity`.
-    /// 6. It composites the layer into the layer below with `blend`, through the clips that are open at the push.
+    /// 5. If `mask` is not `None`: it multiplies the layer by the coverage of the mask (`GroupMask`).
+    /// 6. It multiplies the layer by `opacity`.
+    /// 7. It composites the layer into the layer below with `blend`, through the clips that are open at the push.
     ///
     /// `bounds` contains the items before the filters. A group can have no filters, an opacity of 1, and the blend
     /// mode `Normal`: it isolates the blend modes of the items in it. A host that does not know this item draws
@@ -304,8 +306,31 @@ pub enum DisplayItem {
         filters: Vec<Filter>,
         blend: BlendMode,
         backdrop: Option<Box<Backdrop>>,
+        mask: Option<Box<GroupMask>>,
     },
     PopEffect,
+}
+
+/// The mask of a group (`mask-image`): for each pixel of the group, the coverage from 0 to 1. The host starts with
+/// the first layer, and it combines each other layer with the result of the layers before it. The layers draw with
+/// the transform that is current at the push of the group, and without its clips.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupMask {
+    /// The layers from the bottom to the top.
+    pub layers: Vec<MaskLayer>,
+}
+
+/// One layer of a mask. The host draws `items` into a new transparent layer. The coverage of a pixel is its alpha
+/// value. If `luminance` is true, the coverage is the luminance of the color, multiplied by the alpha value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskLayer {
+    /// Images and gradients, with clips. There is no group and no text in the list.
+    pub items: Vec<DisplayItem>,
+    pub luminance: bool,
+    /// The combination with the layers before it. With the coverage `s` of this layer and `d` of the layers before
+    /// it: `Add` is `s + d - s * d`, `Subtract` is `s * (1 - d)`, `Intersect` is `s * d`, and `Exclude` is
+    /// `s * (1 - d) + d * (1 - s)`. It has no effect for the first layer.
+    pub composite: MaskComposite,
 }
 
 /// The paint commands of one page.

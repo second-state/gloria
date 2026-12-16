@@ -707,7 +707,7 @@ Round 1 (this round):
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
 `column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
 `translate`, `rotate`, `scale`, `content`, `word-break`,
@@ -1188,7 +1188,7 @@ API is not in the global scope of a worker.
 
 Not implemented: `overlay` and `content-visibility`; a transition of a custom property;
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
-interpolation of gradients, `clip-path`, `background-position`, `background-size`, `z-index`, and `font-weight`
+interpolation of gradients, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
 size of the style of the cascade, also when the keyframe sets the font size. A change of an inherited property by
 an effect starts a transition of that property on a descendant that has a transition for it, as the specification
@@ -1248,7 +1248,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 
 - Each BFC has a float context: the list of the margin boxes of its floats.
 - A float goes as high and as far to its side as the rules of section 9.5.1 permit.
-- A line box becomes shorter next to a float. A box that makes a new BFC goes next to the floats or below them.
+- A line box becomes shorter next to a float, or next to its `shape-outside` ("Masks and shapes"). A box that makes a new BFC goes next to the floats or below them.
 - `clear` moves a box below the floats. The height of a BFC root includes its floats.
   A `br` element with `clear` (the property or the attribute of HTML) moves the next line below the floats.
 - The max-content width of a block container has its floats (`float::FloatRun`): the floats in a row add their
@@ -2343,18 +2343,59 @@ lengths with units and percentages.
 The recursive functions (`render::node`, the clip path, and the bounds) call
 `guard::stack_low()`. The XML reader and the copy of an `svg` element have no recursion. `scripts/stack-probe.sh` has the cases `svg-*`.
 
-**`mask-image`.** `mask-image`, `mask-position`, `mask-size`, `mask-repeat`, and the shorthand `mask` parse, also
-with the `-webkit-` prefix. The paint implements one case, which is the usual icon: a box with a background color,
-without a background image, and with an image file as its one mask layer. The store makes an image in the
-background color with the alpha of the file (for an SVG file: a drawing at the size of the tile), and the box shows
-it as its background at the position, the size, and the repeat mode of the mask. The content of the box is not
-masked. With an image file as the mask in each other case (the image failed, the box has a background image, or
-the color is transparent), the background of the box does not show, as for a mask image that failed in other
-browsers. A gradient as a mask and a mask that names an element (`url(#id)`) have no effect: the box shows without
-a mask, and `CSS.supports` is false for them and for a list of two or more layers.
+**The elements `mask` of SVG.** A mask of CSS is in section 6, "Masks and shapes".
 
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
+
+### Masks and shapes
+
+**Masks.** `mask-image`, `mask-position`, `mask-size`, `mask-repeat`, `mask-origin`, `mask-clip`, `mask-composite`,
+`mask-mode`, and the shorthand `mask` are done (CSS Masking 1, section 7), also with the prefix `-webkit-`. The mask
+applies to the box and to all that its stacking context paints. A layer is an image file or a gradient. The values
+`source-over`, `source-in`, `source-out`, and `xor` of `-webkit-mask-composite` become `add`, `intersect`, `subtract`,
+and `exclude`: a mask has only one channel, so the results are the same. The boxes of SVG (`fill-box`, `stroke-box`,
+`view-box`) become the boxes of CSS.
+
+- `Builder::group_mask` makes the items of each layer with the code of the background layers, from the bottom layer to
+  the top layer. The group of the box (`PushEffect`, section 7) has them in its field `mask`. Thus a host draws one
+  group for the filters, the mask, the opacity, and the blend mode, and a host that does not know the field shows the
+  box without the mask.
+- A layer `none` is not there. An image that failed covers nothing: if no layer has an item, the paint does not walk
+  the box. A hit test does not read the mask.
+- An icon needs no group: a box with a background color, without a background image, a border, or content, and with one
+  image file as its mask (`build::tints`). The store makes an image in the background color with the alpha of the file
+  (for an SVG file: a drawing at the size of the tile), and the box shows it as its background.
+- A layer has at most 4096 tiles, and the items of the mask count for the layout limit of the document.
+
+A mask that names an element (`url(#id)`) has no effect: the box shows without that layer, and `CSS.supports` is
+false. `mask-clip: text`, the other operators of `-webkit-mask-composite`, and `mask-border` do not parse.
+
+**Basic shapes.** `crates/gloria/src/shape.rs` has the shapes of `clip-path` and `shape-outside`: `inset()`,
+`rect()`, `xywh()`, `circle()`, `ellipse()`, `polygon()`, `path()`, `shape()`, and the reference boxes. `css/shape.rs`
+is the parser. `Shape::outline` gives a rounded rectangle or a polygon in page coordinates. A path becomes a polygon
+with at most 65536 points, and all its contours are in one polygon (`shape::join`). Two shapes with the same
+structure have values between them (`shape::mix`). In `shape()`, the words `from start`, `from end`, and
+`from origin` of a control point do not parse.
+
+**`shape-outside`.** The lines next to a float go around its shape with `shape-margin` (`FloatShape::extent`,
+`FloatCtx::line_band`). A line asks for the part of the shape between its top and the height of its strut. A line
+whose first word does not fit goes down to the first place with room, in steps of at least one pixel
+(`FloatCtx::next_line`). A box that makes a block formatting context, `clear`, and another float use the margin box.
+The corners of `margin-box` grow with the margin as the specification says; the corners of Chrome do not grow. An
+image as the shape (`url()`, a gradient) does not parse. A shape with more than 4096 points is the margin box. A float in a vertical formatting context has no shape.
+
+**`image-set()`** is in each property with an image, also as `-webkit-image-set()`. The cascade selects the option
+(`style::select_option`): the smallest density that is not less than the density of the device, without the options
+whose `type()` the engine does not decode. The page loads only that file. The computed value keeps all options.
+The density divides the natural size in a background, a mask, and a border image, but not in `list-style-image`.
+`image-set()` in `content` and in `cursor` is not implemented.
+
+**`image-orientation`** has only the value `from-image`: the decoder turns a JPEG file by its Exif data. The value
+`none` does not parse.
+
+The tests are `crates/gloria/tests/masks.rs`, `tests/shapes.rs`, and `a_mask_multiplies_the_group` in
+`crates/gloria-ref/tests/render.rs`.
 
 ### Filters and blend modes
 
@@ -2381,7 +2422,7 @@ false for it. The value is not `none`, so the box is still a stacking context an
 
 **The display list.** A stacking context with effects gets one `PushEffect` group (section 7). The group has the
 filters, the backdrop, the blend mode, and the opacity of the box, in the order of the specifications: the filters
-first, then the clip of `clip-path` (it is around the group), then the opacity, then the blend mode. A stacking context
+first, then the clip of `clip-path` (it is around the group), then the mask, then the opacity, then the blend mode. A stacking context
 without effects gets a group only if one of its boxes has a blend mode: a stacking context is an isolated group
 (Compositing and Blending 1, section 3.2), so the blend mode blends only with the items of the stacking context. The
 blur of `drop-shadow()` is a standard deviation of one half of its length, as for `box-shadow`.
@@ -2613,8 +2654,8 @@ bindings. A document and a dedicated worker have the same interfaces; a worker h
   goes through `js::canvas::picture`, so the bitmap has the origin-clean flag of its source. The image file of a
   `Blob` decodes in a later task, with the decoder and the limits of the images of a page; the work counts as
   steps of that task. `resizeQuality: 'pixelated'` takes the nearest pixel; each other quality is bilinear.
-  `imageOrientation: 'flipY'` turns the rows over. The decoders do not read the orientation of Exif, so
-  `from-image` changes nothing. `premultiplyAlpha` and `colorSpaceConversion` are checked and change nothing: a
+  `imageOrientation: 'flipY'` turns the rows over. The decoder turns a JPEG file by its Exif data, so
+  `from-image` and `none` give the same bitmap. `premultiplyAlpha` and `colorSpaceConversion` are checked and change nothing: a
   bitmap keeps its pixels without premultiplied alpha, and the only color space is sRGB.
 - An `ImageBitmap` is an image source of `drawImage`, `createPattern`, and `createImageBitmap`. A closed bitmap
   throws `InvalidStateError`.
@@ -2880,7 +2921,7 @@ pub enum DisplayItem {
     PopOpacity,
     PushBlur { radius: f32, bounds: Rect },
     PopBlur,
-    PushEffect { bounds: Rect, opacity: f32, filters: Vec<Filter>, blend: BlendMode, backdrop: Option<Box<Backdrop>> },
+    PushEffect { bounds: Rect, opacity: f32, filters: Vec<Filter>, blend: BlendMode, backdrop: Option<Box<Backdrop>>, mask: Option<Box<GroupMask>> },
     PopEffect,
 }
 ```
@@ -2925,22 +2966,25 @@ pub enum DisplayItem {
   `bounds` is the box of the text before the blur. The reference rasterizer uses three box blurs for the Gaussian
   function, and it blurs after the current clip, not before it. A host that cannot blur can draw the group without
   the blur: the shadow is then sharp.
-- `clip-path` makes a clip around all the items of the box and of its descendants. The reference box is always the
-  border box. `inset()`, `circle()`, and `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle
-  with radii of half its size. `polygon()` gives a `PushClipPolygon` with the points in page coordinates. `PopClip`
+- `clip-path` makes a clip around all the items of the box and of its descendants. A box, `inset()`, `circle()`, and
+  `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle with radii of half its size.
+  `polygon()`, `path()`, and `shape()` give a `PushClipPolygon` with the points in page coordinates. `PopClip`
   ends the two kinds of clip. A box with a `clip-path` is a stacking context.
 - `clip: rect()` clips an absolutely positioned box and its descendants (`build::rect_clip`). It makes no stacking
   context, so each positioned descendant that paints in another context gets the clip too. The text for a screen
   reader of many pages uses it.
-- A stacking context with `filter`, `backdrop-filter`, or `mix-blend-mode` is a group: `PushEffect`, its items,
+- A stacking context with `filter`, `backdrop-filter`, `mix-blend-mode`, or a mask is a group: `PushEffect`, its items,
   `PopEffect` (section 6, "Filters and blend modes"). The host does these steps:
   1. It starts a new transparent layer.
   2. If `backdrop` is not `None`: it copies the layer below, applies `backdrop.filters` to the copy, and draws the
      copy into the new layer inside `backdrop.rect` with `backdrop.radii`.
   3. It draws the items of the group into the new layer.
   4. It applies `filters` to the layer, in order.
-  5. It multiplies the layer by `opacity`.
-  6. It composites the layer into the layer below with `blend`, through the clips that are open at the push.
+  5. If `mask` is not `None`: it multiplies the layer by the coverage of the mask. It draws the items of each
+     `MaskLayer` into a transparent layer of its own, takes the alpha value (or the luminance, if `luminance` is
+     true), and combines the layers in the order of the list with `composite`.
+  6. It multiplies the layer by `opacity`.
+  7. It composites the layer into the layer below with `blend`, through the clips that are open at the push.
 
   `paint::Filter` has the functions with lengths in CSS pixels: `Blur` has the standard deviation, and
   `DropShadow` has the offset, the standard deviation, and an sRGB color. `paint::BlendMode` has the 16 blend
@@ -3022,7 +3066,7 @@ Two positioned boxes with the same `z-index` paint in tree order, also if the la
 (an `absolute` box after its siblings). `LayoutBox.order` has that order: the items of a flex container and of a
 grid count in their order after the `order` property.
 A transform has no effect on an inline box (CSS Transforms 1, "transformable element").
-`opacity` less than 1, a transform, a `clip-path`, and a `z-index` on a positioned box make a stacking context.
+`opacity` less than 1, a transform, a `clip-path`, a mask, and a `z-index` on a positioned box make a stacking context.
 
 ### 3D transforms
 
@@ -5498,7 +5542,7 @@ Implemented:
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`;
   bidirectional text with `direction`, `unicode-bidi`, `dir`, `bdi`, `bdo`, and `:dir()` (section 6, "Inline layout").
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
-  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, transforms of two and three dimensions (section 7, "3D transforms"),
+  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, masks, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, transforms of two and three dimensions (section 7, "3D transforms"),
   `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` (section 6, "Filters and blend modes").
 - Transitions and animations of CSS (section 5, "Transitions and animations"; the tests are `crates/gloria/tests/animation.rs`
   and the page `gloria-ref/pages/spinner.html`).
@@ -5519,10 +5563,9 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
   grid, and a table do not break between columns; `orphans` and `widows`).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
-- The parts of filters in the list of section 6, "Filters and blend modes" (`url()`, for example). `mask-image`
-  works only for a box with a background color and an image file as the mask (section 6, "SVG").
-- `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
-  The radii of `inset(... round ...)` have no second list after a `/`.
+- The parts of filters in the list of section 6, "Filters and blend modes" (`url()`, for example), and the parts of masks and
+  shapes in the list of section 6, "Masks and shapes".
+- `clip-path` with `url()`. It does not parse.
 - `transform-box`. It does not parse: the reference box of a transform is the border box.
 - `background-blend-mode`. It does not parse.
 - A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial

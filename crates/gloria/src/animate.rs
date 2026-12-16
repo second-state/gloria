@@ -122,6 +122,8 @@ pub(crate) enum Value {
     Filters(Rc<[FilterFn<f32>]>),
     Visibility(Visibility),
     LineHeight(LineHeight),
+    /// The value of `clip-path` or `shape-outside`.
+    Shape(ShapeValue<LP>),
     /// The value of a property that has no other `Value`: a style that has the value. Two such values have no
     /// values between them.
     Discrete(Whole),
@@ -209,6 +211,7 @@ animate_plain!([f32; 2], Num2);
 animate_plain!(Rc<[TransformOp<LP>]>, Transform);
 animate_plain!(Visibility, Visibility);
 animate_plain!(LineHeight, LineHeight);
+animate_plain!(ShapeValue<LP>, Shape);
 
 /// `column-count`: an integer, or `auto`, which has no values between it and an integer.
 impl Animate for Option<i32> {
@@ -358,6 +361,9 @@ animatable! {
     BoxShadow => box_shadow,
     TextShadow => text_shadow,
     Filter => filter,
+    ClipPath => clip_path,
+    ShapeOutside => shape_outside,
+    ShapeMargin => shape_margin,
     BackdropFilter => backdrop_filter,
     Transform => transform,
     TransformOrigin => transform_origin,
@@ -455,6 +461,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
         (Value::Transform(x), Value::Transform(y)) => Value::Transform(transform_mix(x, y, t)?),
         (Value::Shadows(x), Value::Shadows(y)) => Value::Shadows(shadows_mix(x, y, t)?),
         (Value::Filters(x), Value::Filters(y)) => Value::Filters(filters_mix(x, y, t)?),
+        (Value::Shape(x), Value::Shape(y)) => Value::Shape(crate::shape::mix(x, y, t, &|a, b| lp_mix(a, b, t))?),
         (Value::LineHeight(LineHeight::Number(x)), Value::LineHeight(LineHeight::Number(y))) => Value::LineHeight(LineHeight::Number(lerp(*x, *y, t))),
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
         // `visibility`: the box is visible for the full time when one end is `visible`.

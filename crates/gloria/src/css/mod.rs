@@ -13,6 +13,7 @@ pub(crate) mod invalidate;
 pub mod properties;
 pub mod select;
 pub mod serialize;
+mod shape;
 pub mod sheet;
 pub mod ua;
 pub mod values;

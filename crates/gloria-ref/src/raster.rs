@@ -3,9 +3,9 @@
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
 use gloria::filter::Edge;
 use gloria::host::TextHost;
-use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling, TextFlow};
+use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, GroupMask, Image, ImageId, MaskComposite, Sampling, TextFlow};
 use tiny_skia::{
-    FillRule, FilterQuality, GradientStop, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Shader,
+    FillRule, FilterQuality, GradientStop, Mask, MaskType, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
 };
 
@@ -90,6 +90,8 @@ struct Effect {
     opacity: f32,
     filters: Vec<Filter>,
     blend: BlendMode,
+    /// The coverage of the mask of the group.
+    mask: Option<Mask>,
     /// The transform at the push: the lengths of the filters are in its coordinates.
     transform: Transform,
     /// The clips that are open at the push. They apply to the result of the group, not to its items.
@@ -204,7 +206,7 @@ impl Renderer<'_, '_> {
                 self.blurs.push((*radius, *bounds));
             }
             DisplayItem::PopBlur => self.pop_blur(),
-            DisplayItem::PushEffect { bounds: _, opacity, filters, blend, backdrop } => {
+            DisplayItem::PushEffect { bounds: _, opacity, filters, blend, backdrop, mask } => {
                 let (width, height) = self.size();
                 let mut layer = Pixmap::new(width, height).expect("the size of the base layer is valid");
                 if let Some(backdrop) = backdrop {
@@ -213,7 +215,8 @@ impl Renderer<'_, '_> {
                 self.layers.push(layer);
                 let clips = std::mem::take(&mut self.clips);
                 let opacity = if opacity.is_nan() { 1.0 } else { opacity.clamp(0.0, 1.0) };
-                self.effects.push(Effect { opacity, filters: filters.clone(), blend: *blend, transform: self.transform(), clips });
+                let mask = mask.as_ref().map(|m| self.coverage(m));
+                self.effects.push(Effect { opacity, filters: filters.clone(), blend: *blend, mask, transform: self.transform(), clips });
             }
             DisplayItem::PopEffect => self.pop_effect(),
             _ => {}
@@ -331,9 +334,39 @@ impl Renderer<'_, '_> {
         if !effect.filters.is_empty() {
             filter_layer(&mut group, &effect.filters, effect.transform);
         }
+        if let Some(mask) = &effect.mask {
+            group.apply_mask(mask);
+        }
         let paint = PixmapPaint { opacity: effect.opacity, blend_mode: skia_blend(effect.blend), ..PixmapPaint::default() };
         let below = self.layers.last_mut().expect("a layer");
         below.draw_pixmap(0, 0, group.as_ref(), &paint, Transform::identity(), self.clips.last());
+    }
+
+    /// The coverage of a mask: each layer draws into a picture of its own, without a clip.
+    fn coverage(&mut self, mask: &GroupMask) -> Mask {
+        let (width, height) = self.size();
+        let mut all = Mask::new(width, height).expect("the size of the base layer is valid");
+        for (i, layer) in mask.layers.iter().enumerate() {
+            self.layers.push(Pixmap::new(width, height).expect("the size of the base layer is valid"));
+            for item in &layer.items {
+                self.draw(item);
+            }
+            let picture = self.layers.pop().expect("the layer of the mask");
+            let kind = if layer.luminance { MaskType::Luminance } else { MaskType::Alpha };
+            let top = Mask::from_pixmap(picture.as_ref(), kind);
+            for (d, s) in all.data_mut().iter_mut().zip(top.data()) {
+                let (below, above) = (f32::from(*d) / 255.0, f32::from(*s) / 255.0);
+                let value = match layer.composite {
+                    _ if i == 0 => above,
+                    MaskComposite::Add => above + below - above * below,
+                    MaskComposite::Subtract => above * (1.0 - below),
+                    MaskComposite::Intersect => above * below,
+                    MaskComposite::Exclude => above * (1.0 - below) + below * (1.0 - above),
+                };
+                *d = (value * 255.0).round() as u8;
+            }
+        }
+        all
     }
 
     fn fill(&mut self, path: Option<Path>, paint: &Paint, rule: FillRule) {

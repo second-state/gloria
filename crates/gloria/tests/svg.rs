@@ -321,11 +321,11 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     let all = images(&h);
     let (rect, b) = all.iter().find(|(rect, _)| (rect.x - r.x - 5.0).abs() < 0.01).expect("the tile of the mask");
     assert_eq!((rect.width, rect.height, px(b, 5, 5)), (10.0, 10.0, [255, 0, 0, 128]));
-    // A mask image that failed, and a mask on a box with a background image: the box shows nothing.
-    // A gradient as a mask and a mask that names an element have no effect: the box shows its color.
+    // A mask image that failed: the box shows nothing. The other masks are groups (`tests/masks.rs`), and a mask that
+    // names an element has no effect.
     let rects: Vec<Rect> = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Rect { rect, .. } = i { Some(*rect) } else { None }).collect();
     let has = |id: &str| rects.iter().any(|rect| (rect.x - h.rect(id).x).abs() < 0.01 && rect.width == 20.0);
-    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, false, true, true, false]);
+    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, true, true, true, false]);
     // The mask from the GIF file has the pixels of the file, which are transparent.
     assert_eq!(all.len(), 3);
     let dot = drawing(&h, "d");
@@ -333,7 +333,7 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     // A new color makes a new drawing.
     eval(&mut h, "document.getElementById('a').style.color = 'red'; return 0;");
     assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
-    let supports = "return [CSS.supports('mask-image', 'url(a.svg)'), CSS.supports('-webkit-mask', 'url(a.svg) no-repeat 50% / contain'), CSS.supports('mask', 'red'), CSS.supports('mask-image', 'linear-gradient(red, blue)')];";
+    let supports = "return [CSS.supports('mask-image', 'url(a.svg)'), CSS.supports('-webkit-mask', 'url(a.svg) no-repeat 50% / contain'), CSS.supports('mask', 'red'), CSS.supports('mask-image', 'url(#a)')];";
     assert_eq!(eval(&mut h, supports), "[true,true,false,false]");
     h.page.check_incremental().expect("the incremental update");
 }

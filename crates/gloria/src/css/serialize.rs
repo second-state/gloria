@@ -6,6 +6,7 @@ use super::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackS
 use super::properties::{longhand_names, ItemSyn, LayerSyn, Prop, Sv, Syn};
 use super::values::{parse_color, CssColor, Ctx, Len, LP};
 use crate::geom::Color;
+use crate::shape::{Form, PathCommand, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
 
@@ -613,6 +614,62 @@ fn grid_template(rows: &str, columns: &str, areas: &str) -> Option<String> {
     Some(text)
 }
 
+/// The text of a command of `path()`. The coordinates are numbers.
+fn path_command(command: &PathCommand<LP>) -> String {
+    use PathCommand as C;
+    let one = |l: &LP| number(l.px);
+    let two = |p: &[LP; 2]| format!("{} {}", one(&p[0]), one(&p[1]));
+    match command {
+        C::Move(_, p) => format!("M {}", two(p)),
+        C::Line(_, p) => format!("L {}", two(p)),
+        C::Horizontal(_, x) => format!("H {}", one(x)),
+        C::Vertical(_, y) => format!("V {}", one(y)),
+        C::Cubic(_, p, a, b) => format!("C {} {} {}", two(a), two(b), two(p)),
+        C::SmoothCubic(_, p, b) => format!("S {} {}", two(b), two(p)),
+        C::Quadratic(_, p, a) => format!("Q {} {}", two(a), two(p)),
+        C::SmoothQuadratic(_, p) => format!("T {}", two(p)),
+        C::Arc { to, radii, angle, large, sweep, .. } => {
+            format!("A {} {} {} {} {}", two(radii), number(*angle), u8::from(*large), u8::from(*sweep), two(to))
+        }
+        C::Close => "Z".to_string(),
+    }
+}
+
+fn shape_function(path: &ShapePath<LP>) -> String {
+    use PathCommand as C;
+    let two = |p: &[LP; 2]| format!("{} {}", lp(p[0]), lp(p[1]));
+    let by = |relative: &bool| if *relative { "by" } else { "to" };
+    let commands = path.commands.iter().enumerate().map(|(i, command)| match command {
+        C::Move(_, p) if i == 0 => format!("from {}", two(p)),
+        C::Move(r, p) => format!("move {} {}", by(r), two(p)),
+        C::Line(r, p) => format!("line {} {}", by(r), two(p)),
+        C::Horizontal(r, x) => format!("hline {} {}", by(r), lp(*x)),
+        C::Vertical(r, y) => format!("vline {} {}", by(r), lp(*y)),
+        C::Cubic(r, p, a, b) => format!("curve {} {} with {} / {}", by(r), two(p), two(a), two(b)),
+        C::SmoothCubic(r, p, b) => format!("smooth {} {} with {}", by(r), two(p), two(b)),
+        C::Quadratic(r, p, a) => format!("curve {} {} with {}", by(r), two(p), two(a)),
+        C::SmoothQuadratic(r, p) => format!("smooth {} {}", by(r), two(p)),
+        C::Arc { relative, to, radii, angle, large, sweep } => {
+            let mut text = format!("arc {} {} of {}", by(relative), two(to), lp(radii[0]));
+            if radii[0] != radii[1] {
+                text = format!("{text} {}", lp(radii[1]));
+            }
+            if *sweep {
+                text.push_str(" cw");
+            }
+            if *large {
+                text.push_str(" large");
+            }
+            if *angle != 0.0 {
+                text = format!("{text} rotate {}deg", number(*angle));
+            }
+            text
+        }
+        C::Close => "close".to_string(),
+    });
+    format!("shape({}{})", if path.even_odd { "evenodd " } else { "" }, commands.collect::<Vec<_>>().join(", "))
+}
+
 /// The text of `background` or `mask`. The lists of the layers must have one length.
 fn layers(v: &[&str], mask: bool) -> Option<String> {
     let (color, lists) = if mask { (None, v) } else { (Some(v[0]), &v[1..]) };
@@ -637,8 +694,17 @@ fn layers(v: &[&str], mask: bool) -> Option<String> {
         if get(3) != "repeat" {
             parts.push(get(3).to_string());
         }
-        if !mask {
-            let (origin, clip, attachment) = (get(4), get(5), get(6));
+        let (origin, clip) = (get(4), get(5));
+        if mask {
+            match (origin, clip) {
+                ("border-box", "border-box") => {}
+                ("border-box", "no-clip") => parts.push(clip.to_string()),
+                (origin, clip) if origin == clip => parts.push(clip.to_string()),
+                _ => parts.push(format!("{origin} {clip}")),
+            }
+            parts.extend([(get(6), "add"), (get(7), "match-source")].iter().filter(|(v, initial)| v != initial).map(|(v, _)| v.to_string()));
+        } else {
+            let attachment = get(6);
             if attachment != "scroll" {
                 parts.push(attachment.to_string());
             }
@@ -925,6 +991,15 @@ impl Computed<'_> {
             BgImage::None => "none".to_string(),
             BgImage::Url(u) => format!("url({})", quoted(&(self.url)(u))),
             BgImage::Gradient(g) => self.gradient(g),
+            BgImage::Set(options, _) => {
+                let option = |o: &SetOption| {
+                    let kind = o.kind.as_ref().map_or(String::new(), |k| format!(" type({})", quoted(k)));
+                    // The parser accepts no set in a set.
+                    let image = if matches!(o.image, BgImage::Set(..)) { String::new() } else { self.image(&o.image) };
+                    format!("{image} {}dppx{kind}", number(o.density))
+                };
+                format!("image-set({})", options.iter().map(option).collect::<Vec<_>>().join(", "))
+            }
         }
     }
 
@@ -1003,31 +1078,61 @@ impl Computed<'_> {
         }
     }
 
-    fn clip_path(&self, path: &ClipPath<LP>) -> String {
+    fn shape(&self, shape: &ShapeValue<LP>, default: ShapeBox) -> String {
+        let Some(shape) = shape else { return "none".to_string() };
         let point = |p: &[LP; 2]| format!("{} {}", lp(p[0]), lp(p[1]));
         let radius = |r: &ShapeRadius<LP>| match r {
             ShapeRadius::ClosestSide => "closest-side".to_string(),
             ShapeRadius::FarthestSide => "farthest-side".to_string(),
             ShapeRadius::Length(l) => lp(*l),
         };
-        match path {
-            ClipPath::None => "none".to_string(),
-            ClipPath::Inset(edges, radii) => {
-                let text = |v: &[LP; 4]| {
+        let function = |name: &str, radii: &[&ShapeRadius<LP>], at: &[LP; 2]| {
+            let mut parts = Vec::new();
+            if radii.iter().any(|r| **r != ShapeRadius::ClosestSide) {
+                parts.extend(radii.iter().map(|r| radius(r)));
+            }
+            if *at != [LP::percent(0.5); 2] {
+                parts.push(format!("at {}", point(at)));
+            }
+            format!("{name}({})", parts.join(" "))
+        };
+        let form = match &shape.form {
+            Form::Box => String::new(),
+            Form::Inset(edges, radii) => {
+                let text = |v: [LP; 4]| {
                     let v = v.map(lp);
                     sides(&v.each_ref().map(String::as_str))
                 };
-                let radii = text(radii);
-                if radii == "0px" { format!("inset({})", text(edges)) } else { format!("inset({} round {radii})", text(edges)) }
+                let (x, y) = (text(radii.map(|r| r[0])), text(radii.map(|r| r[1])));
+                let round = match () {
+                    _ if x != y => format!(" round {x} / {y}"),
+                    _ if x != "0px" => format!(" round {x}"),
+                    _ => String::new(),
+                };
+                format!("inset({}{round})", text(*edges))
             }
-            ClipPath::Circle(ShapeRadius::ClosestSide, at) => format!("circle(at {})", point(at)),
-            ClipPath::Circle(r, at) => format!("circle({} at {})", radius(r), point(at)),
-            ClipPath::Ellipse(ShapeRadius::ClosestSide, ShapeRadius::ClosestSide, at) => format!("ellipse(at {})", point(at)),
-            ClipPath::Ellipse(x, y, at) => format!("ellipse({} {} at {})", radius(x), radius(y), point(at)),
-            ClipPath::Polygon(points, even_odd) => {
+            Form::Circle(r, at) => function("circle", &[r], at),
+            Form::Ellipse(x, y, at) => function("ellipse", &[x, y], at),
+            Form::Polygon(points, even_odd) => {
                 let points: Vec<String> = points.iter().map(point).collect();
                 format!("polygon({}{})", if *even_odd { "evenodd, " } else { "" }, points.join(", "))
             }
+            Form::Path(path) if path.shape => shape_function(path),
+            Form::Path(path) => {
+                let commands: Vec<String> = path.commands.iter().map(path_command).collect();
+                format!("path({}{})", if path.even_odd { "evenodd, " } else { "" }, quoted(&commands.join(" ")))
+            }
+        };
+        let area = match shape.area {
+            ShapeBox::Margin => "margin-box",
+            ShapeBox::Border => "border-box",
+            ShapeBox::Padding => "padding-box",
+            ShapeBox::Content => "content-box",
+        };
+        match () {
+            _ if form.is_empty() => area.to_string(),
+            _ if shape.area == default => form,
+            _ => format!("{form} {area}"),
         }
     }
 
@@ -1077,6 +1182,10 @@ impl Computed<'_> {
             P::MaskPosition => list(&s.mask_position, position),
             P::MaskSize => list(&s.mask_size, |v| self.size(v)),
             P::MaskRepeat => list(&s.mask_repeat, |r| repeat_text(r.x, r.y)),
+            P::MaskOrigin => list(&s.mask_origin, |v| kw(v)),
+            P::MaskClip => list(&s.mask_clip, |v| kw(v)),
+            P::MaskComposite => list(&s.mask_composite, |v| kw(v)),
+            P::MaskMode => list(&s.mask_mode, |v| kw(v)),
             P::TextDecorationLine => decor_text(s.text_decoration_line),
             P::VerticalAlign => match s.vertical_align {
                 VerticalAlign::Length(l) => lp(l),
@@ -1101,7 +1210,9 @@ impl Computed<'_> {
             P::GridColumnStart => grid_line_text(&s.grid_column_start),
             P::GridColumnEnd => grid_line_text(&s.grid_column_end),
             P::OutlineStyle => kw(&s.outline_style),
-            P::ClipPath => self.clip_path(&s.clip_path),
+            P::ClipPath => self.shape(&s.clip_path, ShapeBox::Border),
+            P::ShapeOutside => self.shape(&s.shape_outside, ShapeBox::Margin),
+            P::ShapeMargin => lp(s.shape_margin),
             P::Content => match &s.content {
                 Content::Normal => "normal".to_string(),
                 Content::None => "none".to_string(),

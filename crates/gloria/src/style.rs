@@ -4,6 +4,7 @@ pub use crate::css::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntr
 use crate::css::properties::Sv;
 use crate::css::values::{CalcBasis, CssColor, Ctx, Len, LP};
 use crate::geom::{Color, Edges};
+pub use crate::shape::ShapeValue;
 pub use crate::paint::BorderStyle;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -227,6 +228,8 @@ keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere =
 keywords!(LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" });
 // There is no dictionary for hyphenation: `auto` is `manual`.
 keywords!(Hyphens { None = "none", Manual = "manual" | "auto" });
+// The decoder turns a JPEG file by its Exif orientation. The value `none` is not implemented.
+keywords!(ImageOrientation { FromImage = "from-image" });
 keywords!(ImageRendering {
     Auto = "auto", Smooth = "smooth", HighQuality = "high-quality", Pixelated = "pixelated",
     CrispEdges = "crisp-edges" | "-webkit-optimize-contrast" | "-moz-crisp-edges",
@@ -264,7 +267,10 @@ keywords!(BreakInside { Auto = "auto", Avoid = "avoid" | "avoid-column", Other =
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
 keywords!(BorderRepeat { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" });
 // `Text` is only a value of `background-clip`.
-keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box", Text = "text" });
+// `Text` is for `background-clip`, and `NoClip` is for `mask-clip`.
+keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box", Text = "text", NoClip = "no-clip" });
+keywords!(MaskMode { MatchSource = "match-source", Alpha = "alpha", Luminance = "luminance" });
+keywords!(MaskComposite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
@@ -846,11 +852,61 @@ pub enum BgImage {
     None,
     Url(String),
     Gradient(Rc<Gradient>),
+    /// `image-set()`: the options, and the index of the option that the device uses.
+    Set(Rc<[SetOption]>, usize),
+}
+
+/// One option of `image-set()`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetOption {
+    /// An image that is not a set and not `none`.
+    pub image: BgImage,
+    /// The pixels of the image for each CSS pixel.
+    pub density: f32,
+    /// The MIME type of `type()`.
+    pub kind: Option<String>,
+}
+
+impl BgImage {
+    /// The image that the device shows, and its pixel density.
+    pub fn used(&self) -> (&BgImage, f32) {
+        match self {
+            BgImage::Set(options, i) => options.get(*i).filter(|o| o.density > 0.0).map_or((&BgImage::None, 1.0), |o| (&o.image, o.density)),
+            image => (image, 1.0),
+        }
+    }
+
+    /// The URL of the image that the device shows, if it is an image of a URL. A URL that is only a fragment names
+    /// an element of the document, not an image.
+    pub fn url(&self) -> Option<&str> {
+        match self.used().0 {
+            BgImage::Url(u) if !u.starts_with('#') => Some(u),
+            _ => None,
+        }
+    }
+}
+
+/// The index of the option of `image-set()` for a device (CSS Images 4, section 2.5): the option with the smallest
+/// density that is not less than the density of the device, or the option with the largest density. An option with a
+/// type that the engine does not decode does not count. An index after the end: there is no option.
+fn select_option(options: &[SetOption], dppx: f32) -> usize {
+    let known = |o: &SetOption| {
+        o.kind.as_deref().is_none_or(|k| matches!(k.to_ascii_lowercase().as_str(), "image/png" | "image/apng" | "image/jpeg" | "image/gif" | "image/bmp" | "image/webp" | "image/svg+xml"))
+    };
+    let mut best: Option<(usize, f32)> = None;
+    for (i, o) in options.iter().enumerate().filter(|(_, o)| known(o)) {
+        let better = best.is_none_or(|(_, d)| if d < dppx { o.density > d } else { o.density < d && o.density >= dppx });
+        if better {
+            best = Some((i, o.density));
+        }
+    }
+    best.map_or(options.len(), |(i, _)| i)
 }
 
 impl FromSv for BgImage {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BgImage> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<BgImage> {
         match sv {
+            Sv::Image(BgImage::Set(options, _)) => Some(BgImage::Set(options.clone(), select_option(options, ctx.dppx))),
             Sv::Image(i) => Some(i.clone()),
             _ => None,
         }
@@ -965,45 +1021,6 @@ impl FromSv for Rc<[Shadow]> {
             ),
             _ => None,
         }
-    }
-}
-
-/// A radius of `circle()` or `ellipse()`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ShapeRadius<L> {
-    ClosestSide,
-    FarthestSide,
-    Length(L),
-}
-
-/// The value of `clip-path`: a basic shape in the border box.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ClipPath<L> {
-    None,
-    /// The distances from the top, right, bottom, and left edges, and the radii of the four corners.
-    Inset([L; 4], [L; 4]),
-    Circle(ShapeRadius<L>, [L; 2]),
-    Ellipse(ShapeRadius<L>, ShapeRadius<L>, [L; 2]),
-    /// The points, and true for the fill rule `evenodd`.
-    Polygon(Vec<[L; 2]>, bool),
-}
-
-impl FromSv for ClipPath<LP> {
-    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ClipPath<LP>> {
-        let Sv::ClipPath(path) = sv else { return None };
-        let lp = |l: &Len| l.to_lp(ctx);
-        let radius = |r: &ShapeRadius<Len>| match r {
-            ShapeRadius::ClosestSide => ShapeRadius::ClosestSide,
-            ShapeRadius::FarthestSide => ShapeRadius::FarthestSide,
-            ShapeRadius::Length(l) => ShapeRadius::Length(lp(l)),
-        };
-        Some(match path {
-            ClipPath::None => ClipPath::None,
-            ClipPath::Inset(edges, radii) => ClipPath::Inset(edges.each_ref().map(lp), radii.each_ref().map(lp)),
-            ClipPath::Circle(r, at) => ClipPath::Circle(radius(r), at.each_ref().map(lp)),
-            ClipPath::Ellipse(rx, ry, at) => ClipPath::Ellipse(radius(rx), radius(ry), at.each_ref().map(lp)),
-            ClipPath::Polygon(points, even_odd) => ClipPath::Polygon(points.iter().map(|p| p.each_ref().map(lp)).collect(), *even_odd),
-        })
     }
 }
 
@@ -1560,6 +1577,7 @@ pub struct ComputedStyle {
     pub text_shadow: Rc<[Shadow]>,
     pub interpolate_size: InterpolateSize,
     pub image_rendering: ImageRendering,
+    pub image_orientation: ImageOrientation,
     pub aspect_ratio: AspectRatio,
     pub unicode_bidi: UnicodeBidi,
 
@@ -1738,11 +1756,15 @@ pub struct RarerStyle {
     pub border_image_width: [BorderImageEdge; 4],
     pub border_image_outset: [BorderImageEdge; 4],
     pub border_image_repeat: (BorderRepeat, BorderRepeat),
-    /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
+    /// The mask layers (`paint::build`, `Builder::group_mask`). The first layer is the top layer.
     pub mask_image: Layers<BgImage>,
     pub mask_position: Layers<[LP; 2]>,
     pub mask_size: Layers<BgSize>,
     pub mask_repeat: Layers<BgRepeat>,
+    pub mask_origin: Layers<BgBox>,
+    pub mask_clip: Layers<BgBox>,
+    pub mask_composite: Layers<MaskComposite>,
+    pub mask_mode: Layers<MaskMode>,
     /// `column-count`. `None` is `auto`.
     pub column_count: Option<i32>,
     /// `column-width`: `auto` or a length.
@@ -1761,7 +1783,9 @@ pub struct RarerStyle {
     pub grid_row_end: GridLine,
     pub grid_column_start: GridLine,
     pub grid_column_end: GridLine,
-    pub clip_path: ClipPath<LP>,
+    pub clip_path: ShapeValue<LP>,
+    pub shape_outside: ShapeValue<LP>,
+    pub shape_margin: LP,
     pub clip: ClipRect,
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
@@ -1826,6 +1850,7 @@ fn images_bytes(layers: &Layers<BgImage>) -> usize {
 fn image_bytes(image: &BgImage) -> usize {
     match image {
         BgImage::Url(url) => url.capacity(),
+        BgImage::Set(options, _) => part(options, options.iter().map(|o| std::mem::size_of::<SetOption>() + image_bytes(&o.image) + o.kind.as_ref().map_or(0, String::capacity)).sum()),
         // The style sheet owns the gradient.
         _ => 0,
     }
@@ -1908,16 +1933,17 @@ impl RarerStyle {
             _ => 0,
         };
         let counters = |l: &CounterList| part(l, l.iter().map(|(n, _)| std::mem::size_of::<(String, i32)>() + n.capacity()).sum());
-        let clip = match &self.clip_path {
-            ClipPath::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
-            _ => 0,
-        };
         let areas = &self.grid_template_areas;
-        clip
+        crate::shape::bytes(&self.clip_path)
+            + crate::shape::bytes(&self.shape_outside)
             + images_bytes(&self.mask_image)
             + layers_bytes(&self.mask_position)
             + layers_bytes(&self.mask_size)
             + layers_bytes(&self.mask_repeat)
+            + layers_bytes(&self.mask_origin)
+            + layers_bytes(&self.mask_clip)
+            + layers_bytes(&self.mask_composite)
+            + layers_bytes(&self.mask_mode)
             + image_bytes(&self.border_image_source)
             + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
             + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
@@ -2001,6 +2027,10 @@ impl ComputedStyle {
             mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
             mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             mask_repeat: Layers::one(BgRepeat::REPEAT),
+            mask_origin: Layers::one(BgBox::BorderBox),
+            mask_clip: Layers::one(BgBox::BorderBox),
+            mask_composite: Layers::one(MaskComposite::Add),
+            mask_mode: Layers::one(MaskMode::MatchSource),
             column_count: None,
             column_width: Size::Auto,
             column_rule_width: 3.0,
@@ -2017,7 +2047,9 @@ impl ComputedStyle {
             grid_row_end: GridLine::Auto,
             grid_column_start: GridLine::Auto,
             grid_column_end: GridLine::Auto,
-            clip_path: ClipPath::None,
+            clip_path: None,
+            shape_outside: None,
+            shape_margin: LP::ZERO,
             clip: None,
             counter_reset: Rc::from(Vec::new()),
             counter_increment: Rc::from(Vec::new()),
@@ -2176,6 +2208,7 @@ impl ComputedStyle {
             text_shadow: Rc::from(Vec::new()),
             interpolate_size: InterpolateSize::NumericOnly,
             image_rendering: ImageRendering::Auto,
+            image_orientation: ImageOrientation::FromImage,
             aspect_ratio: AspectRatio { auto: true, ratio: None },
             unicode_bidi: UnicodeBidi::Normal,
             color: Color::BLACK,
@@ -2234,6 +2267,7 @@ impl ComputedStyle {
             color: parent.color,
             text_shadow: parent.text_shadow.clone(),
             image_rendering: parent.image_rendering,
+            image_orientation: parent.image_orientation,
             font_family: parent.font_family.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -2334,7 +2368,7 @@ impl ComputedStyle {
             let same_image = image(self) == image(new);
             let (to, from) = (&mut *s.rare.rarer, &*new.rarer);
             copy!(to from
-                mask_image mask_position mask_size mask_repeat clip_path clip
+                mask_image mask_position mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
                 border_image_slice border_image_width border_image_outset border_image_repeat
                 column_rule_width column_rule_style column_rule_color
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
@@ -2383,14 +2417,8 @@ impl ComputedStyle {
     /// Calls `f` with the URL of each image that the style shows: the background, the border, the list marker, and
     /// the images of `content`.
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
-        for image in self.background_image.0.iter().chain([&self.list_style_image, &self.border_image_source]) {
-            if let BgImage::Url(u) = image {
-                f(u);
-            }
-        }
-        // A mask that names an element of the document is not an image.
-        if let BgImage::Url(u) = &self.mask_image.0[0] {
-            if !u.starts_with('#') {
+        for image in self.background_image.0.iter().chain(self.mask_image.0.iter()).chain([&self.list_style_image, &self.border_image_source]) {
+            if let Some(u) = image.url() {
                 f(u);
             }
         }
@@ -2497,10 +2525,10 @@ impl ComputedStyle {
             && !self.has_filter()
             && self.mix_blend_mode == crate::paint::BlendMode::Normal
             && self.isolation == Isolation::Auto
-            && matches!(self.clip_path, ClipPath::None)
+            && self.clip_path.is_none()
             && self.clip.is_none()
             && !self.clips_overflow()
-            && self.mask_image.0.iter().all(|i| matches!(i, BgImage::None))
+            && !self.has_mask()
     }
 
     /// Records if the parent in the flat tree makes a space for its children. An element with `display: contents`
@@ -2534,12 +2562,18 @@ impl ComputedStyle {
     pub(crate) fn stacks(&self, inline: bool) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
-            || !matches!(self.clip_path, ClipPath::None)
+            || self.clip_path.is_some()
             || ((self.has_transform() || self.makes_space() || (self.in_space && self.backface_visibility == BackfaceVisibility::Hidden)) && !inline)
             || self.position == Position::Fixed
             || self.has_filter()
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
             || self.isolation == Isolation::Isolate
+            || self.has_mask()
+    }
+
+    /// True if a layer of `mask-image` is not `none`.
+    pub fn has_mask(&self) -> bool {
+        self.mask_image.0.iter().any(|i| !matches!(i, BgImage::None))
     }
 
     /// True if a box with this style is the containing block of its descendants with `position: absolute` and
