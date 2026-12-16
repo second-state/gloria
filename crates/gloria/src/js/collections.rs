@@ -1108,6 +1108,22 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "scroll-margin-right" => px(s.scroll_margin_right),
         "scroll-margin-bottom" => px(s.scroll_margin_bottom),
         "scroll-margin-left" => px(s.scroll_margin_left),
+        "contain" => s.contain.text(),
+        "content-visibility" => return kw(&s.content_visibility),
+        "contain-intrinsic-width" | "contain-intrinsic-height" => {
+            let v = if name == "contain-intrinsic-width" { s.contain_intrinsic_width } else { s.contain_intrinsic_height };
+            let length = v.length.map_or("none".to_string(), px);
+            if v.auto { format!("auto {length}") } else { length }
+        }
+        "will-change" => crate::css::serialize::names_text(&s.will_change.names),
+        "overflow-clip-margin" => {
+            let m = s.overflow_clip_margin;
+            match (m.edge, m.distance) {
+                (crate::style::BgBox::PaddingBox, d) => px(d),
+                (edge, 0.0) => return kw(&edge),
+                (edge, d) => format!("{} {}", kw(&edge)?, px(d)),
+            }
+        }
         "clip" => s.clip.map_or("auto".to_string(), |edges| {
             let edge = |e: Option<f32>| e.map_or("auto".to_string(), |v| lp_text(crate::css::values::LP::px(v)));
             format!("rect({})", edges.map(edge).join(", "))

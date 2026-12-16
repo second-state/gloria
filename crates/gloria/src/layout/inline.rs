@@ -1505,7 +1505,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 // The baseline of an inline-block is its last line, unless it clips or has no line.
                 let own_baseline = frag
                     .as_box()
-                    .filter(|bf| !bf.style.clips_overflow() && !matches!(ab.kind, BoxKind::Replaced(_)))
+                    .filter(|bf| !bf.style.scrolls() && !matches!(ab.kind, BoxKind::Replaced(_)))
                     .and_then(|bf| bf.last_baseline)
                     .map(|v| v + dims.margin.top)
                     .unwrap_or(h);

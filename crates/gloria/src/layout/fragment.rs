@@ -6,7 +6,7 @@ use std::cell::Cell;
 use crate::host::FontId;
 use crate::matrix::Matrix4;
 use crate::paint::ImageId;
-use crate::style::{Bullet, ComputedStyle};
+use crate::style::{Bullet, ComputedStyle, Contain, Overflow};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -257,8 +257,16 @@ impl Fragment {
         }
         if let FragKind::Box(b) = &mut self.kind {
             b.overflow = all;
-            if b.style.clips_overflow() {
+            // The content that the box clips, and the content of a box with containment, is not in the scrollable
+            // overflow of the boxes around it.
+            if b.style.scrolls() || b.style.containment(b.inline).has(Contain::LAYOUT | Contain::PAINT) {
                 return own;
+            }
+            if b.style.overflow_x == Overflow::Clip {
+                (all.x, all.width) = (own.x, own.width);
+            }
+            if b.style.overflow_y == Overflow::Clip {
+                (all.y, all.height) = (own.y, own.height);
             }
         }
         all

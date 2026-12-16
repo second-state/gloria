@@ -2479,6 +2479,22 @@ pub trait DomTree {
         let root = self.root_element() == Some(n);
         self.style(n).is_some_and(|s| s.contains_fixed(root, node(self.vm(), n).inline_box))
     }
+    /// The same for the boxes with `position: absolute` (`ComputedStyle::contains_absolute`).
+    fn contains_absolute(&self, n: NodeId) -> bool {
+        let root = self.root_element() == Some(n);
+        self.style(n).is_some_and(|s| s.contains_absolute(root, node(self.vm(), n).inline_box))
+    }
+    /// True if an element around the node does not show its content (`content-visibility: hidden`).
+    fn is_skipped(&self, n: NodeId) -> bool {
+        let mut at = self.flat_parent_element(n);
+        while let Some(p) = at {
+            if self.style(p).is_some_and(|s| s.skips_content(s.display.is_inline_box())) {
+                return true;
+            }
+            at = self.flat_parent_element(p);
+        }
+        false
+    }
     /// The style of a node whose box can have a transform: each box that is not an inline box (CSS Transforms 1,
     /// "transformable element").
     fn transformable_style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>> {

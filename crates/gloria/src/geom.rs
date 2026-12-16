@@ -145,6 +145,11 @@ impl Radii {
         }
         if f < 1.0 { Radii(r.map(|(x, y)| (x * f, y * f))) } else { *self }
     }
+    /// The radii of a rectangle that is larger by `d` on each side. A sharp corner stays sharp.
+    pub fn grow(&self, d: f32) -> Radii {
+        let f = |r: f32| if r > 0.0 { (r + d).max(0.0) } else { 0.0 };
+        Radii(self.0.map(|(x, y)| (f(x), f(y))))
+    }
     /// The radii of a rectangle that is inside this one by the edges.
     pub fn shrink(&self, e: &Edges) -> Radii {
         let f = |r: (f32, f32), dx: f32, dy: f32| ((r.0 - dx).max(0.0), (r.1 - dy).max(0.0));

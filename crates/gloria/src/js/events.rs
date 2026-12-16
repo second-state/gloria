@@ -1142,6 +1142,15 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
 /// `$.focus(el)` and `$.blur(el)`.
 fn internal_focus(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = super::this_el(vm, arg(args, 0))?;
+    // The content that `content-visibility: hidden` skips does not get the focus. The styles can be old: a script
+    // shows the content and gives it the focus in one task.
+    super::node::count_ancestors(vm, el)?;
+    if vm.is_skipped(el) {
+        super::with_core(vm, |vm, c| c.update_layout(vm));
+        if vm.is_skipped(el) {
+            return Ok(Value::UNDEFINED);
+        }
+    }
     if let Some(el) = focus_target(vm, el) {
         set_focus(vm, Some(el), false)?;
     }

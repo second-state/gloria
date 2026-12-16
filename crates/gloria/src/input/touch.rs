@@ -317,7 +317,7 @@ impl Page {
                 if applies && s.touch_action.0 & direction == 0 {
                     return false;
                 }
-                if s.clips_overflow() {
+                if s.scrolls() {
                     return true;
                 }
             }

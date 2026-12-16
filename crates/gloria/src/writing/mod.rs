@@ -296,6 +296,10 @@ pub fn logical_style(style: &Rc<ComputedStyle>, mode: Mode) -> Rc<ComputedStyle>
     (s.min_width, s.min_height) = (p.min_height, p.min_width);
     (s.max_width, s.max_height) = (p.max_height, p.max_width);
     (s.overflow_x, s.overflow_y) = (p.overflow_y, p.overflow_x);
+    // Most boxes have the initial values: a change would copy the group.
+    if p.contain_intrinsic_width != p.contain_intrinsic_height {
+        (s.contain_intrinsic_width, s.contain_intrinsic_height) = (p.contain_intrinsic_height, p.contain_intrinsic_width);
+    }
     s.aspect_ratio.ratio = p.aspect_ratio.ratio.map(|r| 1.0 / r);
     // The first length of `border-spacing` is the horizontal distance.
     s.border_spacing = [p.border_spacing[1], p.border_spacing[0]];

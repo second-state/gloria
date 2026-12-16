@@ -1213,7 +1213,7 @@ fn column_span<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, tracks: &[Track], (st
         min_content
     } else if let Some(m) = definite(s.min_width) {
         m
-    } else if s.min_width.needs_base() || s.clips_overflow() || !has_content_minimum(tracks, start, end) {
+    } else if s.min_width.needs_base() || s.scrolls() || !has_content_minimum(tracks, start, end) {
         mbp
     } else {
         min_content
@@ -1350,7 +1350,7 @@ fn row_span(item: &Item, tracks: &[Track], (start, end): (usize, usize)) -> Span
         height
     } else if let Some(m) = definite(s.min_height) {
         m
-    } else if s.min_height.needs_base() || s.clips_overflow() || !has_content_minimum(tracks, start, end) {
+    } else if s.min_height.needs_base() || s.scrolls() || !has_content_minimum(tracks, start, end) {
         mbp
     } else {
         height
@@ -1402,7 +1402,7 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
     };
     let width = match (forced, cx.ratio(b)) {
         (Some(h), Some(ratio)) if width_from_height(container, b) => {
-            let least = if s.clips_overflow() || !s.min_width.is_auto() { 0.0 } else { cx.intrinsic_in(b, forced).0 };
+            let least = if s.scrolls() || !s.min_width.is_auto() { 0.0 } else { cx.intrinsic_in(b, forced).0 };
             cx.clamp_width(b, ratio.width(h, &dims).max(least), area_w, &dims)
         }
         _ => item_width(cx, container, item, cb, &dims),
@@ -1531,7 +1531,7 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
     // Layout 1, section 7.2.1).
     let percent = percent_rows(style) || style.row_gap.has_percent();
     let mut row_gap = row_gap;
-    let content_h = definite_h.unwrap_or_else(|| cx.content_height(style, height, total(&rows), cb.height, &dims));
+    let content_h = definite_h.unwrap_or_else(|| cx.content_height(b, height, total(&rows), cb.height, &dims));
     if height.base(definite_h).is_none() && percent {
         row_gap = style.row_gap.resolve(content_h);
         rows = make_tracks(&row_defs, &grid.collapsed[ROW], Some(content_h), row_gap);

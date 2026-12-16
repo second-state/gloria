@@ -239,10 +239,8 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
         let mut cur = vm.flat_parent_element(at);
         while let Some(p) = cur {
             let found = match position {
-                Position::Fixed | Position::Absolute => {
-                    vm.contains_fixed(p)
-                        || position == Position::Absolute && vm.style(p).is_some_and(|s| s.is_positioned())
-                }
+                Position::Fixed => vm.contains_fixed(p),
+                Position::Absolute => vm.contains_absolute(p),
                 _ => true,
             };
             if found {
@@ -374,6 +372,30 @@ fn contains_fixed(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::bool(vm.contains_fixed(el)))
 }
 
+/// `$.checkVisibility(el, opacity, visibility)`: true if the element has a box and no element around it skips its
+/// content (CSSOM View, `checkVisibility`). `opacity` also asks for an opacity that is not zero, and `visibility` for
+/// `visibility: visible`. The engine never skips the content of `content-visibility: auto`.
+fn check_visibility(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let (opacity, visibility) = (arg(args, 1) == Value::TRUE, arg(args, 2) == Value::TRUE);
+    with_core(vm, |vm, c| c.update_layout(vm));
+    super::node::count_ancestors(vm, el)?;
+    let mut visible = vm.is_connected(el)
+        && vm.style(el).is_some_and(|s| s.display != crate::style::Display::Contents && (!visibility || s.visibility == crate::style::Visibility::Visible))
+        && !vm.is_skipped(el);
+    let mut at = Some(el);
+    while let Some(n) = at.filter(|_| visible) {
+        visible = vm.style(n).is_some_and(|s| s.display != crate::style::Display::None && (!opacity || s.opacity != 0.0));
+        let parent = vm.flat_parent_element(n);
+        // The content of a closed `details` element has no boxes.
+        if parent.is_some_and(|p| vm.is_html(p, "details") && !vm.has_attr(p, "open")) && !crate::input::focus::is_details_summary(vm, n) {
+            visible = false;
+        }
+        at = parent;
+    }
+    Ok(Value::bool(visible))
+}
+
 /// `$.scroll(el)` and `$.setScroll(el, x, y)`: the scroll offset of a scroll container.
 fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -456,7 +478,7 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     while let Some(p) = cur {
         cur = vm.flat_parent_element(p);
         let Some(style) = vm.style(p).cloned() else { continue };
-        if !style.clips_overflow() {
+        if !style.scrolls() {
             continue;
         }
         let Some(port) = with_core(vm, |vm, c| c.snapport(vm, Some(p), &style)).flatten() else { continue };
@@ -487,7 +509,7 @@ fn set_scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         // An element that is not a scroll container keeps the offset zero.
         let steps = with_core(vm, |vm, c| {
             c.update_layout(vm);
-            if vm.style(el).is_some_and(|s| s.clips_overflow()) { c.move_scroll(vm, Some(el), Point::new(x, y), behavior, intent) } else { 0 }
+            if vm.style(el).is_some_and(|s| s.scrolls()) { c.move_scroll(vm, Some(el), Point::new(x, y), behavior, intent) } else { 0 }
         });
         vm.tick(steps.unwrap_or(0))?;
     }
@@ -606,6 +628,9 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     fn walk(vm: &Vm, n: NodeId, out: &mut String, block: &dyn Fn(Display) -> bool) -> bool {
         if crate::guard::stack_low() {
             return false;
+        }
+        if vm.style(n).is_some_and(|s| s.skips_content(s.display.is_inline_box())) {
+            return true;
         }
         let host = vm.is_element(n) && vm.shadow_root(n).is_some();
         let mut last_block = None;
@@ -824,6 +849,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("rect", 1, rect),
         ("rects", 1, rects),
         ("containsFixed", 1, contains_fixed),
+        ("checkVisibility", 3, check_visibility),
         ("scroll", 1, scroll),
         ("setScroll", 3, set_scroll),
         ("scrollArea", 1, scroll_area),

@@ -910,7 +910,7 @@ impl Page {
 - `InputEvent::Wheel { x, y, dx, dy }` scrolls the deepest scroll container at the place that can move in the
   direction: the open list of a `select`, the text of a text control, an element with `overflow`, or the
   viewport. A positive `dy` scrolls down. The numbers are CSS pixels. A script can cancel the `wheel` event.
-- A box with `overflow: hidden` or `overflow: clip` does not scroll for the user. A script can scroll a box with
+- A box with `overflow: hidden` or `overflow: clip` does not scroll for the user. A script can scroll only a box with
   `overflow: hidden`.
 - The drag of a finger scrolls with the same rules (section 4.1). It moves on one axis, and it keeps its scroll
   container until the finger leaves the screen. The host does the inertia with `Wheel` events.

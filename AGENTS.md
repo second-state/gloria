@@ -602,6 +602,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and needs no group. `shape.rs` has the shapes of `clip-path` and `shape-outside`, and `css/shape.rs` is their parser.
   New code that reads the image of a property matches `BgImage::used()` (the option of an `image-set()`), and
   `BgImage::url()` for a file. A new loop over the lines next to a float uses `FloatCtx::line_band`.
+- Containment is done: `contain`, `content-visibility`, `contain-intrinsic-size`, `will-change`, and `overflow-clip-margin`
+  (`docs/browser-design.md`, section 6, "Containment"; tests: `crates/gloria/tests/containment.rs`).
+  `ComputedStyle::containment` is the one function that gives the containment of a box, and `LayoutCx::contained` gives
+  the size in place of the content. New code that finds a size from the content reads `contained`. New code that asks
+  for a scroll container uses `ComputedStyle::scrolls`; `clips_overflow` is true for `overflow: clip` too.
+  `content-visibility: auto` never skips the content.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the

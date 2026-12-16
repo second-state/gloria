@@ -51,18 +51,21 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     let mut body = cx.layout_box(content, content_w, inner_cb, height.map(|h| (h - extra).max(0.0)));
     let used = match height {
         Some(h) => (h - extra).max(0.0),
-        None => (cx.content_height(style, box_height, body.rect.height + extra, cb.height, &dims) - extra).max(0.0),
+        None => (cx.content_height(b, box_height, body.rect.height + extra, cb.height, &dims) - extra).max(0.0),
     };
     if used > body.rect.height && content.kind != BoxKind::Block {
         // `min-height` makes the box higher: a flex container and a grid align their content in the new height.
         cx.abs.truncate(mark);
         body = cx.layout_box(content, content_w, inner_cb, Some(used));
     }
+    // With size containment the legend does not make the box higher.
+    let height = cx.contained(b).1.map(|_| cx.content_height(b, box_height, 0.0, cb.height, &dims) + dims.bp_v()).filter(|_| height.is_none());
     dims.border.top = space;
     (body.rect.x, body.rect.y) = (dims.content_x(), dims.content_y());
     cx.shift_abs(mark, body.rect.x, body.rect.y);
 
     let mut frag = cx.make_box(b, GSize::new(content_w, used), &dims, "fieldset");
+    frag.rect.height = height.unwrap_or(frag.rect.height);
     if let Some(bf) = frag.as_box_mut() {
         bf.content = BoxContent::Fieldset(at);
         let inner = body.as_box();

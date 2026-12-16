@@ -58,7 +58,8 @@ pub struct Placed {
 pub fn establishes_bfc(b: &LayoutBox) -> bool {
     let s = &b.style;
     b.kind != BoxKind::Block
-        || s.clips_overflow()
+        || s.scrolls()
+        || s.containment(false).has(Contain::LAYOUT | Contain::PAINT)
         || b.control.is_some()
         || b.fieldset != Fieldset::No
         || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption | Display::RubyText)
@@ -118,7 +119,7 @@ impl<'a> LayoutCx<'a> {
             _ => false,
         };
         // A box with `aspect-ratio` has a height from its width.
-        if !zero(s.height) || !zero(s.min_height) || s.aspect_ratio.ratio.is_some() {
+        if !zero(s.height) || !zero(s.min_height) || s.aspect_ratio.ratio.is_some() || self.contained(b).1.is_some_and(|h| h > 0.0) {
             return false;
         }
         b.children.iter().all(|c| match &c.kind {
@@ -234,7 +235,7 @@ impl<'a> LayoutCx<'a> {
             at_top = false;
             if let Some(bf) = frag.as_box() {
                 // A box that clips its content has no baseline for its parent.
-                if !bf.style.clips_overflow() {
+                if !bf.style.scrolls() {
                     if flow.first_baseline.is_none() {
                         flow.first_baseline = bf.first_baseline.map(|v| v + frag.rect.y);
                     }
@@ -373,14 +374,14 @@ impl<'a> LayoutCx<'a> {
             let ratio_h = self.ratio_height(style, content_w, cb.height, &dims);
             let inner_h = self.definite_height(style, cb.height, &dims).or(ratio_h);
             let collapse_top = dims.border.top == 0.0 && dims.padding.top == 0.0;
-            let collapse_bottom = dims.border.bottom == 0.0 && dims.padding.bottom == 0.0 && inner_h.is_none();
+            let collapse_bottom = dims.border.bottom == 0.0 && dims.padding.bottom == 0.0 && inner_h.is_none() && self.contained(c).1.is_none();
             let content_origin = Point::new(origin.x + x + dims.content_x(), origin.y + cy + dims.content_y());
             let flow = self.layout_contents(c, content_w, inner_h.or(cb.height.filter(|_| anonymous)), floats, content_origin, collapse_top, collapse_bottom);
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
-            let grow = if ratio_h.is_some() && style.overflow_y == Overflow::Visible { flow.height } else { 0.0 };
+            let grow = if ratio_h.is_some() && !style.scrolls() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
             let content_h = match inner_h {
                 Some(h) => self.clamp_height(style, h.max(grow), cb.height, &dims),
-                None => self.auto_height(style, flow.height, cb.height, &dims),
+                None => self.auto_height(c, flow.height, cb.height, &dims),
             };
             if collapse_bottom && content_h <= flow.height {
                 bottom_margin.merge(flow.bottom_margin);
@@ -567,8 +568,8 @@ impl<'a> LayoutCx<'a> {
         let content_h = match inner_h {
             Some(h) if height.value().is_some() => h,
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
-            Some(h) if ratio_h.is_some() && style.overflow_y == Overflow::Visible => {
-                self.clamp_height(style, h.max(flow.height), cb.height, &dims)
+            Some(h) if ratio_h.is_some() && !style.scrolls() => {
+                self.clamp_height(style, h.max(self.contained(b).1.unwrap_or(flow.height)), cb.height, &dims)
             }
             Some(h) => self.clamp_height(style, h, cb.height, &dims),
             None => {
@@ -577,7 +578,7 @@ impl<'a> LayoutCx<'a> {
                 if let (_, Some(ch)) = self.control_size(b) {
                     h = ch;
                 }
-                self.content_height(style, height, h, cb.height, &dims)
+                self.content_height(b, height, h, cb.height, &dims)
             }
         };
         self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark)

@@ -897,6 +897,7 @@ impl<'a> Cx<'a> {
         }
         fix_display(&mut style, is_root, parent_display);
         style.note_parent(parent);
+        style.fix_overflow();
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
@@ -917,6 +918,7 @@ impl<'a> Cx<'a> {
                     self.recycle(decls);
                     fix_display(&mut s, is_root, parent_display);
                     s.note_parent(parent);
+                    s.fix_overflow();
                     s
                 });
                 style = animator.restyle(who, style, slot, starting, parent, &*self);
@@ -953,7 +955,7 @@ impl<'a> Cx<'a> {
             style.display,
             Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption | Display::BlockRuby
         );
-        let scrolls = style.clips_overflow() || is_root || dom.is_html(node, "body");
+        let scrolls = style.scrolls() || is_root || dom.is_html(node, "body");
         for pseudo in [
             Pseudo::Before,
             Pseudo::After,
@@ -984,6 +986,7 @@ impl<'a> Cx<'a> {
                             if matches!(ps.content, Content::Items(_)) && ps.display != Display::None {
                                 fix_display(&mut ps, false, Some(style.display));
                                 ps.note_parent(&style);
+                                ps.fix_overflow();
                                 slot = Some(Rc::new(ps));
                             }
                         }

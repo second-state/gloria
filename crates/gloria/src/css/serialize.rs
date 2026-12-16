@@ -71,6 +71,8 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::Radius
         | Syn::BorderSpacing
         | Syn::ScrollPadding
+        | Syn::IntrinsicSize
+        | Syn::ClipMargin
         | Syn::Shadows
         | Syn::TextShadows
         | Syn::Origin
@@ -277,15 +279,34 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             [a, b] if a == b => a.to_string(),
             _ => text,
         },
+        Syn::ClipMargin => {
+            let parts = components(&text);
+            let edge = parts.iter().find(|p| p.ends_with("-box") && **p != "padding-box");
+            let length = parts.iter().find(|p| !p.ends_with("-box")).filter(|l| **l != "0px");
+            match (edge, length) {
+                (Some(e), Some(l)) => format!("{e} {l}"),
+                (Some(p), None) | (None, Some(p)) => p.to_string(),
+                (None, None) => "0px".to_string(),
+            }
+        }
         Syn::SnapType => text.strip_suffix(" proximity").unwrap_or(&text).to_string(),
         _ => text,
     }
+}
+
+/// The text of `will-change`.
+pub fn names_text(names: &[std::rc::Rc<str>]) -> String {
+    if names.is_empty() {
+        return "auto".to_string();
+    }
+    names.iter().map(|n| ident(n)).collect::<Vec<_>>().join(", ")
 }
 
 /// The text of a value that has one form only, or `None`.
 fn plain_text(value: &Sv) -> Option<String> {
     Some(match value {
         Sv::Kw(s) => s.clone(),
+        Sv::Names(names) => names_text(names),
         Sv::Color(CssColor::Current) => "currentcolor".to_string(),
         Sv::Image(BgImage::None) => "none".to_string(),
         Sv::DecorLines(bits) => decor_text(DecorLines(*bits)),
@@ -434,7 +455,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         }
         "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" | "border-inline-width"
         | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" | "gap"
-        | "overflow" | "overscroll-behavior" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
+        | "overflow" | "overscroll-behavior" | "contain-intrinsic-size" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start"
         | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule" => {
             // `border` sets the border image to its initial value, so it cannot represent another one.

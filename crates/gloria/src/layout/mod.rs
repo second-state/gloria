@@ -483,7 +483,7 @@ impl<'a> LayoutCx<'a> {
     fn ratio_box_width(&mut self, b: &'a LayoutBox, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
         let w = self.ratio_width(&b.style, cb_height, dims)?;
         let height = self.own_height(&b.style, cb_height, dims);
-        let least = if b.style.min_width.is_auto() && !b.style.clips_overflow() { self.intrinsic_in(b, height).0 } else { 0.0 };
+        let least = if b.style.min_width.is_auto() && !b.style.scrolls() { self.intrinsic_in(b, height).0 } else { 0.0 };
         Some(w.max(least))
     }
 
@@ -495,7 +495,7 @@ impl<'a> LayoutCx<'a> {
             BoxHeight::Content => Ratio::of_style(style)?.height(content_w, dims),
             _ => self.ratio_height(style, content_w, cb.height, dims)?,
         };
-        let content = if style.overflow_y == Overflow::Visible && style.min_height.is_auto() {
+        let content = if !style.scrolls() && style.min_height.is_auto() {
             self.begin_measure();
             let frag = if b.kind == BoxKind::Flex { flex::layout(self, b, content_w, cb, BoxHeight::Content) } else { grid::layout(self, b, content_w, cb, BoxHeight::Content) };
             self.end_measure();
@@ -580,9 +580,24 @@ impl<'a> LayoutCx<'a> {
         w.min(limit(style.max_width).unwrap_or(f32::INFINITY)).max(limit(style.min_width).unwrap_or(0.0)).max(0.0)
     }
 
+    /// The width and the height that size containment gives to the content of a box, in place of the size of the
+    /// content (CSS Containment 2, section 3.1). `None`: the content gives the size.
+    /// The rows and the columns of a text control, and the rows of a `select`, are not content.
+    pub(super) fn contained(&self, b: &LayoutBox) -> (Option<f32>, Option<f32>) {
+        let (w, h) = b.style.contained_size(b.kind == BoxKind::Inline);
+        match &b.control {
+            Some(Control::TextInput { .. } | Control::TextArea { .. }) => (None, None),
+            Some(Control::Select { .. }) => (w, None),
+            _ => (w, h),
+        }
+    }
+
     /// The content-box height of a box without a definite height, from the height `content` of its content:
     /// `calc-size()` gives the height from `content`, and `min-height` and `max-height` apply.
-    pub fn auto_height(&self, style: &ComputedStyle, content: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
+    /// A box with size containment has the height of `contain-intrinsic-height`.
+    pub fn auto_height(&self, b: &LayoutBox, content: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
+        let style = &b.style;
+        let content = self.contained(b).1.unwrap_or(content);
         let h = match style.height {
             Size::Calc(c) => c.used(content, cb_height, dims.bp_v(), style.box_sizing),
             _ => content,
@@ -599,10 +614,10 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// `auto_height` for a box that `layout_box` lays out with `height`.
-    pub(super) fn content_height(&self, style: &ComputedStyle, height: BoxHeight, content: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
+    pub(super) fn content_height(&self, b: &LayoutBox, height: BoxHeight, content: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
         match height {
-            BoxHeight::Content => self.clamp_height(style, content, cb_height, dims),
-            _ => self.auto_height(style, content, cb_height, dims),
+            BoxHeight::Content => self.clamp_height(&b.style, self.contained(b).1.unwrap_or(content), cb_height, dims),
+            _ => self.auto_height(b, content, cb_height, dims),
         }
     }
 
@@ -622,11 +637,9 @@ impl<'a> LayoutCx<'a> {
     /// vertical formatting context, the width of that space is the height of the picture.
     fn replaced_intrinsic(&self, b: &LayoutBox, r: &Replaced) -> (f32, f32) {
         let (w, h) = self.replaced_physical(r);
-        if b.style.space.is_vertical() {
-            (h, w)
-        } else {
-            (w, h)
-        }
+        let (w, h) = if b.style.space.is_vertical() { (h, w) } else { (w, h) };
+        let contained = self.contained(b);
+        (contained.0.unwrap_or(w), contained.1.unwrap_or(h))
     }
 
     /// The intrinsic size of a replaced element on the screen: width, height.
@@ -657,8 +670,9 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// True for a replaced element with a ratio and without a natural size: an SVG image with only a view box.
-    pub(super) fn ratio_only(r: &Replaced) -> bool {
+    pub(super) fn ratio_only(&self, b: &LayoutBox, r: &Replaced) -> bool {
         match r {
+            _ if self.contained(b).0.is_some() => false,
             Replaced::Svg { width: None, height: None, ratio: Some(_) } => true,
             Replaced::Image { info: Some(info), .. } => info.ratio_only,
             _ => false,
@@ -676,11 +690,16 @@ impl<'a> LayoutCx<'a> {
     /// The preferred aspect ratio of a replaced element.
     fn replaced_ratio(&self, b: &LayoutBox, r: &Replaced) -> Option<Ratio> {
         let style = &b.style;
-        let (iw, ih) = self.replaced_intrinsic(b, r);
+        let contained = self.contained(b).0.is_some();
+        let (iw, ih) = if contained { self.replaced_physical(r) } else { self.replaced_intrinsic(b, r) };
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
         let ratio = match r {
+            // Size containment takes the ratio of the content away. The attributes of a canvas give an `aspect-ratio`
+            // to the element (HTML Standard, section 15.4.3).
+            Replaced::Canvas(..) if contained => ratio.map(|r| if style.space.is_vertical() { 1.0 / r } else { r }),
+            _ if contained => None,
             Replaced::Svg { ratio, .. } if style.space.is_vertical() => ratio.map(|r| 1.0 / r),
             Replaced::Svg { ratio, .. } => *ratio,
             _ => ratio,
@@ -727,9 +746,9 @@ impl<'a> LayoutCx<'a> {
             }
             (Some(w), None, None) => (w, ih),
             (None, Some(h), None) => (iw, h),
-            (None, None, Some(r)) if Self::ratio_only(content) => (fill, r.height(fill, dims)),
+            (None, None, Some(r)) if self.ratio_only(b, content) => (fill, r.height(fill, dims)),
             // `aspect-ratio` gives the height from the natural width.
-            (None, None, Some(r)) if style.aspect_ratio.ratio.is_some() => (iw, r.height(iw, dims)),
+            (None, None, Some(r)) if style.aspect_ratio.ratio.is_some() || self.contained(b).0.is_some() => (iw, r.height(iw, dims)),
             (None, None, _) => (iw, ih),
         };
         // Both sizes are `auto`: the limits keep the ratio where they can.
@@ -763,6 +782,7 @@ impl<'a> LayoutCx<'a> {
             Some(Control::TextArea { cols, rows }) => {
                 (Some(*cols as f32 * self.measure(style, "0")), Some(*rows as f32 * line))
             }
+            Some(Control::Select { rows, .. }) if self.contained(b).0.is_some() => (self.contained(b).0, Some(*rows as f32 * line)),
             Some(Control::Select { options, rows }) => {
                 let mut w = 0.0f32;
                 for o in options {
@@ -813,17 +833,21 @@ impl<'a> LayoutCx<'a> {
         if let (Some(w), _) = self.control_size(b) {
             return (w, w);
         }
+        // The content of a box with size containment adds nothing. The box in an orthogonal flow has its own style.
+        if let (Some(w), false) = (self.contained(b).0, matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Orthogonal)) {
+            return (w, w);
+        }
         match &b.kind {
             // A replaced element with a ratio and no natural size adds only the width that a minimum size gives.
             // CSS Sizing 3, section 5.1, gives it the width of the initial containing block as its max-content
             // width. No browser does that, and an icon in a float would be as wide as the page.
-            BoxKind::Replaced(r) if Self::ratio_only(r) && b.style.height == Size::Auto && b.style.width == Size::Auto => {
+            BoxKind::Replaced(r) if self.ratio_only(b, r) && b.style.height == Size::Auto && b.style.width == Size::Auto => {
                 let dims = self.dims(&b.style, 0.0);
                 let min = self.replaced_size_in(b, r, Cb { width: 0.0, height: None }, &dims, 0.0).width;
                 (min, min)
             }
             // With a definite height, a percentage in `width` is `auto` for the max-content width.
-            BoxKind::Replaced(r) if Self::ratio_only(r) && b.style.width.needs_base() => {
+            BoxKind::Replaced(r) if self.ratio_only(b, r) && b.style.width.needs_base() => {
                 let dims = self.dims(&b.style, 0.0);
                 let height = self.definite_height(&b.style, None, &dims);
                 let ratio = self.replaced_ratio(b, r);
@@ -1073,8 +1097,14 @@ impl<'a> LayoutCx<'a> {
     fn layout_box_now(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
         // The box makes a formatting context of its own: a box in it is not a spanner of a container around it.
         let spanners = self.spanners.take();
-        let frag = self.layout_box_kind(b, content_w, cb, height);
+        let mut frag = self.layout_box_kind(b, content_w, cb, height);
         self.spanners = spanners;
+        // A box with layout containment has no baseline.
+        if b.style.containment(false).has(Contain::LAYOUT) {
+            if let Some(bf) = frag.as_box_mut() {
+                (bf.first_baseline, bf.last_baseline) = (None, None);
+            }
+        }
         frag
     }
 
@@ -1099,6 +1129,7 @@ impl<'a> LayoutCx<'a> {
                 let mut frag = self.make_box(b, GSize::new(content_w, h), &dims, "replaced");
                 if let Some(bf) = frag.as_box_mut() {
                     bf.content = match r {
+                        _ if b.style.skips_content(false) => BoxContent::None,
                         Replaced::Image { info: Some(info), density } => BoxContent::Image(info.id, *density),
                         Replaced::Svg { .. } => BoxContent::Svg,
                         Replaced::Canvas(..) => BoxContent::Canvas,
@@ -1136,8 +1167,8 @@ impl<'a> LayoutCx<'a> {
     /// the absolutely positioned boxes (a positioned box), and `Some(true)` also for the fixed boxes (a box with
     /// a transform or a filter, `ComputedStyle::contains_fixed`).
     pub(super) fn abs_container(&self, b: &LayoutBox) -> Option<bool> {
-        let fixed = b.style.contains_fixed(std::ptr::eq(b, self.root), b.kind == BoxKind::Inline);
-        (b.style.is_positioned() || fixed).then_some(fixed)
+        let (root, inline) = (std::ptr::eq(b, self.root), b.kind == BoxKind::Inline);
+        b.style.contains_absolute(root, inline).then(|| b.style.contains_fixed(root, inline))
     }
 
     /// Lays out a float, an inline-block, or another box whose width shrinks to fit. Returns the fragment at (0, 0).
@@ -1251,7 +1282,7 @@ impl<'a> LayoutCx<'a> {
                 let height = self.own_height(&b.style, cb.height, &dims);
                 self.intrinsic_in(b, height).1
             }
-            BoxKind::Replaced(r) if !available.is_finite() && Self::ratio_only(r) => self.intrinsic(b).1,
+            BoxKind::Replaced(r) if !available.is_finite() && self.ratio_only(b, r) => self.intrinsic(b).1,
             BoxKind::Replaced(r) => {
                 // CSS Sizing 3, section 5.2.1: for the max-content width, a percentage in `max-width` is `none`.
                 let no_limit = !available.is_finite()
@@ -1427,7 +1458,7 @@ impl<'a> LayoutCx<'a> {
         // The width.
         let width = match &b.kind {
             // A box with only a ratio fills the width from its static position or between its offsets.
-            BoxKind::Replaced(r) if Self::ratio_only(r) => {
+            BoxKind::Replaced(r) if self.ratio_only(b, r) => {
                 let used = match (left, right) {
                     (None, None) if anchor.0 == 1.0 => cb_rect.x + cb.width - static_pos.x,
                     (None, None) => static_pos.x - cb_rect.x,

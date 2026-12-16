@@ -289,7 +289,17 @@ pub fn viewport_range(f: &Fragment, view: GSize) -> ScrollRange {
 /// fragment: the page keeps the range of the viewport.
 pub fn scroll_range(f: &Fragment) -> Option<ScrollRange> {
     let b = f.as_box()?;
-    (b.role != "viewport" && b.style.clips_overflow() && !b.inline).then(|| overflow_range(f))
+    (b.role != "viewport" && b.style.scrolls() && !b.inline).then(|| {
+        let mut range = overflow_range(f);
+        // An axis with `overflow: clip` does not scroll.
+        if b.style.overflow_x == Overflow::Clip {
+            (range.min.x, range.max.x) = (0.0, 0.0);
+        }
+        if b.style.overflow_y == Overflow::Clip {
+            (range.min.y, range.max.y) = (0.0, 0.0);
+        }
+        range
+    })
 }
 
 /// True if a point is in a rectangle with round corners.
@@ -727,15 +737,37 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The clip of a box for its content, in page coordinates: the padding box.
+    /// The clip of a box for its content, in page coordinates: the padding box, or the edge that
+    /// `overflow-clip-margin` gives to `overflow: clip` and to paint containment (CSS Overflow 4, section 3.2).
     fn clip_of(&self, f: &Fragment, pos: Point) -> Option<(Rect, Radii)> {
         let b = f.as_box()?;
-        if !b.style.clips_overflow() || b.inline {
+        let contained = b.style.containment(b.inline).has(Contain::PAINT);
+        if !(b.style.clips_overflow() || contained) || b.inline {
             return None;
         }
         let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
-        let radii = border_radii(&b.style, &border_box).shrink(&b.border);
-        Some((border_box.inset(&b.border), radii))
+        let radii = border_radii(&b.style, &border_box);
+        let (padding_box, inner) = (border_box.inset(&b.border), radii.shrink(&b.border));
+        if b.style.scrolls() {
+            return Some((padding_box, inner));
+        }
+        let margin = b.style.overflow_clip_margin;
+        let (edge, edge_radii) = match margin.edge {
+            BgBox::ContentBox => (padding_box.inset(&b.padding), inner.shrink(&b.padding)),
+            BgBox::BorderBox => (border_box, radii),
+            _ => (padding_box, inner),
+        };
+        let mut rect = edge.inset(&Edges::new(-margin.distance, -margin.distance, -margin.distance, -margin.distance));
+        let mut radii = edge_radii.grow(margin.distance);
+        // An axis without a clip has no edge.
+        const FAR: f32 = 1e7;
+        if !contained && b.style.overflow_x == Overflow::Visible {
+            (rect.x, rect.width, radii) = (-FAR, 2.0 * FAR, Radii::ZERO);
+        }
+        if !contained && b.style.overflow_y == Overflow::Visible {
+            (rect.y, rect.height, radii) = (-FAR, 2.0 * FAR, Radii::ZERO);
+        }
+        Some((rect, radii))
     }
 
     /// Paints a stacking context, or a box that paints as one (a float, an atomic inline, a positioned box).

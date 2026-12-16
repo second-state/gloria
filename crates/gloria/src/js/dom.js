@@ -528,6 +528,14 @@
       }
       $.scrollIntoView(this, block, inline, behavior);
     },
+    checkVisibility(options) {
+      // The members of the dictionary in lexicographical order. `contentVisibilityAuto` changes nothing: the engine
+      // always lays out the content of `content-visibility: auto`.
+      const opacity = !!member(options, 'checkOpacity'), visibility = !!member(options, 'checkVisibilityCSS');
+      member(options, 'contentVisibilityAuto');
+      const opacityToo = !!member(options, 'opacityProperty'), visibilityToo = !!member(options, 'visibilityProperty');
+      return $.checkVisibility(this, opacity || opacityToo, visibility || visibilityToo);
+    },
     scroll(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
     scrollTo(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
     scrollBy(x, y) { scrollTarget(this, scrollPoint(x, y), true); },

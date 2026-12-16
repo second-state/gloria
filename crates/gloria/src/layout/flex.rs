@@ -137,7 +137,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
         if row && (c.style.width.is_auto() || c.style.width.needs_base()) && !matches!(c.kind, BoxKind::Replaced(_)) {
             if let Some(w) = transferred(cx, c, style, cb, &dims) {
                 // The automatic minimum width of a box with a ratio is its min-content width.
-                let w = if c.style.clips_overflow() || !c.style.min_width.is_auto() { w } else { w.max(cx.intrinsic_in(c, own).0) };
+                let w = if c.style.scrolls() || !c.style.min_width.is_auto() { w } else { w.max(cx.intrinsic_in(c, own).0) };
                 let w = if limits { cx.clamp_width(c, w, 0.0, &dims) } else { w };
                 (cmin, cmax) = (w + outer, w + outer);
             }
@@ -154,7 +154,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
             // The size of an item that can neither grow nor shrink is its hypothetical size. An item that can do
             // only one of the two has its contribution on that side of the hypothetical size.
             let mut w = base;
-            if c.style.min_width.is_auto() && !c.style.clips_overflow() {
+            if c.style.min_width.is_auto() && !c.style.scrolls() {
                 w = w.max(cx.intrinsic_in(c, own).0.min(cmin - outer));
             }
             let hyp = if limits { cx.clamp_width(c, w, 0.0, &dims) } else { w } + outer;
@@ -348,7 +348,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         item.min_main = match min_prop {
             Size::Lp(_) | Size::Stretch => definite(min_prop).unwrap_or(0.0),
             _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
-            _ if cs.clips_overflow() => 0.0,
+            _ if cs.scrolls() => 0.0,
             _ => {
                 let content = match &c.kind {
                     // The size of the content does not read the main size property.
@@ -376,7 +376,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         None => {
             // A column with `height: auto`: the content gives the height. `min-height` and `max-height` apply.
             let total = sum_hyp(&items);
-            cx.auto_height(style, total, cb.height, &dims)
+            cx.auto_height(b, total, cb.height, &dims)
         }
     };
     let mut lines: Vec<(usize, usize)> = Vec::new();
@@ -485,7 +485,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 Some(ratio) if cs.width.is_auto() && item_cross(cx, item.b, style, item_cb, &item.dims).is_none() => {
                     let least = match item.b.kind {
                         BoxKind::Replaced(_) => 0.0,
-                        _ if cs.clips_overflow() || !cs.min_width.is_auto() => 0.0,
+                        _ if cs.scrolls() || !cs.min_width.is_auto() => 0.0,
                         _ => cx.intrinsic(item.b).0,
                     };
                     cx.clamp_width(item.b, ratio.width(main, &item.dims).max(least), content_w, &item.dims)
@@ -527,7 +527,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             line_cross[0] = c;
         } else if row {
             // `min-height` and `max-height` of the container limit the line.
-            line_cross[0] = cx.auto_height(style, line_cross[0], cb.height, &dims);
+            line_cross[0] = cx.auto_height(b, line_cross[0], cb.height, &dims);
         }
     }
     let cross_gaps = cross_gap * lines.len().saturating_sub(1) as f32;
@@ -536,7 +536,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         Some(c) => c,
         // The one line of a container that does not wrap has the height of the container already.
         None if lines.len() == 1 && !wrap => lines_total,
-        None => cx.auto_height(style, lines_total, cb.height, &dims),
+        None => cx.auto_height(b, lines_total, cb.height, &dims),
     };
     let free_cross = cross_size - lines_total;
     if style.align_content == AlignContent::Stretch && free_cross > 0.0 && !lines.is_empty() {

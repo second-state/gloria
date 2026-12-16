@@ -712,7 +712,8 @@ Round 1 (this round):
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `scroll-behavior`, `overscroll-behavior`, `scroll-snap-type`, `scroll-snap-align`,
-`scroll-snap-stop`, `scroll-padding`, `scroll-margin` (section 6, "Scroll snapping and smooth scrolling"), `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`scroll-snap-stop`, `scroll-padding`, `scroll-margin` (section 6, "Scroll snapping and smooth scrolling"), `contain`, `content-visibility`,
+`contain-intrinsic-width`, `contain-intrinsic-height`, `will-change`, `overflow-clip-margin` (section 6, "Containment"), `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -1005,7 +1006,7 @@ keeps its box until the end, and an element that changes from `none` gets its bo
   `animation-name`.
 - A change of `display` by an effect has the damage `Inherit`: the descendants of a box without `display` have
   no styles, so the cascade runs for them when the box comes or goes.
-- `content-visibility` and `overlay` are not properties of the engine.
+- `overlay` is not a property of the engine.
 
 **The starting style** (`@starting-style`; CSS Transitions 2, section 3.3). An element that has no style before a
 change (its first style, or the style after a time without a box) starts no transition, because it has no value
@@ -1186,7 +1187,7 @@ defined); effects on the pseudo-elements other than `::before`, `::after`, and `
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
 API is not in the global scope of a worker.
 
-Not implemented: `overlay` and `content-visibility`; a transition of a custom property;
+Not implemented: `overlay`; the special steps of `content-visibility` (it changes as the other discrete properties); a transition of a custom property;
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
 interpolation of gradients, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
@@ -1934,6 +1935,12 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - Each box fragment records its scrollable overflow rectangle. The rectangle has the place that the transform of a
   child gives to that child. A change of a transform runs no layout: the page calculates the rectangles again.
 - `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
+- `ComputedStyle::scrolls` is true for a scroll container (`hidden`, `scroll`, `auto`), and `clips_overflow` is true for
+  `clip` too. A box with `clip` is not a scroll container: it makes no BFC, it keeps its baseline and its automatic
+  minimum size, and a script cannot scroll it. `clip` can be on one axis only. If the other axis scrolls, `visible`
+  becomes `auto`, and the axis with `clip` stays at zero.
+- `overflow-clip-margin` moves the edge of the clip of `overflow: clip` on both axes and of paint containment
+  (`Builder::clip_of`). It has no effect on a scroll container.
 - The page keeps a scroll offset for the viewport and for each scroll container (by `NodeId`). The display list applies the offsets.
 - The scroll origin is the start of the content (CSSOM View, section 4, "scrolling area"). The content of a box
   from left to right overflows to the right: the offset `x` is from zero to a positive number, and content at the
@@ -2396,6 +2403,38 @@ The density divides the natural size in a background, a mask, and a border image
 
 The tests are `crates/gloria/tests/masks.rs`, `tests/shapes.rs`, and `a_mask_multiplies_the_group` in
 `crates/gloria-ref/tests/render.rs`.
+
+### Containment
+
+`contain`, `content-visibility`, `contain-intrinsic-size`, and `will-change` (CSS Containment 2, CSS Sizing 4, CSS Will
+Change 1). The results are the ones of Chrome.
+
+- **One function.** `ComputedStyle::containment` gives the kinds of containment of a box from `contain` and
+  `content-visibility`, for the kind of the box: an inline box, a row, and a ruby box have only style containment, and a
+  table and a cell have no size containment. The layout and the paint read only this function. A new property that
+  contains a box (`container-type`, for example) adds its bits there.
+- **Size.** `ComputedStyle::contained_size` gives the width and the height in place of the content, in the space of the
+  style. The layout reads it through `LayoutCx::contained`, in `compute_intrinsic` (the widths), `auto_height`, and
+  `content_height` (the heights), so each layout mode has it. The content gets its layout as usual. `aspect-ratio` does
+  not grow with the content. A replaced element has no natural size and no natural ratio; a `canvas` keeps the ratio
+  of its attributes. The rows and the columns of a text control are not content.
+- **Layout.** The box makes a BFC and a stacking context, it contains its `absolute` and `fixed` boxes, it has no
+  baseline, and its content is not in the scrollable overflow of the boxes around it.
+- **Paint.** The same, but the box keeps its baseline, and it clips its content at the padding box.
+- **Style.** A counter that the content changes is a new counter in the element, and the level of the quotation marks
+  is after the element as before it (`Counters::floor`).
+- **`content-visibility: hidden`** adds each kind of containment, and the box tree gives the content no boxes. Thus the
+  layout and the paint do no work for the content. A script gets no rectangle for it (Chrome gives the rectangle of a
+  layout that it makes for this), `focus()` does nothing for it, and `innerText` is empty.
+- **`content-visibility: auto`** adds layout, style, and paint containment. The engine never skips the content: each
+  function that reads the geometry, the focus order, and the anchors of the document would need a layout of the
+  skipped content, and the layout is not incremental. `contain-intrinsic-size` has an effect only with size
+  containment, and its `auto` has no effect: the engine does not keep the last size.
+- **`will-change`** does only what the standard asks for: a property that makes a stacking context or a containing
+  block with a value other than the initial one does so when the list names it (`WillChange::new` has the names).
+- `Element.checkVisibility()` is in `js/window.rs` (`check_visibility`).
+
+The tests are `crates/gloria/tests/containment.rs`.
 
 ### Filters and blend modes
 
@@ -3119,7 +3158,7 @@ test follows stacking contexts, `z-index`, positioned boxes, and floats exactly 
 
 `Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
 scroll containers that are ancestors of the result in the fragment tree. A box with `overflow: hidden` or
-`overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll a box with
+`overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll only a box with
 `overflow: hidden`. The viewport has the `overflow` of the root element, or of the body if the root element has
 `visible`.
 
@@ -5590,9 +5629,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
 - Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
-  attributes of a `source` do not give a ratio. `image-set()` and `image-orientation` are not implemented: the Exif
-  orientation always applies. The `x` descriptor of an image in CSS does not exist, so a background image has the
-  density 1. The decoder has a limit of 64 million pixels for one image, and it decodes each image at the load.
+  attributes of a `source` do not give a ratio. The Exif orientation always applies. The decoder has a limit of 64 million pixels for one image, and it decodes each image at the load.
 - A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
 - Style is incremental, and layout is skipped for a change of paint properties (section 5, "The incremental update").
@@ -5691,7 +5728,7 @@ Implemented:
   and `ResizeObserver` have the values of the layout. The place of a text control for the input is the transformed
   top left corner with the size of the layout: the caret is not correct in a box with a rotation or a scale.
 - Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
-  `scrollIntoView`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
+  `scrollIntoView`, `checkVisibility`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
   An element that is not connected, or that is in a document that the page does not show, has no box: its
   rectangle is zero, and it has no offset parent (`DomTree::layout_rect`; a layout empties the layout slots of
   its document only; tests: `crates/gloria/tests/dom_geometry_no_box.rs`).
@@ -6160,8 +6197,8 @@ Implemented:
     children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
     no pointer event, and cannot have the focus, because the hit test and `is_focusable` read the layout. The cascade
     still gives that content its styles, so `getComputedStyle` shows the values of the rules. The standard uses a
-    shadow tree of the user agent with two slots and `content-visibility: hidden` for this; the engine has
-    neither, and the result is the same for a page.
+    shadow tree of the user agent with two slots and `content-visibility: hidden` for this. The engine does not
+    make this tree, and the result is the same for a page.
   - The marker: the first `summary` is a list item with `list-style: disclosure-closed inside`, or
     `disclosure-open` (the rules of the user agent). `list-style: none` and `display: block` of a page remove it.
   - An element without a `summary` child shows a summary of the user agent with the text "Details". That summary

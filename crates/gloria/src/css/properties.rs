@@ -25,6 +25,12 @@ pub enum Sv {
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
     Shape(ShapeValue<Len>),
+    /// `contain-intrinsic-width` and `contain-intrinsic-height`: `auto`, and a length (`None` is `none`).
+    IntrinsicSize(bool, Option<Len>),
+    /// `overflow-clip-margin`.
+    ClipMargin(BgBox, Len),
+    /// `will-change`: the names, in the case of the source. An empty list is `auto`.
+    Names(Rc<[Rc<str>]>),
     /// `clip`: `auto`, or the four offsets of `rect()`. An offset without a value is `auto`.
     ClipRect(Option<[Option<Len>; 4]>),
     Transform(Vec<TransformOp<Len>>),
@@ -236,6 +242,10 @@ pub enum Syn {
     SnapAlign,
     /// `auto`, or a length with a percentage that is not negative.
     ScrollPadding,
+    Contain,
+    IntrinsicSize,
+    ClipMargin,
+    WillChange,
     /// `ruby-position`: `alternate || [over | under]`.
     RubyPosition,
     /// `text-emphasis-style`.
@@ -309,6 +319,8 @@ macro_rules! properties {
                     Prop::OverflowX => Prop::OverflowY,
                     Prop::OverflowY => Prop::OverflowX,
                     Prop::OverscrollBehaviorX => Prop::OverscrollBehaviorY,
+                    Prop::ContainIntrinsicWidth => Prop::ContainIntrinsicHeight,
+                    Prop::ContainIntrinsicHeight => Prop::ContainIntrinsicWidth,
                     Prop::OverscrollBehaviorY => Prop::OverscrollBehaviorX,
                     other => other,
                 }
@@ -557,6 +569,12 @@ properties! {
     ScrollMarginRight, "scroll-margin-right", scroll_margin_right, false, Syn::Len;
     ScrollMarginBottom, "scroll-margin-bottom", scroll_margin_bottom, false, Syn::Len;
     ScrollMarginLeft, "scroll-margin-left", scroll_margin_left, false, Syn::Len;
+    Contain, "contain", contain, false, Syn::Contain;
+    ContentVisibility, "content-visibility", content_visibility, false, kw!(ContentVisibility);
+    ContainIntrinsicWidth, "contain-intrinsic-width", contain_intrinsic_width, false, Syn::IntrinsicSize;
+    ContainIntrinsicHeight, "contain-intrinsic-height", contain_intrinsic_height, false, Syn::IntrinsicSize;
+    WillChange, "will-change", will_change, false, Syn::WillChange;
+    OverflowClipMargin, "overflow-clip-margin", overflow_clip_margin, false, Syn::ClipMargin;
     Fill, "fill", inherited.fill, true, Syn::Svg("fill");
     Stroke, "stroke", inherited.stroke, true, Syn::Svg("stroke");
     FillOpacity, "fill-opacity", inherited.fill_opacity, true, Syn::Svg("fill-opacity");
@@ -659,6 +677,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "scroll-margin-inline" => vec![P::ScrollMarginLeft, P::ScrollMarginRight],
         "scroll-margin-block" => vec![P::ScrollMarginTop, P::ScrollMarginBottom],
         "overscroll-behavior" => vec![P::OverscrollBehaviorX, P::OverscrollBehaviorY],
+        "contain-intrinsic-size" => vec![P::ContainIntrinsicWidth, P::ContainIntrinsicHeight],
         "border-width" => BORDER_WIDTH.to_vec(),
         "border-style" => BORDER_STYLE.to_vec(),
         "border-color" => BORDER_COLOR.to_vec(),
@@ -724,11 +743,11 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
 }
 
 /// The shorthands, in lexicographical order. `shorthand` gives the longhands of each.
-pub const SHORTHANDS: [&str; 63] = [
+pub const SHORTHANDS: [&str; 64] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
-    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "flex", "flex-flow", "font", "gap",
+    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "flex", "flex-flow", "font", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "scroll-margin", "scroll-margin-block",
@@ -736,12 +755,12 @@ pub const SHORTHANDS: [&str; 63] = [
 ];
 
 /// The flow-relative longhands. `canonical_name` gives the longhand of each for `horizontal-tb` and `ltr`.
-pub const LOGICAL_LONGHANDS: [&str; 46] = [
+pub const LOGICAL_LONGHANDS: [&str; 48] = [
     "block-size", "border-block-end-color", "border-block-end-style", "border-block-end-width", "border-block-start-color",
     "border-block-start-style", "border-block-start-width", "border-end-end-radius", "border-end-start-radius",
     "border-inline-end-color", "border-inline-end-style", "border-inline-end-width", "border-inline-start-color",
     "border-inline-start-style", "border-inline-start-width", "border-start-end-radius", "border-start-start-radius",
-    "inline-size", "inset-block-end", "inset-block-start", "inset-inline-end", "inset-inline-start", "margin-block-end",
+    "contain-intrinsic-block-size", "contain-intrinsic-inline-size", "inline-size", "inset-block-end", "inset-block-start", "inset-inline-end", "inset-inline-start", "margin-block-end",
     "margin-block-start", "margin-inline-end", "margin-inline-start", "max-block-size", "max-inline-size", "min-block-size",
     "min-inline-size", "overflow-block", "overflow-inline", "overscroll-behavior-block", "overscroll-behavior-inline", "padding-block-end", "padding-block-start", "padding-inline-end",
     "padding-inline-start", "scroll-margin-block-end", "scroll-margin-block-start", "scroll-margin-inline-end",
@@ -784,10 +803,11 @@ pub fn standard_name(name: &str) -> Option<String> {
 /// The group of a longhand that has a flow-relative form (CSS Logical 1, "logical property group"), as a number.
 pub fn logical_group(name: &str) -> Option<usize> {
     let prop = Prop::from_name(canonical_name(name))?;
-    let groups: [&[Prop]; 14] = [
+    let groups: [&[Prop]; 15] = [
         &SCROLL_PADDING,
         &SCROLL_MARGIN,
         &[P::OverscrollBehaviorX, P::OverscrollBehaviorY],
+        &[P::ContainIntrinsicWidth, P::ContainIntrinsicHeight],
         &MARGIN,
         &PADDING,
         &INSET,
@@ -867,6 +887,8 @@ pub fn canonical_name(name: &str) -> &str {
         "inset-inline-end" => "right",
         "inset-block-start" => "top",
         "inset-block-end" => "bottom",
+        "contain-intrinsic-inline-size" => "contain-intrinsic-width",
+        "contain-intrinsic-block-size" => "contain-intrinsic-height",
         "inline-size" => "width",
         "block-size" => "height",
         "min-inline-size" => "min-width",
@@ -1323,6 +1345,54 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Kw(if block == inline { block } else { format!("{block} {inline}") }))
         }
         Syn::ScrollPadding => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
+        Syn::Contain => {
+            let first = ident_in(input, |s| matches!(s, "none" | "strict" | "content") || Contain::bit(s).is_some())?;
+            let Some(mut bits) = Contain::bit(&first) else { return Ok(Sv::Kw(first)) };
+            while let Ok(s) = ident_in(input, |s| Contain::bit(s).is_some()) {
+                let more = Contain::bit(&s).ok_or(())?;
+                let sizes = Contain::SIZE | Contain::INLINE_SIZE;
+                if bits & more != 0 || (more & sizes != 0 && bits & sizes != 0) {
+                    return Err(());
+                }
+                bits |= more;
+            }
+            Ok(Sv::Kw(Contain(bits).words()))
+        }
+        Syn::IntrinsicSize => {
+            let auto = ident_in(input, |s| s == "auto").is_ok();
+            let length = match ident_in(input, |s| s == "none") {
+                Ok(_) => None,
+                Err(_) => Some(parse_len_nonneg(input, false)?),
+            };
+            Ok(Sv::IntrinsicSize(auto, length))
+        }
+        Syn::ClipMargin => {
+            let edge = |i: &mut Parser| ident_in(i, |s| matches!(s, "content-box" | "padding-box" | "border-box"));
+            let before = edge(input).ok();
+            let length = input.try_parse(|i| parse_len(i, false, false)).ok();
+            let edge = if before.is_none() { edge(input).ok() } else { before };
+            if edge.is_none() && length.is_none() {
+                return Err(());
+            }
+            let edge = edge.and_then(|e| BgBox::from_kw(&e)).unwrap_or(BgBox::PaddingBox);
+            Ok(Sv::ClipMargin(edge, length.unwrap_or(Len::ZERO)))
+        }
+        Syn::WillChange => {
+            if ident_in(input, |s| s == "auto").is_ok() {
+                return Ok(Sv::Names(Rc::from(Vec::new())));
+            }
+            let mut names: Vec<Rc<str>> = Vec::new();
+            loop {
+                let name = input.expect_ident().map_err(|_| ())?;
+                if ["auto", "none", "all", "will-change", "default", "initial", "inherit", "unset", "revert", "revert-layer"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
+                    return Err(());
+                }
+                names.push(Rc::from(&**name));
+                if input.try_parse(|i| i.expect_comma()).is_err() {
+                    return Ok(Sv::Names(Rc::from(names)));
+                }
+            }
+        }
         Syn::TouchAction => {
             use crate::style::TouchAction as T;
             let first = ident_in(input, |s| T::bits(s).is_some())?;
@@ -2647,6 +2717,8 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         }
         "grid-template" | "grid" => parse_grid(name, input, out),
         "overflow" => two(input, P::OverflowX, P::OverflowY, out),
+        // A value with one length and a value with two lengths: `auto` belongs to the length after it.
+        "contain-intrinsic-size" => two(input, P::ContainIntrinsicWidth, P::ContainIntrinsicHeight, out),
         "overscroll-behavior" | "scroll-padding-inline" | "scroll-padding-block" | "scroll-margin-inline" | "scroll-margin-block" => {
             let props = shorthand(name).ok_or(())?;
             two(input, props[0], props[1], out)

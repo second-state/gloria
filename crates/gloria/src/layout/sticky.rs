@@ -102,7 +102,7 @@ impl Walk<'_> {
         }
 
         let viewport = b.role == "viewport";
-        let clips = b.style.clips_overflow() && !b.inline;
+        let clips = b.style.scrolls() && !b.inline;
         let scroll = match b.node {
             _ if viewport => self.scroll,
             Some(n) => (self.scroll_of)(n),

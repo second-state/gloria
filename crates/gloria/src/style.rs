@@ -1188,6 +1188,136 @@ pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate
 
 keywords!(Isolation { Auto = "auto", Isolate = "isolate" });
 keywords!(TransformStyle { Flat = "flat", Preserve3d = "preserve-3d" });
+/// `contain`: the kinds of containment (CSS Containment 2, section 2; CSS Conditional 5 for `inline-size`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contain(pub u8);
+
+impl Contain {
+    pub const SIZE: u8 = 1;
+    pub const INLINE_SIZE: u8 = 2;
+    pub const LAYOUT: u8 = 4;
+    pub const STYLE: u8 = 8;
+    pub const PAINT: u8 = 16;
+    const CONTENT: u8 = Contain::LAYOUT | Contain::STYLE | Contain::PAINT;
+    const STRICT: u8 = Contain::CONTENT | Contain::SIZE;
+
+    /// The words in the order of the serialization.
+    const WORDS: [(&'static str, u8); 5] =
+        [("size", Contain::SIZE), ("inline-size", Contain::INLINE_SIZE), ("layout", Contain::LAYOUT), ("style", Contain::STYLE), ("paint", Contain::PAINT)];
+
+    pub(crate) fn bit(word: &str) -> Option<u8> {
+        Contain::WORDS.iter().find(|(w, _)| *w == word).map(|(_, b)| *b)
+    }
+
+    /// True if one of the kinds is there.
+    pub fn has(self, bits: u8) -> bool {
+        self.0 & bits != 0
+    }
+
+    /// The kinds as words.
+    pub(crate) fn words(self) -> String {
+        Contain::WORDS.iter().filter(|(_, b)| self.has(*b)).map(|(w, _)| *w).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The computed value as text.
+    pub fn text(self) -> String {
+        match self.0 {
+            0 => "none".to_string(),
+            Contain::STRICT => "strict".to_string(),
+            Contain::CONTENT => "content".to_string(),
+            _ => self.words(),
+        }
+    }
+}
+
+impl FromSv for Contain {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Contain> {
+        let Sv::Kw(s) = sv else { return None };
+        Some(Contain(match s.as_str() {
+            "none" => 0,
+            "strict" => Contain::STRICT,
+            "content" => Contain::CONTENT,
+            words => words.split(' ').filter_map(Contain::bit).sum(),
+        }))
+    }
+}
+
+keywords!(ContentVisibility { Visible = "visible", Auto = "auto", Hidden = "hidden" });
+
+/// `contain-intrinsic-width` and `contain-intrinsic-height`. The engine does not keep the last size of an element,
+/// so `auto` has no effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IntrinsicSize {
+    pub auto: bool,
+    pub length: Option<f32>,
+}
+
+impl FromSv for IntrinsicSize {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<IntrinsicSize> {
+        let Sv::IntrinsicSize(auto, length) = sv else { return None };
+        Some(IntrinsicSize { auto: *auto, length: length.as_ref().map(|l| l.to_lp(ctx).px.max(0.0)) })
+    }
+}
+
+/// `overflow-clip-margin`: the box that the clip starts at, and the distance from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipMargin {
+    pub edge: BgBox,
+    pub distance: f32,
+}
+
+impl FromSv for ClipMargin {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ClipMargin> {
+        let Sv::ClipMargin(edge, distance) = sv else { return None };
+        Some(ClipMargin { edge: *edge, distance: distance.to_lp(ctx).px })
+    }
+}
+
+/// `will-change`: the names, and what they do to the box (CSS Will Change 1, section 3). The list is empty for
+/// `auto`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WillChange {
+    pub names: Rc<[Rc<str>]>,
+    effects: u8,
+}
+
+impl WillChange {
+    /// The box is a stacking context.
+    const STACKS: u8 = 1;
+    /// The box contains its descendants with `position: absolute`.
+    const ABSOLUTE: u8 = 2;
+    /// The same, and also the ones with `position: fixed`. The box is a stacking context, but an inline box not.
+    const FIXED: u8 = 4;
+    /// The box draws its descendants as one picture: it has no 3D space.
+    const FLAT: u8 = 8;
+
+    fn new(names: Rc<[Rc<str>]>) -> WillChange {
+        let effect = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            match name.strip_prefix("-webkit-").unwrap_or(&name) {
+                "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "offset-path" | "contain" => WillChange::FIXED,
+                "filter" | "backdrop-filter" => WillChange::FIXED | WillChange::FLAT,
+                "opacity" | "mix-blend-mode" | "clip-path" | "mask" | "mask-image" | "isolation" | "view-transition-name" => WillChange::STACKS | WillChange::FLAT,
+                "position" => WillChange::STACKS | WillChange::ABSOLUTE,
+                _ => 0,
+            }
+        };
+        let effects = names.iter().fold(0, |all, n| all | effect(n));
+        WillChange { names, effects }
+    }
+
+    fn has(&self, effect: u8) -> bool {
+        self.effects & effect != 0
+    }
+}
+
+impl FromSv for WillChange {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<WillChange> {
+        let Sv::Names(names) = sv else { return None };
+        Some(WillChange::new(names.clone()))
+    }
+}
+
 keywords!(ScrollBehavior { Auto = "auto", Smooth = "smooth" });
 keywords!(OverscrollBehavior { Auto = "auto", Contain = "contain", None = "none" });
 keywords!(ScrollSnapStop { Normal = "normal", Always = "always" });
@@ -1831,6 +1961,13 @@ pub struct RarerStyle {
     pub scroll_margin_right: f32,
     pub scroll_margin_bottom: f32,
     pub scroll_margin_left: f32,
+    /// The value of the property. The layout and the paint read `ComputedStyle::containment`.
+    pub contain: Contain,
+    pub content_visibility: ContentVisibility,
+    pub contain_intrinsic_width: IntrinsicSize,
+    pub contain_intrinsic_height: IntrinsicSize,
+    pub will_change: WillChange,
+    pub overflow_clip_margin: ClipMargin,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -1970,6 +2107,7 @@ impl RarerStyle {
             + layers_bytes(&self.animation_direction)
             + layers_bytes(&self.animation_fill_mode)
             + layers_bytes(&self.animation_play_state)
+            + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
     }
 }
 
@@ -2088,6 +2226,12 @@ impl ComputedStyle {
             scroll_margin_right: 0.0,
             scroll_margin_bottom: 0.0,
             scroll_margin_left: 0.0,
+            contain: Contain(0),
+            content_visibility: ContentVisibility::Visible,
+            contain_intrinsic_width: IntrinsicSize { auto: false, length: None },
+            contain_intrinsic_height: IntrinsicSize { auto: false, length: None },
+            will_change: WillChange::new(Rc::from(Vec::new())),
+            overflow_clip_margin: ClipMargin { edge: BgBox::PaddingBox, distance: 0.0 },
         };
         let rare = RareStyle {
             border_top_left_radius: [LP::ZERO; 2],
@@ -2375,6 +2519,7 @@ impl ComputedStyle {
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
+                overflow_clip_margin
             );
             // These two make a containing block too, and they change seldom.
             if to.perspective.is_some() == from.perspective.is_some() {
@@ -2498,8 +2643,69 @@ impl ComputedStyle {
         !matches!(self.white_space_collapse, WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks)
     }
 
+    /// True if `overflow` clips the content on one of the two axes.
     pub fn clips_overflow(&self) -> bool {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+    }
+
+    /// True for a scroll container: the value of `overflow` is `hidden`, `scroll`, or `auto`. `clip` makes no scroll
+    /// container and no formatting context.
+    pub fn scrolls(&self) -> bool {
+        let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+        scrolls(self.overflow_x) || scrolls(self.overflow_y)
+    }
+
+    /// `overflow: visible` is `auto` if the other axis scrolls (CSS Overflow 3, section 3.1).
+    pub(crate) fn fix_overflow(&mut self) {
+        if self.scrolls() {
+            if self.overflow_x == Overflow::Visible {
+                self.overflow_x = Overflow::Auto;
+            }
+            if self.overflow_y == Overflow::Visible {
+                self.overflow_y = Overflow::Auto;
+            }
+        }
+    }
+
+    /// The containment of a box with this style: `contain` and `content-visibility`, for the kind of the box (CSS
+    /// Containment 2, section 3). `inline` is true for an inline box that is not atomic. This is the one function that
+    /// the layout and the paint read: a new property that contains a box goes here.
+    pub(crate) fn containment(&self, inline: bool) -> Contain {
+        let mut bits = self.contain.0;
+        match self.content_visibility {
+            ContentVisibility::Visible => {}
+            ContentVisibility::Auto => bits |= Contain::CONTENT,
+            ContentVisibility::Hidden => bits |= Contain::STRICT,
+        }
+        if bits == 0 {
+            return Contain(0);
+        }
+        let sizes = Contain::SIZE | Contain::INLINE_SIZE;
+        let without = match self.display {
+            _ if inline => Contain::STRICT | sizes,
+            Display::None | Display::Contents | Display::TableColumn | Display::TableColumnGroup => Contain::STRICT | sizes,
+            d if d.is_table_row_or_group() || d.is_ruby_internal() => Contain::STRICT | sizes,
+            Display::Table | Display::InlineTable | Display::TableCell => sizes,
+            _ => return Contain(bits),
+        };
+        // Style containment has an effect on each element.
+        Contain(bits & (!without | Contain::STYLE))
+    }
+
+    /// The width and the height that size containment gives to the content of a box, in the space of this style.
+    /// `None`: the content gives the size on this axis. The layout reads it through `LayoutCx::contained`.
+    pub(crate) fn contained_size(&self, inline: bool) -> (Option<f32>, Option<f32>) {
+        let c = self.containment(inline);
+        if !c.has(Contain::SIZE | Contain::INLINE_SIZE) {
+            return (None, None);
+        }
+        let of = |s: IntrinsicSize| s.length.unwrap_or(0.0);
+        (Some(of(self.contain_intrinsic_width)), c.has(Contain::SIZE).then(|| of(self.contain_intrinsic_height)))
+    }
+
+    /// True if the box does not show its content: `content-visibility: hidden`.
+    pub(crate) fn skips_content(&self, inline: bool) -> bool {
+        self.content_visibility == ContentVisibility::Hidden && self.containment(inline).has(Contain::SIZE)
     }
 
     /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.
@@ -2529,6 +2735,8 @@ impl ComputedStyle {
             && self.clip.is_none()
             && !self.clips_overflow()
             && !self.has_mask()
+            && !self.containment(false).has(Contain::PAINT)
+            && !self.will_change.has(WillChange::FLAT)
     }
 
     /// Records if the parent in the flat tree makes a space for its children. An element with `display: contents`
@@ -2569,6 +2777,9 @@ impl ComputedStyle {
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
             || self.isolation == Isolation::Isolate
             || self.has_mask()
+            || self.containment(inline).has(Contain::LAYOUT | Contain::PAINT)
+            || self.will_change.has(WillChange::STACKS)
+            || (self.will_change.has(WillChange::FIXED) && !inline)
     }
 
     /// True if a layer of `mask-image` is not `none`.
@@ -2581,7 +2792,14 @@ impl ComputedStyle {
     /// root element does not make a containing block, and a transform does (CSS Transforms 1, section 2).
     /// `inline` is true for an inline box: a transform has no effect on it.
     pub(crate) fn contains_fixed(&self, root: bool, inline: bool) -> bool {
-        ((self.has_transform() || self.makes_space()) && !inline) || (self.has_filter() && !root)
+        ((self.has_transform() || self.makes_space() || self.will_change.has(WillChange::FIXED)) && !inline)
+            || (self.has_filter() && !root)
+            || self.containment(inline).has(Contain::LAYOUT | Contain::PAINT)
+    }
+
+    /// True if a box with this style is the containing block of its descendants with `position: absolute`.
+    pub(crate) fn contains_absolute(&self, root: bool, inline: bool) -> bool {
+        self.is_positioned() || self.will_change.has(WillChange::ABSOLUTE) || self.contains_fixed(root, inline)
     }
 
     /// True if `filter` or `backdrop-filter` is not `none`. Such a box is the containing block of its

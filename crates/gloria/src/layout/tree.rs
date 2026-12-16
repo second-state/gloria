@@ -516,6 +516,9 @@ struct Counters {
     /// The number of ancestors of the element that the walk is at.
     depth: usize,
     quotes: usize,
+    /// The depth of the children of the nearest element with style containment. A counter that is older than this
+    /// element does not change in it.
+    floor: usize,
 }
 
 impl Counters {
@@ -531,10 +534,10 @@ impl Counters {
 
     /// The innermost counter with a name. A name without a counter gets one with the value 0.
     fn top(&mut self, name: &str) -> &mut i32 {
-        let depth = self.depth;
+        let (depth, floor) = (self.depth, self.floor);
         let stack = self.map.entry(name.to_string()).or_default();
-        if stack.is_empty() {
-            stack.push((0, depth));
+        if stack.last().is_none_or(|c| c.1 < floor) {
+            stack.push((0, if floor == 0 { depth } else { floor }));
         }
         let last = stack.len() - 1;
         &mut stack[last].0
@@ -1114,7 +1117,19 @@ impl Builder<'_> {
     fn children(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Vec<LayoutBox> {
         let dom = self.dom;
         let mut out = Vec::new();
-        self.counters.borrow_mut().depth += 1;
+        // `content-visibility: hidden`: the content has no boxes, as the content of an element with `display: none`.
+        if style.skips_content(style.display.is_inline_box()) {
+            return out;
+        }
+        let outer = {
+            let mut counters = self.counters.borrow_mut();
+            counters.depth += 1;
+            let outer = (counters.floor, counters.quotes);
+            if style.containment(false).has(Contain::STYLE) {
+                counters.floor = counters.depth;
+            }
+            outer
+        };
         self.pseudo_box(node, Pseudo::Before, &mut out);
         // The children in the flat tree: the shadow tree of a host, and the assigned nodes of a slot.
         // A `details` element shows its summary first, and its other content only if it is open.
@@ -1139,7 +1154,12 @@ impl Builder<'_> {
             }
         }
         self.pseudo_box(node, Pseudo::After, &mut out);
-        self.counters.borrow_mut().leave_children();
+        let mut counters = self.counters.borrow_mut();
+        counters.leave_children();
+        if style.containment(false).has(Contain::STYLE) {
+            (counters.floor, counters.quotes) = outer;
+        }
+        drop(counters);
         out
     }
 
