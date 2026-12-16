@@ -422,6 +422,11 @@ fn svg_page() {
         assert_eq!((at("box-mask", 4.0, 4.0), at("box-mask", 24.0, 24.0)), (blue, white));
         assert_eq!((at("box-clip", 10.0, 10.0), at("box-clip", 40.0, 40.0)), (blue, white));
         // The parts that the engine does not draw show nothing.
+        // The animations: the arc made a quarter of a turn, a dot is at its top, and the square is at a quarter of its path.
+        let blue = (0x1e, 0x64, 0xc8);
+        assert_eq!([at("spin", 36.7, 36.7), at("spin", 36.7, 11.3)], [blue, white]);
+        assert_eq!([at("dots", 8.0, 8.0), at("dots", 8.0, 24.0)], [(0x1e, 0x96, 0x32), white]);
+        assert_eq!(at("motion", 12.7, 12.7), (0xc8, 0x28, 0x28));
         let r = rect("nothing");
         for y in 0..(48.0 * ratio) as u32 {
             for x in 0..(48.0 * ratio) as u32 {

@@ -6,6 +6,7 @@
 //! element, as SVG says.
 
 use super::style::{parse_len, Len, Spec, Weight, PRESENTATION};
+use super::smil::{Timeline, MAX_WORK};
 use super::{parse_view_box, xml, Document, Env, Fonts, Node, Picture, Tree};
 use crate::css::cascade::{RuleSet, Scopes};
 use crate::shape::Form;
@@ -397,6 +398,11 @@ fn svg_parent(dom: &Dom, node: NodeId) -> Option<NodeId> {
     dom.parent(node).filter(|p| dom.element(*p).is_some_and(|e| &*e.name.ns == SVG_NS))
 }
 
+/// The outermost SVG element around an SVG element, or the element itself.
+pub fn outermost(dom: &Dom, node: NodeId) -> Option<NodeId> {
+    std::iter::successors(Some(node), |n| svg_parent(dom, *n)).last()
+}
+
 /// The nearest `svg` or `symbol` element around an element.
 pub fn viewport_around(dom: &Dom, node: NodeId) -> Option<NodeId> {
     std::iter::successors(svg_parent(dom, node), |n| svg_parent(dom, *n)).find(|n| is_svg(dom, *n, "svg") || is_svg(dom, *n, "symbol"))
@@ -469,6 +475,90 @@ enum Use {
 /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
 pub type Drawing = Option<Option<(ImageId, u32, u32)>>;
 
+/// The thing that has a timeline: an SVG file by the id of its image, or an `svg` element.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Clocked {
+    File(u32),
+    Element(NodeId),
+}
+
+/// The work of the timelines of one paint (`smil::Timeline::advance`).
+const MAX_TIMELINE_WORK: u64 = 8 * MAX_WORK;
+
+/// A document with animations, and its clock. The times of the page are in milliseconds, and the times of the
+/// document are in seconds.
+pub(crate) struct Moving {
+    timeline: Timeline,
+    /// The document without the values of the animations.
+    base: Option<Rc<Document>>,
+    /// The document at the time `seen` of the page.
+    frame: Option<Rc<Document>>,
+    seen: f64,
+    /// The time of the page at which the document began.
+    start: f64,
+    /// The time of the document while it is paused.
+    paused: Option<f64>,
+}
+
+impl Moving {
+    fn new(now: f64) -> Moving {
+        Moving { timeline: Timeline::new(), base: None, frame: None, seen: now, start: now, paused: None }
+    }
+
+    /// The time of the document.
+    pub fn time(&self, now: f64) -> f64 {
+        self.paused.unwrap_or((now - self.start) / 1000.0)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.is_some()
+    }
+
+    pub fn pause(&mut self, now: f64) {
+        self.paused = Some(self.time(now));
+    }
+
+    pub fn resume(&mut self, now: f64) {
+        if let Some(time) = self.paused.take() {
+            self.start = now - time * 1000.0;
+        }
+    }
+
+    /// Moves the document to a time.
+    pub fn seek(&mut self, to: f64, now: f64) {
+        if to < self.time(now) {
+            self.timeline.rewind();
+        }
+        match &mut self.paused {
+            Some(time) => *time = to,
+            None => self.start = now - to * 1000.0,
+        }
+    }
+
+    /// `beginElementAt` (`end`: `endElementAt`) of the animation element, `delay` seconds after now.
+    pub fn trigger(&mut self, element: NodeId, delay: f64, end: bool, now: f64) {
+        self.timeline.trigger(element.0, self.time(now) + delay, end);
+    }
+
+    /// The document at the time `now`. `key` gives the identity of a node of `base`.
+    fn step(&mut self, base: Rc<Document>, key: impl Fn(u32) -> u32, now: f64, work: &mut u64) -> Rc<Document> {
+        let kept = self.base.as_ref().is_some_and(|b| Rc::ptr_eq(b, &base) || **b == *base);
+        if !kept {
+            self.timeline.read(&base, key);
+        }
+        self.timeline.advance(self.time(now), work);
+        let frame = Rc::new(self.timeline.frame(&base));
+        (self.base, self.frame, self.seen) = (Some(base), Some(frame.clone()), now);
+        frame
+    }
+
+    /// The time of the page at which the document changes again.
+    fn wake(&self, now: f64) -> Option<f64> {
+        let next = self.timeline.next_change(self.time(now)).filter(|_| self.paused.is_none())?;
+        Some((self.start + next * 1000.0).max(now + crate::animate::FRAME_MS))
+    }
+}
+
 /// The SVG documents of a page and their drawings.
 ///
 /// A drawing is an image of the page (`Page::image`) for one source at one size in pixels. The paint of the page
@@ -506,6 +596,13 @@ pub struct Store {
     filter_work: u64,
     /// The web fonts of the last paint.
     fonts: Rc<Vec<LoadedFace>>,
+    /// The documents with animations.
+    moving: HashMap<Clocked, Moving>,
+    /// The time of the page in this paint, the time at which a drawing of this paint changes, and the work that is
+    /// left for the timelines.
+    now: f64,
+    wake: Option<f64>,
+    timeline_work: u64,
     /// The ids of images that a new drawing can use, and the next id after them.
     free: Vec<u32>,
     next: u32,
@@ -560,7 +657,11 @@ impl Store {
             return Some(kept.clone());
         }
         let mut nodes = Vec::new();
-        let document = document(dom, node, &mut Ids::default(), &mut Hidden::default(), around, &|url| picture(&self.files, around, url), &mut nodes)?;
+        let mut document = document(dom, node, &mut Ids::default(), &mut Hidden::default(), around, &|url| picture(&self.files, around, url), &mut nodes)?;
+        // The shapes are in the places that the last paint shows.
+        if let Some(m) = self.moving.get(&Clocked::Element(node)).filter(|m| m.base.as_ref().is_some_and(|b| **b == document)) {
+            document = m.timeline.frame(&document);
+        }
         let made: HitDocument = (Rc::new(document), Rc::from(nodes));
         self.hit = Some((node, version, made.clone()));
         Some(made)
@@ -603,6 +704,7 @@ impl Store {
 
     pub fn remove_file(&mut self, id: u32) {
         self.files.remove(&id);
+        self.moving.remove(&Clocked::File(id));
     }
 
     pub fn clear(&mut self) {
@@ -616,9 +718,12 @@ impl Store {
     }
 
     /// Starts a paint. `free` has the ids of images that are free, and `next` is the first id after all images.
-    /// `fonts` has the web fonts of the document: text gets new shapes when they change.
-    pub(crate) fn begin(&mut self, free: Vec<u32>, next: u32, fonts: &Rc<Vec<LoadedFace>>) {
+    /// `fonts` has the web fonts of the document: text gets new shapes when they change. `now` is the time of the
+    /// page in milliseconds.
+    pub(crate) fn begin(&mut self, dom: &Dom, now: f64, free: Vec<u32>, next: u32, fonts: &Rc<Vec<LoadedFace>>) {
         (self.free, self.next) = (free, next);
+        (self.now, self.wake, self.timeline_work) = (now, None, MAX_TIMELINE_WORK);
+        self.moving.retain(|key, _| if let Clocked::Element(node) = key { dom.is_connected(*node) } else { true });
         if !Rc::ptr_eq(&self.fonts, fonts) {
             self.fonts = fonts.clone();
             self.elements.retain(|_, document| !document.has_text());
@@ -630,6 +735,57 @@ impl Store {
         self.hit = None;
     }
 
+    /// The nodes that the store keeps between two paints.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.moving.keys().filter_map(|key| if let Clocked::Element(node) = key { Some(*node) } else { None })
+    }
+
+    /// The time of the page at which the next paint shows another picture, because an animation of SVG runs.
+    pub(crate) fn wake(&self) -> Option<f64> {
+        self.wake
+    }
+
+    /// The clock of an `svg` element for a script, and the work of the timeline in steps of a task. `None`: the element
+    /// has no style.
+    pub(crate) fn clock(&mut self, dom: &Dom, node: NodeId, now: f64, around: &Surroundings) -> Option<(&mut Moving, u64)> {
+        // The tree can be another one than in the last paint.
+        self.current.remove(&node);
+        self.hit = None;
+        (self.now, self.timeline_work) = (now, MAX_TIMELINE_WORK);
+        self.moving.entry(Clocked::Element(node)).or_insert_with(|| Moving::new(now));
+        let size = self.element(dom, node, around)?.tree.nodes.len() as u64;
+        let work = MAX_TIMELINE_WORK - self.timeline_work;
+        Some((self.moving.get_mut(&Clocked::Element(node))?, size * 16 + work))
+    }
+
+    /// The frame of a document with animations for this paint.
+    fn frame(&mut self, clocked: Clocked, base: Rc<Document>, nodes: &[NodeId]) -> Rc<Document> {
+        let now = self.now;
+        let moving = self.moving.entry(clocked).or_insert_with(|| Moving::new(now));
+        let frame = moving.step(base, |i| nodes.get(i as usize).map_or(i, |n| n.0), now, &mut self.timeline_work);
+        self.wake = [self.wake, moving.wake(now)].into_iter().flatten().reduce(f64::min);
+        frame
+    }
+
+    /// The document of an SVG file at the time of this paint.
+    fn file_now(&mut self, id: u32) -> Option<Rc<Document>> {
+        let base = self.files.get(&id)?.clone();
+        if !base.animated {
+            return Some(base);
+        }
+        let old = self.moving.get(&Clocked::File(id)).and_then(|m| Some((m.seen, m.frame.clone()?)));
+        match old {
+            Some((seen, frame)) if seen == self.now => Some(frame),
+            old => {
+                let new = self.frame(Clocked::File(id), base, &[]);
+                if old.is_none_or(|(_, frame)| *frame != *new) {
+                    self.drawings.retain(|key, _| !matches!(key.0, Source::File(i) | Source::Mask(i, _) if i.0 == id));
+                }
+                Some(new)
+            }
+        }
+    }
+
     /// The document of an element of the page. The first request of a paint reads the element again.
     fn element(&mut self, dom: &Dom, node: NodeId, around: &Surroundings) -> Option<Rc<Document>> {
         if !self.current.contains(&node) {
@@ -639,9 +795,13 @@ impl Store {
                 self.hidden = Hidden { key: around.rules.map(|r| (version, r.clone())), ..Hidden::default() };
             }
             let find = |url: &str| picture(&self.files, around, url);
-            let new = document(dom, node, &mut self.ids, &mut self.hidden, around, &find, &mut Vec::new())?;
-            if self.elements.get(&node).is_none_or(|old| **old != new) {
-                self.elements.insert(node, Rc::new(new));
+            let mut nodes = Vec::new();
+            let mut new = Rc::new(document(dom, node, &mut self.ids, &mut self.hidden, around, &find, &mut nodes)?);
+            if new.animated || self.moving.contains_key(&Clocked::Element(node)) {
+                new = self.frame(Clocked::Element(node), new, &nodes);
+            }
+            if self.elements.get(&node).is_none_or(|old| **old != *new) {
+                self.elements.insert(node, new);
                 self.drawings.retain(|key, _| key.0.element() != Some(node));
             }
             self.current.insert(node);
@@ -695,7 +855,7 @@ impl Store {
             }
         }
         let document = match source {
-            Source::File(id) | Source::Mask(id, _) => self.files.get(&id.0)?.clone(),
+            Source::File(id) | Source::Mask(id, _) => self.file_now(id.0)?,
             Source::Canvas(_) => return None,
             Source::Element(node) | Source::Cover(Cover { element: node, .. }) => {
                 match self.element(dom, node, around) {

@@ -113,5 +113,12 @@
   <div id="box-clip" style="background:#1e64c8;width:48px;height:48px;clip-path:url(#bc)"></div>
 </div>
 
+<!-- Row 9: animations. The first picture of each one is at a quarter of its duration. -->
+<div class="row">
+  <svg id="spin" width="48" height="48" fill="none" stroke="#1e64c8" stroke-width="6"><path d="M24 6a18 18 0 0 1 18 18"><animateTransform attributeName="transform" type="rotate" values="0 24 24;360 24 24" begin="-.25s" dur="1s" repeatCount="indefinite"/></path></svg>
+  <svg id="dots" width="48" height="48" fill="#1e9632"><circle cx="8" cy="24" r="6"><animate attributeName="cy" values="24;8;24;24" begin="-.25s" dur=".75s" repeatCount="indefinite"/></circle><circle cx="24" cy="24" r="6"><animate attributeName="opacity" values="1;.2;1" begin="-.5s" dur="1s" repeatCount="indefinite"/></circle><circle cx="40" cy="24" r="6"/></svg>
+  <svg id="motion" width="48" height="48"><path id="mp" d="M8 24A16 16 0 0 1 40 24" fill="none" stroke="#888"/><rect x="-5" y="-5" width="10" height="10" fill="#c82828"><animateMotion begin="-1s" dur="4s" repeatCount="indefinite" rotate="auto"><mpath href="#mp"/></animateMotion></rect></svg>
+</div>
+
 </body>
 </html>

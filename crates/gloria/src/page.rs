@@ -2807,6 +2807,21 @@ impl Core {
         Some((value, geometry.steps()))
     }
 
+    /// Calls `f` with the clock of an outermost `svg` element and the time of the page. The page then paints the element
+    /// again. `None`: the element has no style. The second value is the work in steps of the task. The styles must be
+    /// current.
+    pub(crate) fn svg_clock<T>(&mut self, dom: &Dom, root: NodeId, f: impl FnOnce(&mut crate::svg::inline::Moving, f64) -> T) -> Option<(T, u64)> {
+        let now = self.script_clock();
+        let picture = |u: &str| self.image_info(u);
+        let around = crate::svg::inline::Surroundings { picture: &picture, rules: self.rules.as_ref(), scopes: &self.scope_rules };
+        let mut svgs = self.svgs.borrow_mut();
+        let (moving, steps) = svgs.clock(dom, root, now, &around)?;
+        let value = f(moving, now);
+        drop(svgs);
+        self.paint_dirty = true;
+        Some((value, steps))
+    }
+
     /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
     /// The search follows the paint order (`paint::build::hit_test`).
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
@@ -3389,6 +3404,7 @@ impl Page {
         let c = &self.c;
         let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
         held.extend(c.motion.nodes());
+        held.extend(c.svgs.borrow().nodes());
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
@@ -4483,7 +4499,8 @@ impl Page {
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
-            let effect_timer = page.c.animator.next_wake().map(|t| page.c.time.wake_for(t));
+            let svg_wake = page.c.svgs.get_mut().wake();
+            let effect_timer = [page.c.animator.next_wake(), svg_wake].into_iter().flatten().reduce(f64::min).map(|t| page.c.time.wake_for(t));
             let scroll_timer = page.c.motion.next_wake(page.c.clock_now());
             let actions = (!page.c.actions.is_empty()).then(|| page.c.clock_now());
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
@@ -4882,6 +4899,8 @@ impl Page {
             self.c.canvas_seen = self.c.canvas_epoch;
             self.c.paint_dirty = true;
         }
+        // An animation of SVG has its next picture.
+        self.c.paint_dirty |= self.c.svgs.get_mut().wake().is_some_and(|t| t <= self.c.script_clock());
         if !self.c.paint_dirty {
             return false;
         }
@@ -4900,7 +4919,8 @@ impl Page {
         let room = self.c.layout_held.room(foreign) / copies;
         let mut refused = false;
         let core = &mut *self.c;
-        core.svgs.get_mut().begin(std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded());
+        let now = core.script_clock();
+        core.svgs.get_mut().begin(&self.dom, now, std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded());
         core.list = match &core.fragment {
             Some(f) => {
                 let base = &core.base_url;

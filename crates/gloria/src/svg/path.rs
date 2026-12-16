@@ -104,6 +104,75 @@ pub fn numbers(text: &str, limit: usize) -> Vec<f32> {
     out
 }
 
+/// The place of a number in the text of a `template`.
+pub(super) const PLACE: char = '\u{1}';
+
+/// Splits a value into the text around its numbers and the numbers, for an animation between two values. Two values
+/// with the same text can have values between them. `path`: the text is path data, and the flags of an arc are a part
+/// of the text. `None`: the value has no number, or it has more than `limit`.
+pub(super) fn template(text: &str, path: bool, limit: usize) -> Option<(String, Vec<f32>)> {
+    let mut scan = Scan::new(text);
+    let (mut out, mut numbers) = (String::new(), Vec::new());
+    // The number of arguments after the last `A` of path data.
+    let mut arc: Option<usize> = None;
+    while !scan.at_end() {
+        let before = text[..scan.i].chars().next_back();
+        // A digit in a name is not a number.
+        let in_name = !path && before.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '#' | '.') || !c.is_ascii());
+        if let Some(n) = arc.filter(|n| matches!(n % 7, 3 | 4)) {
+            let flag = scan.flag()?;
+            out.push(if flag { '1' } else { '0' });
+            arc = Some(n + 1);
+            continue;
+        }
+        if let Some(v) = (!in_name).then(|| scan.number()).flatten() {
+            if numbers.len() >= limit {
+                return None;
+            }
+            numbers.push(v);
+            out.push(PLACE);
+            arc = arc.map(|n| n + 1);
+            // User units are pixels.
+            if !path && text[scan.i..].starts_with("px") {
+                scan.i += 2;
+            }
+            continue;
+        }
+        let c = text[scan.i..].chars().next()?;
+        scan.i += c.len_utf8();
+        if path {
+            arc = matches!(c, 'A' | 'a').then_some(0);
+        } else if before.is_some_and(|b| b.is_ascii_whitespace()) && !out.ends_with(PLACE) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    (!numbers.is_empty()).then_some((out, numbers))
+}
+
+/// The text of a `template` with other numbers.
+pub(super) fn fill(template: &str, numbers: &[f32]) -> String {
+    use std::fmt::Write;
+    let mut numbers = numbers.iter();
+    let mut out = String::with_capacity(template.len() * 4);
+    let mut digit = false;
+    for c in template.chars() {
+        if c == PLACE {
+            let v = numbers.next().copied().unwrap_or(0.0);
+            let _ = write!(out, "{}{v}", if digit { " " } else { "" });
+            digit = true;
+        } else {
+            let flag = c.is_ascii_digit();
+            if digit && flag {
+                out.push(' ');
+            }
+            out.push(c);
+            digit = flag;
+        }
+    }
+    out
+}
+
 /// Parses path data. An error ends the path: the result has the segments before the error (SVG 2, section 9.5.4).
 /// The result has at most `limit` segments.
 pub fn parse_path(d: &str, limit: usize) -> Vec<Seg> {

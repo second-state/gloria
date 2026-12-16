@@ -2721,12 +2721,39 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
 - `foreignObject`.
-- Animations (SMIL elements, and CSS animations and transitions of the SVG properties: a property takes its
-  final value at once).
 - The CSS `transform` property on an element in an `svg` element. Only the `transform` attribute applies.
 - A script in an SVG file, and each event handler attribute of a file: they never run.
 - A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
   An SVG image starts no request.
+
+**SVG animations.** `animate`, `set`, `animateTransform`, and `animateMotion` run in an `svg` element and in an SVG file
+(`svg/smil/`). Nothing runs for a drawing without such an element.
+
+- A `Timeline` has the time of one outermost `svg` element or of one file. The time starts at the first paint of the
+  element or of the file, and it follows the clock of the page with a precision of 0.1 ms. The store keeps the timeline
+  while the element is in the document, also when a script changes the content. An animation starts again only if its
+  timing attributes change.
+- `begin` and `end` are lists of offsets, `indefinite`, and times of other animations (`a.end + 0.2s`), also in a
+  circle. `Timeline::advance` runs the ends of the intervals in the order of their times. `dur`, `repeatCount`,
+  `repeatDur`, `max`, `restart`, and `fill` are done.
+- The values are `values`, `from`, `to`, and `by`, with `keyTimes`, `keySplines`, `calcMode`, `additive`, and
+  `accumulate` (`svg/smil/value.rs`). Two values have values between them if the text around their numbers is the same
+  (`path::template`), or if they are colors. Path data needs the same commands. Other values change at the middle.
+- At a paint, the timeline gives a copy of the document with the animated values in the attributes and in the
+  presentation properties. The store compares it with the last one, and a new picture gets a new drawing. The page asks
+  for the next frame after 16 ms, or it sleeps until the next change if no value moves (`Store::wake`).
+- All uses of a file on a page have one time. A canvas, and a file as the picture of another SVG document, show the
+  file without its animations.
+- `pauseAnimations`, `unpauseAnimations`, `animationsPaused`, `setCurrentTime`, `getCurrentTime`, `beginElement`,
+  `endElement`, and their forms with an offset are done. `getCurrentTime` starts a timeline for an element without one.
+- The hit test finds a shape at its animated place. The DOM functions do not: `animVal`, `getBBox`, `getCTM`, and
+  `getComputedStyle` give the values without the animation.
+- Not done: the events (`begin="click"`, `beginEvent`, and the others), `repeat(n)`, `min`, `wallclock()`, `keyPoints`
+  without `keyTimes`, the key times of `animateMotion` with a path and without `keyPoints`, values between a
+  length and a percentage, `animate` of the `filter` and `mask` elements that only an HTML box uses, and an animation that
+  names an element of another `svg` element.
+
+The tests are `crates/gloria/tests/svg_animation.rs`.
 
 **The SVG DOM.** Each usual element has its interface (`js/mod.rs`, `SVG_ELEMENTS`), and `js/svg.js` has the members.
 
@@ -2778,6 +2805,9 @@ last hit test until the tree or a style changes. The tests of the two parts are 
 | The values of a kernel and of a transfer table, the octaves of `feTurbulence` | 1024, 1024, 9 | `feConvolveMatrix` gives no picture; the other values are ignored. |
 | The pixels of a buffer of a filter, and of all its buffers | 8 388 608 and 64 MiB of pixels | A larger buffer has fewer pixels; above the sum, the element does not show. |
 | The steps of a filter | They count as steps of the rasterizer, with a cost for each primitive (`SvgFilter::cost`). | The element does not show. |
+| The animations of a document, and the numbers in their values | 4000 and 1 000 000 | The rest does not run. A value with more numbers changes without values between. |
+| The times in a list of an animation, its values, and the segments of a motion path | 256, 1000, and 20 000 | More times are ignored; an animation with more values has no effect. |
+| The work of the timelines: each interval that ends looks at all animations of the document | 1 000 000 for a timeline and 8 000 000 for a paint | The timeline runs behind its clock. It stops if it makes no progress. |
 | Open references (`use`, clip path, mask, pattern, marker, filter) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
 | Layers at one time (groups with opacity, a clip path, or a mask, and the tiles of patterns) | 64, with 64 MiB of pixels | A deeper group does not show. |
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |

@@ -8,7 +8,7 @@ use crate::geom::Rect;
 use crate::page::Core;
 use crate::style::Display;
 use crate::svg::geometry::{self, Geometry, Measured};
-use crate::svg::inline::{is_svg, viewport_around};
+use crate::svg::inline::{is_svg, outermost, viewport_around};
 use crate::svg::{box_of, Tf};
 use gloria_js::heap::WEC;
 use gloria_js::{JsResult, NativeFn, ObjId, Value, Vm};
@@ -203,6 +203,35 @@ pub(super) fn drawn_rect(vm: &mut Vm, el: NodeId) -> JsResult<Option<(NodeId, Re
     Ok(found.flatten())
 }
 
+/// `$.svgClock(el, op, value)`: the clock of the outermost `svg` element around an element. The operations: 0 gives the
+/// time in seconds, 1 moves the clock to `value`, 2 stops it, 3 starts it, 4 tells if it is stopped, and 5 and 6 begin
+/// and end the animation of `el` after `value` seconds.
+fn clock(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let op = vm.to_number(arg(args, 1))? as u32;
+    let value = Some(vm.to_number(arg(args, 2))?).filter(|v| v.is_finite()).unwrap_or(0.0);
+    super::node::count_ancestors(vm, el)?;
+    let Some(root) = outermost(vm, el).filter(|r| is_svg(vm, *r, "svg") && vm.is_connected(*r)) else { return Ok(if op == 4 { Value::FALSE } else { Value::num(0.0) }) };
+    let found = with_core(vm, |vm, c: &mut Core| {
+        c.update_layout(vm);
+        c.svg_clock(vm, root, |m, now| {
+            match op {
+                // The argument is a `float`.
+                1 => m.seek((value as f32).max(0.0) as f64, now),
+                2 => m.pause(now),
+                3 => m.resume(now),
+                4 => return Value::bool(m.is_paused()),
+                5 | 6 => m.trigger(el, value, op == 6, now),
+                _ => {}
+            }
+            Value::num(m.time(now))
+        })
+    });
+    let Some((value, steps)) = found.flatten() else { return Ok(Value::num(0.0)) };
+    vm.tick(steps)?;
+    Ok(value)
+}
+
 pub fn install_internal(vm: &mut Vm, internal: ObjId) {
     const INTERNAL: &[(&str, u32, NativeFn)] = &[
         ("svgBox", 1, bbox),
@@ -213,6 +242,7 @@ pub fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("svgInside", 4, inside),
         ("svgText", 1, text),
         ("svgViewport", 1, viewport),
+        ("svgClock", 3, clock),
         ("svgHref", 1, href),
         ("setSvgHref", 2, set_href),
     ];

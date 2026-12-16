@@ -84,6 +84,7 @@ const FUNCTIONS: &str = "
     SVGGraphicsElement.prototype.getBBox SVGGraphicsElement.prototype.getCTM SVGGraphicsElement.prototype.getScreenCTM
     SVGGeometryElement.prototype.getTotalLength SVGGeometryElement.prototype.getPointAtLength SVGGeometryElement.prototype.isPointInFill
     SVGSVGElement.prototype.createSVGPoint SVGSVGElement.prototype.createSVGRect SVGSVGElement.prototype.createSVGTransform
+    SVGSVGElement.prototype.setCurrentTime SVGSVGElement.prototype.pauseAnimations SVGAnimationElement.prototype.beginElement
     SVGTextContentElement.prototype.getComputedTextLength
     MediaQueryList MediaQueryListEvent CSSStyleSheet MediaList CSSRule CSSStyleRule CSSNestedDeclarations CSSMediaRule CSSSupportsRule CSSKeyframesRule CSSKeyframeRule CSSFontFaceRule CSSPageRule CSSNamespaceRule CSSImportRule CSSGroupingRule CSSScopeRule CSSConditionRule CSSContainerRule CSSLayerBlockRule CSSLayerStatementRule CSSStartingStyleRule CSSCounterStyleRule CSSPropertyRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent CommandEvent CloseWatcher HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     HTMLOutputElement HTMLMeterElement HTMLProgressElement HTMLLegendElement HTMLObjectElement HTMLEmbedElement HTMLDataListElement
@@ -157,6 +158,7 @@ const ABSENT: &str = "
     TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
     Audio screen.orientation
     document.createElement('video').canPlayType document.all
+    SVGAnimationElement.prototype.getStartTime SVGAnimationElement.prototype.getSimpleDuration
     SVGStringList SVGAnimatedInteger SVGAnimatedBoolean SVGSVGElement.prototype.getIntersectionList SVGSVGElement.prototype.checkIntersection
     HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
 ";

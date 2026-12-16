@@ -487,10 +487,25 @@
     createSVGTransform() { return free(SVGTransform, ''); },
     createSVGTransformFromMatrix(matrix) { return fromMatrix(matrix); },
     getElementById(id) { $.attr(this, 'id'); id = str(id); return id === '' ? null : query.call(this, '#' + win.CSS.escape(id)); },
+    pauseAnimations() { $.svgClock(this, 2, 0); },
+    unpauseAnimations() { $.svgClock(this, 3, 0); },
+    animationsPaused() { return $.svgClock(this, 4, 0); },
+    getCurrentTime() { return $.svgClock(this, 0, 0); },
+    setCurrentTime(seconds) { $.attr(this, 'id'); $.svgClock(this, 1, float(seconds)); },
     suspendRedraw() { return 0; },
     unsuspendRedraw() {},
     unsuspendRedrawAll() {},
     forceRedraw() {},
+  });
+  mix(P('SVGAnimationElement'), {
+    get targetElement() {
+      const url = $.svgHref(this);
+      return url === null ? S.parentOf(this) : url[0] === '#' ? $.elementById(this, url.slice(1)) : null;
+    },
+    beginElement() { $.svgClock(this, 5, 0); },
+    beginElementAt(offset) { $.attr(this, 'id'); $.svgClock(this, 5, float(offset)); },
+    endElement() { $.svgClock(this, 6, 0); },
+    endElementAt(offset) { $.attr(this, 'id'); $.svgClock(this, 6, float(offset)); },
   });
   // The characters of a text: each one has eleven numbers (`$.svgText`). An index counts UTF-16 code units.
   const character = (el, index) => {

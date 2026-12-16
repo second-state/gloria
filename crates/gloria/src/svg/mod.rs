@@ -15,6 +15,7 @@ pub mod path;
 pub mod raster;
 mod render;
 mod server;
+mod smil;
 pub mod stroke;
 pub mod style;
 mod text;
@@ -255,6 +256,8 @@ pub struct Document {
     font_size: f32,
     /// The pictures of the `image` elements by their URLs.
     pictures: HashMap<Box<str>, Picture>,
+    /// True if the document has an element that starts an animation (`smil`).
+    animated: bool,
 }
 
 /// Reads the `viewBox` attribute: four numbers, and the width and the height are more than zero.
@@ -338,7 +341,8 @@ impl Document {
         };
         let (width, height) = (side("width"), side("height"));
         let view_box = root.attr("viewBox").and_then(parse_view_box);
-        Document { tree, ids, parents, width, height, view_box, image, color, font_size, pictures: HashMap::new() }
+        let animated = tree.nodes.iter().any(smil::is_animation);
+        Document { tree, ids, parents, width, height, view_box, image, color, font_size, pictures: HashMap::new(), animated }
     }
 
     /// The `width` and the `height` attributes of the root as absolute lengths, and the ratio of the width to
@@ -396,6 +400,21 @@ impl Document {
     /// is the one of the box.
     pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32)) -> (Option<u32>, u64) {
         geometry::hit(self, env, size, at)
+    }
+
+    /// Gives an attribute the value of an animation.
+    fn set_attribute(&mut self, node: u32, name: &str, value: &str) {
+        let n = &mut self.tree.nodes[node as usize];
+        match n.attrs.iter_mut().find(|a| &*a.0 == name) {
+            Some(attr) => attr.1 = value.into(),
+            None => n.attrs.push((name.into(), value.into())),
+        }
+        if style::PRESENTATION.contains(&name) {
+            n.spec.set(name, value);
+        }
+        if node == 0 && name == "viewBox" {
+            self.view_box = parse_view_box(value);
+        }
     }
 
     /// True if the document has text. The fonts of the page are then a part of its drawing.

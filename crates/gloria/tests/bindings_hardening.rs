@@ -1298,7 +1298,7 @@ try {
   // The SVG DOM.
   {
   const sv = own(document.createElement('div'));
-  sv.innerHTML = '<svg width=100 height=50 viewBox="0 0 100 50"><g transform="translate(1 2)"><rect x=1 y=2 width="10%" height=1em /><polygon points="0,0 4,0 4,3"/></g><path d="M0 0H10"/><text x="1 2" y=20>ab</text><linearGradient id=sg href=#x></linearGradient><marker orient=45 /></svg>';
+  sv.innerHTML = '<svg width=100 height=50 viewBox="0 0 100 50"><g transform="translate(1 2)"><rect x=1 y=2 width="10%" height=1em /><polygon points="0,0 4,0 4,3"/></g><path d="M0 0H10"/><text x="1 2" y=20>ab</text><linearGradient id=sg href=#x></linearGradient><marker orient=45 /><set attributeName=x to=2 /></svg>';
   document.body.appendChild(sv);
   own(sv);
   const [svg, sg, srect, spoly, spath, stext, sgrad, smark] = L(sv.firstChild, sv.querySelector('g'), sv.querySelector('rect'), sv.querySelector('polygon'), sv.querySelector('path'), sv.querySelector('text'), sv.querySelector('linearGradient'), sv.querySelector('marker'));
@@ -1337,6 +1337,12 @@ try {
   own(own(stext.x).baseVal).getItem(1).value = 7;
   say('svg text ' + stext.getAttribute('x') + ' ' + stext.getNumberOfChars() + ' ' + stext.getComputedTextLength() + ' ' + stext.getSubStringLength(0, 1) + ' ' + own(stext.getStartPositionOfChar(1)).x + ' ' + own(stext.getEndPositionOfChar(0)).x + ' ' + own(stext.getExtentOfChar(0)).width + ' ' + stext.getRotationOfChar(0) + ' ' + stext.getCharNumAtPosition(D({ x: 2, y: 20 })) + ' ' + own(stext.textLength).baseVal.value + ' ' + svg.getElementById('sg').nodeName);
   try { st.getItem(9); } catch (e) { say('svg error ' + e.name); }
+  const sset = own(svg.lastChild);
+  svg.pauseAnimations(); svg.setCurrentTime(2); sset.beginElement(); sset.beginElementAt(1); sset.endElement(); sset.endElementAt(1);
+  say('svg clock ' + svg.getCurrentTime() + ' ' + svg.animationsPaused() + ' ' + sset.targetElement.nodeName);
+  sset.setAttribute('href', '#sg');
+  svg.unpauseAnimations();
+  say('svg target ' + sset.targetElement.nodeName);
   }
   // OffscreenCanvas and ImageBitmap.
   const oc = own(new OffscreenCanvas(4, 4));

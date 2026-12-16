@@ -817,7 +817,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `filter` of an HTML box that name an element go through `Store::cover` and `Store::filter`. The interfaces of the
   SVG elements are in `js/svg.js`: the attribute is the state, and each object reads it. The geometry for scripts and
   the hit test of the shapes are in `svg/geometry.rs` (tests: `crates/gloria/tests/svg_dom.rs`): a new function there
-  counts its work in `Geometry::steps`. `Core::hit_path` gives the shape after the boxes. Animations are not drawn. An SVG image
+  counts its work in `Geometry::steps`. `Core::hit_path` gives the shape after the boxes. The animations of SVG (SMIL) are in
+  `svg/smil/` (tests: `crates/gloria/tests/svg_animation.rs`): a `Timeline` gives a copy of the document for each paint, and
+  `Store::wake` tells the page when the next picture is there. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
   `stack_probe.rs` has the cases `svg-*`. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
 - Canvas: `HTMLCanvasElement` and `CanvasRenderingContext2D` are done (`crates/gloria/src/canvas/`, `js/canvas.rs`,
