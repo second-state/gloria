@@ -399,6 +399,13 @@ const CASES: &[(&str, &str)] = &[
          <div class=a><p>one <span>two <span>three</span></span></p><b>four</b></div><div class=b><span>five <i>six <b>seven</b></i></span><p>eight</p></div><div><ul class=on><li>nine <span class=hl>ten</span></li></ul></div>",
     ),
     (
+        "writing modes",
+        "<style>.a { writing-mode: vertical-rl } .b { writing-mode: horizontal-tb; color: green } .on { text-combine-upright: all } .hl { cursor: pointer; color: red } div:hover { writing-mode: sideways-lr }
+         td, th, caption { border: 1px solid } i { text-emphasis: dot } p:hover td { color: blue }</style>
+         <div class=a><table><caption class=b>one</caption><tr><th class=b>two</th><td>three <i>i</i></td></tr></table>four <span class=on>12</span></div>
+         <div><table><caption>five</caption><tr><td class=a>six <b class=on>34</b></td><td>seven</td></tr></table><p class=a>eight <span class=b>nine</span></p></div>",
+    ),
+    (
         "style sheets in the tree",
         "<style>p { color: red }</style><style media='(min-width: 1000px)'>p { color: blue }</style>
          <div><p>one</p><p class=a>two</p></div><style>.a { font-size: 30px } @media (max-width: 500px) { .b { margin: 10px } }</style><p class=b>three</p>",
@@ -463,6 +470,18 @@ fn known_changes() {
         h.page.eval(script).unwrap();
         h.settle();
         h.check(script);
+    }
+}
+
+/// A cell with another writing mode than its table has two boxes without an element: they get the new style too.
+#[test]
+fn a_vertical_cell() {
+    let mut h = common::harness("<!DOCTYPE html><table><tr><td id=c style='writing-mode: vertical-rl'>cell<td>x</table>");
+    h.check("the load");
+    for change in ["cursor = 'pointer'", "color = 'red'"] {
+        h.page.eval(&format!("document.getElementById('c').style.{change}")).unwrap();
+        h.settle();
+        h.check(change);
     }
 }
 

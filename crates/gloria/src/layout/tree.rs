@@ -452,13 +452,13 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     }
     let mut root = boxes.remove(0);
     let mode = crate::direction::principal_mode(dom);
-    modes(&mut root, mode, Some(mode));
+    modes(&mut root, mode, Some(mode), &mut builder.derived.borrow_mut());
     number(&mut root, 0);
     share(&mut root);
     let mut top = builder.top_layer();
     let mut next = TOP_ORDER;
     for b in &mut top {
-        modes(b, mode, None);
+        modes(b, mode, None, &mut builder.derived.borrow_mut());
         next = number(b, next);
         share(b);
     }
@@ -488,8 +488,9 @@ fn number(root: &mut LayoutBox, mut next: u32) -> u32 {
 /// Gives each box the style for the writing mode of its formatting context (`crate::writing::logical_style`),
 /// and makes the boxes of the orthogonal flows. `principal` is the principal writing mode of the document: the
 /// writing mode of the root box. A tree in which each box has `horizontal-tb` does not change. `forced` is the
-/// writing mode that `root` must have; without it, the box has the writing mode of its style.
-fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
+/// writing mode that `root` must have; without it, the box has the writing mode of its style. `derived` gets the new
+/// styles that `patch_styles` makes again.
+fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &mut Vec<Derived>) {
     // The copies of the styles. The key has the address of a style; the copy keeps that style, so the address
     // is not used again.
     let mut copies: HashMap<(*const ComputedStyle, Mode), Rc<ComputedStyle>> = HashMap::new();
@@ -553,7 +554,8 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
             // The table reads the cell. The content of the cell is the orthogonal flow.
             b.style = logical(&style, outer);
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
-            super::meter::add(super::meter::STYLE);
+            super::meter::add(super::meter::STYLE + std::mem::size_of::<Derived>());
+            derived.push(Derived { from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous });
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
             inner.children = b.children.take().into();
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
