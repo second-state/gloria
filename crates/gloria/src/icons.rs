@@ -280,7 +280,8 @@ impl Core {
         let header = if ico { crate::ico::header(bytes, Some(size)) } else { crate::image::header(bytes) };
         // The memory of the decoder, or of the drawing.
         let need = match header {
-            Some(h) => Some(h.work(0)).filter(|_| h.width <= MAX_SIDE && h.height <= MAX_SIDE)?,
+            Some(h) if h.width > MAX_SIDE || h.height > MAX_SIDE => return None,
+            Some(h) => h.work(0),
             None => size as usize * size as usize * 4,
         };
         let _working = self.pictures.reserve(need, false)?;
