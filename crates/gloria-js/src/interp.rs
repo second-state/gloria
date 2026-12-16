@@ -1604,6 +1604,15 @@ impl Vm {
         }
     }
 
+    /// The same, also if no collection is due: the next items then use the slots of the garbage, and the heap does not
+    /// grow. The embedder calls it between the steps of a long start.
+    pub fn collect_after(&mut self, mark: GcMark, held: &[Value]) {
+        self.count_extra_bytes();
+        let roots = self.roots(held, true);
+        self.heap.collect_young(roots, mark);
+        self.queue_cleanup_jobs();
+    }
+
     /// `all_realms`: the roots have the state of each realm. If not, they have only the realms that are in use.
     fn roots(&mut self, extra: &[Value], all_realms: bool) -> Vec<Value> {
         let top = self.stack_top();

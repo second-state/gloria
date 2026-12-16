@@ -350,28 +350,29 @@
 
   const integerArrays = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array'];
   const hex = (bytes, from, to) => Array.from(bytes.subarray(from, to), (b) => b.toString(16).padStart(2, '0')).join('');
-  const crypto = Object.create(Object.prototype, {
-    subtle: { get() { return subtle; }, enumerable: true, configurable: true },
-    getRandomValues: {
-      value(array) {
-        if (!ArrayBuffer.isView(array) || !integerArrays.includes(S.typedArrayName(array))) fail('TypeMismatchError', 'The argument is not an integer typed array');
-        const [, buffer, offset, size] = S.viewParts(array);
-        if (size > 65536) fail('QuotaExceededError', 'The array is larger than 65536 bytes');
-        new Uint8Array(buffer, offset, size).set(new Uint8Array($.randomBytes(size)));
-        return array;
-      },
-      writable: true, enumerable: true, configurable: true,
-    },
-    randomUUID: {
-      value() {
-        const b = new Uint8Array($.randomBytes(16));
-        b[6] = (b[6] & 0x0F) | 0x40;
-        b[8] = (b[8] & 0x3F) | 0x80;
-        return `${hex(b, 0, 4)}-${hex(b, 4, 6)}-${hex(b, 6, 8)}-${hex(b, 8, 10)}-${hex(b, 10, 16)}`;
-      },
-      writable: true, enumerable: true, configurable: true,
-    },
-    [Symbol.toStringTag]: { value: 'Crypto', configurable: true },
-  });
-  expose('crypto', crypto);
+  class Crypto {
+    #own = true;
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+    get subtle() { this.#own; return subtle; }
+    getRandomValues(array) {
+      this.#own;
+      if (!ArrayBuffer.isView(array)) throw new TypeError('The argument is not an ArrayBufferView');
+      if (!integerArrays.includes(S.typedArrayName(array))) fail('TypeMismatchError', 'The argument is not an integer typed array');
+      const [, buffer, offset, size] = S.viewParts(array);
+      if (size > 65536) fail('QuotaExceededError', 'The array is larger than 65536 bytes');
+      new Uint8Array(buffer, offset, size).set(new Uint8Array($.randomBytes(size)));
+      return array;
+    }
+    randomUUID() {
+      this.#own;
+      const b = new Uint8Array($.randomBytes(16));
+      b[6] = (b[6] & 0x0F) | 0x40;
+      b[8] = (b[8] & 0x3F) | 0x80;
+      return `${hex(b, 0, 4)}-${hex(b, 4, 6)}-${hex(b, 6, 8)}-${hex(b, 8, 10)}-${hex(b, 10, 16)}`;
+    }
+  }
+  tag(Crypto, 'Crypto');
+  expose('Crypto', Crypto);
+  const crypto = new Crypto(secret);
+  S.mix(win, { get crypto() { return crypto; } });
 })

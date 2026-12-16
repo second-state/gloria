@@ -46,6 +46,10 @@ enum Kind {
     Autofill,
     /// A `DOMTokenList`: the kind of the collection of `collections.rs`.
     Tokens(&'static str),
+    /// An object of SVG such as an `SVGAnimatedLength`. The text has the kind of `svg.js` and its arguments: a length has
+    /// its axis (0 is the width, 1 the height, 2 the diagonal of the viewport) and its default, and an enumeration has the
+    /// number of its default and its values. The attribute is read-only.
+    Svg(&'static str),
 }
 
 use Kind::*;
@@ -92,6 +96,7 @@ const TABLE: &[(&str, &[Row])] = &[
         ("inputMode", "inputmode", Enum(&["none", "text", "tel", "url", "email", "numeric", "decimal", "search"], "", "")),
     ]),
     ("SVGElement", &[("autofocus", "autofocus", Bool)]),
+    ("MathMLElement", &[("autofocus", "autofocus", Bool)]),
     ("HTMLAnchorElement", &[
         ("referrerPolicy", "referrerpolicy", REFERRER), ("href", "href", Url), ("target", "target", Str), ("rel", "rel", Str), ("relList", "rel", Tokens("linkRel")),
         ("download", "download", Str), ("hreflang", "hreflang", Str), ("type", "type", Str), ("name", "name", Str), ("charset", "charset", Str),
@@ -238,12 +243,196 @@ const TABLE: &[(&str, &[Row])] = &[
     ("SVGImageElement", &[("crossOrigin", "crossorigin", Cors)]),
     ("SVGScriptElement", &[("type", "type", Str)]),
     ("SVGStyleElement", &[("media", "media", Str), ("title", "title", Str), ("type", "type", Str)]),
+    // The animated values of SVG (SVG 2, and Filter Effects for the filter primitives).
+    ("SVGElement", &[("className", "class", Svg("string"))]),
+    ("SVGGraphicsElement", &[
+        ("transform", "transform", Svg("transforms")), ("requiredExtensions", "requiredExtensions", Svg("strings")),
+        ("systemLanguage", "systemLanguage", Svg("strings")),
+    ]),
+    ("SVGAnimationElement", &[("requiredExtensions", "requiredExtensions", Svg("strings")), ("systemLanguage", "systemLanguage", Svg("strings"))]),
+    ("SVGClipPathElement", &[
+        ("transform", "transform", Svg("transforms")), ("clipPathUnits", "clipPathUnits", Svg("choice 1 userSpaceOnUse objectBoundingBox")),
+    ]),
+    ("SVGGradientElement", &[
+        ("gradientTransform", "gradientTransform", Svg("transforms")), ("gradientUnits", "gradientUnits", Svg("choice 2 userSpaceOnUse objectBoundingBox")),
+        ("spreadMethod", "spreadMethod", Svg("choice 1 pad reflect repeat")), ("href", "href", Svg("href")),
+    ]),
+    ("SVGPatternElement", &[
+        ("patternTransform", "patternTransform", Svg("transforms")), ("patternUnits", "patternUnits", Svg("choice 2 userSpaceOnUse objectBoundingBox")),
+        ("patternContentUnits", "patternContentUnits", Svg("choice 1 userSpaceOnUse objectBoundingBox")), ("viewBox", "viewBox", Svg("box")),
+        ("preserveAspectRatio", "preserveAspectRatio", Svg("aspect")), ("x", "x", Svg("length 0 0")), ("y", "y", Svg("length 1 0")),
+        ("width", "width", Svg("length 0 auto")), ("height", "height", Svg("length 1 auto")), ("href", "href", Svg("href")),
+        ("requiredExtensions", "requiredExtensions", Svg("strings")), ("systemLanguage", "systemLanguage", Svg("strings")),
+    ]),
+    ("SVGSVGElement", &[
+        ("viewBox", "viewBox", Svg("box")), ("preserveAspectRatio", "preserveAspectRatio", Svg("aspect")), ("x", "x", Svg("length 0 0")),
+        ("y", "y", Svg("length 1 0")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+    ]),
+    ("SVGSymbolElement", &[("viewBox", "viewBox", Svg("box")), ("preserveAspectRatio", "preserveAspectRatio", Svg("aspect"))]),
+    ("SVGViewElement", &[("viewBox", "viewBox", Svg("box")), ("preserveAspectRatio", "preserveAspectRatio", Svg("aspect"))]),
+    ("SVGMarkerElement", &[
+        ("viewBox", "viewBox", Svg("box")), ("preserveAspectRatio", "preserveAspectRatio", Svg("aspect")), ("refX", "refX", Svg("length 0 0")),
+        ("refY", "refY", Svg("length 1 0")), ("markerWidth", "markerWidth", Svg("length 0 3")), ("markerHeight", "markerHeight", Svg("length 1 3")),
+        ("markerUnits", "markerUnits", Svg("choice 2 userSpaceOnUse strokeWidth")), ("orientAngle", "orient", Svg("angle")),
+        ("orientType", "orient", Svg("orient")),
+    ]),
+    ("SVGImageElement", &[
+        ("preserveAspectRatio", "preserveAspectRatio", Svg("aspect")), ("x", "x", Svg("length 0 0")), ("y", "y", Svg("length 1 0")),
+        ("width", "width", Svg("length 0 auto")), ("height", "height", Svg("length 1 auto")), ("href", "href", Svg("href")),
+    ]),
+    ("SVGUseElement", &[
+        ("x", "x", Svg("length 0 0")), ("y", "y", Svg("length 1 0")), ("width", "width", Svg("length 0 auto")), ("height", "height", Svg("length 1 auto")),
+        ("href", "href", Svg("href")),
+    ]),
+    ("SVGForeignObjectElement", &[
+        ("x", "x", Svg("length 0 0")), ("y", "y", Svg("length 1 0")), ("width", "width", Svg("length 0 auto")), ("height", "height", Svg("length 1 auto")),
+    ]),
+    ("SVGRectElement", &[
+        ("x", "x", Svg("length 0 0")), ("y", "y", Svg("length 1 0")), ("width", "width", Svg("length 0 auto")), ("height", "height", Svg("length 1 auto")),
+        ("rx", "rx", Svg("length 0 auto")), ("ry", "ry", Svg("length 1 auto")),
+    ]),
+    ("SVGMaskElement", &[
+        ("x", "x", Svg("length 0 -10%")), ("y", "y", Svg("length 1 -10%")), ("width", "width", Svg("length 0 120%")),
+        ("height", "height", Svg("length 1 120%")), ("maskUnits", "maskUnits", Svg("choice 2 userSpaceOnUse objectBoundingBox")),
+        ("maskContentUnits", "maskContentUnits", Svg("choice 1 userSpaceOnUse objectBoundingBox")),
+        ("requiredExtensions", "requiredExtensions", Svg("strings")), ("systemLanguage", "systemLanguage", Svg("strings")),
+    ]),
+    ("SVGFilterElement", &[
+        ("x", "x", Svg("length 0 -10%")), ("y", "y", Svg("length 1 -10%")), ("width", "width", Svg("length 0 120%")),
+        ("height", "height", Svg("length 1 120%")), ("filterUnits", "filterUnits", Svg("choice 2 userSpaceOnUse objectBoundingBox")),
+        ("primitiveUnits", "primitiveUnits", Svg("choice 1 userSpaceOnUse objectBoundingBox")),
+    ]),
+    ("SVGCircleElement", &[("cx", "cx", Svg("length 0 0")), ("cy", "cy", Svg("length 1 0")), ("r", "r", Svg("length 2 0"))]),
+    ("SVGEllipseElement", &[
+        ("cx", "cx", Svg("length 0 0")), ("cy", "cy", Svg("length 1 0")), ("rx", "rx", Svg("length 0 auto")), ("ry", "ry", Svg("length 1 auto")),
+    ]),
+    ("SVGRadialGradientElement", &[
+        ("cx", "cx", Svg("length 0 50%")), ("cy", "cy", Svg("length 1 50%")), ("r", "r", Svg("length 2 50%")), ("fx", "fx", Svg("length 0 50%")),
+        ("fy", "fy", Svg("length 1 50%")), ("fr", "fr", Svg("length 2 0%")),
+    ]),
+    ("SVGLineElement", &[("x1", "x1", Svg("length 0 0")), ("y1", "y1", Svg("length 1 0")), ("x2", "x2", Svg("length 0 0")), ("y2", "y2", Svg("length 1 0"))]),
+    ("SVGLinearGradientElement", &[
+        ("x1", "x1", Svg("length 0 0")), ("y1", "y1", Svg("length 1 0")), ("x2", "x2", Svg("length 0 100%")), ("y2", "y2", Svg("length 1 0")),
+    ]),
+    ("SVGStopElement", &[("offset", "offset", Svg("offset"))]),
+    ("SVGAElement", &[("href", "href", Svg("href")), ("target", "target", Svg("string"))]),
+    ("SVGScriptElement", &[("href", "href", Svg("href"))]),
+    ("SVGMPathElement", &[("href", "href", Svg("href"))]),
+    ("SVGTextContentElement", &[("textLength", "textLength", Svg("textLength")), ("lengthAdjust", "lengthAdjust", Svg("choice 1 spacing spacingAndGlyphs"))]),
+    ("SVGTextPositioningElement", &[
+        ("x", "x", Svg("lengths")), ("y", "y", Svg("lengths")), ("dx", "dx", Svg("lengths")), ("dy", "dy", Svg("lengths")),
+        ("rotate", "rotate", Svg("numbers")),
+    ]),
+    ("SVGTextPathElement", &[
+        ("startOffset", "startOffset", Svg("length 2 0")), ("method", "method", Svg("choice 1 align stretch")),
+        ("spacing", "spacing", Svg("choice 2 auto exact")), ("side", "side", Svg("choice 1 left right")), ("href", "href", Svg("href")),
+    ]),
+    ("SVGGeometryElement", &[("pathLength", "pathLength", Svg("number"))]),
+    ("SVGFEBlendElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("in2", "in2", Svg("string")),
+        ("mode", "mode", Svg("choice 1 normal multiply screen darken lighten overlay color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity")),
+    ]),
+    ("SVGFEColorMatrixElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("type", "type", Svg("choice 1 matrix saturate hueRotate luminanceToAlpha")),
+        ("values", "values", Svg("numbers")),
+    ]),
+    ("SVGFEComponentTransferElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")),
+    ]),
+    ("SVGFECompositeElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("in2", "in2", Svg("string")),
+        ("operator", "operator", Svg("choice 1 over in out atop xor arithmetic")), ("k1", "k1", Svg("number 0")), ("k2", "k2", Svg("number 0")),
+        ("k3", "k3", Svg("number 0")), ("k4", "k4", Svg("number 0")),
+    ]),
+    ("SVGFEConvolveMatrixElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("orderX", "order", Svg("integerPair 0 3")),
+        ("orderY", "order", Svg("integerPair 1 3")), ("kernelMatrix", "kernelMatrix", Svg("numbers")), ("divisor", "divisor", Svg("number 1")),
+        ("bias", "bias", Svg("number 0")), ("targetX", "targetX", Svg("integer")), ("targetY", "targetY", Svg("integer")),
+        ("edgeMode", "edgeMode", Svg("choice 1 duplicate wrap none")), ("kernelUnitLengthX", "kernelUnitLength", Svg("numberPair 0 0")),
+        ("kernelUnitLengthY", "kernelUnitLength", Svg("numberPair 1 0")), ("preserveAlpha", "preserveAlpha", Svg("flag")),
+    ]),
+    ("SVGFEDiffuseLightingElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("surfaceScale", "surfaceScale", Svg("number 1")),
+        ("diffuseConstant", "diffuseConstant", Svg("number 1")), ("kernelUnitLengthX", "kernelUnitLength", Svg("numberPair 0 0")),
+        ("kernelUnitLengthY", "kernelUnitLength", Svg("numberPair 1 0")),
+    ]),
+    ("SVGFEDisplacementMapElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("in2", "in2", Svg("string")), ("scale", "scale", Svg("number 0")),
+        ("xChannelSelector", "xChannelSelector", Svg("choice 4 R G B A")), ("yChannelSelector", "yChannelSelector", Svg("choice 4 R G B A")),
+    ]),
+    ("SVGFEDropShadowElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("dx", "dx", Svg("number 2")), ("dy", "dy", Svg("number 2")),
+        ("stdDeviationX", "stdDeviation", Svg("numberPair 0 2")), ("stdDeviationY", "stdDeviation", Svg("numberPair 1 2")),
+    ]),
+    ("SVGFEFloodElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")),
+    ]),
+    ("SVGFEGaussianBlurElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("stdDeviationX", "stdDeviation", Svg("numberPair 0 0")),
+        ("stdDeviationY", "stdDeviation", Svg("numberPair 1 0")),
+    ]),
+    ("SVGFEImageElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("href", "href", Svg("href")), ("preserveAspectRatio", "preserveAspectRatio", Svg("aspect")),
+    ]),
+    ("SVGFEMergeElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")),
+    ]),
+    ("SVGFEMergeNodeElement", &[("in1", "in", Svg("string"))]),
+    ("SVGFEMorphologyElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("operator", "operator", Svg("choice 1 erode dilate")),
+        ("radiusX", "radius", Svg("numberPair 0 0")), ("radiusY", "radius", Svg("numberPair 1 0")),
+    ]),
+    ("SVGFEOffsetElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("dx", "dx", Svg("number 0")), ("dy", "dy", Svg("number 0")),
+    ]),
+    ("SVGFESpecularLightingElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")), ("surfaceScale", "surfaceScale", Svg("number 1")),
+        ("specularConstant", "specularConstant", Svg("number 1")), ("specularExponent", "specularExponent", Svg("number 1")),
+        ("kernelUnitLengthX", "kernelUnitLength", Svg("numberPair 0 0")), ("kernelUnitLengthY", "kernelUnitLength", Svg("numberPair 1 0")),
+    ]),
+    ("SVGFETileElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("in1", "in", Svg("string")),
+    ]),
+    ("SVGFETurbulenceElement", &[
+        ("x", "x", Svg("length 0 0%")), ("y", "y", Svg("length 1 0%")), ("width", "width", Svg("length 0 100%")), ("height", "height", Svg("length 1 100%")),
+        ("result", "result", Svg("string")), ("baseFrequencyX", "baseFrequency", Svg("numberPair 0 0")),
+        ("baseFrequencyY", "baseFrequency", Svg("numberPair 1 0")), ("numOctaves", "numOctaves", Svg("integer 1")), ("seed", "seed", Svg("number 0")),
+        ("stitchTiles", "stitchTiles", Svg("choice 2 stitch noStitch")), ("type", "type", Svg("choice 2 fractalNoise turbulence")),
+    ]),
+    ("SVGFEDistantLightElement", &[("azimuth", "azimuth", Svg("number 0")), ("elevation", "elevation", Svg("number 0"))]),
+    ("SVGFEPointLightElement", &[("x", "x", Svg("number 0")), ("y", "y", Svg("number 0")), ("z", "z", Svg("number 0"))]),
+    ("SVGFESpotLightElement", &[
+        ("x", "x", Svg("number 0")), ("y", "y", Svg("number 0")), ("z", "z", Svg("number 0")), ("pointsAtX", "pointsAtX", Svg("number 0")),
+        ("pointsAtY", "pointsAtY", Svg("number 0")), ("pointsAtZ", "pointsAtZ", Svg("number 0")), ("specularExponent", "specularExponent", Svg("number 1")),
+        ("limitingConeAngle", "limitingConeAngle", Svg("number 0")),
+    ]),
+    ("SVGComponentTransferFunctionElement", &[
+        ("type", "type", Svg("choice 1 identity table discrete linear gamma")), ("tableValues", "tableValues", Svg("numbers")),
+        ("slope", "slope", Svg("number 1")), ("intercept", "intercept", Svg("number 0")), ("amplitude", "amplitude", Svg("number 1")),
+        ("exponent", "exponent", Svg("number 1")), ("offset", "offset", Svg("number 0")),
+    ]),
 ];
 
 /// Define the attributes of the table. The index of the interface is the data of its functions.
 pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
     for (i, (interface, rows)) in TABLE.iter().enumerate() {
-        let names: Vec<_> = rows.iter().map(|row| (vm.key(row.0), true)).collect();
+        let names: Vec<_> = rows.iter().map(|row| (vm.key(row.0), !matches!(row.2, Svg(_)))).collect();
         vm.keyed_accessors(protos[interface], &names, get, set, Value::int(i as i32));
     }
 }
@@ -259,7 +448,15 @@ fn row(vm: &mut Vm, this: Value) -> JsResult<(crate::dom::NodeId, &'static Row)>
         "Element" => true,
         "HTMLElement" => name.ns == html5ever::ns!(html),
         "SVGElement" => name.ns == html5ever::ns!(svg),
-        interface => js(vm).element_proto(name) == js(vm).proto(interface),
+        "MathMLElement" => name.ns == html5ever::ns!(mathml),
+        interface => {
+            // A base interface (`SVGGraphicsElement`) has the members for each interface that inherits from it.
+            let (wanted, mut at) = (js(vm).proto(interface), Some(js(vm).element_proto(name)));
+            while let Some(proto) = at.filter(|p| *p != wanted) {
+                at = vm.heap.proto_of(proto).as_obj();
+            }
+            at.is_some()
+        }
     };
     if !has {
         return vm.type_err("Illegal invocation");
@@ -268,10 +465,14 @@ fn row(vm: &mut Vm, this: Value) -> JsResult<(crate::dom::NodeId, &'static Row)>
 }
 
 fn get(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let (el, (_, attr, kind)) = row(vm, this)?;
+    let (el, (name, attr, kind)) = row(vm, this)?;
     if let Tokens(kind) = kind {
         let kind = vm.str(kind);
         return hook(vm, "tokens", &[this, kind]);
+    }
+    if let Svg(kind) = kind {
+        let (name, attr, kind) = (vm.str(name), vm.str(attr), vm.str(kind));
+        return hook(vm, "svgAttribute", &[this, name, attr, kind]);
     }
     if let Autofill = kind {
         let hidden = vm.is_html(el, "input") && vm.attr(el, "type").is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
@@ -314,7 +515,7 @@ fn get(vm: &mut Vm, this: Value, _: &[Value]) -> R {
             vm.str(known.unwrap_or(missing))
         }
         Cors => opt_str(vm, text.map(|t| if t.eq_ignore_ascii_case("use-credentials") { "use-credentials" } else { "anonymous" })),
-        Autofill | Tokens(_) => unreachable!("the kind has its own result"),
+        Autofill | Tokens(_) | Svg(_) => unreachable!("the kind has its own result"),
     })
 }
 
@@ -361,6 +562,7 @@ fn set(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         }
         Unsigned => Some(Some(long_of(vm, v)? as u32).filter(|n| *n as i64 <= MAX).unwrap_or(0).to_string()),
         Clamped(default, ..) => Some(Some(long_of(vm, v)? as u32).filter(|n| *n as i64 <= MAX).unwrap_or(*default).to_string()),
+        Svg(_) => unreachable!("the attribute has no setter"),
     };
     match text {
         Some(text) => super::node::set_attribute(vm, el, attr, &text)?,

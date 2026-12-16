@@ -46,7 +46,7 @@ fn the_names_and_the_attributes_in_an_html_document() {
     ] {
         assert_eq!(js(&mut h, &format!("found('{x}', {node})")), want, "{x} {node}");
     }
-    let mixed = "const top = e(H, 'q', [null, 'x']); top.append(e(H, 'r', [null, 'y'], [null, 'z'])); found('(. | @x | r/@*)/descendant-or-self::node()', top)";
+    let mixed = "const first = e(H, 'q', [null, 'x']); first.append(e(H, 'r', [null, 'y'], [null, 'z'])); found('(. | @x | r/@*)/descendant-or-self::node()', first)";
     assert_eq!(js(&mut h, mixed), "Q,x,R,y,z");
 }
 
@@ -316,8 +316,8 @@ fn a_reference_that_no_script_can_read_again_is_not_a_leak_of_steps() {
     js(&mut h, "flat(3000); const el = document.body.firstChild, all = [...document.body.children]; 0");
     // The walk of each element to its root is work: the list has 3000 elements.
     stops(&mut h, "the list", "el.ariaOwnsElements = all; for (let i = 0; i < 1000; i++) el.ariaOwnsElements");
-    js(&mut h, "deep(3000); const low = [...document.querySelectorAll('b')]; const top = low[0]; 0");
-    stops(&mut h, "the depth", "top.ariaOwnsElements = low; for (let i = 0; i < 5; i++) top.ariaOwnsElements");
+    js(&mut h, "deep(3000); const low = [...document.querySelectorAll('b')]; const high = low[0]; 0");
+    stops(&mut h, "the depth", "high.ariaOwnsElements = low; for (let i = 0; i < 5; i++) high.ariaOwnsElements");
 }
 
 // ---- elementsFromPoint ----

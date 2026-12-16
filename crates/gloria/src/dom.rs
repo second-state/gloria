@@ -203,6 +203,8 @@ pub struct ElementData {
     selected: Option<bool>,
     /// The selection of a text control: the anchor and the focus, as byte offsets in the value.
     selection: (usize, usize),
+    /// The direction of the selection of a text control (`selectionDirection`): 0 none, 1 forward, 2 backward.
+    selection_direction: u8,
     /// The message of `setCustomValidity`. An empty message means: no custom error.
     custom_validity: String,
     /// The state of an autonomous custom element that a script gave a form association or custom states
@@ -590,6 +592,8 @@ pub struct DocumentData {
     pub(crate) highlights: crate::highlight::Highlights,
     /// The list of the live ranges in the nodes of the document (`ranges`).
     ranges: Option<Value>,
+    /// `window.event`: the event whose listener runs now.
+    pub(crate) current_event: Value,
     /// A script has the Range object of the selection (`js/editing.rs`, `sel_watch`).
     pub(crate) selection_watch: bool,
     /// The histories of the editing hosts for undo and redo. The hosts are roots.
@@ -1012,6 +1016,7 @@ impl HostObject for Node {
                 for n in d.pointer_nodes() {
                     tracer.mark(n.value());
                 }
+                tracer.mark(d.current_event);
                 for range in d.highlights.ranges.iter().flatten().chain(&d.ranges) {
                     tracer.mark(*range);
                 }
@@ -1027,9 +1032,11 @@ impl HostObject for Node {
     }
 
     fn hooks(&self) -> Option<&'static HostHooks> {
-        // A form and a document have properties with the names of their controls and elements.
+        // A form and a document have properties with the names of their controls and elements. A form and a `select`
+        // element have their controls and options with an index.
         match &self.data {
-            NodeData::Element(e) if e.is_html("form") => Some(&crate::js::collections::NAMED_NODE_HOOKS),
+            NodeData::Element(e) if e.is_html("form") => Some(&crate::js::collections::FORM_HOOKS),
+            NodeData::Element(e) if e.is_html("select") => Some(&crate::js::collections::SELECT_HOOKS),
             NodeData::Document(_) => Some(&crate::js::collections::NAMED_NODE_HOOKS),
             _ => None,
         }
@@ -1144,6 +1151,7 @@ impl DocumentData {
             selection_epoch: 0,
             highlights: Default::default(),
             ranges: None,
+            current_event: Value::UNDEFINED,
             selection_watch: false,
             edits: Default::default(),
             design_mode: false,
@@ -1267,7 +1275,7 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
     let s = state(vm);
     let proto = match (&s.js, &data) {
         (None, _) => s.node_proto,
-        (Some(js), NodeData::Document(d)) => js.proto(if d.html { "Document" } else { "XMLDocument" }),
+        (Some(js), NodeData::Document(d)) => js.proto(if d.html { "HTMLDocument" } else { "XMLDocument" }),
         (Some(js), NodeData::Doctype { .. }) => js.proto("DocumentType"),
         (Some(js), NodeData::Element(e)) => js.element_proto(&e.name),
         (Some(js), NodeData::Text(_)) => js.proto("Text"),
@@ -2988,6 +2996,17 @@ pub trait DomTree {
     fn set_selection(&mut self, n: NodeId, anchor: usize, focus: usize) {
         if let Some(e) = self.element_mut(n) {
             e.selection = (anchor, focus);
+            e.selection_direction = 0;
+        }
+    }
+
+    fn selection_direction(&self, n: NodeId) -> u8 {
+        self.element(n).map_or(0, |e| e.selection_direction)
+    }
+
+    fn set_selection_direction(&mut self, n: NodeId, direction: u8) {
+        if let Some(e) = self.element_mut(n) {
+            e.selection_direction = direction;
         }
     }
 
@@ -3037,6 +3056,7 @@ pub trait DomTree {
             checked_dirty: false,
             selected: None,
             selection: (0, 0),
+            selection_direction: 0,
             custom_validity: String::new(),
             custom: None,
             is_value,

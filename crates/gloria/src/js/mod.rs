@@ -87,7 +87,7 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[
 /// The internal functions that the bindings of a worker get. The functions for a document, for its cookies, and for
 /// the page are not in the list.
 const WORKER_INTERNAL: &[&str] = &[
-    "mix", "handlers", "handler", "setHandler", "fields", "dispatch", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync",
+    "mix", "replaceable", "handlers", "handler", "setHandler", "fields", "dispatch", "setEvent", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync",
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "keyImport", "keyGenerate", "keyInfo", "keyCheck", "keyExport", "keyClone", "keyPack", "keyUnpack", "cipher", "sign", "verify", "derive", "deriveStep",
@@ -110,6 +110,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("Node", "EventTarget"),
     ("Document", "Node"),
     ("XMLDocument", "Document"),
+    ("HTMLDocument", "Document"),
     ("DocumentFragment", "Node"),
     ("ShadowRoot", "DocumentFragment"),
     ("DocumentType", "Node"),
@@ -120,6 +121,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("Element", "Node"),
     ("HTMLElement", "Element"),
     ("SVGElement", "Element"),
+    ("MathMLElement", "Element"),
     ("SVGGraphicsElement", "SVGElement"),
     ("SVGGeometryElement", "SVGGraphicsElement"),
     ("SVGTextContentElement", "SVGGraphicsElement"),
@@ -257,7 +259,10 @@ const INTERFACES: &[(&str, &str)] = &[
     ("HTMLTrackElement", "HTMLElement"),
     ("Event", ""),
     ("NodeList", ""),
+    ("RadioNodeList", "NodeList"),
     ("HTMLCollection", ""),
+    ("HTMLFormControlsCollection", "HTMLCollection"),
+    ("HTMLOptionsCollection", "HTMLCollection"),
     ("DOMTokenList", ""),
     ("NamedNodeMap", ""),
     ("DOMStringMap", ""),
@@ -460,7 +465,7 @@ impl Js {
             return self.svg_elements.get(&*name.local).copied().unwrap_or_else(|| self.proto("SVGElement"));
         }
         if name.ns != html5ever::ns!(html) {
-            return self.proto("Element");
+            return self.proto(if name.ns == html5ever::ns!(mathml) { "MathMLElement" } else { "Element" });
         }
         let local: &str = &name.local;
         match self.elements.get(local) {
@@ -702,6 +707,7 @@ fn interfaces(vm: &mut Vm, anchor: ObjId, list: &[(&'static str, &'static str)])
             "EventTarget" => event_target_constructor,
             "Event" => events::event_constructor,
             "Text" => node::text_constructor,
+            "Document" => node::document_constructor,
             "Comment" => node::comment_constructor,
             "DocumentFragment" => node::fragment_constructor,
             "Path2D" => canvas::path_constructor,
@@ -790,11 +796,15 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     named::install(vm, &protos);
     vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target::default()));
     let document = vm.document();
-    vm.heap.set_proto(ObjId(document.0), Value::obj(protos["Document"]));
+    let name = if vm.doc_data(document).html { "HTMLDocument" } else { "XMLDocument" };
+    vm.heap.set_proto(ObjId(document.0), Value::obj(protos[name]));
     vm.data(anchor, "document", document.value(), WEC);
-    vm.data(global, "document", document.value(), ENUMERABLE | CONFIGURABLE);
-    for name in ["window", "self", "frames"] {
-        vm.data(global, name, Value::obj(global), ENUMERABLE | CONFIGURABLE);
+    // A script cannot change `document`, `window`, and `top` (Web IDL, `[LegacyUnforgeable]`). Its assignment to `self`
+    // or to `frames` puts a value in the place of the window (`[Replaceable]`). The four are data properties, because a
+    // read of a data property is faster.
+    vm.data(global, "document", document.value(), ENUMERABLE);
+    for (name, flags) in [("window", ENUMERABLE), ("self", WEC), ("frames", WEC)] {
+        vm.data(global, name, Value::obj(global), flags);
     }
     frames::install(vm, &protos);
     let trampoline = window::trampoline(vm);
@@ -851,6 +861,7 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, svg_elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
     // The text of the bindings has no name. Without this, it gets the name of the last script of the engine:
     // in a frame, that is the URL of another document, and `error.stack` shows it to the scripts of the frame.
+    let mark = vm.gc_mark();
     let hooks = match vm.eval_shared_trusted_script(PRELUDE).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
         Ok(h) => h.as_obj().ok_or("the prelude does not return an object")?,
         Err(e) => {
@@ -862,11 +873,18 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     js_mut(vm).hooks = hooks;
     let key = vm.key("shared");
     let shared = vm.get(hooks, key, Value::obj(hooks)).unwrap_or(Value::UNDEFINED);
+    let mut size = vm.heap_bytes();
     for (name, source) in parts {
         let result = vm.eval_shared_trusted_script(source).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
         if let Err(e) = result {
             let (error, message) = vm.error_info(e);
             return Err(format!("{name} failed: {error:?}: {message}"));
+        }
+        // The start of a file makes much garbage. After a collection the next file uses its slots, so the heap stays
+        // small. A collection reads the full heap: the limit keeps the time of a frame in a large heap small.
+        if vm.heap_bytes() > size + size / 16 {
+            vm.collect_after(mark, &[Value::obj(hooks), shared]);
+            size = vm.heap_bytes();
         }
     }
     // From here, the bindings do not see what a script of the page changes in the objects that exist now.

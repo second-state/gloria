@@ -18,7 +18,7 @@
     Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true });
     expose(C.name, C);
   };
-  const onNavigator = (name, value) => Object.defineProperty(win.navigator, name, { get: () => value, enumerable: true, configurable: true });
+  const onNavigator = (name, value) => S.onNavigator({ get [name]() { S.theNavigator(this); return value; } });
   // A member that is an AbortSignal, or undefined.
   const signalOf = (options) => {
     const signal = member(options, 'signal');
@@ -367,5 +367,5 @@
   }
   define(Scheduler);
   const scheduler = new Scheduler(secret);
-  Object.defineProperty(win, 'scheduler', { get: () => scheduler, set(v) { Object.defineProperty(win, 'scheduler', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+  $.replaceable({ get scheduler() { return scheduler; } });
 })

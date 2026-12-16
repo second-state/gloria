@@ -263,6 +263,7 @@
     }
     get name() { return this.#name; }
     get lastModified() { return this.#lastModified; }
+    get lastModifiedDate() { return new Date(this.#lastModified); }
     get webkitRelativePath() { return ''; }
     static {
       isFile = (v) => v !== null && typeof v === 'object' && #name in v;
@@ -1368,7 +1369,7 @@
   // The functions that the bindings of the workers and of the sockets use (`worker.js`, `scope.js`, `sockets.js`).
   S.net = { fetching, resolveUrl, baseHref, documentParts, utf8, utf8Text, findHeader, exact, copyBytes, isBlob, blobBytes, constants, HREF, PROTOCOL, ORIGIN };
 
-  expose('fetch', (input, init) => new Promise((resolve, reject) => {
+  expose('fetch', (input, init = undefined) => new Promise((resolve, reject) => {
     const s = requestState(new Request(input, init));
     const signal = s.signal;
     if (isAborted(signal)) return reject(reasonOf(signal));
@@ -1430,7 +1431,9 @@
 
   // ---- XMLHttpRequest ----
 
-  class XMLHttpRequestEventTarget extends EventTarget {}
+  class XMLHttpRequestEventTarget extends EventTarget {
+    constructor() { if (new.target === XMLHttpRequestEventTarget) throw new TypeError('Illegal constructor'); super(); }
+  }
   handlers(XMLHttpRequestEventTarget.prototype, ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend']);
   tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
   class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {
@@ -1744,55 +1747,96 @@
     return list.length ? list : ['en'];
   };
   let languageList = null;
-  Object.defineProperties(win.navigator, {
-    userAgent: { get: () => $.env()[0], enumerable: true, configurable: true },
-    onLine: { get: () => $.env()[2], enumerable: true, configurable: true },
-    language: { get: () => languages()[0], enumerable: true, configurable: true },
-    languages: {
-      // The same array until the languages change.
-      get: () => {
-        const now = languages();
-        if (languageList === null || languageList.join() !== now.join()) languageList = Object.freeze(now);
-        return languageList;
-      },
-      enumerable: true,
-      configurable: true,
+  const own = S.theNavigator;
+  const appVersion = () => $.env()[0].replace(/^Mozilla\//, '');
+  S.onNavigator({
+    get appCodeName() { own(this); return 'Mozilla'; },
+    get appName() { own(this); return 'Netscape'; },
+    get appVersion() { own(this); return appVersion(); },
+    get platform() { own(this); return ''; },
+    get product() { own(this); return 'Gecko'; },
+    get hardwareConcurrency() { own(this); return 1; },
+    get userAgent() { own(this); return $.env()[0]; },
+    get onLine() { own(this); return $.env()[2]; },
+    get language() { own(this); return languages()[0]; },
+    // The same array until the languages change.
+    get languages() {
+      own(this);
+      const now = languages();
+      if (languageList === null || languageList.join() !== now.join()) languageList = Object.freeze(now);
+      return languageList;
     },
   });
+  let plugins, mimeTypes, activation;
+  if (dom) {
+    class MimeTypeArray {
+      #own = true;
+      constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+      get length() { this.#own; return 0; }
+      item(index) { this.#own; num(index); return null; }
+      namedItem(name) { this.#own; str(name); return null; }
+    }
+    class PluginArray {
+      #own = true;
+      constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+      get length() { this.#own; return 0; }
+      item(index) { this.#own; num(index); return null; }
+      namedItem(name) { this.#own; str(name); return null; }
+      refresh() { this.#own; }
+    }
+    class UserActivation {
+      #own = true;
+      constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+      get hasBeenActive() { this.#own; return $.activation() > 0; }
+      get isActive() { this.#own; return $.activation() > 1; }
+    }
+    for (const C of [MimeTypeArray, PluginArray]) S.mix(C.prototype, { [Symbol.iterator]: Array.prototype.values });
+    for (const C of [MimeTypeArray, PluginArray, UserActivation]) { tag(C, C.name); expose(C.name, C); }
+    mimeTypes = new MimeTypeArray(secret);
+    plugins = new PluginArray(secret);
+    activation = new UserActivation(secret);
+  }
   // The navigator of a worker has no cookies and no `sendBeacon`.
-  if (dom) Object.defineProperties(win.navigator, {
-    cookieEnabled: { get: () => { const d = documentParts(); return Boolean(d) && (d[PROTOCOL] === 'http:' || d[PROTOCOL] === 'https:'); }, enumerable: true, configurable: true },
-    sendBeacon: {
-      value(url, data = null) {
-        url = usv(url);
-        if (data !== null && data !== undefined) data = bodyInit(data);
-        const u = resolveUrl(url);
-        if (u === null || (u[PROTOCOL] !== 'http:' && u[PROTOCOL] !== 'https:')) throw new TypeError(`'${url}' is not an HTTP URL`);
-        const headers = [];
-        let bytes = null;
-        let mode = 'no-cors';
-        if (data !== null && data !== undefined) {
-          const [b, type] = extractBody(data);
-          bytes = b;
-          if (type !== null) {
-            headers.push(['Content-Type', type]);
-            if (!$.http('safelistedRequest', 'Content-Type', type)) mode = 'cors';
-          }
+  if (dom) S.onNavigator({
+    get productSub() { own(this); return '20030107'; },
+    get vendor() { own(this); return ''; },
+    get vendorSub() { own(this); return ''; },
+    get doNotTrack() { own(this); return null; },
+    get webdriver() { own(this); return false; },
+    get maxTouchPoints() { own(this); return $.touchPoints(); },
+    // Gloria has no viewer for PDF files, so the two lists are empty (HTML, 8.10.1.6).
+    get pdfViewerEnabled() { own(this); return false; },
+    get plugins() { own(this); return plugins; },
+    get mimeTypes() { own(this); return mimeTypes; },
+    get userActivation() { own(this); return activation; },
+    get cookieEnabled() { own(this); const d = documentParts(); return Boolean(d) && (d[PROTOCOL] === 'http:' || d[PROTOCOL] === 'https:'); },
+    sendBeacon(url, data = null) {
+      own(this);
+      url = usv(url);
+      if (data !== null && data !== undefined) data = bodyInit(data);
+      const u = resolveUrl(url);
+      if (u === null || (u[PROTOCOL] !== 'http:' && u[PROTOCOL] !== 'https:')) throw new TypeError(`'${url}' is not an HTTP URL`);
+      const headers = [];
+      let bytes = null;
+      let mode = 'no-cors';
+      if (data !== null && data !== undefined) {
+        const [b, type] = extractBody(data);
+        bytes = b;
+        if (type !== null) {
+          headers.push(['Content-Type', type]);
+          if (!$.http('safelistedRequest', 'Content-Type', type)) mode = 'cors';
         }
-        // The page sends the request and does not read the response. The request outlives the document. The
-        // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
-        // the page has no memory for the body.
-        let refused = false;
-        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true, initiator: 'beacon' }, null, {
-          response() {},
-          done() {},
-          fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },
-        });
-        return !refused;
-      },
-      writable: true,
-      enumerable: true,
-      configurable: true,
+      }
+      // The page sends the request and does not read the response. The request outlives the document. The
+      // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
+      // the page has no memory for the body.
+      let refused = false;
+      fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true, initiator: 'beacon' }, null, {
+        response() {},
+        done() {},
+        fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },
+      });
+      return !refused;
     },
   });
 })

@@ -1274,7 +1274,7 @@ fn attack_60_the_errors_of_the_scripts_of_the_other_document() {
 
 #[test]
 fn attack_61_storage_events_channels_and_shared_state() {
-    // The two documents use the same names. Nothing that one of them stores or sends by a name comes to the other.
+    // The frame has the name of its element: the page wrote it for the frame. The two documents use the same names. Nothing that one of them stores or sends by a name comes to the other.
     let mut h = pair(
         "<script>var got = []; addEventListener('storage', (e) => got.push(e.key + '=' + e.newValue)); if (typeof BroadcastChannel === 'function') new BroadcastChannel('bus').onmessage = (e) => got.push(e.data);
          customElements.define('x-own', class extends HTMLElement { connectedCallback() { got.push('made'); } });</script>",
@@ -1287,7 +1287,7 @@ fn attack_61_storage_events_channels_and_shared_state() {
     );
     settle(&mut h);
     let out = eval_frame(&mut h, 0, "return [got, localStorage.getItem('token'), sessionStorage.getItem('token'), name, history.state, attempt(() => parent.name), document.referrer, typeof customElements.get('x-own')]");
-    assert_eq!(out, r#"[[],null,null,"",null,"throws SecurityError","http://a.test/","function"]"#);
+    assert_eq!(out, r#"[[],null,null,"kid",null,"throws SecurityError","http://a.test/","function"]"#);
     assert_eq!(eval(&mut h, "return [customElements.get('x-own'), name]"), r#"[null,"the secret of a"]"#);
 }
 

@@ -216,6 +216,15 @@ impl Vm {
         }
     }
 
+    /// Give the accessors `names` of `obj` this setter. The data of its function is as for `keyed_accessors`.
+    pub fn keyed_setters(&mut self, obj: ObjId, names: &[PropKey], set: NativeFn, data: Value) {
+        let source = LaterSource::Keyed { get: set, set, data };
+        let source = self.heap.alloc_object(Value::NULL, ObjectKind::Later(Box::new(source)));
+        for (i, key) in names.iter().enumerate() {
+            self.heap.put_later(obj, *key, ENUMERABLE | CONFIGURABLE | ACCESSOR, None, Some(Value::later(source.0, i * 2 + 1)));
+        }
+    }
+
     /// Copy the properties of `from`, an object that only the bindings have, to `to`. The functions that are not
     /// made stay later values, so each of the two objects makes its own: use `from` for nothing else. The
     /// properties with a name are enumerable, and the others are not (Web IDL).

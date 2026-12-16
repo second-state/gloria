@@ -126,5 +126,5 @@
     return event;
   };
 
-  for (const target of [P('HTMLElement'), P('SVGElement'), P('Document'), win]) handlers(target, ['touchstart', 'touchmove', 'touchend', 'touchcancel']);
+  for (const target of [P('HTMLElement'), P('SVGElement'), P('MathMLElement'), P('Document'), win]) handlers(target, ['touchstart', 'touchmove', 'touchend', 'touchcancel']);
 })

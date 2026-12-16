@@ -118,8 +118,8 @@ fn a_method_of_a_binding_object_reads_no_own_member_of_this() {
         const mark = own(performance.mark('m'), ['name', 'entryType', 'startTime', 'duration', 'detail']);
         const out = [k.which, k.charCode, String(tokens), d.documentURI === Object.getOwnPropertyDescriptor(Document.prototype, 'URL').get.call(d), JSON.stringify(r), JSON.stringify(p), JSON.stringify(m).length > 100, JSON.parse(JSON.stringify(m)).m11, JSON.stringify(mark).includes('\"name\":\"m\"')];
         hit + ' ' + out.join()";
-    assert_eq!(eval(&mut h, code), r#"0 65,97,x y,true,{"x":1,"y":2,"width":3,"height":4,"top":2,"right":4,"bottom":6,"left":1},{"x":1,"y":2,"z":0,"w":1},true,2,true"#);
-    let code = "globalThis.hit = 0; Object.defineProperty(location, 'href', { get() { hit++; return 'no'; } }); hit + ' ' + String(location) + ' ' + hit";
+    assert_eq!(eval(&mut h, code), r#"0 0,0,x y,true,{"x":1,"y":2,"width":3,"height":4,"top":2,"right":4,"bottom":6,"left":1},{"x":1,"y":2,"z":0,"w":1},true,2,true"#);
+    let code = "globalThis.hit = 0; try { Object.defineProperty(location, 'href', { get() { hit++; return 'no'; } }); hit = 9; } catch (e) {} hit + ' ' + String(location) + ' ' + hit";
     assert_eq!(eval(&mut h, code), "0 http://a.test/ 0");
 }
 
@@ -166,7 +166,7 @@ fn a_buffer_source_is_read_with_the_getters_of_the_start() {
         out.push(cl.constructor.name + cl.length);
         crypto.subtle.digest('SHA-256', a).then((d) => { globalThis.dig = d.byteLength; });
         hit + ' ' + out.join()";
-    assert_eq!(eval(&mut h, code), "0 hi!,5,3,120121122,TypeMismatchError,TypeError,2,TypeError,Int16Array3");
+    assert_eq!(eval(&mut h, code), "0 hi!,5,3,120121122,TypeError,TypeError,2,TypeError,Int16Array3");
     assert_eq!(eval(&mut h, "String(globalThis.dig) + ' ' + hit"), "32 0");
 }
 

@@ -316,7 +316,7 @@ fn the_memory_of_keys_and_results_has_a_limit() {
         "const k = await hidden(['deriveBits'], 'PBKDF2'), key = await hidden(['encrypt']);
          return [await failure(s.generateKey({ name: 'HMAC', hash: 'SHA-1', length: 2 ** 32 - 1 }, true, ['sign'])),
            await failure(s.deriveBits({ name: 'PBKDF2', hash: 'SHA-1', salt: secret, iterations: 1 }, k, 2 ** 32 - 8)),
-           await failure(s.encrypt({ name: 'AES-CBC', iv: secret }, key, new Uint8Array(14 << 20)).then(() => s.encrypt({ name: 'AES-CBC', iv: secret }, key, new Uint8Array(20 << 20))))];",
+           await failure(s.encrypt({ name: 'AES-CBC', iv: secret }, key, new Uint8Array(16 << 20)).then(() => s.encrypt({ name: 'AES-CBC', iv: secret }, key, new Uint8Array(20 << 20))))];",
     );
     assert_eq!(got, r#"["RangeError","RangeError","RangeError"]"#);
     h.page.take_events();

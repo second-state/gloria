@@ -125,7 +125,7 @@
       expose(C.name, C);
     }
     const clipboard = new Clipboard(secret);
-    Object.defineProperty(win.navigator, 'clipboard', { get: () => clipboard, enumerable: true, configurable: true });
+    S.onNavigator({ get clipboard() { S.theNavigator(this); return clipboard; } });
   }
 
   // ---- The input events of an editing host ----
@@ -172,7 +172,7 @@
     },
     // A command that is not implemented gives false. `copy`, `cut`, and `paste` are not commands of a script:
     // only the user starts them.
-    execCommand(command, showUI, value) {
+    execCommand(command, showUI = false, value) {
       command = str(command);
       return $.execCommand(this, command, value === undefined ? '' : str(value));
     },

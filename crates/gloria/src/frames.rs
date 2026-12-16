@@ -395,7 +395,7 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, name, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, attr_name: name.clone(), name, name_charge: None, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
@@ -736,8 +736,10 @@ impl Page {
             let Some(at) = ensure_record(&mut self.dom, &mut self.c, element) else { continue };
             let id = self.c.frames[at].id;
             let name = self.dom.attr(element, "name").unwrap_or("").to_string();
-            if self.c.frames[at].name != name {
-                self.c.frames[at].name = name;
+            // A change of the attribute changes the name of the window, and `window.name` does not change the attribute.
+            if self.c.frames[at].attr_name != name {
+                let frame = &mut self.c.frames[at];
+                (frame.name, frame.attr_name, frame.name_charge) = (name.clone(), name, None);
             }
             let key = (self.dom.attr(element, "src").map(str::to_string), self.dom.attr(element, "srcdoc").map(str::to_string));
             if self.c.frames[at].key.as_ref() != Some(&key) {

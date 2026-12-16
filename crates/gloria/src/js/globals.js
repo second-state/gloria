@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, setTimer, clearScriptTimer, dispatch, isNode, parentOf, connected, firstOf, lastOf, nextOf, previousOf, textOf, tree, transferOf, messageEvent, str, usv, num, member, seq, callOperation, trimAscii } = S;
+  const { mix, secret, expose, fail, report, setTimer, clearScriptTimer, dispatch, isNode, parentOf, connected, firstOf, lastOf, nextOf, previousOf, textOf, tree, transferOf, messageEvent, str, usv, num, member, seq, callOperation, trimAscii } = S;
   const Event = win.Event, doc = win.document;
   // The function of the start: a script can put its own function in the place of the global.
   const getComputedStyle = win.getComputedStyle;
@@ -21,7 +21,7 @@
     SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512,
     SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048 };
   // The standard says that `NodeFilter` is a callback interface: an object with the constants.
-  const NodeFilterObject = function NodeFilter() { throw new TypeError('Illegal constructor'); };
+  const NodeFilterObject = { NodeFilter() { throw new TypeError('Illegal constructor'); } }.NodeFilter;
   for (const [name, value] of Object.entries(NodeFilter)) Object.defineProperty(NodeFilterObject, name, { value, enumerable: true });
   expose('NodeFilter', NodeFilterObject);
   // The answer of the filter of a traversal for a node. `state.active` stops a filter that calls the traversal.
@@ -216,8 +216,8 @@
   tag(NodeIterator, 'NodeIterator');
   expose('NodeIterator', NodeIterator);
   Object.defineProperties(win.Document.prototype, {
-    createTreeWalker: { value(root, whatToShow, filter) { return new TreeWalker(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
-    createNodeIterator: { value(root, whatToShow, filter) { return new NodeIterator(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
+    createTreeWalker: { value(root, whatToShow = undefined, filter) { return new TreeWalker(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
+    createNodeIterator: { value(root, whatToShow = undefined, filter) { return new NodeIterator(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
   });
 
   // ---- ResizeObserver and IntersectionObserver ----
@@ -447,7 +447,7 @@
           if (index === state.index && intersecting === state.intersecting) continue;
           state.index = index;
           state.intersecting = intersecting;
-          entries.push(new IntersectionObserverEntry(made, { __proto__: null, time: win.performance.now(), target, rootBounds: rect(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]),
+          entries.push(new IntersectionObserverEntry(made, { __proto__: null, time: $.now(), target, rootBounds: rect(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]),
             boundingClientRect: box, intersectionRect: overlap, isIntersecting: intersecting, intersectionRatio: ratio }));
         }
         return entries.length ? [o.#callback, entries] : null;
@@ -473,22 +473,32 @@
 
   // ---- requestIdleCallback and postMessage ----
 
+  class IdleDeadline {
+    #start;
+    constructor(key, start) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#start = start;
+    }
+    get didTimeout() { this.#start; return false; }
+    timeRemaining() { return Math.max(0, Math.round((50 - ($.now() - this.#start)) * 10) / 10); }
+  }
+  tag(IdleDeadline, 'IdleDeadline');
+  expose('IdleDeadline', IdleDeadline);
   // The page has no idle period of its own: the callback runs in a task of a timer, with 50 ms.
-  expose('requestIdleCallback', (callback, options) => {
+  expose('requestIdleCallback', (callback, options = undefined) => {
     if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
     // The callback runs at once, so `timeout` has no effect. The member is read for the conversion only.
     const timeout = member(options, 'timeout');
     if (timeout !== undefined) num(timeout);
-    const start = win.performance.now();
-    const timeRemaining = () => Math.max(0, Math.round((50 - (win.performance.now() - start)) * 10) / 10);
-    return setTimer(false, () => Reflect.apply(callback, win, [{ didTimeout: false, timeRemaining }]), 0, [], true);
+    const start = $.now();
+    return setTimer(false, () => Reflect.apply(callback, win, [new IdleDeadline(secret, start)]), 0, [], true);
   });
   expose('cancelIdleCallback', clearScriptTimer);
 
   // A script of another frame with the origin of this document can call this function: the message goes to this
   // window, and its source is the window of the script. A script of another origin does not have this function:
   // it has the function of a cross-origin window (`cross.js`).
-  expose('postMessage', (message, options, transfer) => {
+  expose('postMessage', (message, options = undefined, transfer = undefined) => {
     // The two forms: `(message, options)` with `transfer` and `targetOrigin`, and `(message, targetOrigin, transfer)`.
     const dictionary = options !== null && typeof options === 'object';
     let target, list;
@@ -530,7 +540,8 @@
   };
   const CSS = Object.create(Object.prototype, {
     supports: {
-      value(a, b) {
+      value(a, b = undefined) {
+        S.needs(arguments, 1);
         if (arguments.length >= 2) {
           const property = str(a);
           return $.cssSupports(property, str(b));
@@ -560,11 +571,7 @@
   });
   expose('CSS', CSS);
 
-  Object.defineProperty(win.navigator, 'javaEnabled', { value: () => false, writable: true, enumerable: true, configurable: true });
-  let status = '';
-  Object.defineProperty(win, 'status', { get: () => status, set: (v) => { status = str(v); }, enumerable: true, configurable: true });
-  // There is no Selection: `getSelection` is not defined, so that a page can find that.
-  delete win.getSelection;
+  S.onNavigator({ javaEnabled() { S.theNavigator(this); return false; } });
 
   // ---- The style sheets of the elements ----
   //
@@ -902,7 +909,6 @@
   // `@font-face` (CSS Fonts 4, section 13.1). Its `style` object has the descriptors.
   class CSSFontFaceRule extends CSSRule {
     get style() { return ruleStyle(asRule(this, 'font-face')); }
-    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'font-face')), str(v)); }
   }
   // `@position-try` (CSS Anchor Positioning, section 6.5).
   class CSSPositionTryRule extends CSSRule {
@@ -1030,7 +1036,10 @@
   const adopted = new WeakMap();
   const WeakRef = win.WeakRef;
   let syncAdopted, isConstructed, isSheet, openImport;
-  class CSSStyleSheet {
+  class StyleSheet {
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+  }
+  class CSSStyleSheet extends StyleSheet {
     // The rules are `null` until the first read: the list of the sheets of a document must not parse each file.
     // `#owner` is the element of the sheet, or its `@import` rule, or `null` for a sheet that a script made. `#source`
     // is the number of the sheet of a `style` element, or the number of the load of a file.
@@ -1046,6 +1055,7 @@
     #disabled = false; #adopters = new Set();
     // `new CSSStyleSheet()` makes a sheet without an element.
     constructor(key = undefined, owner, source, link) {
+      super(secret);
       this.#owner = key === secret ? owner : null;
       if (this.#owner !== null) {
         this.#source = source;
@@ -1158,7 +1168,7 @@
     // The sheet of a `style` element or of a `link` element in a document, or `null`.
     static of(el) {
       const link = $.isHtml(el, 'link') ? $.linkSheet(el) : null;
-      if (link === null && !$.isHtml(el, 'style')) return null;
+      if (link === null && !$.isStyle(el)) return null;
       let sheet = sheets.get(el);
       // A new text content or a new load makes a new sheet.
       const source = link === null ? $.styleSheetNumber(el) : link[0];
@@ -1301,16 +1311,36 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule]) { tag(C, C.name); expose(C.name, C); }
-  for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
-    Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
+  $.move(StyleSheet.prototype, CSSStyleSheet.prototype, ['type', 'href', 'ownerNode', 'parentStyleSheet', 'title', 'media', 'disabled']);
+  for (const C of [StyleSheet, CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const name of ['HTMLStyleElement', 'SVGStyleElement', 'HTMLLinkElement']) mix(win[name].prototype, { get sheet() { return connected(this) ? sheetOf(this) : null; } });
+  const { get: isOff, set: setOff } = Object.getOwnPropertyDescriptor(StyleSheet.prototype, 'disabled');
+  for (const name of ['HTMLStyleElement', 'SVGStyleElement']) {
+    mix(win[name].prototype, {
+      get disabled() { const sheet = connected(this) ? sheetOf(this) : null; return sheet !== null && isOff.call(sheet); },
+      set disabled(v) { const sheet = connected(this) ? sheetOf(this) : null; if (sheet !== null) setOff.call(sheet, v); },
+    });
   }
+  // Lists with an index property for each item.
+  const values = Array.prototype[Symbol.iterator];
+  for (const C of [MediaList, CSSKeyframesRule, ...['HTMLOptionsCollection', 'HTMLFormControlsCollection', 'RadioNodeList'].map((name) => win[name])]) Object.defineProperty(C.prototype, Symbol.iterator, { value: values, writable: true, configurable: true });
   // The sheets of the `style` elements and of the `link` elements, in the order of the tree.
+  const sheetList = S.listClass('StyleSheetList'), sheetLists = new WeakMap();
   for (const name of ['Document', 'ShadowRoot']) {
     const proto = win[name].prototype;
-    Object.defineProperty(proto, 'styleSheets', {
-      get() { return [...proto.querySelectorAll.call(this, 'style, link')].map(sheetOf).filter((s) => s !== null); },
-      enumerable: true, configurable: true,
+    const all = proto.querySelectorAll;
+    const read = (root) => [...all.call(root, 'style, link')].map(sheetOf).filter((s) => s !== null);
+    mix(proto, {
+      get styleSheets() {
+        let list = sheetLists.get(this);
+        if (list === undefined) {
+          all.call(this, 'style');
+          const root = new WeakRef(this);
+          sheetLists.set(this, list = sheetList.make(() => { const r = root.deref(); return r === undefined ? [] : read(r); }));
+        }
+        sheetList.now(list);
+        return list;
+      },
     });
   }
 
@@ -1318,10 +1348,10 @@
   // `performance.timing`: the times of the load of the document, in milliseconds of the wall clock. The times
   // before the document (the request and the response) are the start time: the page does not record them.
   // The page gives the time origin only after the bindings are there.
-  const start = () => Math.round(win.performance.timeOrigin);
+  const start = () => Math.round(S.performance.timeOrigin);
   // `times` has numbers of `performance.now()`, for the navigation entry too (`common.js`). null: not yet.
   const times = { domInteractive: null, domContentLoadedEventStart: null, domContentLoadedEventEnd: null, domComplete: null, loadEventStart: null, loadEventEnd: null };
-  const record = (name) => { if (times[name] === null) times[name] = win.performance.now(); };
+  const record = (name) => { if (times[name] === null) times[name] = $.now(); };
   doc.addEventListener('readystatechange', () => {
     if (doc.readyState === 'interactive') record('domInteractive');
     if (doc.readyState === 'complete') record('domComplete');
@@ -1329,12 +1359,37 @@
   doc.addEventListener('DOMContentLoaded', () => { record('domContentLoadedEventStart'); setTimer(false, () => record('domContentLoadedEventEnd'), 0, []); }, true);
   win.addEventListener('load', () => { record('loadEventStart'); setTimer(false, () => { record('loadEventEnd'); S.navigationEnds(); }, 0, []); }, true);
   S.navigationEntry(times);
-  const timing = {};
-  for (const name of ['navigationStart', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd', 'domLoading']) {
-    Object.defineProperty(timing, name, { get: start, enumerable: true });
+  class PerformanceTiming {
+    #own = true;
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+    static { allTimes = (v) => { v.#own; return Object.fromEntries(timeNames.map((name) => [name, timeOf(name)])); }; }
+    toJSON() { return allTimes(this); }
   }
-  for (const name of ['unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'secureConnectionStart']) Object.defineProperty(timing, name, { get: () => 0, enumerable: true });
-  for (const name of Object.keys(times)) Object.defineProperty(timing, name, { get: () => (times[name] === null ? 0 : Math.round(start() + times[name])), enumerable: true });
-  Object.defineProperty(timing, 'toJSON', { value() { return { ...this }; } });
-  Object.defineProperty(win.performance, 'timing', { get: () => timing, enumerable: true, configurable: true });
+  var allTimes;
+  const zero = ['redirectStart', 'redirectEnd', 'secureConnectionStart', 'unloadEventStart', 'unloadEventEnd'];
+  const timeNames = ['connectStart', 'navigationStart', 'secureConnectionStart', 'fetchStart', 'domContentLoadedEventStart', 'responseStart', 'domInteractive', 'domainLookupEnd', 'responseEnd', 'redirectStart',
+    'requestStart', 'unloadEventEnd', 'unloadEventStart', 'domLoading', 'domComplete', 'domainLookupStart', 'loadEventStart', 'domContentLoadedEventEnd', 'loadEventEnd', 'redirectEnd', 'connectEnd'];
+  const timeOf = (name) => (zero.includes(name) ? 0 : !(name in times) ? start() : times[name] === null ? 0 : Math.round(start() + times[name]));
+  $.fields(PerformanceTiming.prototype, timeNames, allTimes);
+  tag(PerformanceTiming, 'PerformanceTiming');
+  expose('PerformanceTiming', PerformanceTiming);
+  const timing = new PerformanceTiming(secret);
+  S.timeOf = (name) => (timeNames.includes(name) ? timeOf(name) : null);
+  class PerformanceNavigation {
+    #own = true;
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+    get type() { this.#own; return { __proto__: null, navigate: 0, reload: 1, back_forward: 2 }[S.navigationKind()] ?? 255; }
+    get redirectCount() { this.#own; return 0; }
+    toJSON() { this.#own; return { type: this.type, redirectCount: 0 }; }
+  }
+  for (const [name, value] of [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]]) S.constant(PerformanceNavigation, name, value);
+  tag(PerformanceNavigation, 'PerformanceNavigation');
+  expose('PerformanceNavigation', PerformanceNavigation);
+  const navigation = new PerformanceNavigation(secret);
+  const measured = (v) => { if (v !== S.performance) throw new TypeError('Illegal invocation'); };
+  mix(win.Performance.prototype, {
+    get timing() { measured(this); return timing; },
+    get navigation() { measured(this); return navigation; },
+  });
+  S.performanceParts = () => ({ timing: timing.toJSON(), navigation: navigation.toJSON() });
 })

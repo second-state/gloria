@@ -219,7 +219,7 @@ fn the_form_owner_and_the_labels_stay_in_the_tree_of_the_element() {
          el.setAttribute('form', 'doc');
          root.appendChild(el);
          const shadowForm = root.querySelector('form');
-         return [el.internals.form === shadowForm, el.internals.form === $('doc'), el.internals.labels.map((l) => l.id), $('doc').elements.length,
+         return [el.internals.form === shadowForm, el.internals.form === $('doc'), [...el.internals.labels].map((l) => l.id), $('doc').elements.length,
            shadowForm.elements.length, $('outer').control];",
     );
     // The page has no form owner from a `form` attribute in a shadow tree (`forms::form_owner`).
@@ -273,7 +273,7 @@ fn labels_do_not_read_the_properties_of_a_script() {
          trap($('a'), 'localName', 'div');
          $('l2').querySelector = () => { ran++; return null; };
          $('l2').querySelectorAll = () => { ran++; return []; };
-         const out = [$('a').internals.labels.map((l) => l.id), [...$('i').labels].map((l) => l.id),
+         const out = [[...$('a').internals.labels].map((l) => l.id), [...$('i').labels].map((l) => l.id),
            HTMLLabelElement.prototype.__lookupGetter__('control').call($('l1')) === $('a'),
            HTMLLabelElement.prototype.__lookupGetter__('control').call($('l2')) === $('a')];
          return [out, ran];",

@@ -9,7 +9,7 @@
   const win = globalThis;
   const doc = win.document;
   const Event = win.Event;
-  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlers, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, textOf, setTextOf, listLength, listItem, listArray, tree, trimAscii } = S;
+  const { needs, fromRust, constant, P, tag, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlers, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, textOf, setTextOf, listLength, listItem, listArray, tree, trimAscii } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
@@ -33,53 +33,183 @@
   // ---- The events of the user interface ----
 
   const uiF = { view: null, detail: 0 };
+  let setUI, isKey, keyCodeOf, isMouse, buttonNumber;
   class UIEvent extends Event {
     #d;
     constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, uiF); }
-    static { props(this, uiF, (o) => o.#d); }
-    get which() { return 0; }
+    static {
+      props(this, uiF, (o) => o.#d);
+      setUI = (e, type, bubbles, cancelable, view, detail) => {
+        e.#d;
+        if (view !== null && view !== undefined && view !== win) throw new TypeError('The view is not a Window');
+        if (!$.setEvent(e, type, bubbles, cancelable)) return false;
+        e.#d = { view: view ?? null, detail };
+        return true;
+      };
+    }
+    // The key or the button of the event: the interfaces below have the number.
+    get which() { this.#d; return isKey(this) ? keyCodeOf(this) : isMouse(this) ? buttonNumber(this) : 0; }
+    initUIEvent(type, bubbles = false, cancelable = false, view = null, detail = 0) { needs(arguments, 1); setUI(this, str(type), bubbles, cancelable, view, num(detail) | 0); }
   }
   const modF = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
   const modifier = (e, key) => ({ Control: e.ctrlKey, Shift: e.shiftKey, Alt: e.altKey, Meta: e.metaKey })[key] === true;
   const mouseF = { screenX: 0, screenY: 0, clientX: 0, clientY: 0, ...modF, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 };
   // The event keeps `relatedTarget` in Rust: a listener outside of a shadow tree gets the host of the tree.
   const related = (C) => Object.defineProperty(C.prototype, 'relatedTarget', { get() { return $.related(this); }, enumerable: true, configurable: true });
+  const eventGetter = (name) => Object.getOwnPropertyDescriptor(Event.prototype, name).get;
+  const typeOf = eventGetter('type'), targetOf = eventGetter('target'), trustedOf = eventGetter('isTrusted');
+  const MOVES = ['mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave'];
+  const fromFirst = (type) => type === 'mouseout' || type === 'mouseleave';
+  const layerPlace = (e, client, i) => {
+    const page = client + $.viewport()[3 + i];
+    let el = targetOf.call(e);
+    if (!isNode(el) || $.kind(el) !== 1) return page;
+    while (el !== null && computed(el, 'position') === 'static') el = parentElementOf(el);
+    return Math.round(el === null || isRoot(el) ? page : client - $.rect(el)[7 + i]);
+  };
+  let isPointer;
   class MouseEvent extends UIEvent {
     #d;
     constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, mouseF); $.setRelated(this, this.#d.relatedTarget); }
-    static { props(this, mouseF, (o) => o.#d); related(this); }
+    static {
+      props(this, mouseF, (o) => o.#d); related(this);
+      isMouse = (o) => #d in o;
+      // A trusted event of a move without a button gives 0, as in Chrome.
+      buttonNumber = (o) => (o.#d.buttons === 0 && trustedOf.call(o) && MOVES.includes(typeOf.call(o)) ? 0 : o.#d.button + 1);
+    }
+    get fromElement() { return isPointer(this) ? null : fromFirst(typeOf.call(this)) ? targetOf.call(this) : $.related(this); }
+    get toElement() { return isPointer(this) ? null : fromFirst(typeOf.call(this)) ? $.related(this) : targetOf.call(this); }
+    // The place in the nearest box with a position.
+    get layerX() { return layerPlace(this, this.#d.clientX, 0); }
+    get layerY() { return layerPlace(this, this.#d.clientY, 1); }
+    initMouseEvent(type, bubbles = false, cancelable = false, view = null, detail = 0, screenX = 0, screenY = 0, clientX = 0, clientY = 0, ctrlKey = false, altKey = false, shiftKey = false, metaKey = false, button = 0, relatedTarget = null) {
+      this.#d;
+      needs(arguments, 1);
+      type = str(type);
+      [detail, screenX, screenY, clientX, clientY, button] = [num(detail) | 0, num(screenX) | 0, num(screenY) | 0, num(clientX) | 0, num(clientY) | 0, num(button) << 16 >> 16];
+      if (!setUI(this, type, bubbles, cancelable, view, detail)) return;
+      this.#d = { ...mouseF, screenX, screenY, clientX, clientY, ctrlKey: !!ctrlKey, altKey: !!altKey, shiftKey: !!shiftKey, metaKey: !!metaKey, button, relatedTarget };
+      $.setRelated(this, relatedTarget);
+    }
     get x() { return this.#d.clientX; }
     get y() { return this.#d.clientY; }
     get pageX() { return this.#d.clientX + $.viewport()[3]; }
     get pageY() { return this.#d.clientY + $.viewport()[4]; }
     get offsetX() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientX - $.rect(t)[7] : this.#d.clientX; }
     get offsetY() { const t = this.target; return isNode(t) && $.kind(t) === 1 ? this.#d.clientY - $.rect(t)[8] : this.#d.clientY; }
-    get which() { return this.#d.button + 1; }
     getModifierState(key) { return modifier(this, str(key)); }
   }
   const wheelF = { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 };
   class WheelEvent extends MouseEvent {
     #d;
-    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, wheelF); }
+    // The older `wheelDelta` members: the bindings convert a notch of the wheel (100 pixels) to 120.
+    #older;
+    constructor(type, init = undefined) {
+      super(eventType(arguments.length, type), init);
+      this.#d = fill(init, wheelF);
+      const { deltaX, deltaY } = this.#d;
+      if (fromRust(init)) { this.#older = [Math.round(-deltaX * 1.2), Math.round(-deltaY * 1.2)]; return; }
+      const older = (name, d) => { const v = member(init, name); return v === undefined ? d | 0 : num(v) | 0; };
+      this.#older = [older('wheelDeltaX', deltaX), older('wheelDeltaY', deltaY)];
+      if (member(init, 'deltaX') === undefined && this.#older[0] !== 0) this.#d.deltaX = -this.#older[0];
+      if (member(init, 'deltaY') === undefined && this.#older[1] !== 0) this.#d.deltaY = -this.#older[1];
+    }
     static { props(this, wheelF, (o) => o.#d); }
+    get wheelDeltaX() { return this.#older[0]; }
+    get wheelDeltaY() { return this.#older[1]; }
+    get wheelDelta() { return this.#older[1] || this.#older[0]; }
   }
-  const pointerF = { pointerId: 0, width: 1, height: 1, pressure: 0, tiltX: 0, tiltY: 0, pointerType: '', isPrimary: false };
+  ['DOM_DELTA_PIXEL', 'DOM_DELTA_LINE', 'DOM_DELTA_PAGE'].forEach((name, i) => constant(WheelEvent, name, i));
+  const pointerF = { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, pointerType: '', isPrimary: false };
+  // Pointer Events, 4.1.4: the two forms of the angles of a pen, in degrees and in radians.
+  const anglesOf = (x, y) => {
+    const RAD = Math.PI / 180, flat = Math.abs(x) === 90 || Math.abs(y) === 90;
+    let azimuth = 0;
+    if (x === 0) azimuth = y > 0 ? Math.PI / 2 : y < 0 ? 3 * Math.PI / 2 : 0;
+    else if (y === 0) azimuth = x < 0 ? Math.PI : 0;
+    else if (!flat) {
+      azimuth = Math.atan2(Math.tan(y * RAD), Math.tan(x * RAD));
+      if (azimuth < 0) azimuth += 2 * Math.PI;
+    }
+    const altitude = flat ? 0 : x === 0 ? Math.PI / 2 - Math.abs(y * RAD) : y === 0 ? Math.PI / 2 - Math.abs(x * RAD) : Math.atan(1 / Math.sqrt(Math.tan(x * RAD) ** 2 + Math.tan(y * RAD) ** 2));
+    return [altitude, azimuth];
+  };
+  const tiltOf = (altitude, azimuth) => {
+    const DEG = 180 / Math.PI;
+    if (altitude === 0) {
+      const part = (v) => (Math.abs(v) < 1e-9 ? 0 : v > 0 ? 90 : -90);
+      return [part(Math.cos(azimuth)), part(Math.sin(azimuth))];
+    }
+    const t = Math.tan(altitude);
+    return [Math.round(Math.atan(Math.cos(azimuth) / t) * DEG) + 0, Math.round(Math.atan(Math.sin(azimuth) / t) * DEG) + 0];
+  };
   class PointerEvent extends MouseEvent {
     #d;
-    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, pointerF); }
-    static { props(this, pointerF, (o) => o.#d); }
+    #coalesced = null; #predicted = null;
+    constructor(type, init = undefined) {
+      super(eventType(arguments.length, type), init);
+      const d = this.#d = fill(init, pointerF);
+      if (fromRust(init)) return;
+      const tilt = member(init, 'tiltX') !== undefined || member(init, 'tiltY') !== undefined;
+      const angles = member(init, 'altitudeAngle') !== undefined || member(init, 'azimuthAngle') !== undefined;
+      if (tilt && !angles) [d.altitudeAngle, d.azimuthAngle] = anglesOf(d.tiltX, d.tiltY);
+      if (angles && !tilt) [d.tiltX, d.tiltY] = tiltOf(d.altitudeAngle, d.azimuthAngle);
+      const events = (name) => { const v = member(init, name); return v === undefined ? null : seq(v, (e) => { if (e === null || typeof e !== 'object' || !isPointer(e)) throw new TypeError('A value is not a PointerEvent'); return e; }); };
+      this.#coalesced = events('coalescedEvents');
+      this.#predicted = events('predictedEvents');
+    }
+    static { props(this, pointerF, (o) => o.#d); isPointer = (o) => #coalesced in o; }
+    // The page gives one event for each move of the pointer, so the list of a trusted event has only that event.
+    getCoalescedEvents() { return this.#coalesced !== null ? [...this.#coalesced] : trustedOf.call(this) && typeOf.call(this) === 'pointermove' ? [this] : []; }
+    getPredictedEvents() { return this.#predicted !== null ? [...this.#predicted] : []; }
   }
   const keyF = { key: '', code: '', location: 0, repeat: false, isComposing: false, ...modF };
-  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, Unidentified: 229, Process: 229 };
+  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, Insert: 45, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34,
+    End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, CapsLock: 20, Pause: 19, ContextMenu: 93, NumLock: 144, ScrollLock: 145, Unidentified: 229, Process: 229 };
+  // The keys of a keyboard for English (UI Events, section 7.3): the code of a key with the two characters of the key.
+  const charCodes = { ';:': 186, '=+': 187, ',<': 188, '-_': 189, '.>': 190, '/?': 191, '`~': 192, '[{': 219, '\\|': 220, ']}': 221, '\'"': 222,
+    '0)': 48, '1!': 49, '2@': 50, '3#': 51, '4$': 52, '5%': 53, '6^': 54, '7&': 55, '8*': 56, '9(': 57 };
+  // The number of a key of the user. A printable key gives its character in a `keypress` event.
+  const charOf = (key) => (key === 'Enter' ? 13 : key.length === 1 ? key.charCodeAt(0) : 0);
+  const codeOf = (key) => {
+    if (key in keyCodes) return keyCodes[key];
+    const f = /^F([1-9]|1\d|2[0-4])$/.exec(key);
+    if (f !== null) return 111 + Number(f[1]);
+    if (key.length !== 1) return 0;
+    for (const pair of Object.keys(charCodes)) if (pair.includes(key)) return charCodes[pair];
+    const c = key.toUpperCase().charCodeAt(0);
+    return c >= 65 && c <= 90 ? c : 0;
+  };
   class KeyboardEvent extends UIEvent {
     #d;
-    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, keyF); }
-    static { props(this, keyF, (o) => o.#d); }
-    get keyCode() { const k = this.#d.key; return keyCodes[k] || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0); }
-    get which() { return Reflect.get(KeyboardEvent.prototype, 'keyCode', this); }
-    get charCode() { return Reflect.get(Event.prototype, 'type', this) === 'keypress' && this.#d.key.length === 1 ? this.#d.key.charCodeAt(0) : 0; }
-    getModifierState(key) { return modifier(this, str(key)); }
+    // The codes of an event of a script, or null for an event of the user.
+    #codes = null;
+    constructor(type, init = undefined) {
+      super(eventType(arguments.length, type), init);
+      this.#d = fill(init, keyF);
+      if (!fromRust(init)) this.#codes = [num(member(init, 'keyCode') ?? 0) >>> 0, num(member(init, 'charCode') ?? 0) >>> 0];
+    }
+    static {
+      props(this, keyF, (o) => o.#d);
+      isKey = (o) => #d in o;
+      keyCodeOf = (o) => (o.#codes !== null ? o.#codes[0] : typeOf.call(o) === 'keypress' ? charOf(o.#d.key) : codeOf(o.#d.key));
+    }
+    get keyCode() { this.#d; return keyCodeOf(this); }
+    get charCode() { return this.#codes !== null ? this.#codes[1] : typeOf.call(this) === 'keypress' ? charOf(this.#d.key) : 0; }
+    getModifierState(key) { needs(arguments, 1); return modifier(this, str(key)); }
+    // Chrome gives the name of the key to the parameter `keyIdentifier`, which no member reads.
+    initKeyboardEvent(type, bubbles = false, cancelable = false, view = null, keyIdentifier = '', location = 0, ctrlKey = false, altKey = false, shiftKey = false, metaKey = false) {
+      this.#d;
+      needs(arguments, 1);
+      type = str(type);
+      str(keyIdentifier);
+      location = num(location) >>> 0;
+      if (!setUI(this, type, bubbles, cancelable, view, 0)) return;
+      this.#d = { ...keyF, location, ctrlKey: !!ctrlKey, altKey: !!altKey, shiftKey: !!shiftKey, metaKey: !!metaKey };
+      this.#codes = [0, 0];
+    }
   }
+  ['STANDARD', 'LEFT', 'RIGHT', 'NUMPAD'].forEach((name, i) => constant(KeyboardEvent, 'DOM_KEY_LOCATION_' + name, i));
   const inputF = { data: null, inputType: '', isComposing: false };
   // The target ranges of the events of a text control are empty (Input Events, section 4.1.2). An event of an
   // editing host has the range that the edit changes (`S.setTargetRanges`), and an event of a script has the
@@ -112,6 +242,27 @@
     #d;
     constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, compositionF); }
     static { props(this, compositionF, (o) => o.#d); }
+    initCompositionEvent(type, bubbles = false, cancelable = false, view = null, data = '') {
+      this.#d;
+      needs(arguments, 1);
+      [type, data] = [str(type), str(data)];
+      if (setUI(this, type, bubbles, cancelable, view, 0)) this.#d = { data };
+    }
+  }
+  // Only `createEvent` makes this event (UI Events, section 10.3.3).
+  class TextEvent extends UIEvent {
+    #data = '';
+    constructor() {
+      if (arguments[0] !== secret) throw new TypeError('Illegal constructor');
+      super('');
+    }
+    get data() { return this.#data; }
+    initTextEvent(type, bubbles = false, cancelable = false, view = null, data = 'undefined') {
+      this.#data;
+      needs(arguments, 1);
+      [type, data] = [str(type), str(data)];
+      if (setUI(this, type, bubbles, cancelable, view, 0)) this.#data = data;
+    }
   }
   const focusF = { relatedTarget: null };
   class FocusEvent extends UIEvent {
@@ -151,7 +302,7 @@
     constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, animationF); }
     static { props(this, animationF, (o) => o.#d); }
   }
-  exposeEvents({ UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, CompositionEvent, FocusEvent, SubmitEvent, TransitionEvent, AnimationEvent, ToggleEvent });
+  exposeEvents({ UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, CompositionEvent, TextEvent, FocusEvent, SubmitEvent, TransitionEvent, AnimationEvent, ToggleEvent });
 
   // ---- Event handlers (`onclick`) ----
 
@@ -168,7 +319,8 @@
   const windowHandlers = ['afterprint', 'beforeprint', 'beforeunload', 'hashchange', 'languagechange', 'message', 'messageerror', 'offline', 'online', 'pagehide', 'pageshow',
     'popstate', 'rejectionhandled', 'storage', 'unhandledrejection', 'unload'];
   // The events of the clipboard have no handler at the window (Clipboard API and events).
-  for (const name of ['HTMLElement', 'SVGElement', 'Document']) handlers(P(name), [...globalHandlers, 'copy', 'cut', 'paste']);
+  for (const name of ['HTMLElement', 'SVGElement', 'MathMLElement', 'Document']) handlers(P(name), [...globalHandlers, 'copy', 'cut', 'paste']);
+  handlers(P('ShadowRoot'), ['slotchange']);
   handlers(P('Document'), ['readystatechange', 'visibilitychange']);
   handlers(win, [...globalHandlers, ...windowHandlers]);
   // These handlers of a `body` and of a `frameset` are the handlers of the window too.
@@ -196,8 +348,8 @@
 
   const Node = win.Node;
   const nodeConstants = {
-    ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8,
-    DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, DOCUMENT_POSITION_DISCONNECTED: 1,
+    ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, ENTITY_REFERENCE_NODE: 5, ENTITY_NODE: 6, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8,
+    DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, NOTATION_NODE: 12, DOCUMENT_POSITION_DISCONNECTED: 1,
     DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16,
     DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32,
   };
@@ -353,8 +505,9 @@
     values() { $.owner(this, 'list'); return items(this); },
     entries() { $.owner(this, 'list'); return entries(this); },
     keys() { $.owner(this, 'list'); return keys(this); },
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       $.owner(this, 'list');
+      if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (let i = 0; i < listLength(this); i++) Reflect.apply(callback, thisArg, [listItem(this, i), i, this]);
     },
   };
@@ -440,45 +593,9 @@
 
   // ---- Geometry ----
 
-  let setRect;
-  class DOMRectReadOnly {
-    #r;
-    constructor(x = 0, y = 0, width = 0, height = 0) { this.#r = [num(x), num(y), num(width), num(height)]; }
-    get x() { return this.#r[0]; }
-    get y() { return this.#r[1]; }
-    get width() { return this.#r[2]; }
-    get height() { return this.#r[3]; }
-    get top() { return Math.min(this.#r[1], this.#r[1] + this.#r[3]); }
-    get bottom() { return Math.max(this.#r[1], this.#r[1] + this.#r[3]); }
-    get left() { return Math.min(this.#r[0], this.#r[0] + this.#r[2]); }
-    get right() { return Math.max(this.#r[0], this.#r[0] + this.#r[2]); }
-    // Web IDL, the default `toJSON`: the getters of the interface, also if the object has own properties.
-    toJSON() { const out = {}; for (const k of ['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left']) out[k] = Reflect.get(DOMRectReadOnly.prototype, k, this); return out; }
-    static fromRect(r = undefined) {
-      // The members of `DOMRectInit`, in the order of Web IDL.
-      const height = num(member(r, 'height') ?? 0), width = num(member(r, 'width') ?? 0), x = num(member(r, 'x') ?? 0), y = num(member(r, 'y') ?? 0);
-      return new this(x, y, width, height);
-    }
-    static { setRect = (o, i, v) => { o.#r[i] = num(v); }; }
-  }
-  class DOMRect extends DOMRectReadOnly {
-    get x() { return super.x; }
-    set x(v) { setRect(this, 0, v); }
-    get y() { return super.y; }
-    set y(v) { setRect(this, 1, v); }
-    get width() { return super.width; }
-    set width(v) { setRect(this, 2, v); }
-    get height() { return super.height; }
-    set height(v) { setRect(this, 3, v); }
-  }
-  expose('DOMRectReadOnly', DOMRectReadOnly);
-  expose('DOMRect', DOMRect);
-  // The rectangles of a list of `$.rects` or of `$.textRects`: four numbers for each one.
-  S.rectList = (list) => {
-    const out = [];
-    for (let i = 0; i < list.length; i += 4) out.push(new DOMRect(list[i], list[i + 1], list[i + 2], list[i + 3]));
-    return out;
-  };
+  const { DOMRect } = win;
+  const rectLists = S.listClass('DOMRectList');
+  S.domRectList = (list) => { const rects = S.rectList(list); return rectLists.make(() => rects); };
 
   const computed = (el, name) => $.collection(el, 'computed').getPropertyValue(name);
   const px = (el, name) => parseFloat(computed(el, name)) || 0;
@@ -536,7 +653,7 @@
   };
   mix(EP, {
     getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[7], r[8], r[9], r[10]); },
-    getClientRects() { return S.rectList($.rects(this)); },
+    getClientRects() { return S.domRectList($.rects(this)); },
     get clientWidth() { return clientSize(this, 0); },
     get clientHeight() { return clientSize(this, 1); },
     get clientLeft() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-left-width')); },
@@ -548,7 +665,8 @@
     set scrollLeft(v) { v = num(v); if (isViewportElement(this)) $.scrollTo(v, $.viewport()[4]); else $.setScroll(this, v, $.scroll(this)[1]); },
     get scrollTop() { return isViewportElement(this) ? $.viewport()[4] : $.scroll(this)[1]; },
     set scrollTop(v) { v = num(v); if (isViewportElement(this)) $.scrollTo($.viewport()[3], v); else $.setScroll(this, $.scroll(this)[0], v); },
-    scrollIntoView(arg) {
+    scrollIntoView(arg = undefined) {
+      if (arg === null) arg = {};
       let behavior = 0;
       // `(boolean or ScrollIntoViewOptions)`. The engine scrolls the start of the element to the start of the view.
       if (arg !== null && (typeof arg === 'object' || typeof arg === 'function')) {
@@ -566,7 +684,7 @@
       }
       $.scrollIntoView(this, block, inline, behavior);
     },
-    checkVisibility(options) {
+    checkVisibility(options = undefined) {
       // The members of the dictionary in lexicographical order. `contentVisibilityAuto` changes nothing: the engine
       // always lays out the content of `content-visibility: auto`.
       const opacity = !!member(options, 'checkOpacity'), visibility = !!member(options, 'checkVisibilityCSS');
@@ -574,9 +692,22 @@
       const opacityToo = !!member(options, 'opacityProperty'), visibilityToo = !!member(options, 'visibilityProperty');
       return $.checkVisibility(this, opacity || opacityToo, visibility || visibilityToo);
     },
-    scroll(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
-    scrollTo(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
-    scrollBy(x, y) { scrollTarget(this, scrollPoint(x, y), true); },
+    scroll(x = undefined, y) { scrollTarget(this, scrollPoint(x, y), false); },
+    scrollTo(x = undefined, y) { scrollTarget(this, scrollPoint(x, y), false); },
+    scrollBy(x = undefined, y) { scrollTarget(this, scrollPoint(x, y), true); },
+    // The function of Chrome and of Safari: it moves only an element that does not show.
+    scrollIntoViewIfNeeded(center = true) {
+      $.attr(this, 'id');
+      const r = $.rect(this), v = $.viewport(), out = (i) => r[7 + i] < 0 || r[7 + i] + r[9 + i] > v[i];
+      let hidden = out(0) || out(1);
+      for (let p = parentElementOf(this); p !== null && !hidden; p = parentElementOf(p)) {
+        if (computed(p, 'overflow-y') === 'visible' && computed(p, 'overflow-x') === 'visible') continue;
+        const q = $.rect(p);
+        hidden = [0, 1].some((i) => r[7 + i] < q[7 + i] || r[7 + i] + r[9 + i] > q[7 + i] + q[9 + i]);
+      }
+      if (hidden) $.scrollIntoView(this, center ? 1 : 3, center ? 1 : 3, 0);
+    },
+    get currentCSSZoom() { return $.rect(this)[11] || 1; },
   });
   mix(P('HTMLElement'), {
     get offsetParent() { return offsetParent(this, $.rect(this)); },
@@ -705,19 +836,42 @@
   };
   const tabIndexOf = (el) => { const n = integer($.attr(el, 'tabindex')); return n !== null && n >= -MAX - 1 && n <= MAX ? n : null; };
   const setTabIndex = (el, v) => $.setAttr(el, 'tabindex', String(num(v) | 0));
+  // The text with a `br` element for each end of a line ("rendered text fragment").
+  const textFragment = (text) => {
+    const f = doc.createDocumentFragment();
+    text.split(/\r\n|\r|\n/).forEach((line, i) => {
+      if (i > 0) $.insert(f, doc.createElement('br'), null);
+      if (line !== '') $.insert(f, doc.createTextNode(line), null);
+    });
+    return f;
+  };
+  // "Merge with the next text node".
+  const joinText = (n) => {
+    const next = nextOf(n);
+    if (next === null || $.kind(next) !== 3) return;
+    const text = dataOf(n);
+    $.editData(n, text + dataOf(next), text.length, 0);
+    $.remove(next);
+  };
   mix(P('HTMLElement'), {
     get innerText() { return $.innerText(this); },
     set innerText(v) {
-      const lines = (v === null ? '' : str(v)).split(/\r\n|\r|\n/);
-      const f = doc.createDocumentFragment();
-      lines.forEach((line, i) => {
-        if (i > 0) $.insert(f, doc.createElement('br'), null);
-        if (line !== '') $.insert(f, doc.createTextNode(line), null);
-      });
+      const f = textFragment(v === null ? '' : str(v));
       for (const c of listArray(childNodesOf(this))) $.remove(c);
       $.insert(this, f, null);
     },
     get outerText() { return $.innerText(this); },
+    // HTML, 3.2.7: the text goes into the place of the element, and it joins the text nodes next to it.
+    set outerText(v) {
+      const parent = parentOf(node(this));
+      v = v === null ? '' : str(v);
+      if (parent === null) fail('NoModificationAllowedError', 'The element has no parent');
+      const next = nextOf(this), previous = previousOf(this), f = textFragment(v);
+      if (firstOf(f) === null) $.insert(f, doc.createTextNode(''), null);
+      tree.replaceChild(parent, f, this);
+      if (next !== null && $.kind(previousOf(next)) === 3) joinText(previousOf(next));
+      if (previous !== null && $.kind(previous) === 3) joinText(previous);
+    },
     get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) || $.editable(this) === 2 ? 0 : -1); },
     set tabIndex(v) { setTabIndex(this, v); },
     focus(options = undefined) { focusOptions(options); $.focus(this); },
@@ -729,6 +883,12 @@
     },
   });
 
+  mix(P('MathMLElement'), {
+    get tabIndex() { return tabIndexOf(this) ?? -1; },
+    set tabIndex(v) { setTabIndex(this, v); },
+    focus(options = undefined) { focusOptions(options); $.focus(this); },
+    blur() { $.blur(this); },
+  });
   // An SVG element has the style, the data attributes, the focus, and the event handlers of an HTML element.
   // `svg.js` has the members of the interfaces of the SVG elements.
   mix(P('SVGElement'), {
@@ -757,22 +917,36 @@
     if (i >= 0) $.remove(list[i]);
   };
   const childNamed = (el, name) => listArray(childrenOf(el)).find((c) => localNameOf(c) === name) ?? null;
-  const section = (table, name) => {
-    let el = childNamed(table, name);
+  const section = (table, name, made) => {
+    let el = made === undefined ? childNamed(table, name) : null;
     if (el === null) {
-      el = doc.createElement(name);
+      el = made === undefined ? doc.createElement(name) : made;
       // A `thead` goes before the first row group, a `caption` is the first child, and a `tfoot` is the last child.
       const before = name === 'caption' ? firstOf(table) : name === 'thead' ? listArray(childrenOf(table)).find((c) => !['caption', 'colgroup'].includes(localNameOf(c))) ?? null : null;
       $.insert(table, el, before);
     }
     return el;
   };
+  // An assignment to `caption`, `tHead`, and `tFoot` (HTML, 4.9.1).
+  const setSection = (table, name, v) => {
+    html(table, 'table');
+    if (v !== null && v !== undefined) {
+      if (!isNode(v) || (name === 'caption' ? !$.isHtml(v, name) : !['thead', 'tbody', 'tfoot'].some((t) => $.isHtml(v, t)))) throw new TypeError('The value is not a part of a table of this kind');
+      if (!$.isHtml(v, name)) fail('HierarchyRequestError', `The element is not a ${name} element`);
+    }
+    const old = childNamed(table, name);
+    if (old !== null && old !== v) $.remove(old);
+    if (v !== null && v !== undefined) section(table, name, v);
+  };
   mix(P('HTMLTableElement'), {
-    get rows() { return $.collection(this, 'tableRows'); },
-    get tBodies() { return $.collection(this, 'tBodies'); },
+    get rows() { return sameList(html(this, 'table'), 'tableRows'); },
+    get tBodies() { return sameList(html(this, 'table'), 'tBodies'); },
     get caption() { $.attr(this, 'id'); return childNamed(this, 'caption'); },
+    set caption(v) { setSection(this, 'caption', v); },
     get tHead() { $.attr(this, 'id'); return childNamed(this, 'thead'); },
+    set tHead(v) { setSection(this, 'thead', v); },
     get tFoot() { $.attr(this, 'id'); return childNamed(this, 'tfoot'); },
+    set tFoot(v) { setSection(this, 'tfoot', v); },
     createCaption() { $.attr(this, 'id'); return section(this, 'caption'); },
     createTHead() { $.attr(this, 'id'); return section(this, 'thead'); },
     createTFoot() { $.attr(this, 'id'); return section(this, 'tfoot'); },
@@ -802,13 +976,13 @@
     deleteRow(index) { deleteAt($.collection(this, 'tableRows'), index); },
   });
   mix(P('HTMLTableSectionElement'), {
-    get rows() { return $.collection(this, 'sectionRows'); },
+    get rows() { $.attr(this, 'id'); return sameList(this, 'sectionRows'); },
     insertRow(index = undefined) { return insertAt(this, $.collection(this, 'sectionRows'), index, () => doc.createElement('tr')); },
     deleteRow(index) { deleteAt($.collection(this, 'sectionRows'), index); },
   });
   const tableOf = (row) => { const p = parentOf(row); return p === null ? null : $.kind(p) === 1 && localNameOf(p) === 'table' ? p : parentOf(p); };
   mix(P('HTMLTableRowElement'), {
-    get cells() { return $.collection(this, 'cells'); },
+    get cells() { return sameList(html(this, 'tr'), 'cells'); },
     get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && $.kind(t) === 1 && localNameOf(t) === 'table' ? indexIn($.collection(t, 'tableRows'), this) : -1; },
     get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn(listArray(childrenOf(p)).filter((c) => localNameOf(c) === 'tr'), this); },
     insertCell(index = undefined) { return insertAt(this, $.collection(this, 'cells'), index, () => doc.createElement('td')); },
@@ -862,7 +1036,16 @@
     }
     return null;
   };
-  const labels = (el) => listArray(querySelectorAll.call(scope(el), 'label')).filter((l) => labelControl(l) === el);
+  // The labels of a control: the same `NodeList` while the labels are the same.
+  const labelLists = new WeakMap();
+  const labels = (el) => {
+    const now = listArray(querySelectorAll.call(scope(el), 'label')).filter((l) => labelControl(l) === el);
+    const old = labelLists.get(el);
+    if (old !== undefined && listLength(old) === now.length && now.every((l, i) => listItem(old, i) === l)) return old;
+    const list = $.collection(el, 'static', now);
+    labelLists.set(el, list);
+    return list;
+  };
   // `ElementInternals.labels` (`custom.js`).
   S.labels = labels;
   // The page checks the constraints (`forms::problems`).
@@ -918,9 +1101,25 @@
     return [Object.freeze(v), message];
   };
   const validity = (el) => check(el)[0];
+  // One `ValidityState` for each element: its members read the state of the element.
+  let flagsOf;
+  class ValidityState {
+    #read;
+    constructor(...args) { if (args[0] !== secret) throw new TypeError('Illegal constructor'); this.#read = args[1]; }
+    static { flagsOf = (v) => v.#read(); }
+  }
+  $.fields(ValidityState.prototype, [...Object.keys(noFlags()), 'valid'], (v) => flagsOf(v));
+  tag(ValidityState, 'ValidityState');
+  expose('ValidityState', ValidityState);
+  const validityStates = new WeakMap();
+  const validityState = S.validityState = (el, read) => {
+    let state = validityStates.get(el);
+    if (state === undefined) validityStates.set(el, state = new ValidityState(secret, () => read(el)));
+    return state;
+  };
   const validation = {
     get willValidate() { return $.page('willValidate', this); },
-    get validity() { return validity(this); },
+    get validity() { $.attr(this, 'id'); return validityState(this, validity); },
     get validationMessage() { return check(this)[1]; },
     setCustomValidity(message) { $.setControl(this, 'customValidity', str(message)); },
     checkValidity() {
@@ -960,14 +1159,15 @@
   };
   // The `fieldset`, `object`, and `output` elements are barred from constraint validation (HTML, 4.10.20.1):
   // `checkValidity` gives true, and the message is empty. The custom error shows in `validity`.
+  const barredFlags = (el) => {
+    const v = noFlags();
+    v.customError = $.control(el, 'customValidity') !== '';
+    v.valid = !v.customError;
+    return v;
+  };
   const barred = {
     get willValidate() { $.attr(this, 'id'); return false; },
-    get validity() {
-      const v = noFlags();
-      v.customError = $.control(this, 'customValidity') !== '';
-      v.valid = !v.customError;
-      return Object.freeze(v);
-    },
+    get validity() { $.attr(this, 'id'); return validityState(this, barredFlags); },
     get validationMessage() { $.attr(this, 'id'); return ''; },
     checkValidity() { $.attr(this, 'id'); return true; },
     reportValidity() { $.attr(this, 'id'); return true; },
@@ -1081,6 +1281,13 @@
     get position() { const v = progressValue(this); return $.attr(this, 'value') === null ? -1 : v / progressMax(this); },
   });
 
+  // The document of the frame, if it is an SVG file.
+  const contentTypeOf = Object.getOwnPropertyDescriptor(P('Document'), 'contentType').get;
+  const frameDocument = Object.getOwnPropertyDescriptor(P('HTMLIFrameElement'), 'contentDocument');
+  mix(P('HTMLIFrameElement'), {
+    getSVGDocument() { const d = frameDocument.get.call(this); return d !== null && contentTypeOf.call(d) === 'image/svg+xml' ? d : null; },
+  });
+
   // The `object` and `embed` elements. The page does not load their content: no document and no plug-in.
   mix(P('HTMLObjectElement'), {
     get contentDocument() { html(this, 'object'); return null; },
@@ -1099,14 +1306,53 @@
   handlers(P('HTMLFrameSetElement'), bodyHandlers, win);
 
   const dateTime = Date.prototype.getTime;
+  // The selection of a text control (HTML, 4.10.20). An `input` element of another type has no selection that a
+  // script can read: the getters give null, and the other members throw.
+  const selects = (el) => !$.isHtml(el, 'input') || ['text', 'search', 'url', 'tel', 'password'].includes(inputType(el));
+  const mustSelect = (el) => { if (!selects(el)) fail('InvalidStateError', 'An input element of this type has no selection'); return $.page('selection', el); };
+  const DIRECTIONS = ['none', 'forward', 'backward'];
+  const directionOf = (v) => { const i = DIRECTIONS.indexOf(v); return i < 0 ? 0 : i; };
+  const selectRange = (el, start, end, direction) => $.page('setSelection', el, start, end, direction);
   const selection = {
-    select() { $.page('setSelection', this, 0, $.control(this, 'value').length); },
-    // The engine has no direction of a selection; `direction` is converted only.
-    setSelectionRange(start, end, direction) { [start, end] = [num(start), num(end)]; if (direction !== undefined) str(direction); $.page('setSelection', this, start, end); },
-    get selectionStart() { return $.page('selection', this)[0]; },
-    set selectionStart(v) { v = num(v); $.page('setSelection', this, v, Math.max(v, $.page('selection', this)[1])); },
-    get selectionEnd() { return $.page('selection', this)[1]; },
-    set selectionEnd(v) { v = num(v); $.page('setSelection', this, Math.min(v, $.page('selection', this)[0]), v); },
+    select() { selectRange(this, 0, $.control(this, 'value').length, 0); },
+    setSelectionRange(start, end, direction = undefined) {
+      $.attr(this, 'id');
+      [start, end] = [num(start) >>> 0, num(end) >>> 0];
+      if (direction !== undefined) direction = str(direction);
+      mustSelect(this);
+      selectRange(this, start, end, directionOf(direction));
+    },
+    setRangeText(text, start = undefined, end, mode = 'preserve') {
+      $.attr(this, 'id');
+      if (arguments.length === 0 || arguments.length === 2) throw new TypeError('The function needs 1, 3, or 4 arguments');
+      text = str(text);
+      const whole = arguments.length === 1;
+      if (!whole) [start, end] = [num(start) >>> 0, num(end) >>> 0];
+      mode = str(mode);
+      if (!['select', 'start', 'end', 'preserve'].includes(mode)) throw new TypeError(`'${mode}' is not a selection mode`);
+      let [a, b] = mustSelect(this);
+      if (whole) [start, end] = [a, b];
+      if (start > end) fail('IndexSizeError', 'The start is after the end');
+      const value = $.control(this, 'value');
+      start = Math.min(start, value.length);
+      end = Math.min(end, value.length);
+      $.setControl(this, 'value', value.slice(0, start) + text + value.slice(end));
+      const last = start + text.length, change = text.length - (end - start);
+      if (mode === 'select') [a, b] = [start, last];
+      else if (mode === 'start') a = b = start;
+      else if (mode === 'end') a = b = last;
+      else {
+        a = a > end ? a + change : a > start ? start : a;
+        b = b > end ? b + change : b > start ? last : b;
+      }
+      selectRange(this, a, b, 0);
+    },
+    get selectionStart() { $.attr(this, 'id'); return selects(this) ? $.page('selection', this)[0] : null; },
+    set selectionStart(v) { v = num(v) >>> 0; const [, end, d] = mustSelect(this); selectRange(this, v, Math.max(v, end), d); },
+    get selectionEnd() { $.attr(this, 'id'); return selects(this) ? $.page('selection', this)[1] : null; },
+    set selectionEnd(v) { v = num(v) >>> 0; const [start, , d] = mustSelect(this); selectRange(this, start, v, d); },
+    get selectionDirection() { $.attr(this, 'id'); return selects(this) ? DIRECTIONS[$.page('selection', this)[2]] : null; },
+    set selectionDirection(v) { v = str(v); const [start, end] = mustSelect(this); selectRange(this, start, end, directionOf(v)); },
   };
   mix(P('HTMLInputElement'), selection);
   mix(P('HTMLTextAreaElement'), selection);
@@ -1179,19 +1425,47 @@
     const s = selectOf(o);
     return s ? listArray(optionsOf(s))[selectedIndexOf(s)] === o || $.control(o, 'selected') : $.control(o, 'selected');
   };
+  const isRadio = (el) => $.isHtml(el, 'input') && inputType(el) === 'radio';
+  const selectIndex = (select, i) => {
+    const list = listArray(optionsOf(select));
+    for (const o of list) $.setControl(o, 'selected', false);
+    if (list[i]) $.setControl(list[i], 'selected', true);
+  };
+  const addOption = (select, option, before) => {
+    if (!isNode(option) || (!$.isHtml(option, 'option') && !$.isHtml(option, 'optgroup'))) throw new TypeError('The value is not an option element or an optgroup element');
+    // `(HTMLElement or long)?`: a value that is not a node is a number.
+    if (before !== null && before !== undefined && !isNode(before)) before = listItem(optionsOf(select), num(before) | 0) ?? null;
+    if (before === undefined) before = null;
+    if (before !== null && (before === select || !tree.contains(select, before))) fail('NotFoundError', 'The element is not in the select element');
+    if (before !== option) $.insert(before === null ? select : parentOf(before), option, before);
+  };
+  const removeOption = (select, i) => { const o = listItem(optionsOf(select), i); if (i >= 0 && o) $.remove(o); };
+  // As in Chrome, a `select` element gets at most 100000 options in this way.
+  const setOptionCount = (select, count) => {
+    const list = listArray(optionsOf(select));
+    if (count > list.length) {
+      if (count <= 100000) for (let i = list.length; i < count; i++) $.insert(select, doc.createElement('option'), null);
+    } else for (const o of list.slice(count)) $.remove(o);
+  };
+  hooks.setOption = (select, i, option) => {
+    if (option === null || option === undefined) { removeOption(select, i); return; }
+    if (!isNode(option) || !$.isHtml(option, 'option')) throw new TypeError('The value is not an option element');
+    const count = listLength(optionsOf(select));
+    if (i < count) { const old = listItem(optionsOf(select), i); if (old !== option) tree.replaceChild(parentOf(old), option, old); return; }
+    if (i >= 100000) return;
+    setOptionCount(select, i);
+    $.insert(select, option, null);
+  };
   mix(P('HTMLSelectElement'), {
     get type() { return $.attr(this, 'multiple') !== null ? 'select-multiple' : 'select-one'; },
-    get options() { return optionsOf(this); },
-    get length() { return optionsOf(this).length; },
-    item(i) { i = num(i) >>> 0; return optionsOf(this)[i] ?? null; },
-    get selectedOptions() { return listArray(optionsOf(this)).filter((o) => optionSelected(o)); },
+    get options() { return optionsOf(html(this, 'select')); },
+    get length() { return listLength(optionsOf(this)); },
+    set length(v) { setOptionCount(html(this, 'select'), num(v) >>> 0); },
+    item(i) { return listItem(optionsOf(this), num(i) >>> 0) ?? null; },
+    namedItem(name) { return P('HTMLCollection').namedItem.call(optionsOf(this), name); },
+    get selectedOptions() { return sameList(html(this, 'select'), 'selectedOptions'); },
     get selectedIndex() { return selectedIndexOf(this); },
-    set selectedIndex(v) {
-      v = num(v) | 0;
-      const list = listArray(optionsOf(this));
-      for (const o of list) $.setControl(o, 'selected', false);
-      if (list[v]) $.setControl(list[v], 'selected', true);
-    },
+    set selectedIndex(v) { v = num(v) | 0; selectIndex(this, v); },
     get value() { const o = optionsOf(this)[selectedIndexOf(this)]; return o ? $.control(o, 'value') : ''; },
     set value(v) {
       v = str(v);
@@ -1200,11 +1474,35 @@
       for (const o of list) $.setControl(o, 'selected', false);
       if (hit) $.setControl(hit, 'selected', true);
     },
-    add(option, before = null) {
-      // `(HTMLElement or long)?`: a value that is not a node is a number.
-      if (before !== null && before !== undefined && !isNode(before)) before = num(before) | 0;
-      const ref = typeof before === 'number' ? optionsOf(this)[before] ?? null : before;
-      $.insert(ref ? parentOf(ref) : this, option, ref);
+    add(option, before = null) { addOption(html(this, 'select'), option, before); },
+    // Without an argument: the function of `ChildNode`.
+    remove(index = undefined) {
+      if (arguments.length === 0) childNode.remove.call(this);
+      else removeOption(html(this, 'select'), num(index) | 0);
+    },
+  });
+  // The members of a list of options change the `select` element (HTML, 2.6.4.3).
+  const ownerSelect = (list) => $.owner(list, 'options');
+  mix(P('HTMLOptionsCollection'), {
+    get length() { ownerSelect(this); return listLength(this); },
+    set length(v) { setOptionCount(ownerSelect(this), num(v) >>> 0); },
+    get selectedIndex() { return selectedIndexOf(ownerSelect(this)); },
+    set selectedIndex(v) { v = num(v) | 0; selectIndex(ownerSelect(this), v); },
+    add(option, before = null) { addOption(ownerSelect(this), option, before); },
+    remove(index) { removeOption(ownerSelect(this), num(index) | 0); },
+  });
+  // The radio buttons of a form with one name (HTML, 2.6.4.2).
+  mix(P('RadioNodeList'), {
+    get value() {
+      $.owner(this, 'controls');
+      const on = listArray(this).find((el) => isRadio(el) && $.control(el, 'checked'));
+      return on === undefined ? '' : inputValue(on);
+    },
+    set value(v) {
+      $.owner(this, 'controls');
+      v = str(v);
+      const el = listArray(this).find((el) => isRadio(el) && inputValue(el) === v);
+      if (el !== undefined) $.setControl(el, 'checked', true);
     },
   });
   Object.defineProperty(P('HTMLSelectElement'), Symbol.iterator, { value() { return items(optionsOf(this)); }, writable: true, configurable: true });
@@ -1230,8 +1528,8 @@
     get control() { return labelControl(node(this)); },
   });
   mix(P('HTMLFormElement'), {
-    get elements() { return $.collection(this, 'formElements'); },
-    get length() { return $.collection(this, 'formElements').length; },
+    get elements() { return $.collection(formThis(this), 'formElements'); },
+    get length() { return listLength($.collection(formThis(this), 'formElements')); },
     checkValidity() { return listArray($.collection(formThis(this), 'formElements')).map((e) => checkOne(e)).every(Boolean); },
     reportValidity() {
       const bad = listArray($.collection(formThis(this), 'formElements')).filter((e) => !checkOne(e));
@@ -1280,6 +1578,10 @@
     get height() { return inputImageSize(node(this), 1); },
     set height(v) { setSize(this, 'height', v); },
   });
+  const imagePlace = (el, i) => {
+    html(el, 'img');
+    return $.image('rendered', el) ? Math.floor($.rect(el)[7 + i] + $.viewport()[3 + i]) : 0;
+  };
   mix(P('HTMLImageElement'), {
     get width() { return imageSize(node(this), 0); },
     set width(v) { setSize(this, 'width', v); },
@@ -1303,6 +1605,9 @@
       });
     },
     get currentSrc() { return $.image('info', this)[3]; },
+    // CSSOM View: the place of the border box in the page. An image without a box gives 0.
+    get x() { return imagePlace(this, 0); },
+    get y() { return imagePlace(this, 1); },
   });
   for (const name of ['HTMLInputElement', 'HTMLSelectElement']) {
     mix(P(name), {
@@ -1363,42 +1668,79 @@
     $.page('navigate', text, replace, hash);
   };
   class Location {
-    constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
-    assign(url) { go(url); }
-    replace(url) { go(url, true); }
-    reload() { $.page('reload'); }
-    toString() { return Reflect.get(Location.prototype, 'href', this); }
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
   }
-  urlParts.forEach((part, i) => Object.defineProperty(Location.prototype, part, {
-    get() { const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; },
-    set(v) {
-      v = usv(v);
-      if (part === 'href') return go(v);
-      if (part === 'hash') return go(this.href.split('#')[0] + '#' + v.replace(/^#/, ''), false, true);
-      try { const u = new win.URL(this.href); u[part] = v; go(u.href); } catch { $.log('warn', `A script set location.${part}. The page cannot change this part of the URL.`); }
-    },
-    enumerable: true,
-    configurable: true,
-  }));
-  class History {
-    constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
-    get length() { return $.page('historyLength'); }
-    get state() { return null; }
-    go(delta = 0) { $.page('go', Math.trunc(num(delta)) || 0); }
-    back() { $.page('go', -1); }
-    forward() { $.page('go', 1); }
-  }
-  expose('History', History);
-  Object.defineProperty(win, 'history', { value: new History(secret), enumerable: true, configurable: true });
   const location = new Location(secret);
+  const here = (v) => { if (v !== location) throw new TypeError('Illegal invocation'); };
+  const part = (i) => { const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; };
+  const href = () => part(0);
+  const setPart = (name, v) => {
+    v = usv(v);
+    const u = $.urlSet(href(), name, v);
+    if (u === null) $.log('warn', `A script set location.${name}. The page cannot change this part of the URL.`);
+    else go(u[0]);
+  };
+  // The members are on the object, and a script cannot change them (Web IDL, `[LegacyUnforgeable]`).
+  mix(location, {
+    get href() { here(this); return href(); },
+    set href(v) { here(this); go(v); },
+    get origin() { here(this); return part(8); },
+    get protocol() { here(this); return part(1); },
+    set protocol(v) { here(this); setPart('protocol', v); },
+    get host() { here(this); return part(2); },
+    set host(v) { here(this); setPart('host', v); },
+    get hostname() { here(this); return part(3); },
+    set hostname(v) { here(this); setPart('hostname', v); },
+    get port() { here(this); return part(4); },
+    set port(v) { here(this); setPart('port', v); },
+    get pathname() { here(this); return part(5); },
+    set pathname(v) { here(this); setPart('pathname', v); },
+    get search() { here(this); return part(6); },
+    set search(v) { here(this); setPart('search', v); },
+    get hash() { here(this); return part(7); },
+    set hash(v) { here(this); go(href().split('#')[0] + '#' + usv(v).replace(/^#/, ''), false, true); },
+    get ancestorOrigins() { here(this); return ancestors ??= S.stringList($.ancestorOrigins()); },
+    assign(url) { here(this); go(url); },
+    reload() { here(this); $.page('reload'); },
+    replace(url) { here(this); go(url, true); },
+    toString() { here(this); return href(); },
+  }, true);
+  let ancestors;
+  Object.defineProperty(location, 'valueOf', { value: Object.prototype.valueOf });
+  Object.defineProperty(location, Symbol.toPrimitive, { value: undefined });
+  class History {
+    #own = true;
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+    get length() { this.#own; return $.page('historyLength'); }
+    get scrollRestoration() { this.#own; return $.state('manualScroll') ? 'manual' : 'auto'; }
+    set scrollRestoration(v) { this.#own; v = str(v); if (v === 'auto' || v === 'manual') $.state('manualScroll', v === 'manual'); }
+    go(delta = 0) { this.#own; $.page('go', Math.trunc(num(delta)) || 0); }
+    back() { this.#own; $.page('go', -1); }
+    forward() { this.#own; $.page('go', 1); }
+  }
+  tag(Location, 'Location');
+  tag(History, 'History');
+  expose('History', History);
   expose('Location', Location);
-  Object.defineProperty(win, 'location', { get() { return location; }, set(v) { go(v); }, enumerable: true, configurable: false });
+  const history = S.history = new History(secret);
+  mix(win, { get history() { return history; } });
+  mix(win, { get location() { return location; }, set location(v) { go(v); } }, true);
 
   // ---- Document ----
 
   const createEventNames = { event: Event, events: Event, htmlevents: Event, customevent: CustomEvent, uievent: UIEvent, uievents: UIEvent,
     mouseevent: MouseEvent, mouseevents: MouseEvent, keyboardevent: KeyboardEvent, focusevent: FocusEvent };
   S.createEventNames = createEventNames;
+  // The interfaces of the other files of the bindings (DOM, 4.5, `createEvent`).
+  const LATER_EVENTS = { __proto__: null, svgevents: 'Event', compositionevent: 'CompositionEvent', messageevent: 'MessageEvent', storageevent: 'StorageEvent',
+    hashchangeevent: 'HashChangeEvent', beforeunloadevent: 'BeforeUnloadEvent', dragevent: 'DragEvent', textevent: 'TextEvent' };
+  // These two have no public constructor.
+  const PRIVATE_EVENTS = ['beforeunloadevent', 'textevent'];
+  const docThis = (v) => { if (!isNode(v) || $.kind(v) !== 9) throw new TypeError('Illegal invocation'); return v; };
+  const rootElementOf = (d) => documentElementOf.call(docThis(d));
+  const bodyOf = (d) => Object.getOwnPropertyDescriptor(P('Document'), 'body').get.call(docThis(d));
+  const DIRS = ['ltr', 'rtl', 'auto'];
+  const twoDigits = (n) => (n < 10 ? '0' : '') + n;
   mix(P('Document'), {
     get defaultView() { return win; },
     get location() { return location; },
@@ -1406,6 +1748,13 @@
     get URL() { return location.href; },
     get documentURI() { return location.href; },
     get domain() { return location.hostname; },
+    // The setter changes nothing, because an origin has its own agent cluster. Only the host of the document and a
+    // domain around it are possible.
+    set domain(v) {
+      v = str(v);
+      const host = location.hostname;
+      if (v === '' || this !== doc || (v !== host && !(v.includes('.') && host.endsWith('.' + v) && !/^[\d.]+$|^\[/.test(host)))) fail('SecurityError', `'${v}' is not a suffix of the host`);
+    },
     get referrer() { return ''; },
     get characterSet() { return 'UTF-8'; },
     get charset() { return 'UTF-8'; },
@@ -1415,13 +1764,60 @@
     get scrollingElement() { return documentElementOf.call(this); },
     hasFocus() { return true; },
     createEvent(name) {
-      const C = createEventNames[asciiLower(str(name))];
+      name = asciiLower(str(name));
+      const C = createEventNames[name] ?? win[LATER_EVENTS[name]];
       if (!C) fail('NotSupportedError', 'The event interface is not supported');
-      return new C('');
+      return $.blankEvent(new C(PRIVATE_EVENTS.includes(name) ? secret : ''));
     },
     open() { return this; },
     close() {},
+    get forms() { return sameList(docThis(this), 'forms'); },
+    get images() { return sameList(docThis(this), 'images'); },
+    get links() { return sameList(docThis(this), 'links'); },
+    get scripts() { return sameList(docThis(this), 'scripts'); },
+    get anchors() { return sameList(docThis(this), 'anchors'); },
+    get embeds() { return sameList(docThis(this), 'embeds'); },
+    get plugins() { return sameList(docThis(this), 'embeds'); },
+    get applets() { return sameList(docThis(this), 'applets'); },
+    // The obsolete functions that the standard keeps without an effect.
+    clear() { docThis(this); },
+    captureEvents() { docThis(this); },
+    releaseEvents() { docThis(this); },
+    get dir() {
+      const el = rootElementOf(this), v = el === null || !$.isHtml(el, 'html') ? '' : asciiLower($.attr(el, 'dir') ?? '');
+      return DIRS.includes(v) ? v : '';
+    },
+    set dir(v) { v = str(v); const el = rootElementOf(this); if (el !== null && $.isHtml(el, 'html')) $.setAttr(el, 'dir', v); },
+    // `MM/DD/YYYY hh:mm:ss` in the local time: the `Last-Modified` header of the response, else the time now.
+    get lastModified() {
+      const t = this === doc ? $.lastModified() : null, d = t === null ? new Date() : new Date(t);
+      return `${twoDigits(d.getMonth() + 1)}/${twoDigits(d.getDate())}/${d.getFullYear()} ${twoDigits(d.getHours())}:${twoDigits(d.getMinutes())}:${twoDigits(d.getSeconds())}`;
+    },
+    get webkitHidden() { docThis(this); return Reflect.get(P('Document'), 'hidden', this); },
+    get webkitVisibilityState() { docThis(this); return Reflect.get(P('Document'), 'visibilityState', this); },
+    get xmlVersion() { return $.isHtmlDocument(docThis(this)) ? null : '1.0'; },
+    get xmlEncoding() { docThis(this); return null; },
+    get xmlStandalone() { docThis(this); return false; },
+    get rootElement() { const el = rootElementOf(this); return el !== null && el instanceof win.SVGSVGElement ? el : null; },
   });
+  // The obsolete colors of a document reflect the attributes of its `body` element.
+  for (const [name, attr] of [['fgColor', 'text'], ['bgColor', 'bgcolor'], ['linkColor', 'link'], ['vlinkColor', 'vlink'], ['alinkColor', 'alink']]) {
+    Object.defineProperty(P('Document'), name, {
+      get() { const b = bodyOf(this); return b === null ? '' : $.attr(b, attr) ?? ''; },
+      set(v) { v = v === null ? '' : str(v); const b = bodyOf(this); if (b !== null) $.setAttr(b, attr, v); },
+      enumerable: true, configurable: true,
+    });
+  }
+  mix(EP, { get part() { $.attr(this, 'id'); return sameList(this, 'part'); }, set part(v) { $.setAttr(this, 'part', str(v)); } });
+
+  // The names that a `with` statement does not take from a node (Web IDL, `[Unscopable]`): an event handler attribute
+  // such as `onclick="remove()"` calls the function of the window.
+  const CHILD = ['after', 'before', 'remove', 'replaceWith'], PARENT = ['append', 'prepend', 'replaceChildren'];
+  for (const [name, list] of [['Element', [...CHILD, ...PARENT, 'slot']], ['CharacterData', CHILD], ['DocumentType', CHILD], ['Document', [...PARENT, 'fullscreen']], ['DocumentFragment', PARENT]]) {
+    const names = { __proto__: null };
+    for (const n of list.sort()) names[n] = true;
+    Object.defineProperty(P(name), Symbol.unscopables, { value: names, configurable: true });
+  }
 
   // ---- MutationObserver ----
 
@@ -1525,7 +1921,9 @@
       };
     }
   }
+  tag(MutationObserver, 'MutationObserver');
   expose('MutationObserver', MutationObserver);
+  expose('WebKitMutationObserver', MutationObserver);
   expose('MutationRecord', MutationRecord);
   hooks.mutation = (...args) => notify(...args);
 
@@ -1533,14 +1931,20 @@
 
   let frames = [];
   let nextFrame = 1;
-  expose('requestAnimationFrame', (callback) => {
+  const requestFrame = (callback) => {
     if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
     const id = nextFrame++;
     frames.push({ id, callback });
     $.requestFrame();
     return id;
+  };
+  const cancelFrame = (id) => { id = num(id); frames = frames.filter((f) => f.id !== id); };
+  mix(win, {
+    requestAnimationFrame(callback) { return requestFrame(callback); },
+    cancelAnimationFrame(handle) { cancelFrame(handle); },
+    webkitRequestAnimationFrame(callback) { return requestFrame(callback); },
+    webkitCancelAnimationFrame(handle) { cancelFrame(handle); },
   });
-  expose('cancelAnimationFrame', (id) => { id = num(id); frames = frames.filter((f) => f.id !== id); });
   hooks.runFrame = (now) => {
     const list = frames;
     frames = [];
@@ -1558,7 +1962,7 @@
   expose('alert', (message = '') => { $.dialog('alert', str(message), ''); });
   expose('confirm', (message = '') => $.dialog('confirm', str(message), ''));
   expose('prompt', (message = '', value = '') => { message = str(message); return $.dialog('prompt', message, str(value)); });
-  expose('getComputedStyle', (el, pseudoElt) => {
+  expose('getComputedStyle', (el, pseudoElt = undefined) => {
     if (!isNode(el) || $.kind(el) !== 1) throw new TypeError('The argument is not an Element');
     // A value without `:` gives the style of the element (CSSOM, section 7.2).
     const pseudo = pseudoElt === undefined || pseudoElt === null ? '' : str(pseudoElt);
@@ -1581,6 +1985,7 @@
     pruneAt = Math.max(64, listened.size * 2);
   };
   class MediaQueryList extends win.EventTarget {
+    // A change of the device can change the orientation of the screen too.
     // `#first` is the answer at the time `#round`: the list is newer than the evaluation before that round.
     #media; #number = mediaCount++; #round = mediaRound; #first;
     constructor(key, media) {
@@ -1597,6 +2002,7 @@
       };
       // Rust calls this function in a frame after a change of the device (`Page::media_events`).
       hooks.mediaUpdate = () => {
+        orientationUpdate();
         prune();
         const changed = [];
         for (const m of listened) {
@@ -1614,44 +2020,82 @@
     removeListener(f) { removeListener.call(this, 'change', f); }
   }
   handlers(MediaQueryList.prototype, ['change']);
+  tag(MediaQueryList, 'MediaQueryList');
   expose('MediaQueryList', MediaQueryList);
   expose('matchMedia', (query) => new MediaQueryList(secret, str(query)));
 
-  expose('scrollTo', (x, y) => scrollTarget(null, scrollPoint(x, y), false));
-  expose('scroll', (x, y) => scrollTarget(null, scrollPoint(x, y), false));
-  expose('scrollBy', (x, y) => scrollTarget(null, scrollPoint(x, y), true));
-  expose('focus', () => {});
-  expose('blur', () => {});
-  expose('close', () => {});
-  expose('stop', () => {});
-  expose('getSelection', () => null);
   // The state of a document does not change: its URL keeps its origin.
   const secureContext = $.secureContext();
-  const readOnly = {
-    innerWidth: () => $.viewportSize()[0],
-    innerHeight: () => $.viewportSize()[1],
-    outerWidth: () => $.viewportSize()[3],
-    outerHeight: () => $.viewportSize()[4],
-    devicePixelRatio: () => $.viewportSize()[2],
-    scrollX: () => $.viewport()[3],
-    scrollY: () => $.viewport()[4],
-    pageXOffset: () => $.viewport()[3],
-    pageYOffset: () => $.viewport()[4],
-    screenX: () => 0,
-    screenY: () => 0,
-    length: () => $.frameCount(),
-    closed: () => false,
-    origin: () => $.ownOrigin(),
-    isSecureContext: () => secureContext,
-  };
-  for (const name of Object.keys(readOnly)) {
-    // A script can replace these properties (`[Replaceable]` in WebIDL).
-    Object.defineProperty(win, name, {
-      get: readOnly[name],
-      set(v) { Object.defineProperty(win, name, { value: v, writable: true, enumerable: true, configurable: true }); },
-      enumerable: true,
-      configurable: true,
-    });
+  let status = '';
+  mix(win, {
+    scroll(x = undefined, y = undefined) { scrollTarget(null, scrollPoint(x, y), false); },
+    scrollTo(x = undefined, y = undefined) { scrollTarget(null, scrollPoint(x, y), false); },
+    scrollBy(x = undefined, y = undefined) { scrollTarget(null, scrollPoint(x, y), true); },
+    focus() {},
+    blur() {},
+    stop() {},
+    // The page has one view, which is not a popup: a script cannot move it or change its size (CSSOM View, 4).
+    moveTo(x, y) { num(x); num(y); },
+    moveBy(x, y) { num(x); num(y); },
+    resizeTo(width, height) { num(width); num(height); },
+    resizeBy(width, height) { num(width); num(height); },
+    // The HTML Standard says that these two do nothing.
+    captureEvents() {},
+    releaseEvents() {},
+    get closed() { return false; },
+    get isSecureContext() { return secureContext; },
+    get crossOriginIsolated() { return false; },
+    get originAgentCluster() { return false; },
+    get name() { return $.windowName(); },
+    set name(v) { $.windowName(str(v)); },
+    get status() { return status; },
+    set status(v) { status = str(v); },
+    // No script opened the page.
+    get opener() { return null; },
+    set opener(v) { if (v !== null) Object.defineProperty(win, 'opener', { value: v, writable: true, enumerable: true, configurable: true }); },
+  });
+  class BarProp {
+    #own = true;
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+    // The page is not a popup (HTML, 7.2.2.5).
+    get visible() { this.#own; return true; }
+  }
+  tag(BarProp, 'BarProp');
+  expose('BarProp', BarProp);
+  class External {
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+    // The HTML Standard says that these two do nothing.
+    AddSearchProvider() {}
+    IsSearchProviderInstalled() {}
+  }
+  tag(External, 'External');
+  expose('External', External);
+  const external = new External(secret);
+  $.replaceable({
+    get innerWidth() { return $.viewportSize()[0]; },
+    get innerHeight() { return $.viewportSize()[1]; },
+    get outerWidth() { return $.viewportSize()[3]; },
+    get outerHeight() { return $.viewportSize()[4]; },
+    get devicePixelRatio() { return $.viewportSize()[2]; },
+    get scrollX() { return $.viewport()[3]; },
+    get scrollY() { return $.viewport()[4]; },
+    get pageXOffset() { return $.viewport()[3]; },
+    get pageYOffset() { return $.viewport()[4]; },
+    get screenX() { return 0; },
+    get screenY() { return 0; },
+    get screenLeft() { return 0; },
+    get screenTop() { return 0; },
+    get length() { return $.frameCount(); },
+    get origin() { return $.ownOrigin(); },
+    get event() { return $.currentEvent(); },
+    get external() { return external; },
+    get clientInformation() { return S.navigator; },
+    get visualViewport() { return visualViewport; },
+    get screen() { return screen; },
+  });
+  for (const name of ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar']) {
+    const bar = new BarProp(secret);
+    $.replaceable({ get [name]() { return bar; } });
   }
   // The visual viewport (CSSOM View, section 11). Rust has its state (`visual.rs`), and Rust dispatches its events (`Page::visual_viewport_events`).
   class VisualViewport extends win.EventTarget {
@@ -1673,18 +2117,54 @@
   expose('VisualViewport', VisualViewport);
   const visualViewport = new VisualViewport(secret);
   hooks.visualViewport = () => visualViewport;
-  Object.defineProperty(win, 'visualViewport', {
-    get: () => visualViewport,
-    set(v) { Object.defineProperty(win, 'visualViewport', { value: v, writable: true, enumerable: true, configurable: true }); },
-    enumerable: true, configurable: true,
-  });
-  const screenSize = (i) => () => $.viewportSize()[i];
-  const screen = { colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0 };
-  for (const [name, i] of [['width', 3], ['height', 4], ['availWidth', 3], ['availHeight', 4]]) {
-    Object.defineProperty(screen, name, { get: screenSize(i), enumerable: true });
+  // The screen (CSSOM View, 4.3) and its orientation (Screen Orientation). The host gives the size of the screen.
+  const orientationOf = () => { const s = $.viewportSize(); return s[3] >= s[4] ? 'landscape-primary' : 'portrait-primary'; };
+  class ScreenOrientation extends win.EventTarget {
+    #own = true;
+    constructor() {
+      if (arguments[0] !== secret) throw new TypeError('Illegal constructor');
+      super();
+    }
+    get angle() { this.#own; return 0; }
+    get type() { this.#own; return orientationOf(); }
+    // The page cannot turn the screen.
+    async lock(orientation) {
+      this.#own;
+      const given = str(orientation);
+      if (!['any', 'natural', 'landscape', 'portrait', 'portrait-primary', 'portrait-secondary', 'landscape-primary', 'landscape-secondary'].includes(given)) throw new TypeError(`'${given}' is not an orientation`);
+      fail('NotSupportedError', 'The device has no lock for the orientation');
+    }
+    unlock() { this.#own; }
   }
-  expose('screen', screen);
-  expose('name', '');
+  tag(ScreenOrientation, 'ScreenOrientation');
+  handlers(ScreenOrientation.prototype, ['change']);
+  expose('ScreenOrientation', ScreenOrientation);
+  const orientation = new ScreenOrientation(secret);
+  let lastOrientation = null;
+  const orientationUpdate = () => {
+    const now = orientationOf(), before = lastOrientation;
+    lastOrientation = now;
+    if (before !== null && before !== now) dispatch.call(orientation, new Event('change'));
+  };
+  class Screen extends win.EventTarget {
+    #own = true;
+    constructor() {
+      if (arguments[0] !== secret) throw new TypeError('Illegal constructor');
+      super();
+    }
+    get availWidth() { this.#own; return $.viewportSize()[3]; }
+    get availHeight() { this.#own; return $.viewportSize()[4]; }
+    get width() { this.#own; return $.viewportSize()[3]; }
+    get height() { this.#own; return $.viewportSize()[4]; }
+    get colorDepth() { this.#own; return 24; }
+    get pixelDepth() { this.#own; return 24; }
+    get availLeft() { this.#own; return 0; }
+    get availTop() { this.#own; return 0; }
+    get orientation() { this.#own; return orientation; }
+  }
+  tag(Screen, 'Screen');
+  expose('Screen', Screen);
+  const screen = new Screen(secret);
 
   S.location = location;
 })

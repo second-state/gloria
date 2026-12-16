@@ -70,6 +70,7 @@
   }
   define(DOMStringList);
   Object.defineProperty(DOMStringList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+  S.stringList = (items) => new DOMStringList(secret, items);
   const nameList = (names) => new DOMStringList(secret, [...names].sort());
 
   // ---- Keys and key ranges ----

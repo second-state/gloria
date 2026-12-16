@@ -61,6 +61,8 @@
       const origin = originOf(this);
       return origin === null ? null : $.timelineNow(origin);
     }
+    // Only a timeline of a scroll has a duration.
+    get duration() { originOf(this); return null; }
   }
   tag(AnimationTimeline, 'AnimationTimeline');
   expose('AnimationTimeline', AnimationTimeline);
@@ -580,6 +582,13 @@
     get currentTime() { return read(this)[2]; }
     set currentTime(value) { stateOf(this); run(this, 'currentTime', timeOrNull(value)); }
     get playbackRate() { return read(this)[4]; }
+    get overallProgress() {
+      const time = read(this)[2], effect = effectOf(this);
+      if (time === null || effect === null) return null;
+      const end = $.animComputed(timingList(timingOf(effectState(effect))), null)[0];
+      if (end === 0) return time < 0 ? 0 : 1;
+      return end === Infinity ? 0 : Math.min(Math.max(time / end, 0), 1);
+    }
     set playbackRate(value) { stateOf(this); run(this, 'rate', finite(value, 'playbackRate')); }
     get playState() { return PLAY_STATES[read(this)[0]]; }
     get replaceState() { return REPLACE_STATES[read(this)[5]]; }

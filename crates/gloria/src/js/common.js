@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, describe, setTimer, soon, dispatch, str, usv, num, member, seq, eventType, eventInit, objectItem, exposeEvents } = S;
+  const { needs, mix, secret, expose, fail, report, describe, setTimer, soon, dispatch, str, usv, num, member, seq, eventType, eventInit, objectItem, exposeEvents } = S;
   const Event = win.Event;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -113,6 +113,13 @@
           ports: Object.freeze(i.ports === undefined ? [] : [...i.ports]) };
         return e;
       };
+    }
+    initMessageEvent(type, bubbles = false, cancelable = false, data = null, origin = '', lastEventId = '', source = null, ports = undefined) {
+      this.#f;
+      needs(arguments, 1);
+      [type, origin, lastEventId] = [str(type), usv(origin), str(lastEventId)];
+      ports = ports === undefined ? [] : seq(ports, (p) => { if (!isPort(p)) throw new TypeError('A value of ports is not a MessagePort'); return p; });
+      if ($.setEvent(this, type, bubbles, cancelable)) this.#f = { data, origin, lastEventId, source, ports: Object.freeze(ports) };
     }
     get data() { return this.#f.data; }
     get origin() { return this.#f.origin; }
@@ -499,7 +506,6 @@
     get entryType() { return this.#v.entryType; }
     get startTime() { return this.#v.startTime; }
     get duration() { return this.#v.duration; }
-    get detail() { return this.#v.detail; }
     toJSON() { const v = this.#v; return { name: v.name, entryType: v.entryType, startTime: v.startTime, duration: v.duration, detail: v.detail }; }
   }
   class PerformanceMark extends PerformanceEntry {
@@ -509,12 +515,13 @@
       // The members of `PerformanceMarkOptions`, in the order of the standard.
       const detail = member(options, 'detail');
       const given = member(options, 'startTime');
-      const startTime = given === undefined ? win.performance.now() : num(given);
+      const startTime = given === undefined ? $.now() : num(given);
       if (!(startTime >= 0)) throw new TypeError('The start time of a mark is not a time');
       super(secret, { name: text, entryType: 'mark', startTime, duration: 0, detail: detail === undefined ? null : win.structuredClone(detail) });
     }
+    get detail() { return entryOf(this).detail; }
   }
-  class PerformanceMeasure extends PerformanceEntry {}
+  class PerformanceMeasure extends PerformanceEntry { get detail() { return entryOf(this).detail; } }
   for (const C of [PerformanceEntry, PerformanceMark, PerformanceMeasure]) { tag(C, C.name); expose(C.name, C); }
 
   const timeline = [];
@@ -618,7 +625,7 @@
   const bufferFull = () => {
     while (late.length !== 0) {
       const before = late.length;
-      if (resources >= room) dispatch.call(win.performance, new Event('resourcetimingbufferfull'));
+      if (resources >= room) dispatch.call(S.performance, new Event('resourcetimingbufferfull'));
       const moved = late.splice(0, Math.max(0, room - resources));
       resources += moved.length;
       for (const entry of moved) timeline.push(entry);
@@ -675,6 +682,7 @@
     tag(PerformanceNavigationTiming, 'PerformanceNavigationTiming');
     expose('PerformanceNavigationTiming', PerformanceNavigationTiming);
     // `times` is an object that changes while the document loads.
+    S.navigationKind = () => fact(0);
     S.navigationEntry = (times) => {
       const state = { get name() { return fact(2); }, entryType: 'navigation', startTime: 0, get duration() { return times.loadEventEnd || 0; }, detail: undefined, ready: false };
       const entry = new PerformanceNavigationTiming(secret, times, state);
@@ -696,8 +704,8 @@
     const mark = timeline.findLast((e) => entryOf(e).entryType === 'mark' && entryOf(e).name === name);
     if (mark !== undefined) return entryOf(mark).startTime;
     // A worker has no `performance.timing`.
-    const timing = win.performance.timing;
-    if (timing !== undefined && name in timing && name !== 'toJSON') return Math.max(0, timing[name] - timing.navigationStart);
+    const time = S.timeOf === undefined ? null : S.timeOf(name);
+    if (time !== null) return Math.max(0, time - S.timeOf('navigationStart'));
     fail('SyntaxError', `The mark '${name}' does not exist`);
   };
   // A member `start` or `end` of `PerformanceMeasureOptions`: `(DOMString or DOMHighResTimeStamp)`.
@@ -709,9 +717,17 @@
       if (e.entryType === type && (n === undefined || e.name === n)) timeline.splice(i, 1);
     }
   };
-  Object.assign(win.performance, {
-    mark(name, options) { return queueEntry(arguments.length === 0 ? new PerformanceMark() : new PerformanceMark(name, options)); },
-    measure(name, startOrOptions, endMark) {
+  const allEntries = () => {
+    takeResources();
+    return [...timeline].sort((a, b) => entryOf(a).startTime - entryOf(b).startTime);
+  };
+  const timed = (v) => { if (v !== S.performance) throw new TypeError('Illegal invocation'); };
+  // The members of `toJSON` that only a document has.
+  S.performanceParts = () => ({});
+  mix(win.Performance.prototype, {
+    mark(name, options = undefined) { timed(this); return queueEntry(arguments.length === 0 ? new PerformanceMark() : new PerformanceMark(name, options)); },
+    measure(name, startOrOptions = undefined, endMark = undefined) {
+      timed(this);
       if (arguments.length === 0) throw new TypeError('A measure needs a name');
       const text = str(name);
       // The conversion of the arguments: the members of `PerformanceMeasureOptions` in the order of the standard,
@@ -736,7 +752,7 @@
       if (endName !== undefined) end = markTime(endName);
       else if (o !== null && o.end !== undefined) end = markTime(o.end);
       else if (o !== null && o.duration !== undefined) end = markTime(o.start) + o.duration;
-      else end = win.performance.now();
+      else end = $.now();
       let startTime = 0;
       if (o !== null && o.start !== undefined) startTime = markTime(o.start);
       else if (o !== null && o.duration !== undefined) startTime = end - o.duration;
@@ -744,24 +760,23 @@
       const detail = o === null || o.detail === undefined ? null : win.structuredClone(o.detail);
       return queueEntry(new PerformanceMeasure(secret, { name: text, entryType: 'measure', startTime, duration: end - startTime, detail }));
     },
-    clearMarks(name) { clear('mark', name); },
-    clearMeasures(name) { clear('measure', name); },
+    clearMarks(name = undefined) { timed(this); clear('mark', name); },
+    clearMeasures(name = undefined) { timed(this); clear('measure', name); },
     clearResourceTimings() {
+      timed(this);
       takeResources();
       clear('resource');
       resources = 0;
     },
     setResourceTimingBufferSize(size) {
+      timed(this);
       if (arguments.length === 0) throw new TypeError('The buffer needs a size');
       const n = num(size) >>> 0;
       takeResources();
       room = n;
     },
-    getEntries: () => {
-      takeResources();
-      return [...timeline].sort((a, b) => entryOf(a).startTime - entryOf(b).startTime);
-    },
-    getEntriesByType: (type) => byType(win.performance.getEntries(), type),
-    getEntriesByName: (name, type) => byName(win.performance.getEntries(), name, type),
+    getEntries() { timed(this); return allEntries(); },
+    getEntriesByType(type) { timed(this); type = str(type); return byType(allEntries(), type); },
+    getEntriesByName(name, type = undefined) { timed(this); return byName(allEntries(), name, type); },
   });
 })

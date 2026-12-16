@@ -7,7 +7,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, dispatch, str, usv, num, member, eventType, eventInit } = S;
+  const { mix, secret, expose, fail, dispatch, str, usv, num, member, eventType, eventInit } = S;
   const Event = win.Event, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -79,6 +79,13 @@
       super(t, base);
       this.#f = { key, oldValue, newValue, url: urlText, storageArea: storageArea === undefined ? null : storageArea };
     }
+    initStorageEvent(type, bubbles = false, cancelable = false, key = null, oldValue = null, newValue = null, url = '', storageArea = null) {
+      this.#f;
+      S.needs(arguments, 1);
+      const text = (v) => (v === null ? null : str(v));
+      [type, key, oldValue, newValue, url] = [str(type), text(key), text(oldValue), text(newValue), usv(url)];
+      if ($.setEvent(this, type, bubbles, cancelable)) this.#f = { key, oldValue, newValue, url, storageArea };
+    }
     get key() { return this.#f.key; }
     get oldValue() { return this.#f.oldValue; }
     get newValue() { return this.#f.newValue; }
@@ -127,19 +134,15 @@
     current = copy;
     loaded = true;
   };
-  Object.defineProperties(win.History.prototype, {
-    state: {
-      get() {
-        if (!loaded) { current = parse($.state('initial')); loaded = true; }
-        return current;
-      },
-      enumerable: true,
-      configurable: true,
+  const mine = (v) => { if (v !== S.history) throw new TypeError('Illegal invocation'); };
+  mix(win.History.prototype, {
+    get state() {
+      mine(this);
+      if (!loaded) { current = parse($.state('initial')); loaded = true; }
+      return current;
     },
-    pushState: { value(data, unused, url) { str(unused); change(data, url === undefined || url === null ? url : usv(url), false); }, writable: true, enumerable: true, configurable: true },
-    replaceState: { value(data, unused, url) { str(unused); change(data, url === undefined || url === null ? url : usv(url), true); }, writable: true, enumerable: true, configurable: true },
-    // The page gives a history entry its scroll position back. The value `manual` is stored and not used.
-    scrollRestoration: { value: 'auto', writable: true, enumerable: true, configurable: true },
+    pushState(data, unused, url = undefined) { mine(this); str(unused); change(data, url === undefined || url === null ? url : usv(url), false); },
+    replaceState(data, unused, url = undefined) { mine(this); str(unused); change(data, url === undefined || url === null ? url : usv(url), true); },
   });
 
   // Rust calls this function for an event of the session history or of the life of the document.
@@ -234,18 +237,17 @@
     return proxy;
   };
   const local = storageObject(false), session = storageObject(true);
-  Object.defineProperty(win, 'localStorage', { get: () => local, enumerable: true, configurable: true });
-  Object.defineProperty(win, 'sessionStorage', { get: () => session, enumerable: true, configurable: true });
+  mix(win, { get localStorage() { return local; }, get sessionStorage() { return session; } });
 
   // ---- The document and the window ----
 
-  Object.defineProperties(win.Document.prototype, {
-    referrer: { get() { return $.state('referrer'); }, enumerable: true, configurable: true },
-    characterSet: { get() { return $.state('encoding'); }, enumerable: true, configurable: true },
-    charset: { get() { return $.state('encoding'); }, enumerable: true, configurable: true },
-    inputEncoding: { get() { return $.state('encoding'); }, enumerable: true, configurable: true },
-    hidden: { get() { return !$.state('visible'); }, enumerable: true, configurable: true },
-    visibilityState: { get() { return $.state('visible') ? 'visible' : 'hidden'; }, enumerable: true, configurable: true },
+  mix(win.Document.prototype, {
+    get referrer() { return $.state('referrer'); },
+    get characterSet() { return $.state('encoding'); },
+    get charset() { return $.state('encoding'); },
+    get inputEncoding() { return $.state('encoding'); },
+    get hidden() { return !$.state('visible'); },
+    get visibilityState() { return $.state('visible') ? 'visible' : 'hidden'; },
   });
   // The page has one view. The host gets the URL (`PageEvent::OpenUrlRequest`) and decides; the script gets no window.
   // A name of a frame navigates that frame, and the result is its window.
@@ -258,6 +260,5 @@
     if (frame !== null ? url !== '' : url !== '' && url !== 'about:blank') $.state('open', url, name);
     return frame;
   });
-  expose('close', () => { $.state('close'); });
-  expose('print', () => { $.state('print'); });
+  mix(win, { close() { $.state('close'); }, print() { $.state('print'); } });
 })

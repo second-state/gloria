@@ -374,7 +374,7 @@
   Object.defineProperty(CustomElementRegistry.prototype, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
   expose('CustomElementRegistry', CustomElementRegistry);
   const registry = new CustomElementRegistry(secret);
-  Object.defineProperty(win, 'customElements', { get: () => registry, enumerable: true, configurable: true });
+  S.mix(win, { get customElements() { return registry; } });
 
   // The `is` member of `(DOMString or ElementCreationOptions)`. The conversion runs for the getters of the script.
   const isOption = (options) => {
@@ -438,7 +438,7 @@
   // The validity of a form-associated custom element, with the shape of the validity of the other controls (`dom.js`).
   const validityOf = (bits) => {
     const on = (name) => (bits & (1 << FLAGS.indexOf(name))) !== 0;
-    return Object.freeze({ valueMissing: on('valueMissing'), typeMismatch: on('typeMismatch'), patternMismatch: on('patternMismatch'), tooLong: on('tooLong'),
+    return ({ valueMissing: on('valueMissing'), typeMismatch: on('typeMismatch'), patternMismatch: on('patternMismatch'), tooLong: on('tooLong'),
       tooShort: on('tooShort'), rangeUnderflow: on('rangeUnderflow'), rangeOverflow: on('rangeOverflow'), stepMismatch: on('stepMismatch'), badInput: on('badInput'),
       customError: on('customError'), valid: bits === 0 });
   };
@@ -549,7 +549,7 @@
       }
     }
     get willValidate() { return !$.internals('barred', faceOf(this)); }
-    get validity() { return validityOf($.internals('validity', faceOf(this))[0]); }
+    get validity() { return S.validityState(faceOf(this), (el) => validityOf($.internals('validity', el)[0])); }
     get validationMessage() { return $.internals('validity', faceOf(this))[1]; }
     checkValidity() { return checkFaceValidity(faceOf(this), false); }
     reportValidity() { return checkFaceValidity(faceOf(this), true); }

@@ -32,6 +32,8 @@ pub(crate) struct EventData {
     /// The listener that runs now is passive: `preventDefault` does nothing.
     passive: bool,
     dispatching: bool,
+    /// `createEvent` made the event, and no function gave it a type (DOM Standard, the negation of the "initialized flag").
+    blank: bool,
     /// A listener threw an exception in the last dispatch (DOM Standard, "legacyOutputDidListenersThrowFlag").
     threw: bool,
     time: f64,
@@ -96,6 +98,7 @@ pub(crate) fn event_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R 
         canceled: false,
         passive: false,
         dispatching: false,
+        blank: false,
         threw: false,
         time: now(vm),
     };
@@ -340,6 +343,7 @@ fn ev_init(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         e.kind = Rc::from(kind.as_str());
         e.bubbles = bubbles;
         e.cancelable = cancelable;
+        e.blank = false;
         e.stop = false;
         e.stop_now = false;
         e.canceled = false;
@@ -348,6 +352,23 @@ fn ev_init(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         e.target = Value::NULL;
     }
     Ok(Value::UNDEFINED)
+}
+
+/// `$.setEvent(event, type, bubbles, cancelable)`: `initEvent` for the other functions with such a name. The result is
+/// false while the event is dispatched: the function does nothing then.
+fn set_event(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let e = ev(vm, arg(args, 0))?;
+    if e.dispatching {
+        return Ok(Value::FALSE);
+    }
+    ev_init(vm, arg(args, 0), &args[1..])?;
+    Ok(Value::TRUE)
+}
+
+/// `$.blankEvent(event)`: the event has no type until a function initializes it.
+fn blank_event(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    ev(vm, arg(args, 0))?.blank = true;
+    Ok(arg(args, 0))
 }
 
 /// `$.dispatch.call(target, event)`: `dispatchEvent` for an event that the bindings made. The event is trusted
@@ -592,6 +613,11 @@ fn with_event<T>(vm: &mut Vm, event: Value, f: impl FnOnce(&mut EventData) -> T)
     f(vm.host_data_mut::<EventData>(event).expect("an event"))
 }
 
+/// `$.currentEvent()`: the event whose listener runs now (`window.event`).
+fn current_event(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    Ok(vm.document_data().current_event)
+}
+
 /// Calls the listeners of one target for one phase.
 fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option<bool>, phase: u8, checkpoint: bool) -> JsResult<()> {
     if with_event(vm, event, |e| e.stop) {
@@ -622,12 +648,20 @@ fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option
         e.phase = phase;
     });
     let is_window = current.as_obj() == Some(vm.realm.global);
+    let in_shadow = vm.has_shadow_trees() && NodeId::from_value(vm, current).is_some_and(|n| vm.containing_shadow_root(n).is_some() || vm.is_shadow_root_node(n));
     for l in listeners {
         if !listener_starts(vm, &l, current, event) {
             continue;
         }
         let result = match listener_call(vm, &l, current, event, kind, is_window) {
-            Ok(Some(call)) => vm.call(call.f, call.this, &call.args).map(|v| call.result(vm, event, v)),
+            Ok(Some(call)) => {
+                // `window.event` does not show an event of a listener in a shadow tree (DOM, 2.10).
+                let shown = if in_shadow { Value::UNDEFINED } else { event };
+                let before = std::mem::replace(&mut vm.document_data_mut().current_event, shown);
+                let result = vm.call(call.f, call.this, &call.args);
+                vm.document_data_mut().current_event = before;
+                result.map(|v| call.result(vm, event, v))
+            }
             Ok(None) => Ok(()),
             Err(e) => Err(e),
         };
@@ -1139,6 +1173,9 @@ fn dispatch_as(vm: &mut Vm, this: Value, args: &[Value], trusted: bool) -> R {
     if with_event(vm, event, |e| e.dispatching) {
         return dom_err(vm, "InvalidStateError", "The event is already being dispatched");
     }
+    if with_event(vm, event, |e| e.blank) {
+        return dom_err(vm, "InvalidStateError", "The event has no type: initialize it first");
+    }
     with_event(vm, event, |e| e.trusted = trusted);
     Ok(Value::bool(dispatch(vm, target, event, false)?))
 }
@@ -1278,7 +1315,10 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "dispatch", 1, internal_dispatch);
+    vm.method(internal, "setEvent", 4, set_event);
+    vm.method(internal, "blankEvent", 1, blank_event);
     vm.method(internal, "listens", 2, internal_listens);
+    vm.method(internal, "currentEvent", 0, current_event);
     vm.method(internal, "related", 1, internal_related);
     vm.method(internal, "setRelated", 2, internal_set_related);
     vm.method(internal, "focus", 1, internal_focus);

@@ -309,6 +309,8 @@ impl std::fmt::Debug for HistoryState {
 pub(crate) struct HistoryEntry {
     pub url: String,
     pub scroll: Point,
+    /// `history.scrollRestoration` is `manual`: a traversal to the entry does not restore the scroll position.
+    pub manual_scroll: bool,
     /// The number of the document. Two entries with one number differ only in the fragment.
     pub document: u64,
     /// The state of `history.pushState`.
@@ -854,7 +856,8 @@ impl Page {
             self.set_url(&entry.url);
             self.set_target(fragment_of(&entry.url).map(str::to_string));
             self.nav.scroll_to_target = false;
-            self.nav.restore_scroll = Some(entry.scroll);
+            self.nav.restore_scroll = Some(entry.scroll).filter(|_| !entry.manual_scroll);
+            self.c.manual_scroll = entry.manual_scroll;
             self.c.paint_dirty = true;
             self.c.nav_state = entry.state.clone();
             let text = entry.state.as_ref().map(|s| s.text().to_string()).unwrap_or_default();
@@ -898,7 +901,7 @@ impl Page {
         } else {
             let scroll = self.c.scroll;
             let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
-            self.add_entry(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer, about_origin });
+            self.add_entry(HistoryEntry { url: url.clone(), scroll, manual_scroll: self.c.manual_scroll, document, state: state.clone(), referrer, about_origin });
         }
         self.c.nav_state = state;
         self.limit_history_text();
@@ -987,6 +990,7 @@ impl Page {
         let scroll = self.c.scroll;
         if let Some(entry) = self.nav.entries.get_mut(self.nav.index) {
             entry.scroll = scroll;
+            entry.manual_scroll = self.c.manual_scroll;
         }
     }
 
@@ -1090,7 +1094,7 @@ impl Page {
             let old_url = self.c.url.clone();
             let referrer = self.c.referrer.clone();
             let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
-            let entry = HistoryEntry { url: url.clone(), scroll: Point::default(), document, state: None, referrer, about_origin };
+            let entry = HistoryEntry { url: url.clone(), scroll: Point::default(), manual_scroll: self.c.manual_scroll, document, state: None, referrer, about_origin };
             // A navigation to the URL of the document makes no new entry.
             if kind == NavKind::Replace || old_url == url {
                 self.nav.entries[self.nav.index] = entry;
@@ -1618,6 +1622,7 @@ impl Page {
         }
         self.nav.next_referrer = Url::parse(&url, None).ok().and_then(|target| referrer_with(&pending.initiator, &target, pending.policy)).unwrap_or_default();
         self.c.next_policy = ReferrerPolicy::from_headers(&pending.headers);
+        self.c.next_last_modified = header_values(&pending.headers, "last-modified").first().and_then(|v| crate::net::cookie::parse_cookie_date(v));
         let mime = http::extract_mime_type(&header_values(&pending.headers, "content-type"));
         let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
         let charset = mime.as_ref().and_then(|m| m.charset()).map(str::to_string);
@@ -1741,6 +1746,7 @@ impl Page {
         self.c.navigation = Navigation { kind: kind_name, status, url: url.to_string() };
         self.c.referrer = referrer.clone();
         self.c.referrer_policy = self.c.next_policy.take().unwrap_or_default();
+        self.c.last_modified = self.c.next_last_modified.take();
         self.c.encoding = self.c.next_encoding.take().unwrap_or("UTF-8");
         // The session history changes before the first script of the new document runs. A script of the
         // parser can call `history.back()` or `history.pushState`: with the entries of the old document as
@@ -1749,25 +1755,29 @@ impl Page {
         self.nav.document += 1;
         let document = self.nav.document;
         self.nav.restore_scroll = None;
+        self.c.manual_scroll = false;
         match kind {
             NavKind::Traverse(index) if index < self.nav.entries.len() => {
                 self.nav.index = index;
                 self.nav.entries[index].document = document;
                 self.nav.entries[index].url = url.to_string();
                 self.nav.entries[index].about_origin = None;
-                self.nav.restore_scroll = Some(self.nav.entries[index].scroll);
+                let entry = &self.nav.entries[index];
+                self.nav.restore_scroll = Some(entry.scroll).filter(|_| !entry.manual_scroll);
+                self.c.manual_scroll = entry.manual_scroll;
             }
             NavKind::Reload if !self.nav.entries.is_empty() => {
                 let entry = &mut self.nav.entries[self.nav.index];
                 entry.document = document;
                 entry.url = url.to_string();
                 entry.about_origin = None;
-                self.nav.restore_scroll = Some(old_scroll);
+                self.nav.restore_scroll = Some(old_scroll).filter(|_| !entry.manual_scroll);
+                self.c.manual_scroll = entry.manual_scroll;
             }
             NavKind::Replace if !self.nav.entries.is_empty() => {
-                self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None };
+                self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, state, referrer, about_origin: None };
             }
-            _ => self.add_entry(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None }),
+            _ => self.add_entry(HistoryEntry { url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, state, referrer, about_origin: None }),
         }
         self.limit_history_text();
         self.nav.reload_commit = matches!(kind, NavKind::Reload);

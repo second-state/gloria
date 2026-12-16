@@ -460,14 +460,17 @@
     },
   });
   mix(P('Document'), {
+    // The setters do nothing (`[LegacyLenientSetter]`).
     get fullscreenEnabled() { return $.fullscreenEnabled(this); },
+    set fullscreenEnabled(v) {},
     get fullscreen() { return $.fullscreenElement(this) !== null; },
+    set fullscreen(v) {},
     async exitFullscreen() {
       if (!isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation');
       return ask(this);
     },
   });
-  for (const name of ['Document', 'ShadowRoot']) mix(P(name), { get fullscreenElement() { return $.fullscreenElement(this); } });
+  for (const name of ['Document', 'ShadowRoot']) mix(P(name), { get fullscreenElement() { return $.fullscreenElement(this); }, set fullscreenElement(v) {} });
   for (const name of ['Document', 'Element']) handlers(P(name), ['fullscreenchange', 'fullscreenerror']);
 
   // ---- The light dismiss ----

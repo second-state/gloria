@@ -165,6 +165,17 @@ fn activated_at(vm: &mut Vm, _: Value, _: &[Value]) -> R {
     Ok(Value::num(super::core(vm).map_or(f64::NEG_INFINITY, |c| c.activated)))
 }
 
+/// `$.activation()`: 0 if the user did no action in the document, 1 after an action, and 2 while the action is new
+/// (HTML, "transient activation").
+fn activation(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    let state = super::core(vm).map_or(0, |c| match c.hosts.clock.now() - c.activated {
+        t if t <= crate::page::ACTIVATION_MS => 2,
+        t if t.is_finite() => 1,
+        _ => 0,
+    });
+    Ok(Value::num(state as f64))
+}
+
 /// `$.documentActive()`: the page shows the document of the caller.
 fn document_active(vm: &mut Vm, _: Value, _: &[Value]) -> R {
     Ok(Value::bool(super::core(vm).is_some()))
@@ -251,6 +262,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("focusAny", 1, focus_any),
         ("closeWatchers", 1, close_watchers),
         ("activatedAt", 0, activated_at),
+        ("activation", 0, activation),
         ("documentActive", 0, document_active),
         ("buttonState", 1, button_state),
         ("fullscreenAsk", 1, fullscreen_ask),

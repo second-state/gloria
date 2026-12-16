@@ -117,7 +117,6 @@ fn a_control_that_becomes_a_text_control_puts_the_selection_at_the_start() {
     let out = eval(
         &mut h,
         "const e = document.getElementById('e'), t = document.getElementById('t');
-         e.setSelectionRange(2, 4);
          t.setSelectionRange(2, 4);
          e.type = 'text';
          t.type = 'search';

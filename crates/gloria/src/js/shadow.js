@@ -31,7 +31,7 @@
     return slot !== null && isOpen(tree.root(slot)) ? slot : null;
   };
   const html = {
-    getHTML(options) {
+    getHTML(options = undefined) {
       // The members of `GetHTMLOptions`, in the order of Web IDL.
       const serializable = Boolean(member(options, 'serializableShadowRoots'));
       const list = member(options, 'shadowRoots');
