@@ -542,3 +542,24 @@ fn a_dotted_line_starts_with_a_dot() {
         assert_eq!(found.iter().map(|p| p[3]).collect::<Vec<_>>(), [255, 0, 255]);
     }
 }
+
+/// Each hidden symbol needs the styles of the hidden elements around it. They are computed one time.
+#[test]
+fn the_symbols_in_a_deep_hidden_element_have_an_end() {
+    within(10, || {
+        let symbols: String = (0..19_000).map(|i| format!("<symbol id=s{i}><rect width=9 height=9 /></symbol>")).collect();
+        let users: String = (0..300).map(|i| format!("<svg width=9 height=9>{}</svg>", (0..63).map(|k| format!("<use href='#s{}' />", i * 63 + k)).collect::<String>())).collect();
+        let h = load(&format!("<svg style='display:none'>{}{symbols}{}</svg>{users}", "<g>".repeat(400), "</g>".repeat(400)), "");
+        assert!(widths(&h).iter().filter(|w| **w == 9).count() > 100);
+    });
+}
+
+/// A hidden group gets the styles of all its elements, also if a drawing showed one of its children first.
+#[test]
+fn a_hidden_group_after_its_child_has_its_styles() {
+    let body = "<style>.r { fill: red }</style><svg style='display:none'><g id=out><g id=in><rect class=r width=9 height=9 /></g><rect class=r y=20 width=9 height=9 /></g></svg><svg width=30 height=30><use href=#in /><use href=#out /></svg>";
+    let h = load(body, "");
+    let i = images(&h)[0];
+    let at = (25 * i.width as usize + 5) * 4;
+    assert_eq!(i.rgba[at..at + 4], [255, 0, 0, 255]);
+}

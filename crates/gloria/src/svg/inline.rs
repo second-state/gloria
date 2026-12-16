@@ -133,6 +133,8 @@ const MAX_HIDDEN: usize = 20_000;
 #[derive(Default)]
 pub(crate) struct Hidden {
     styles: HashMap<NodeId, Rc<ComputedStyle>>,
+    /// The elements whose descendants have their styles too. An element around a target has only its own style.
+    whole: HashSet<NodeId>,
     key: Option<(u64, Rc<RuleSet>)>,
 }
 
@@ -143,9 +145,12 @@ impl Hidden {
 
     /// Computes the styles of an element and its descendants, if the element has no style.
     fn add(&mut self, dom: &Dom, node: NodeId, rules: Option<&Rc<RuleSet>>, scopes: &Scopes) {
-        let Some(rules) = rules.filter(|_| self.style(dom, node).is_none()) else { return };
+        let Some(rules) = rules.filter(|_| dom.style(node).is_none() && !self.whole.contains(&node)) else { return };
         let room = MAX_HIDDEN.saturating_sub(self.styles.len());
-        self.styles.extend(rules.hidden_styles(dom, scopes, node, room));
+        if room > 0 {
+            self.whole.insert(node);
+            rules.hidden_styles(dom, scopes, node, &mut self.styles, room);
+        }
     }
 }
 
