@@ -820,7 +820,7 @@ impl Page {
     pub(crate) fn workers_next_timer(&self) -> Option<f64> {
         let hub = &self.c.workers;
         // A task that runs in slices continues in the next `pump`, and the events of requests wait for their turn.
-        if self.workers.iter().any(|w| w.long.has_work() || (w.core.fonts_watched && w.core.fonts_changed)) {
+        if self.workers.iter().any(|w| w.long.has_work() || (w.core.fonts_watched && w.core.fonts_changed) || w.core.timings.due()) {
             return Some(self.c.clock_now());
         }
         if hub.recs.iter().any(|r| r.life == Life::Ready || r.life == Life::Dead || !r.outbox.is_empty() || (r.life == Life::Running && r.evaluated && !r.inbox.is_empty()))
@@ -1008,7 +1008,7 @@ impl Page {
     fn run_worker(&mut self, id: u32) {
         let mut left = self.worker_slice_steps();
         self.in_worker(id, |page| {
-            if !page.continue_long_task(id, &mut left) || !page.script_task(id, &mut left) || !page.worker_net_tasks(id, &mut left) || !page.worker_fonts(id, &mut left) {
+            if !page.continue_long_task(id, &mut left) || !page.script_task(id, &mut left) || !page.worker_net_tasks(id, &mut left) || !page.worker_fonts(id, &mut left) || !page.worker_timings(id, &mut left) {
                 return;
             }
             let running = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.life == Life::Running);
@@ -1179,7 +1179,7 @@ impl Page {
                 || !r.outbox.is_empty()
                 || has_child
                 || long.contains(&r.id)
-                || state.is_none_or(|c| !c.timers.is_empty() || !c.fetches.is_empty() || !c.loads.is_empty() || (c.fonts_watched && c.fonts_changed));
+                || state.is_none_or(|c| !c.timers.is_empty() || !c.fetches.is_empty() || !c.loads.is_empty() || (c.fonts_watched && c.fonts_changed) || c.timings.due());
             if busy != r.held {
                 changes.push((r.id, busy));
             }

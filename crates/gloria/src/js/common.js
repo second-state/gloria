@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, describe, setTimer, dispatch, str, usv, num, member, seq, eventType, eventInit, objectItem, exposeEvents } = S;
+  const { secret, expose, fail, report, describe, setTimer, soon, dispatch, str, usv, num, member, seq, eventType, eventInit, objectItem, exposeEvents } = S;
   const Event = win.Event;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -482,9 +482,9 @@
 
   // ---- User Timing and PerformanceObserver ----
   //
-  // The page records the marks and the measures of scripts, and the navigation of a document.
-  // A `PerformanceObserver` of another entry type
-  // (`resource`, `paint`, `longtask`, and the others) gets no entries.
+  // The page records the marks and the measures of scripts, the resources that the document or the worker loads,
+  // and the navigation of a document. A `PerformanceObserver` of another entry type (`paint`, `longtask`, and the others)
+  // gets no entries.
 
   // The state of an entry: a script holds the entries, and it can give an entry its own `name` or `entryType`.
   let entryOf;
@@ -529,7 +529,7 @@
     return list.filter((e) => entryOf(e).name === n && (t === undefined || entryOf(e).entryType === t));
   };
   const performanceObservers = new Set();
-  const supported = Object.freeze(S.dom ? ['mark', 'measure', 'navigation'] : ['mark', 'measure']);
+  const supported = Object.freeze(S.dom ? ['mark', 'measure', 'navigation', 'resource'] : ['mark', 'measure', 'resource']);
   class PerformanceObserverEntryList {
     #list;
     constructor(key, list) {
@@ -555,7 +555,10 @@
       const given = member(options, 'type');
       const type = given === undefined ? undefined : str(given);
       if ((entryTypes === undefined) === (type === undefined)) throw new TypeError('The options need `entryTypes` or `type`, and not the two');
-      for (const t of entryTypes === undefined ? [type] : entryTypes) {
+      const asked = entryTypes === undefined ? [type] : entryTypes;
+      // The entries before this call are not new for the observer.
+      if (asked.includes('resource')) takeResources();
+      for (const t of asked) {
         if (supported.includes(t)) this.#types.add(t);
       }
       if (this.#types.size !== 0) performanceObservers.add(this);
@@ -585,36 +588,88 @@
   delete PerformanceObserver.queue;
   for (const C of [PerformanceObserver, PerformanceObserverEntryList]) { tag(C, C.name); expose(C.name, C); }
 
+  // The members of `PerformanceResourceTiming`, in the order of `$.resourceEntries` (`js/timing.rs`). Rust decides which
+  // facts a script gets: the bindings add nothing.
+  const resourceMembers = ['initiatorType', 'nextHopProtocol', 'deliveryType', 'renderBlockingStatus', 'contentType', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart',
+    'secureConnectionStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize', 'responseStatus'];
+  const getters = (C, names, read) => {
+    for (const name of names) Object.defineProperty(C.prototype, name, { get() { return read(this, name); }, enumerable: true, configurable: true });
+  };
+  class PerformanceResourceTiming extends PerformanceEntry {
+    // A function that gives the values of `resourceMembers`.
+    #facts;
+    constructor(key, state, facts) {
+      super(key, state);
+      this.#facts = facts;
+    }
+    static { getters(this, resourceMembers, (e, name) => e.#facts()[resourceMembers.indexOf(name)]); }
+    toJSON() {
+      const facts = this.#facts(), v = entryOf(this), out = { name: v.name, entryType: v.entryType, startTime: v.startTime, duration: v.duration };
+      resourceMembers.forEach((name, i) => { out[name] = facts[i]; });
+      return out;
+    }
+  }
+  tag(PerformanceResourceTiming, 'PerformanceResourceTiming');
+  expose('PerformanceResourceTiming', PerformanceResourceTiming);
+
+  // The buffer of the resource entries (Resource Timing, section 4.5). `timeline` has `resources` of them. The
+  // entries that come while the buffer is full wait in `late` until the task of the event `resourcetimingbufferfull`.
+  let resources = 0, room = 250, late = [], isFull = false;
+  const bufferFull = () => {
+    while (late.length !== 0) {
+      const before = late.length;
+      if (resources >= room) dispatch.call(win.performance, new Event('resourcetimingbufferfull'));
+      const moved = late.splice(0, Math.max(0, room - resources));
+      resources += moved.length;
+      for (const entry of moved) timeline.push(entry);
+      if (late.length >= before) late = [];
+    }
+    isFull = false;
+  };
+  function takeResources() {
+    for (const [name, startTime, duration, ...facts] of $.resourceEntries()) {
+      const entry = new PerformanceResourceTiming(secret, { name, entryType: 'resource', startTime, duration, detail: undefined }, () => facts);
+      if (!isFull && resources < room) {
+        timeline.push(entry);
+        resources++;
+      } else {
+        if (!isFull) soon(bufferFull);
+        isFull = true;
+        late.push(entry);
+      }
+      queueEntry(entry, true);
+    }
+  }
+  // Rust calls it in a task when there are new entries and a script read the entries before, or when many entries wait.
+  hooks.resourceEntries = takeResources;
+
   // The navigation of the document. `times` has the times that `globals.js` records, as numbers of `performance.now()`.
   // The document starts with its response, so the times before it are 0, and the page gives no number of redirects
   // and no sizes. An observer gets the entry after the `load` event: `S.navigationEnds` tells it.
   if (S.dom) {
     let facts = null;
     const fact = (i) => (facts = facts || $.navigationFacts())[i];
-    const zero = ['workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'secureConnectionStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd',
-      'transferSize', 'encodedBodySize', 'decodedBodySize', 'unloadEventStart', 'unloadEventEnd'];
+    const texts = ['navigation', '', '', 'non-blocking', ''];
+    const navigation = () => resourceMembers.map((name, i) => (i < texts.length ? texts[i] : name === 'responseStatus' ? fact(1) : 0));
+    const zero = ['unloadEventStart', 'unloadEventEnd'];
     const recorded = ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
-    class PerformanceNavigationTiming extends PerformanceEntry {
+    class PerformanceNavigationTiming extends PerformanceResourceTiming {
       #times;
       constructor(key, times, state) {
-        super(key, state);
+        super(key, state, navigation);
         this.#times = times;
       }
       static {
-        const getter = (name, f) => Object.defineProperty(this.prototype, name, { get: f, enumerable: true, configurable: true });
-        for (const name of zero) getter(name, function () { this.#times; return 0; });
-        for (const name of recorded) getter(name, function () { return this.#times[name] || 0; });
+        getters(this, zero, (e) => { e.#times; return 0; });
+        getters(this, recorded, (e, name) => e.#times[name] || 0);
       }
-      get initiatorType() { this.#times; return 'navigation'; }
-      get nextHopProtocol() { this.#times; return ''; }
       get type() { this.#times; return fact(0); }
       get redirectCount() { this.#times; return 0; }
-      get responseStatus() { this.#times; return fact(1); }
       toJSON() {
-        const times = this.#times, v = entryOf(this), out = { name: v.name, entryType: 'navigation', startTime: 0, duration: v.duration, initiatorType: 'navigation', nextHopProtocol: '' };
+        const times = this.#times, out = super.toJSON();
         for (const name of zero) out[name] = 0;
         for (const name of recorded) out[name] = times[name] || 0;
-        return Object.assign(out, { type: fact(0), redirectCount: 0, responseStatus: fact(1) });
+        return Object.assign(out, { type: fact(0), redirectCount: 0 });
       }
     }
     tag(PerformanceNavigationTiming, 'PerformanceNavigationTiming');
@@ -691,7 +746,21 @@
     },
     clearMarks(name) { clear('mark', name); },
     clearMeasures(name) { clear('measure', name); },
-    getEntries: () => [...timeline].sort((a, b) => entryOf(a).startTime - entryOf(b).startTime),
+    clearResourceTimings() {
+      takeResources();
+      clear('resource');
+      resources = 0;
+    },
+    setResourceTimingBufferSize(size) {
+      if (arguments.length === 0) throw new TypeError('The buffer needs a size');
+      const n = num(size) >>> 0;
+      takeResources();
+      room = n;
+    },
+    getEntries: () => {
+      takeResources();
+      return [...timeline].sort((a, b) => entryOf(a).startTime - entryOf(b).startTime);
+    },
     getEntriesByType: (type) => byType(win.performance.getEntries(), type),
     getEntriesByName: (name, type) => byName(win.performance.getEntries(), name, type),
   });

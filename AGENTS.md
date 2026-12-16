@@ -328,6 +328,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
   `docs/browser-design.md`, section 9, "The scheduler and the navigation entry"; tests: `tests/platform.rs`). A part of the
   bindings that needs a task of its own calls `S.soon`, not `S.setTimer`: it has no limit of 4 ms.
+- `PerformanceResourceTiming` is done for documents and workers (`crates/gloria/src/resource_timing.rs`, `js/timing.rs`, `js/common.js`;
+  `docs/browser-design.md`, section 9, "Resource timing"; tests: `tests/resource_timing.rs`). Rust decides which facts a script
+  gets (`Record::entry`). A new kind of request gives its record each response, each redirect, and each refusal of a check;
+  a new kind of URL in a style sheet goes into `Stylesheet::each_url`.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network

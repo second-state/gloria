@@ -1032,7 +1032,7 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  // `more`: `[policy, mode, destination, chain, cache, stream, worker]` for `$.netStart`.
+  // `more`: `[policy, mode, destination, chain, cache, stream, worker, timing]` for `$.netStart`.
   const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, more = null) => {
     const body = bytes && bytes.length ? exact(bytes) : null;
     const id = sync ? $.netSync(method, url, headers, body, credentials, referrer, keep, kept, more, sync.limit) : $.netStart(method, url, headers, body, credentials, referrer, keep, kept, more);
@@ -1103,13 +1103,19 @@
     let finished = false;
     let redirects = 0;
     let redirected = false;
+    // The response is an opaque redirect.
+    let manual = false;
     // `basic`, `cors`, or `opaque`. It does not go back to `basic`.
     let tainting = 'basic';
     // True after a redirect from another origin to a third one: the `Origin` header is then `null`.
     let taintedOrigin = false;
+    // The record of the fetch for the performance timeline (`resource_timing.rs`), or 0.
+    const timing = $.timingStart(req.url, req.initiator === undefined ? 'other' : req.initiator, req.mode === 'cors' ? req.credentials === 'include' : null);
+    const ended = (failed) => { if (timing !== 0) $.timingEnd(timing, failed); };
     const failWith = (message, kind = 'network') => {
       if (finished) return;
       finished = true;
+      ended(true);
       stop();
       cb.fail(kind, message);
     };
@@ -1169,6 +1175,7 @@
         cb.response(held[0], held[1], pull);
       }
       finished = true;
+      ended(manual);
       cb.done((tainting === 'opaque' && req.script !== true) || buffer === null ? null : new U8(buffer));
     };
     // A response that the page makes without the network.
@@ -1229,7 +1236,7 @@
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           if (kind === 'data') return cb.data === undefined ? undefined : cb.data(new U8(a));
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache, req.stream === true, req.worker]);
+        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache, req.stream === true, req.worker, timing]);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1252,6 +1259,7 @@
         if (req.redirect === 'error') return failWith(`The response is a redirect, and the redirect mode is error: '${url}'`);
         stop();
         if (req.redirect === 'manual') {
+          manual = true;
           respond('opaqueredirect', 0, [], '');
           return finish(null);
         }
@@ -1313,6 +1321,7 @@
     return () => {
       if (finished) return;
       finished = true;
+      ended(true);
       stop();
     };
   };
@@ -1338,7 +1347,7 @@
       if (waiting) { const w = waiting; waiting = null; w.no(error); }
       if (settle) settle.no(error); else reject(error);
     };
-    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity, cache: s.cache }, null, {
+    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity, cache: s.cache, initiator: 'fetch' }, null, {
       response(info, raw, pull) {
         response = makeResponse(info);
         body = responseState(response).body;
@@ -1506,7 +1515,7 @@
         }
         if (type !== null && findHeader(headers, 'content-type') === null) headers.push(['Content-Type', type]);
       }
-      const req = { method: this.#method, url: this.#url, headers, bytes, mode: 'cors', credentials: this.#withCredentials ? 'include' : 'same-origin', redirect: 'follow', referrer: 'client' };
+      const req = { method: this.#method, url: this.#url, headers, bytes, mode: 'cors', credentials: this.#withCredentials ? 'include' : 'same-origin', redirect: 'follow', referrer: 'client', initiator: 'xmlhttprequest' };
       const upload = bytes !== null && bytes.length > 0 ? this.#upload : null;
       const size = bytes === null ? 0 : bytes.length;
       this.#reset();
@@ -1734,7 +1743,7 @@
         // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
         // the page has no memory for the body.
         let refused = false;
-        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true }, null, {
+        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true, initiator: 'beacon' }, null, {
           response() {},
           done() {},
           fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },

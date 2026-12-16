@@ -183,7 +183,7 @@ fn the_navigation_entry() {
       const order = [e.startTime, e.fetchStart, e.responseEnd, e.domInteractive, e.domContentLoadedEventStart, e.domContentLoadedEventEnd, e.domComplete, e.loadEventStart, e.loadEventEnd];
       const got = await new Promise((done) => new PerformanceObserver((l) => done(l.getEntries())).observe({ type: 'navigation', buffered: true }));
       return [more.length, o[0] === e, got[0] === e, e.name, e.entryType, e.type, e.initiatorType, e.redirectCount, e.responseStatus, e.duration === e.loadEventEnd, order.every((v, i) => i === 0 || v >= order[i - 1]), e.domInteractive >= 0, e instanceof PerformanceNavigationTiming, e instanceof PerformanceEntry, j.type, Object.keys(j).length > 20, PerformanceObserver.supportedEntryTypes, performance.getEntries()[0] === e].join();";
-    let expect = |url: &str, kind: &str| format!("0,true,true,{url},navigation,{kind},navigation,0,200,true,true,true,true,true,{kind},true,mark,measure,navigation,true");
+    let expect = |url: &str, kind: &str| format!("0,true,true,{url},navigation,{kind},navigation,0,200,true,true,true,true,true,{kind},true,mark,measure,navigation,resource,true");
     assert_eq!(run(h, None, code), expect("https://a.test/", "navigate"));
     assert_eq!(run(h, Some(0), code), expect("https://b.test/other", "navigate"));
     // The times are the times of the events. The document and its `load` event come in the call of `load_html`.

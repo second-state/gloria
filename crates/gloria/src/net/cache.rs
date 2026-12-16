@@ -553,8 +553,8 @@ pub(crate) struct Layer {
     active: HashMap<RequestId, Active>,
     /// The request after a stale response, until `refresh` gives it an id.
     refresh: Option<Sent>,
-    /// The URLs of the responses that came from the cache. True: after a 304 response.
-    pub(crate) hits: Vec<(String, bool)>,
+    /// The requests and the URLs of the responses that came from the cache. True: after a 304 response.
+    pub(crate) hits: Vec<(RequestId, String, bool)>,
 }
 
 fn has(headers: &[(String, String)], name: &str) -> bool {
@@ -702,7 +702,7 @@ impl Layer {
             out.push_back((id, NetworkEvent::Data(record.body.clone())));
         }
         out.push_back((id, NetworkEvent::Done));
-        self.hits.push((record.url.clone(), validated));
+        self.hits.push((id, record.url.clone(), validated));
     }
 
     /// Puts the events of a 206 response with the bytes `first` to `last` of a full stored response into the
@@ -715,7 +715,7 @@ impl Layer {
         out.push_back((id, NetworkEvent::Response { status: 206, headers, url: record.url.clone() }));
         out.push_back((id, NetworkEvent::Data(record.body[first..=last].to_vec())));
         out.push_back((id, NetworkEvent::Done));
-        self.hits.push((record.url.clone(), false));
+        self.hits.push((id, record.url.clone(), false));
     }
 
     /// Stops the work for a request. True: the network has the request.

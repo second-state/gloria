@@ -605,6 +605,27 @@ impl Stylesheet {
             }
         }
     }
+
+    /// Gives the URL of each image and of each font of the sheet. `None`: the text of a custom property or of a
+    /// declaration with `var()` can have a URL.
+    pub(crate) fn each_url(&self, f: &mut dyn FnMut(Option<&str>)) {
+        use crate::css::properties::{Decl, PValue};
+        self.font_faces.iter().flat_map(|face| &face.sources).for_each(|s| f(Some(&s.url)));
+        let frames = self.keyframes.iter().flat_map(|k| &k.frames).map(|f| &f.declarations);
+        let rules = self.rules.iter().map(|r| &*r.declarations).chain(self.position_tries.iter().map(|r| &r.declarations));
+        for d in rules.chain(frames).flatten() {
+            match &d.decl {
+                Decl::Longhand(_, PValue::Value(v)) => v.image_urls(&mut |url| f(Some(url))),
+                Decl::Custom(_, text) | Decl::WithVar(_, text, _) => {
+                    let text = text.to_ascii_lowercase();
+                    if text.contains("url(") || text.contains("image-set(") || text.contains('\\') {
+                        f(None);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The parser of a block that has only declarations: the `style` attribute and a keyframe.

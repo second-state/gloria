@@ -252,6 +252,18 @@ impl Page {
         })
     }
 
+    /// Gives the resource entries of the performance timeline to the bindings of the worker `id`, as
+    /// `stage_before_update` does for a document. Returns false if the task is not at its end.
+    pub(crate) fn worker_timings(&mut self, id: u32, left: &mut u64) -> bool {
+        if *left == 0 || !self.c.timings.due() {
+            return true;
+        }
+        self.long_start(id, Kind::Net, left, move |vm| {
+            js::hook(vm, "resourceEntries", &[])?;
+            Ok(Begin::Jobs)
+        })
+    }
+
     /// Runs the timers of the worker `id` that are due, in the order of their times, while the slice has steps.
     /// The timers that are left run in the next `pump`. Returns false if a task is not at its end.
     pub(crate) fn worker_timers(&mut self, id: u32, left: &mut u64) -> bool {

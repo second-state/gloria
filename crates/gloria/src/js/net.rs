@@ -56,6 +56,8 @@ pub(crate) struct FetchLoad {
     no_cors: bool,
     /// The worker of this global scope whose script the request loads.
     worker: Option<u32>,
+    /// The record of the fetch for the performance timeline (`Core::timings`). A preflight has none.
+    timing: Option<u32>,
 }
 
 /// True if a request of a script is not complete. The connection of an `EventSource` does not count: it stays open.
@@ -89,7 +91,11 @@ impl Core {
                     fetch.response_headers = headers.clone();
                 }
                 let url = if url.is_empty() { load.url.clone() } else { url };
-                let (credentials, no_cors, worker) = (load.credentials, load.no_cors, load.worker);
+                let (credentials, no_cors, worker, timing) = (load.credentials, load.no_cors, load.worker, load.timing);
+                let (now, cache) = (self.script_clock(), self.hosts.network.cache_answer(id));
+                if let Some(t) = self.timings.open(timing) {
+                    t.response(status, &headers, &url, cache, now);
+                }
                 if credentials {
                     self.store_cookies(&url, &headers, false);
                 }
@@ -108,6 +114,9 @@ impl Core {
             NetworkEvent::Data(bytes) => {
                 let load = self.fetches.get_mut(&id)?;
                 load.body = None;
+                if let Some(t) = self.timings.open(load.timing) {
+                    t.data(bytes.len());
+                }
                 load.data.extend_from_slice(&bytes);
                 if load.want {
                     load.want = false;
@@ -127,7 +136,14 @@ impl Core {
                 }
                 None
             }
-            NetworkEvent::Done => Some(FetchOut::Done(self.fetches.remove(&id)?.data)),
+            NetworkEvent::Done => {
+                let load = self.fetches.remove(&id)?;
+                let now = self.script_clock();
+                if let Some(t) = self.timings.open(load.timing) {
+                    t.finish(now);
+                }
+                Some(FetchOut::Done(load.data))
+            }
             NetworkEvent::Error(message) => {
                 self.fetches.remove(&id)?;
                 Some(FetchOut::Error(message))
@@ -372,6 +388,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let cache_mode = CacheMode::from_token(&string(vm, arg(&more, 4))?);
     let event_source = vm.to_boolean(arg(&more, 5));
     let worker = arg(&more, 6).as_num().filter(|_| dest == "worker").map(|n| n as u32);
+    let timing = arg(&more, 7).as_num().map(|n| n as u32).filter(|n| *n != 0);
     let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
     let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
@@ -451,7 +468,11 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         add_fetch_metadata(&mut headers, &parsed, site, mode, dest, false);
     }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign, stream, no_cors: mode == "no-cors", worker });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign, stream, no_cors: mode == "no-cors", worker, timing });
+    let now = c.script_clock();
+    if let Some(t) = c.timings.open(timing) {
+        t.request(&target, !chain.is_empty(), now);
+    }
     let how = if event_source { CacheUse { partition: None, mode: CacheMode::NoStore, foreign } } else { c.cache_use(cache_mode, foreign) };
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other }, how);
     Ok(Value::num(id.0 as f64))

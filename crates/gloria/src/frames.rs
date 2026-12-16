@@ -854,11 +854,29 @@ impl Page {
                 self.about_asker = Some(me.creator());
                 self.nav_initiator = Some((me.url, frame_policy.unwrap_or(me.policy), matches!(self.c.origin, DocOrigin::Opaque(_))));
                 let request = self.nav_request(&target);
+                let timing = crate::resource_timing::Record::new(&self.c.origin, &target, "iframe", None, false, self.c.script_clock());
+                self.frame_timing = timing.map(|t| (self.c.doc_id, Box::new(t)));
                 self.in_frame(id, move |page| page.navigate_with(request, NavKind::New));
+                self.frame_timing = None;
                 self.about_asker = None;
                 self.nav_initiator = None;
             }
         }
+    }
+
+    /// Gives the entries of the documents that the `src` attributes of frames loaded to the documents around them.
+    pub(crate) fn give_frame_timings(&mut self) {
+        let ended = std::mem::take(&mut self.frame_timings);
+        if ended.is_empty() {
+            return;
+        }
+        let ended = std::cell::RefCell::new(ended);
+        self.each_frame(false, |page| {
+            let mine = ended.borrow_mut().extract_if(.., |e| e.0 == page.c.doc_id).collect::<Vec<_>>();
+            for (_, record, failed) in mine {
+                page.c.end_timing(Some(record), failed);
+            }
+        });
     }
 
     /// Records that a navigation of the current frame went to a document that the frame must not show. The page

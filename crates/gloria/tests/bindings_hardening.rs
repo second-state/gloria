@@ -487,11 +487,29 @@ const platform = async () => {
   c.abort('over');
   try { await gone; } catch (e) { say('task ' + e + ' ' + any.aborted); }
   say('priority event ' + own(new TaskPriorityChangeEvent('p', D({ previousPriority: 'background' }))).previousPriority);
+  performance.clearResourceTimings();
+  performance.setResourceTimingBufferSize(0);
+  performance.onresourcetimingbufferfull = (e) => {
+    own(e);
+    performance.onresourcetimingbufferfull = null;
+    performance.setResourceTimingBufferSize(50);
+    say('resource full ' + (e.target === performance));
+  };
+  new PerformanceObserver((l) => {
+    const list = l.getEntriesByType('resource');
+    for (let i = 0; i < list.length; i++) {
+      const e = own(list[i]);
+      if (e.name === location.origin + '/data#rt') say('resource ' + e.initiatorType + e.responseStatus + e.transferSize + e.toJSON().contentType + (e.duration >= 0));
+    }
+  }).observe(D({ type: 'resource', buffered: true }));
+  await (await fetch('/data#rt')).text();
+  await scheduler.postTask(() => {}, D({ delay: 1 }));
+  say('resource entries ' + performance.getEntriesByName(location.origin + '/data#rt', 'resource').length);
 };
 "#;
 
 /// The lines of `PLATFORM_OPERATIONS`.
-const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background"];
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:

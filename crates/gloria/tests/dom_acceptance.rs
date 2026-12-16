@@ -61,7 +61,7 @@ fn a_performance_observer_gets_marks_and_measures() {
             new PerformanceObserver(() => seen.push('paint')).observe({ type: 'paint', buffered: true });
             const mark = performance.mark('a', { detail: { n: 1 } }); const measure = performance.measure('m', 'a');
             return [PerformanceObserver.supportedEntryTypes, mark instanceof PerformanceMark, mark.detail, measure.entryType, measure.duration >= 0, seen.length]"),
-        r#"[["mark","measure","navigation"],true,{"n":1},"measure",true,0]"#
+        r#"[["mark","measure","navigation","resource"],true,{"n":1},"measure",true,0]"#
     );
     h.settle();
     h.clock.advance(1.0);

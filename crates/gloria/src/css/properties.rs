@@ -142,6 +142,21 @@ impl Sv {
             _ => {}
         }
     }
+
+    /// Gives each URL of an image.
+    pub(crate) fn image_urls(&self, f: &mut dyn FnMut(&str)) {
+        let mut image = |image: &BgImage| match image {
+            BgImage::Url(url) => f(url),
+            BgImage::Set(set) => set.options.iter().for_each(|o| if let BgImage::Url(url) = &o.image { f(url) }),
+            BgImage::None | BgImage::Gradient(_) => {}
+        };
+        match self {
+            Sv::Image(i) => image(i),
+            Sv::List(items) => items.iter().for_each(|v| if let Sv::Image(i) = v { image(i) }),
+            Sv::Content(items) => items.iter().for_each(|v| if let ContentItem::Image(url) = v { f(url) }),
+            _ => {}
+        }
+    }
 }
 
 fn resolve_image(image: &mut BgImage, resolve: &dyn Fn(&mut String)) {

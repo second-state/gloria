@@ -6245,9 +6245,37 @@ A change of a priority goes through the dependent signals with a list, not with 
 type and the status come from `Core::navigation`, which `Page::commit` writes. The times of the events of the document are the times that
 `performance.timing` shows, and they come from `Core::now`. The page does not record the times of the request, the sizes, the protocol, and the
 number of redirects: these attributes are 0 or empty. A `PerformanceObserver` gets the entry after the `load`
-event. `PerformanceResourceTiming` is not defined.
+event. The interface inherits from `PerformanceResourceTiming` ("Resource timing" below).
 
 The tests are `crates/gloria/tests/platform.rs`.
+
+### Resource timing
+
+`performance.getEntriesByType('resource')` has an entry for each HTTP resource that the document or the worker loaded
+(Resource Timing). The module is `crates/gloria/src/resource_timing.rs`, the native functions are in `js/timing.rs`, and the buffer and the
+interfaces are in `js/common.js`. The tests are `crates/gloria/tests/resource_timing.rs`; their facts come from Chrome.
+
+- A `Record` follows one request through its redirects. A load of the page has it in `Load::timing`, a fetch of a script in
+  `Timings::open`, and a navigation that the `src` attribute of a frame started in `PendingNav::timing`. When the request
+  ends, `Record::entry` makes the entry.
+- **Rust decides what a script learns.** It uses the origin of the document in `page::Core` and the headers of the network. A
+  resource of another origin shows its URL, its start, and its end. `Timing-Allow-Origin` must permit the document in each
+  response on the way; then the times, the sizes, and `deliveryType` show too. The status and the type of the content need a response that the
+  script can read: the same origin, or CORS. After a redirect from another origin to a third one, the origin of the
+  request is `null`. A failed check of CORS, `nosniff`, or `Cross-Origin-Resource-Policy` is a network error: the entry has no status.
+- If the host followed a redirect itself, the page did not see each response, so it hides the details.
+- A sheet that the document must not read (another origin without CORS) loads its files without entries, as in Chrome. The
+  page keeps the hashes of the URLs of such a sheet (`HiddenFiles`). An entry of the same URL in another sheet goes away too. If such a
+  sheet has a `url()` in a custom property or next to `var()`, no file of a sheet has an entry.
+- A document gets no entry for a navigation that its frame started itself, and no entry of the document in the frame.
+- The times are times of `Core::script_clock` (the grid of 0.1 ms).
+- The page gives the entries to the bindings when a script reads them. Before that, Rust keeps at most 250 entries and
+  1 MiB of URLs; then the bindings get them in a task, and the memory counts in the heap. The buffer has 250 entries at the
+  start. The event `resourcetimingbufferfull` and the second buffer follow section 4.5 of the standard.
+- The host does not tell the times of the connection and the protocol: `domainLookupStart` to `requestStart` are the start of the
+  last request, and `nextHopProtocol` is empty. `transferSize` is the size of the body and 300 bytes.
+- The connection of an `EventSource` gets its entry at its end. `serverTiming`, `contentEncoding`, `workerStart` with a value, and the
+  entries of `WebSocket` (it has none in the standard) are not there.
 
 ### WebSocket and EventSource
 
@@ -7034,7 +7062,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark`, `measure`, and `navigation` only), `PerformanceNavigationTiming`, `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |

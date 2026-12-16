@@ -54,6 +54,7 @@ mod webp;
 pub mod worker;
 mod worker_task;
 pub(crate) mod xpath;
+mod resource_timing;
 pub mod woff2;
 pub mod writing;
 #[doc(hidden)]

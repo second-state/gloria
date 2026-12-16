@@ -168,7 +168,13 @@ pub(crate) struct PendingNav {
     status: u16,
     headers: Vec<(String, String)>,
     data: Vec<u8>,
+    /// The document around the frame and the entry of its performance timeline, if the `src` attribute of the frame
+    /// started the navigation. The document does not learn of the other navigations of the frame.
+    timing: Option<FrameTiming>,
 }
+
+/// The identity of a document (`Core::doc_id`), and the record of a request for it.
+pub(crate) type FrameTiming = (u64, Box<crate::resource_timing::Record>);
 
 /// The largest number of entries of the session history of one frame. A script controls the number of entries
 /// (`history.pushState` in a loop), and each entry can have a state. Firefox (`browser.sessionhistory.max_entries`)
@@ -1065,7 +1071,7 @@ impl Page {
             self.about_asker = Some(self.asker().creator());
         }
         let first = request.url.clone();
-        let mut pending = PendingNav { id: RequestId(0), kind, request, first, initiator, policy, opaque, site: Relation::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
+        let mut pending = PendingNav { id: RequestId(0), kind, request, first, initiator, policy, opaque, site: Relation::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new(), timing: self.frame_timing.take() };
         match scheme.as_deref() {
             Some("about") => {
                 pending.status = 200;
@@ -1123,6 +1129,10 @@ impl Page {
                 true
             }
             Err(stop) => {
+                // Without a request there is no entry.
+                if pending.redirects > 0 {
+                    self.end_frame_timing(pending, true);
+                }
                 let url = pending.request.url.clone();
                 match stop {
                     crate::policy::Stop::Frame(reason) => self.block_frame(&url, &reason),
@@ -1178,12 +1188,16 @@ impl Page {
                 }
             }
         }
+        let now = self.c.script_clock();
+        if let Some((_, t)) = &mut pending.timing {
+            t.request(&pending.request.url, pending.redirects > 0, now);
+        }
         let id = self.c.new_request_id();
         pending.id = id;
         let body = if has_body { request.body.clone() } else { Vec::new() };
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false, timing: None });
         // The partition of the document of the top frame is its own origin. A reload validates the stored
         // response, and a step in the session history takes a stored response also if it is stale.
         let mode = match pending.kind {
@@ -1298,9 +1312,15 @@ impl Page {
             }
             if let Some(Ok(to)) = Self::redirect_target(*status, headers, &from) {
                 if redirects < self.c.settings.max_redirects {
+                    let cache = self.c.hosts.network.cache_answer(id);
                     self.c.hosts.network.cancel(id);
                     let mut load = self.c.loads.remove(&id)?;
                     load.redirects += 1;
+                    if let Some(t) = &mut load.timing {
+                        let now = self.c.script_clock();
+                        t.response(*status, headers, url, cache, now);
+                        t.request(&to, true, now);
+                    }
                     load.foreign |= self.c.other_origin(&to);
                     // The URL that gave the redirect is on the way of the next request.
                     if let Ok(from) = Url::parse(&load.fetch_url, None) {
@@ -1312,6 +1332,9 @@ impl Page {
                     // The policies see each URL on the way.
                     match self.c.admit_load(&load) {
                         Ok(changed) => {
+                            if let Some((t, url)) = load.timing.as_mut().zip(changed.as_ref()) {
+                                t.request(url, false, self.c.script_clock());
+                            }
                             let to = changed.unwrap_or(to);
                             load.fetch_url = to.clone();
                             let module = self.c.is_module(&load);
@@ -1333,6 +1356,10 @@ impl Page {
         let Some(mut pending) = self.nav.pending.take() else { return };
         match event {
             NetworkEvent::Response { status, headers, url } => {
+                let (now, cache) = (self.c.script_clock(), self.c.hosts.network.cache_answer(pending.id));
+                if let Some((_, t)) = &mut pending.timing {
+                    t.response(status, &headers, &url, cache, now);
+                }
                 if !url.is_empty() && url != pending.request.url {
                     // The host followed a redirect.
                     self.events.push(PageEvent::Redirected { from: pending.request.url.clone(), to: url.clone() });
@@ -1359,6 +1386,7 @@ impl Page {
                     if let Some((url, reason)) = failed {
                         self.c.hosts.network.cancel(pending.id);
                         self.c.loads.remove(&pending.id);
+                        self.end_frame_timing(&mut pending, true);
                         return self.block_frame(&url, reason);
                     }
                 }
@@ -1409,10 +1437,14 @@ impl Page {
             }
             NetworkEvent::Data(bytes) => {
                 pending.data.extend_from_slice(&bytes);
+                if let Some((_, t)) = &mut pending.timing {
+                    t.data(bytes.len());
+                }
                 self.nav.pending = Some(pending);
             }
             NetworkEvent::Done => {
                 self.c.loads.remove(&pending.id);
+                self.end_frame_timing(&mut pending, false);
                 self.document_done(pending);
             }
             NetworkEvent::Error(error) => {
@@ -1422,8 +1454,14 @@ impl Page {
         }
     }
 
+    /// The request of a navigation ended: the document around the frame gets its entry, if it started the navigation.
+    fn end_frame_timing(&mut self, pending: &mut PendingNav, failed: bool) {
+        self.frame_timings.extend(pending.timing.take().map(|(doc, t)| (doc, t, failed)));
+    }
+
     /// Shows an error page for a navigation that has no response.
-    fn fail_navigation(&mut self, pending: PendingNav, error: &str) {
+    fn fail_navigation(&mut self, mut pending: PendingNav, error: &str) {
+        self.end_frame_timing(&mut pending, true);
         let url = pending.request.url.clone();
         self.events.push(PageEvent::LoadFailed { url: url.clone(), error: error.to_string() });
         let html = error_page(&url, "This page did not load", error);

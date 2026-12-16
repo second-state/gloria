@@ -25,6 +25,7 @@ pub(crate) mod frames;
 pub(crate) mod globals;
 pub(crate) mod idb;
 mod platform;
+mod timing;
 pub(crate) mod internals;
 pub(crate) mod named;
 pub(crate) mod net;
@@ -96,7 +97,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "idbKey", "idbKeyLike", "idbKeyValue", "idbPathOk", "idbOpen", "idbList", "idbClose", "idbEstimate", "idbTx", "idbState", "idbPause", "idbCommit", "idbAbort",
     "idbSchema", "idbCheck", "idbPut", "idbRun", "setParent",
     "platformSecure", "clipboardPossible", "lockRequest", "lockRelease", "lockQuery", "taskNumber",
-    "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch",
+    "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch", "timingStart", "timingEnd", "resourceEntries",
 ];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
@@ -755,6 +756,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     canvas::install_internal(vm, all);
     offscreen::install_internal(vm, all);
     fonts::install_internal(vm, all);
+    timing::install_internal(vm, all);
     let internal = vm.new_object();
     for name in WORKER_INTERNAL {
         let key = vm.key(name);
@@ -827,6 +829,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     compression::install_internal(vm, internal);
     crypto::install_internal(vm, internal);
     fonts::install_internal(vm, internal);
+    timing::install_internal(vm, internal);
     animations::install_internal(vm, internal);
     svg::install_internal(vm, internal);
     convert::install_internal(vm, internal);
