@@ -265,6 +265,8 @@ keywords!(ImageRendering {
     CrispEdges = "crisp-edges", WebkitOptimizeContrast = "-webkit-optimize-contrast",
 });
 
+keywords!(BoxDecorationBreak { Slice = "slice", Clone = "clone" });
+
 impl ImageRendering {
     /// The sampling that the host uses when it draws an image with a scale.
     pub fn sampling(self) -> crate::paint::Sampling {
@@ -2039,6 +2041,24 @@ pub struct SvgRare {
     pub flood_color: SvgValue,
     pub flood_opacity: SvgValue,
     pub lighting_color: SvgValue,
+    /// The geometry properties. Without a declaration, the attribute of the element gives the value
+    /// (`svg::inline::fill_geometry`).
+    pub cx: SvgValue,
+    pub cy: SvgValue,
+    pub x: SvgValue,
+    pub y: SvgValue,
+    pub r: SvgValue,
+    pub rx: SvgValue,
+    pub ry: SvgValue,
+    /// The text `path("...")` with absolute commands, or `none`.
+    pub d: SvgValue,
+}
+
+impl SvgRare {
+    /// True if a geometry property has a value.
+    pub fn has_geometry(&self) -> bool {
+        [&self.cx, &self.cy, &self.x, &self.y, &self.r, &self.rx, &self.ry, &self.d].iter().any(|v| v.0.is_some())
+    }
 }
 
 /// The inherited properties of `ComputedStyle` that few pages set. Each property of this group is inherited: a
@@ -2262,6 +2282,7 @@ pub struct RarerStyle {
     pub webkit_box_pack: BoxPack,
     pub webkit_box_flex: f32,
     pub webkit_box_ordinal_group: i32,
+    pub box_decoration_break: BoxDecorationBreak,
     pub object_fit: ObjectFit,
     pub object_position: [LP; 2],
     /// The specified `display` was `-webkit-box` or `-webkit-inline-box`, and `display` is `flex` or `inline-flex`.
@@ -2434,7 +2455,7 @@ impl RarerStyle {
             + layers_bytes(&self.animation_play_state)
             + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
-            + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |_| 0))
+            + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |svg| svg.d.0.as_ref().map_or(0, |d| d.len())))
     }
 }
 
@@ -2606,6 +2627,7 @@ impl ComputedStyle {
             webkit_box_pack: BoxPack::Start,
             webkit_box_flex: 0.0,
             webkit_box_ordinal_group: 1,
+            box_decoration_break: BoxDecorationBreak::Slice,
             object_fit: ObjectFit::Fill,
             object_position: [const { LP::percent(0.5) }; 2],
             legacy_box: false,

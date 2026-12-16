@@ -12,10 +12,10 @@ use super::smil::{Timeline, MAX_WORK};
 use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Memory, Node, Picture, Tree};
 use crate::budget::{Budget, Charge};
 use crate::css::cascade::{RuleSet, Scopes};
-use crate::css::properties::Prop;
+use crate::css::properties::{Decl, PValue, Prop};
 use crate::css::sheet::{ColorScheme, Device};
 use crate::shape::Form;
-use crate::css::values::{CssColor, LP};
+use crate::css::values::{CssColor, Ctx, LP};
 use crate::geom::{Rect, Size};
 use crate::style::{BgImage, ColorSchemes, FilterFn, TransformOp};
 use crate::zoom::Scale;
@@ -26,7 +26,7 @@ use crate::layout::meter;
 use crate::layout::tree::{transform_text, ImageInfo};
 use crate::canvas::paint::Op;
 use crate::paint::{BlendMode, DisplayItem, DisplayList, Image, ImageId};
-use crate::style::{ComputedStyle, Display, Isolation, Visibility};
+use crate::style::{ComputedStyle, Display, FromSv, Isolation, SvgValue, Visibility};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -294,7 +294,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         // The zoom of the page applies to the drawing as one (`Store::request`).
         spec.font_size = Some(Len::Px(s.rem()));
     }
-    text_of(s, parent, &mut spec);
+    text_of(el, s, parent, &mut spec);
     if let Some(space) = el.attrs.iter().find(|a| &*a.name.ns == XML_NS && &*a.name.local == "space") {
         spec.text().preserve = Some(space.value.trim_ascii() == "preserve");
     }
@@ -376,7 +376,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
 
 /// Gives a spec the text properties, and the properties that few drawings set, that are different from the ones of
 /// the parent.
-fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
+fn text_of(el: &ElementData, s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
     let own = |p: Prop| s.inherited.declared & p.drawing_bit() != 0;
     let differs = |p: Prop, same: fn(&ComputedStyle, &ComputedStyle) -> bool| own(p) || parent.is_none_or(|p| !same(p, s));
     if differs(Prop::FontFamily, |a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
@@ -435,10 +435,57 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
             _ => {}
         }
     }
+    if s.rarer.svg.has_geometry() {
+        for (name, value) in geometry(&mut (*s.rarer.svg).clone()) {
+            // An animation of SVG can change the attribute (`fill_geometry`).
+            if let Some(text) = value.0.as_ref().filter(|_| geometry_attribute(el, name).as_ref() != Some(value)) {
+                spec.set(name, text);
+            }
+        }
+    }
     for (value, slot) in [(&s.rarer.svg.flood_color, &mut spec.flood_color), (&s.rarer.svg.lighting_color, &mut spec.lighting_color)] {
         if let Some(color) = value.0.as_ref().and_then(|v| mixed_color(v, s.color)) {
             *slot = Some(CssColor::Rgba(color));
         }
+    }
+}
+
+/// The geometry properties of a style, with their names.
+fn geometry(svg: &mut crate::style::SvgRare) -> [(&'static str, &mut SvgValue); 8] {
+    [
+        ("cx", &mut svg.cx),
+        ("cy", &mut svg.cy),
+        ("x", &mut svg.x),
+        ("y", &mut svg.y),
+        ("r", &mut svg.r),
+        ("rx", &mut svg.rx),
+        ("ry", &mut svg.ry),
+        ("d", &mut svg.d),
+    ]
+}
+
+/// The value that the attribute of a geometry property gives the property.
+fn geometry_attribute(el: &ElementData, name: &str) -> Option<SvgValue> {
+    let a = el.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == name)?;
+    let text = if name == "d" { format!("path(\"{}\")", a.value.replace(['"', '\\', '\n'], " ")) } else { a.value.clone() };
+    let declarations = crate::css::sheet::parse_declaration(name, &text, false)?;
+    match &declarations.first()?.decl {
+        Decl::Longhand(_, PValue::Value(value)) => SvgValue::from_sv(value, &Ctx::new(16.0, 16.0, 0.0, 0.0)),
+        _ => None,
+    }
+}
+
+/// Puts the values of the attributes into the geometry properties without a declaration. The cascade does this only for an
+/// element with effects: a transition starts at the value of the attribute.
+pub(crate) fn fill_geometry(el: &ElementData, style: &mut ComputedStyle) {
+    let mut svg = (*style.rarer.svg).clone();
+    for (name, value) in geometry(&mut svg) {
+        if value.0.is_none() {
+            *value = geometry_attribute(el, name).unwrap_or_default();
+        }
+    }
+    if svg != *style.rarer.svg {
+        *style.rarer.svg = svg;
     }
 }
 

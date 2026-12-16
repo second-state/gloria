@@ -417,7 +417,9 @@ fn svg_value(p: Prop, s: &ComputedStyle, v: Value) -> Value {
         ("", Prop::Fill | Prop::StopColor | Prop::FloodColor) => Rc::from("black"),
         ("", Prop::Stroke | Prop::StrokeDasharray) => Rc::from("none"),
         ("", Prop::LightingColor) => Rc::from("white"),
-        ("", Prop::StrokeDashoffset) => Rc::from("0"),
+        ("", Prop::StrokeDashoffset | Prop::Cx | Prop::Cy | Prop::X | Prop::Y | Prop::R) => Rc::from("0"),
+        ("", Prop::Rx | Prop::Ry) => Rc::from("auto"),
+        ("", Prop::D) => Rc::from("none"),
         ("", Prop::StrokeMiterlimit) => Rc::from("4"),
         ("", _) => Rc::from("1"),
         _ => text,
@@ -565,6 +567,14 @@ animatable! {
     StrokeMiterlimit => inherited.stroke_miterlimit,
     StrokeDasharray => inherited.stroke_dasharray,
     StrokeDashoffset => inherited.stroke_dashoffset,
+    Cx => rarer.svg.cx,
+    Cy => rarer.svg.cy,
+    X => rarer.svg.x,
+    Y => rarer.svg.y,
+    R => rarer.svg.r,
+    Rx => rarer.svg.rx,
+    Ry => rarer.svg.ry,
+    D => rarer.svg.d,
     StopColor => stop_color,
     StopOpacity => stop_opacity,
 }
@@ -612,8 +622,8 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 pub(crate) fn lp_mix(a: &LP, b: &LP, t: f32) -> Option<LP> {
     if a.is_linear() && b.is_linear() {
-        let mixed = LP::new(lerp(a.px, b.px, t), lerp(a.percent, b.percent, t));
-        return Some(if mixed == LP::ZERO && (a.has_percent() || b.has_percent()) { LP::ZERO_PERCENT } else { mixed });
+        let (px, percent) = (lerp(a.px, b.px, t), lerp(a.percent, b.percent, t));
+        return Some(if a.has_percent() || b.has_percent() { LP::based(px, percent) } else { LP::new(px, percent) });
     }
     if a.is_normal() || b.is_normal() { None } else { crate::css::math::combine(a, 1.0 - t, b, t) }
 }
@@ -680,16 +690,20 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
     })
 }
 
+/// True if the value of `display` or of `content-visibility` hides the content.
+fn hides(p: Prop, s: &ComputedStyle) -> bool {
+    match p {
+        Prop::Display => s.display == Display::None,
+        Prop::ContentVisibility => s.content_visibility == ContentVisibility::Hidden,
+        _ => false,
+    }
+}
+
 /// The value at `t`. Two values without values between them change at the middle. `display` is the exception
 /// (CSS Display 4, section 2.9): between `none` and another value, the box shows for the full time.
 fn mix(a: &Value, b: &Value, t: f32) -> Value {
     if let (Value::Discrete(x), Value::Discrete(y)) = (a, b) {
-        let hidden = |w: &Whole| match w.prop {
-            Prop::Display => w.style.display == Display::None,
-            Prop::ContentVisibility => w.style.content_visibility == ContentVisibility::Hidden,
-            _ => false,
-        };
-        let (from_none, to_none) = (hidden(x), hidden(y));
+        let (from_none, to_none) = (hides(x.prop, &x.style), hides(y.prop, &y.style));
         if x.prop == y.prop && from_none != to_none {
             let shown = if from_none { b } else { a };
             return if t <= 0.0 {
@@ -1831,6 +1845,8 @@ pub(crate) struct Info {
     pub kind: u8,
     /// The part of the target of the effect.
     pub part: Part,
+    /// The composite operation of the effect.
+    pub composite: Composite,
     /// The name of the animation of CSS, or the property of the transition.
     pub name: String,
 }
@@ -2090,7 +2106,14 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64, impor
         let t = ease(&easing, distance) as f32;
         match (value(i), value(j)) {
             (Some(a), Some(b)) => set(prop, s, &mix(&a, &b, t)),
-            _ => copy(s, if t < 0.5 { i } else { j }),
+            _ => {
+                let of = |at: usize| hides(prop, points[at].1.map_or(&*s, |f| &f.style));
+                let at = match (of(i), of(j)) {
+                    (from, to) if from == to || t <= 0.0 || t >= 1.0 => if t < 0.5 { i } else { j },
+                    (from, _) => if from { j } else { i },
+                };
+                copy(s, at);
+            }
         }
     }
 }
@@ -3303,6 +3326,7 @@ impl Animator {
             replace: a.replace,
             relevant: a.relevant(t),
             kind,
+            composite: a.effect.as_ref().map_or(Composite::Replace, |e| e.composite),
             name,
         })
     }

@@ -1540,6 +1540,12 @@ impl<'a> Cx<'a> {
                 // An element without a box has no effects.
                 animator.drop_effects(node);
             } else if style.has_effects() || animator.has(who) {
+                let fill = |s: &mut ComputedStyle| {
+                    if let Some(el) = dom.element(node).filter(|el| el.name.ns == html5ever::ns!(svg)) {
+                        crate::svg::inline::fill_geometry(el, s);
+                    }
+                };
+                fill(&mut style);
                 // An element that had no style, or no box, starts its transitions from its starting style.
                 let starting = (self.has_starting && !had_box && style.has_transitions() && (again.is_some() || !animator.has_base(who))).then(|| {
                     self.starting = true;
@@ -1548,12 +1554,14 @@ impl<'a> Cx<'a> {
                     let mut s = self.compute(&decls, parent, is_root);
                     self.recycle(decls);
                     placed(&mut s);
+                    fill(&mut s);
                     s
                 });
                 let again = |effects: &Effects| {
                     let mut s = self.compute_with(&decls, parent, is_root, effects);
                     self.note_declared(dom, node, &mut s, parent);
                     placed(&mut s);
+                    fill(&mut s);
                     s
                 };
                 let important = important(&decls, &style);

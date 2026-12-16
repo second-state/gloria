@@ -472,7 +472,7 @@ fn the_rule_of_the_cssom() {
         e(&mut h, "const r = document.getElementById('s').sheet.cssRules[1]; [r.name, r.system, r.symbols, r.additiveSymbols, r.negative, r.prefix, r.suffix, r.range, r.pad, r.speakAs, r.fallback].join('|')"),
         "b|additive||5 V, 1 I|\"(\" \")\"|\"<\"|||||a"
     );
-    assert_eq!(e(&mut h, "document.getElementById('s').sheet.cssRules[0].cssText"), "@counter-style a { system: fixed 3; symbols: x \"y\"; suffix: \") \"; range: 1 5, 9 infinite; pad: 2 \"0\"; speak-as: numbers; }");
+    assert_eq!(e(&mut h, "document.getElementById('s').sheet.cssRules[0].cssText"), "@counter-style a { system: fixed 3; symbols: x \"y\"; suffix: \") \"; pad: 2 \"0\"; range: 1 5, 9 infinite; speak-as: numbers; }");
     // A rule that defines no style is in the list.
     assert_eq!(e(&mut h, "const r = document.getElementById('s').sheet.cssRules[2]; [r instanceof CSSCounterStyleRule, r.name, r.system, r.symbols].join('|')"), "true|broken|numeric|a");
     assert_eq!(e(&mut h, "const r = document.getElementById('s').sheet.cssRules[3].cssRules[0]; [r.name, r.system, r.parentRule === document.getElementById('s').sheet.cssRules[3]].join('|')"), "c|extends a|true");

@@ -303,6 +303,8 @@ pub enum Syn {
     TextShadows,
     /// A basic shape. True for `shape-outside`.
     Shape(bool),
+    /// `d`: `none`, or `path()` with one string.
+    PathData,
     ClipRect,
     /// `filter` and `backdrop-filter`: `none` or a list of filter functions.
     Filter,
@@ -664,6 +666,7 @@ properties! {
     PositionTryFallbacks, "position-try-fallbacks", anchor.tries, false, Syn::Anchor(AnchorSyn::Tries);
     PositionTryOrder, "position-try-order", anchor.order, false, Syn::Anchor(AnchorSyn::Order);
     PositionVisibility, "position-visibility", anchor.visibility, false, Syn::Anchor(AnchorSyn::Visibility);
+    BoxDecorationBreak, "box-decoration-break", box_decoration_break, false, kw!(BoxDecorationBreak);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ImageOrientation, "image-orientation", inherited.image_orientation, true, kw!(ImageOrientation);
@@ -804,6 +807,14 @@ properties! {
     FloodColor, "flood-color", rarer.svg.flood_color, false, Syn::Svg("flood-color");
     FloodOpacity, "flood-opacity", rarer.svg.flood_opacity, false, Syn::Svg("flood-opacity");
     LightingColor, "lighting-color", rarer.svg.lighting_color, false, Syn::Svg("lighting-color");
+    Cx, "cx", rarer.svg.cx, false, Syn::Svg("cx");
+    Cy, "cy", rarer.svg.cy, false, Syn::Svg("cy");
+    X, "x", rarer.svg.x, false, Syn::Svg("x");
+    Y, "y", rarer.svg.y, false, Syn::Svg("y");
+    R, "r", rarer.svg.r, false, Syn::Svg("r");
+    Rx, "rx", rarer.svg.rx, false, Syn::Svg("rx");
+    Ry, "ry", rarer.svg.ry, false, Syn::Svg("ry");
+    D, "d", rarer.svg.d, false, Syn::PathData;
     StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
     StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }
@@ -1171,6 +1182,7 @@ pub fn canonical_name(name: &str) -> &str {
         // Not `line-clamp`: the two have different rules (`ComputedStyle::clamp`).
         "-webkit-line-clamp" => return name,
         "-webkit-hyphens" => "hyphens",
+        "-webkit-box-decoration-break" => "box-decoration-break",
         "-webkit-line-break" => "line-break",
         "-webkit-text-emphasis" => "text-emphasis",
         "-webkit-text-emphasis-style" => "text-emphasis-style",
@@ -1264,7 +1276,8 @@ fn parse_svg_math(name: &str, input: &mut Parser) -> PR<Sv> {
     };
     match name {
         "stroke-width" => length(input, 0.0),
-        "stroke-dashoffset" | "baseline-shift" => length(input, f32::NEG_INFINITY),
+        "stroke-dashoffset" | "baseline-shift" | "cx" | "cy" | "x" | "y" => length(input, f32::NEG_INFINITY),
+        "r" | "rx" | "ry" => length(input, 0.0),
         "stroke-dasharray" => {
             let mut list = Vec::new();
             while !input.is_exhausted() && list.len() < crate::svg::style::MAX_DASHES {
@@ -1338,7 +1351,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 return Err(());
             }
             // The parser of SVG does not know the font size of the root element.
-            let root = matches!(name, "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" | "baseline-shift") && text.to_ascii_lowercase().contains("rem");
+            let root = matches!(name, "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" | "baseline-shift" | "cx" | "cy" | "x" | "y" | "r" | "rx" | "ry") && text.to_ascii_lowercase().contains("rem");
             if !root && crate::svg::style::is_valid(name, text) {
                 return Ok(Sv::Str(text.to_string()));
             }
@@ -1583,6 +1596,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Shadows(list))
         }
         Syn::Shape(outside) => super::shape::parse(input, outside).map(Sv::Shape),
+        // The text has absolute commands. Each element has a copy of its value.
+        Syn::PathData => {
+            let text = match super::shape::parse(input, false)? {
+                None => "none".to_string(),
+                Some(shape) => super::serialize::path_data(&shape).ok_or(())?,
+            };
+            if text.len() > 16 * 1024 { Err(()) } else { Ok(Sv::Str(text)) }
+        }
         Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
         Syn::BorderSlice => {
             let fill = |i: &mut Parser| i.try_parse(|i| kw(i, &["fill"])).ok();

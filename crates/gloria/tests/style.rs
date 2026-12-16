@@ -354,7 +354,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("width", "fit-content"),
         ("width", "var(--w)"),
         ("position", "sticky"),
-        ("position", "-webkit-sticky"),
         ("text-overflow", "ellipsis"),
         ("content", "counter(n, lower-roman) \": \" attr(title) open-quote url(a.png)"),
         ("counter-reset", "a b 2"),
@@ -535,6 +534,7 @@ fn generated_content_properties_parse_to_computed_values() {
             ContentItem::NoOpenQuote,
             ContentItem::NoCloseQuote,
             ContentItem::Image(name("i.png")),
+            ContentItem::Alt(name("alt")),
         ]
     );
     let a = style(&dom, "a");

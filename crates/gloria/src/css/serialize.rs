@@ -6,7 +6,7 @@ use super::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackS
 use super::properties::{longhand_names, ItemSyn, LayerSyn, Prop, Sv, Syn};
 use super::values::{parse_color, CssColor, Ctx, Len, LP};
 use crate::geom::Color;
-use crate::shape::{Form, PathCommand, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
+use crate::shape::{Form, PathCommand, Shape, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
 
@@ -534,6 +534,10 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         Syn::Align(_) => text.trim_start_matches("first ").to_string(),
         Syn::SnapType => text.strip_suffix(" proximity").unwrap_or(&text).to_string(),
         Syn::Svg(name) => svg_words(name, &text),
+        Syn::PathData => match value {
+            Sv::Str(path) => path.clone(),
+            _ => text,
+        },
         // A name that is one identifier has no quotation marks.
         Syn::Items(ItemSyn::AnimationName) => match value {
             Sv::Str(name) => animation_name_text(name),
@@ -1027,6 +1031,14 @@ fn grid_template(rows: &str, columns: &str, areas: &str) -> Option<String> {
     Some(text)
 }
 
+/// The value of the property `d` for a `path()`. `None`: another shape.
+pub(super) fn path_data(shape: &Shape<Len>) -> Option<String> {
+    match &shape.form {
+        Form::Path(path) if !path.shape && !path.even_odd => Some(path_text(path, false, &|l: &Len| if let Len::Px(v) = l { number(*v) } else { "0".to_string() })),
+        _ => None,
+    }
+}
+
 /// The text of a `path()`. The coordinates are numbers, and `one` gives the text of one. The commands of a computed
 /// value are absolute.
 fn path_text<L>(path: &ShapePath<L>, specified: bool, one: &dyn Fn(&L) -> String) -> String {
@@ -1384,7 +1396,12 @@ pub fn lp(v: &LP) -> String {
         return f.text();
     }
     if v.percent == 0.0 {
-        return if v.percent.is_sign_negative() && v.px == 0.0 { "0%".to_string() } else { px(v.px) };
+        return match (v.has_percent(), v.px) {
+            (false, _) => px(v.px),
+            (true, 0.0) => "0%".to_string(),
+            (true, p) if p < 0.0 => format!("calc(0% - {})", px(-p)),
+            (true, p) => format!("calc(0% + {})", px(p)),
+        };
     }
     let linear = match v.px {
         0.0 => percent(v.percent),
@@ -1664,7 +1681,9 @@ impl Computed<'_> {
                 Prop::FillRule | Prop::ClipRule => "nonzero",
                 Prop::TextAnchor => "start",
                 Prop::DominantBaseline | Prop::AlignmentBaseline | Prop::ShapeRendering => "auto",
-                Prop::BaselineShift => "0px",
+                Prop::BaselineShift | Prop::Cx | Prop::Cy | Prop::X | Prop::Y | Prop::R => "0px",
+                Prop::Rx | Prop::Ry => "auto",
+                Prop::D => "none",
                 _ => "1",
             }
             .to_string();
@@ -1682,12 +1701,15 @@ impl Computed<'_> {
                 }
             }
         }
+        if prop == Prop::D {
+            return text.to_string();
+        }
         let text = svg_words(prop.name(), &normal(text, Rules { zero: Zero::Number, names: false }));
         let px = |text: &str| if text.parse::<f32>().is_ok() { format!("{text}px") } else { text.to_string() };
         match prop {
             Prop::FillOpacity | Prop::StrokeOpacity | Prop::StopOpacity | Prop::FloodOpacity => text.parse::<f32>().map_or(text, |v| number(v.clamp(0.0, 1.0))),
             Prop::StrokeWidth | Prop::StrokeDashoffset | Prop::BaselineShift if text == "baseline" => "0px".to_string(),
-            Prop::StrokeWidth | Prop::StrokeDashoffset | Prop::BaselineShift => px(&text),
+            Prop::StrokeWidth | Prop::StrokeDashoffset | Prop::BaselineShift | Prop::Cx | Prop::Cy | Prop::X | Prop::Y | Prop::R | Prop::Rx | Prop::Ry => px(&text),
             Prop::StrokeDasharray => items(&text).into_iter().map(px).collect::<Vec<_>>().join(", "),
             _ => text,
         }
@@ -1783,6 +1805,7 @@ impl Computed<'_> {
             P::PositionTryFallbacks => AnchorValue::Tries(s.anchor.tries.clone()).text(),
             P::PositionTryOrder => AnchorValue::Order(s.anchor.order).text(),
             P::PositionVisibility => AnchorValue::Visibility(s.anchor.visibility).text(),
+            P::BoxDecorationBreak => kw(&s.box_decoration_break),
             P::ObjectFit => kw(&s.object_fit),
             P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.sides) {
                 (_, None) => "auto".to_string(),
@@ -1895,6 +1918,14 @@ impl Computed<'_> {
             P::VectorEffect => self.svg(prop, &s.rarer.svg.vector_effect),
             P::MaskType => self.svg(prop, &s.rarer.svg.mask_type),
             P::TransformBox => self.svg(prop, &s.rarer.svg.transform_box),
+            P::Cx => self.svg(prop, &s.rarer.svg.cx),
+            P::Cy => self.svg(prop, &s.rarer.svg.cy),
+            P::X => self.svg(prop, &s.rarer.svg.x),
+            P::Y => self.svg(prop, &s.rarer.svg.y),
+            P::R => self.svg(prop, &s.rarer.svg.r),
+            P::Rx => self.svg(prop, &s.rarer.svg.rx),
+            P::Ry => self.svg(prop, &s.rarer.svg.ry),
+            P::D => self.svg(prop, &s.rarer.svg.d),
             P::FloodColor => self.svg(prop, &s.rarer.svg.flood_color),
             P::FloodOpacity => self.svg(prop, &s.rarer.svg.flood_opacity),
             P::LightingColor => self.svg(prop, &s.rarer.svg.lighting_color),

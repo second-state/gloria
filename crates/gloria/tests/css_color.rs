@@ -119,10 +119,10 @@ fn supports_is_true_only_for_the_forms_that_parse() {
     assert_eq!(eval(&mut h, "return [CSS.supports('color', 'oklab(from red l a b)'), CSS.supports('color', 'oklab(from red l a c)')];"), "[true,false]");
     // The rule of `@supports` follows the same answer, and a declaration that does not parse is dropped.
     assert_eq!(eval(&mut h, &format!("{STYLE_OF} return [cs('a','color'), cs('b','color')];")), r#"["rgb(4, 5, 6)","rgb(1, 2, 3)"]"#);
-    // The style of an element takes the value, and it gives the color without the origin color.
+    // The style of an element takes the value, and it keeps the expression.
     assert_eq!(
         eval(&mut h, "const s = document.getElementById('a').style; s.color = 'rgb(from red r g)'; const bad = s.color; s.color = 'rgb(from red b g r)'; return [bad, s.color, getComputedStyle(document.getElementById('a')).color];"),
-        r#"["","color(srgb 0 0 1)","color(srgb 0 0 1)"]"#
+        r#"["","rgb(from red b g r)","color(srgb 0 0 1)"]"#
     );
 }
 

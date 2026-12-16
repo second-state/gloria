@@ -384,7 +384,7 @@ fn track_of(doc: &Document, node: &Node, room: &mut usize, tracks: &mut Tracks) 
     let mpath = node.children.iter().map(|c| &doc.tree.nodes[*c as usize]).find(|c| &*c.name == "mpath");
     if let Some(mpath) = mpath {
         let target = *doc.ids.get(mpath.href()?)?;
-        let read = || Track::new(&path::parse_path(doc.tree.nodes[target as usize].attr("d")?, MAX_MOTION), room);
+        let read = || Track::new(&path::parse_path(doc.tree.nodes[target as usize].path_data(), MAX_MOTION), room);
         let track = tracks.entry(target).or_insert_with(read).clone()?;
         let length = track.line.length;
         return Some((track, vec![0.0, length]));

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<!-- The small properties that the survey of CSS found: the old flexible box, the geometry of SVG, the edges of cloned boxes, the values between keyframes, and the answers of media queries. -->
+<link rel=stylesheet href=base.css>
+<style>
+.old { display: -webkit-box; width: 200px }
+.old > i { width: 20px; height: 10px; display: block }
+.line { width: 100px; font-size: 0 }
+.line > span { padding: 0 8px 0 4px; border-left: 1px solid; margin-right: 3px }
+.line i { display: inline-block; width: 19.5px; height: 5px }
+circle { transition: r 10s linear }
+circle.on { r: 30px; cx: 25% }
+rect { x: 7px; y: calc(5px + 10%); rx: 3px }
+path.on { d: path("M0 0h30v10z") }
+</style>
+<body>
+<div id=host></div>
+<script>
+const out = [];
+const host = document.getElementById('host');
+const px = (v) => +v.toFixed(2);
+const place = (e) => { const r = e.getBoundingClientRect(), o = host.getBoundingClientRect(); return [r.x - o.x, r.y - o.y, r.width, r.height].map(px).join(','); };
+const computed = (e, p) => getComputedStyle(e).getPropertyValue(p);
+
+for (const css of ['', '-webkit-box-pack: center', '-webkit-box-pack: justify', '-webkit-box-pack: end', '-webkit-box-direction: reverse', '-webkit-box-orient: vertical; height: 50px',
+    '-webkit-box-align: center; height: 50px', '-webkit-box-align: end; height: 50px', '-webkit-box-align: start; height: 50px']) {
+    for (const child of ['', '-webkit-box-flex: 1', '-webkit-box-flex: 2; -webkit-box-ordinal-group: 2']) {
+        host.innerHTML = `<div class=old style="${css}"><i style="${child}"></i><i></i><i style="-webkit-box-flex: ${child ? 1 : 0}"></i></div>`;
+        out.push(`old box ${css} / ${child}: ${[...host.querySelectorAll('i')].map(place).join(' ')}`);
+    }
+}
+
+for (const css of ['slice', 'clone']) {
+    for (const align of ['left', 'center', 'right']) {
+        for (const dir of ['ltr', 'rtl']) {
+            // Chrome does not count the cloned edge at the end of a line when it aligns the line. Gloria does.
+            if (css === 'clone' && (align !== 'left' || dir !== 'ltr')) continue;
+            host.innerHTML = `<div class=line style="text-align: ${align}; direction: ${dir}"><span style="-webkit-box-decoration-break: ${css}">${'<i></i> '.repeat(6)}<span style="padding: 0 3px; -webkit-box-decoration-break: ${css}">${'<i></i> '.repeat(4)}</span></span><i></i></div>`;
+            const places = [...host.querySelectorAll('i')].map((e) => place(e).split(',')[0]).join(' ');
+            out.push(`${css} ${align} ${dir}: ${places} | ${[...host.querySelector('span').getClientRects()].map((r) => px(r.x - host.getBoundingClientRect().x) + ',' + px(r.width)).join(' ')}`);
+        }
+    }
+}
+
+host.innerHTML = '<svg width=200 height=100><circle cx=50 cy=40 r=10 /><rect x=1 y=2 width=30 height=20 /><ellipse style="cx: 20px; cy: 30px; rx: 5px; ry: auto"/><path d="M1 1h5v5z"/></svg>';
+const [circle, rect, ellipse, path] = host.querySelector('svg').children;
+const box = (e) => { const b = e.getBBox(); return [b.x, b.y, b.width, b.height].map(px).join(','); };
+out.push(`circle ${box(circle)} ${computed(circle, 'r')} ${computed(circle, 'cx')} ${computed(circle, 'cy')}`);
+circle.classList.add('on');
+out.push(`circle on, first ${computed(circle, 'r')} ${computed(circle, 'cx')}`);
+document.getAnimations()[0].currentTime = 5000;
+out.push(`circle on, middle ${computed(circle, 'r')} ${box(circle)} ${circle.r.baseVal.value}`);
+document.getAnimations()[0].finish();
+out.push(`circle on, end ${computed(circle, 'r')} ${box(circle)}`);
+out.push(`rect ${box(rect)} ${computed(rect, 'x')} ${computed(rect, 'y')} ${computed(rect, 'rx')} ${computed(rect, 'ry')}`);
+out.push(`ellipse ${box(ellipse)} ${computed(ellipse, 'rx')} ${computed(ellipse, 'ry')}`);
+out.push(`path ${box(path)} ${computed(path, 'd')}`);
+path.classList.add('on');
+out.push(`path on ${box(path)} ${computed(path, 'd')} ${path.getTotalLength().toFixed(1)}`);
+path.style.d = 'none';
+out.push(`path none ${computed(path, 'd')} ${path.style.cssText}`);
+
+for (const [p, a, b] of [['background-position', '0% 0%', '20px 40px'], ['background-position-x', 'left', 'right 10px'], ['background-size', '10px 20px', '30px 50%'], ['order', '1', '4'],
+    ['z-index', '0', '5'], ['letter-spacing', '0px', '10px'], ['display', 'none', 'block'], ['grid-template-columns', '10px 1fr', '30px 3fr'], ['grid-template-columns', '10px', '30px 3fr'], ['caret-color', 'rgb(0, 0, 0)', 'rgb(100, 100, 100)'], ['font-weight', '400', '700'], ['object-position', '0% 0%', '10px 100%'], ['column-count', '1', '4'], ['content-visibility', 'hidden', 'visible']]) {
+    host.innerHTML = '<div></div>';
+    const e = host.firstChild;
+    const key = p.replace(/^-/, '').replace(/-(.)/g, (_, c) => c.toUpperCase());
+    const animation = e.animate([{ [key]: a }, { [key]: b }], { duration: 1000 });
+    animation.pause();
+    out.push(`between ${p} ${a} ${b}: ${[250, 500].map((t) => { animation.currentTime = t; return computed(e, p); }).join(' ; ')}`);
+}
+for (const composition of ['replace', 'add', 'accumulate']) {
+    host.innerHTML = `<style>@keyframes a { from { left: 10px; transform: scale(2) } to { left: 20px; transform: scale(3); animation-composition: replace } }</style><div style="position: absolute; left: 100px; transform: scale(5); animation: a 1s paused; animation-composition: ${composition}"></div>`;
+    const e = host.lastChild, [animation] = e.getAnimations();
+    animation.currentTime = 500;
+    out.push(`composition ${composition}: ${computed(e, 'left')} ${computed(e, 'transform')} ${animation.effect.composite}`);
+}
+
+for (const q of ['(foo)', 'not (foo)', 'not all and (foo)', 'screen and (foo)', '(foo) or (width)', '(foo) and (width)', 'not ((foo) and (width: 1px))', 'not ((foo) or (width))', '(update: fast)', '(scripting)',
+    '(prefers-reduced-transparency)', '(color-gamut: srgb)', '(hover: foo)', 'not (hover: foo)', 'and (width)', 'SCREEN AND (MIN-WIDTH:1px)', 'screen and not (width: 1px)', 'only (width)', 'not (width: 1px)', 'not print']) {
+    const m = matchMedia(q);
+    out.push(`media ${q}: ${m.matches} ${m.media}`);
+}
+
+host.innerHTML = '<form><input type=checkbox id=c><input id=t required><progress id=p></progress><progress id=v value=.5></progress></form>';
+const names = (s) => [...host.querySelectorAll(s)].map((e) => e.id).join();
+out.push(`indeterminate ${names(':indeterminate')}`);
+host.querySelector('#c').indeterminate = true;
+out.push(`indeterminate ${names(':indeterminate')}`);
+host.querySelector('#c').click();
+out.push(`indeterminate ${names(':indeterminate')} ${host.querySelector('#c').indeterminate}`);
+out.push(`user validity ${names(':user-invalid')} / ${names(':user-valid')}`);
+out.push(`never ${names('input:playing, #c, :target-current')} ${names(':-webkit-any(#c, #t)')}`);
+
+host.innerHTML = '<p>';
+const p = host.firstChild;
+for (const [name, value] of [['-webkit-margin-start', '3px'], ['-webkit-padding-after', '4px'], ['-webkit-logical-width', '50px'], ['-webkit-border-before', '2px solid red'], ['-webkit-text-stroke', '2px blue'],
+    ['background-position', 'right 5px bottom 10%'], ['d', 'path("M1,1L2,3")'], ['rx', '-1px'], ['cx', '5']]) {
+    p.style.cssText = '';
+    p.style.setProperty(name, value);
+    out.push(`text ${name}: ${[...p.style].join()} | ${p.style.cssText}`);
+}
+host.remove();
+const pre = document.createElement('pre');
+pre.id = 'out';
+pre.textContent = out.join('\n');
+document.body.append(pre);
+</script>

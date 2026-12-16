@@ -1313,7 +1313,8 @@ fn computed_names(c: &Collection) -> &'static [&'static str] {
     static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         let mut names: Vec<&str> = CssProp::ALL.iter().map(|p| p.name()).chain(LOGICAL_LONGHANDS).collect();
-        names.sort_unstable();
+        // Each browser has the names with a prefix at the end.
+        names.sort_unstable_by_key(|name| (name.starts_with('-'), *name));
         names
     })
 }
@@ -1342,6 +1343,11 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
             own.place_anchors(&mut |_, _| None);
             style = std::rc::Rc::new(own);
         }
+    }
+    if let Some(element) = vm.element(el).filter(|e| of == StyleOf::Element && (crate::svg::style::GEOMETRY.contains(&name) || name == "d") && e.name.ns == html5ever::ns!(svg)) {
+        let mut own = (*style).clone();
+        crate::svg::inline::fill_geometry(element, &mut own);
+        style = std::rc::Rc::new(own);
     }
     let owner = if of == StyleOf::Element { Owner::Element(el) } else { Owner::Pseudo(el, &slot) };
     if style.used_zoom() != 1.0 {

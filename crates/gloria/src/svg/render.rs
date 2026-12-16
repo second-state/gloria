@@ -425,7 +425,12 @@ impl<'a> Renderer<'a> {
     }
 
     pub(super) fn len(&self, n: &Node, name: &str, base: f32, st: &State) -> Option<f32> {
-        Some(parse_len(n.attr(name)?)?.resolve(base, st.font_size))
+        // The last declaration has the value.
+        let len = match n.spec.geometry.iter().rev().find(|(property, _)| *property == name) {
+            Some((_, len)) => *len,
+            None => parse_len(n.attr(name)?),
+        };
+        Some(len?.resolve(base, st.font_size))
     }
 
     /// The inherited properties of an element as its place in the document gives them. The content of a
@@ -784,7 +789,7 @@ impl<'a> Renderer<'a> {
         let y = |name: &str| self.len(n, name, vp.h, st);
         let other = |name: &str| self.len(n, name, vp.diagonal(), st);
         match &*n.name {
-            "path" => path::parse_path(n.attr("d").unwrap_or(""), MAX_SEGMENTS),
+            "path" => path::parse_path(n.path_data(), MAX_SEGMENTS),
             "rect" => {
                 // One radius that is not there has the value of the other radius.
                 let (rx, ry) = (x("rx").filter(|v| *v >= 0.0), y("ry").filter(|v| *v >= 0.0));

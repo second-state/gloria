@@ -81,7 +81,7 @@ impl LP {
         LP::new(0.0, percent)
     }
     /// A length that depends on the base, also if the percentage is zero.
-    pub(super) fn based(px: f32, percent: f32) -> LP {
+    pub(crate) fn based(px: f32, percent: f32) -> LP {
         if percent == 0.0 { LP { px, ..LP::ZERO_PERCENT } } else { LP::new(px, percent) }
     }
     pub fn resolve(&self, base: f32) -> f32 {

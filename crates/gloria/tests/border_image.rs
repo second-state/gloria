@@ -238,10 +238,10 @@ fn the_text_of_the_shorthand() {
     assert_eq!(
         eval(&mut h, code),
         "none\n\
-         url(\"/a.bmp\") 30% 5 fill round\n\
-         1 2 fill / 5px 10% auto / 2 stretch space\n\
-         url(\"/a.bmp\") 1 / / 3px\n\
-         url(\"/a.bmp\") 4 / calc(1% + 1px)"
+         url(\"/a.bmp\") 30% 5 fill / 1 / 0 round\n\
+         none 1 2 fill / 5px 10% auto / 2 stretch space\n\
+         url(\"/a.bmp\") 1 / 1 / 3px stretch\n\
+         url(\"/a.bmp\") 4 / calc(1% + 1px) / 0 stretch"
     );
     // `border` resets the image, and it cannot represent a border with an image.
     assert_eq!(eval(&mut h, "b.style.cssText = 'border:1px solid red'; b.style.border"), "1px solid red");

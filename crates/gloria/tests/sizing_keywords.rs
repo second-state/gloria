@@ -100,8 +100,8 @@ fn the_flex_basis_reads_the_keywords() {
     assert_eq!(item("flex", "flex-basis:max-content;width:20px"), 110.0);
     assert_eq!(item("flex", "flex-basis:fit-content(60px)"), 60.0);
     assert_eq!(item("flex", "flex:0 0 min-content"), 30.0);
-    // `flex-basis: content` is not implemented: the declaration has no effect.
-    assert_eq!(page("").eval("CSS.supports('flex-basis', 'min-content') + ' ' + CSS.supports('flex-basis', 'content')").unwrap(), "true false");
+    assert_eq!(item("flex", "flex-basis:content;width:20px"), 110.0);
+    assert_eq!(page("").eval("CSS.supports('flex-basis', 'min-content') + ' ' + CSS.supports('flex-basis', 'content')").unwrap(), "true true");
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn calc_size_parses_only_the_forms_that_are_implemented() {
     );
     let read = "var s = getComputedStyle(document.getElementById('m')), t = getComputedStyle(document.getElementById('n')); \
                 [s.width, s.height, t.width, t.height].join('|')";
-    assert_eq!(p.eval(read).unwrap(), "calc-size(auto, size)|calc-size(min-content, size * 0.5 + 20px)|100px|calc-size(auto, size - 10%)");
+    assert_eq!(p.eval(read).unwrap(), "calc-size(auto, size)|calc-size(min-content, 20px + (0.5 * size))|100px|calc-size(auto, -10% + size)");
     let supports = "[CSS.supports('width', 'calc-size(auto, size)'), CSS.supports('height', 'calc-size(min-content, size + 1px)'), \
                     CSS.supports('min-height', 'calc-size(auto, size)'), CSS.supports('flex-basis', 'calc-size(auto, size)'), \
                     CSS.supports('interpolate-size', 'allow-keywords'), CSS.supports('interpolate-size', 'numeric-only')].join()";
@@ -400,10 +400,11 @@ fn stretch_reads_the_axes_of_the_writing_mode() {
 #[test]
 fn css_supports_stretch() {
     let mut p = page("<div id=m style='min-width:-webkit-fill-available;max-height:stretch'></div>");
-    for property in ["width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis"] {
+    for property in ["width", "height", "min-width", "min-height", "max-width", "max-height"] {
         for value in ["stretch", "-webkit-fill-available"] {
             assert_eq!(p.eval(&format!("CSS.supports('{property}', '{value}')")).unwrap(), "true", "{property}: {value}");
         }
     }
+    assert_eq!(p.eval("CSS.supports('flex-basis', 'stretch') + ' ' + CSS.supports('flex-basis', '-webkit-fill-available')").unwrap(), "true false");
     assert_eq!(p.eval("var s = getComputedStyle(document.getElementById('m')); s.minWidth + ' ' + s.maxHeight").unwrap(), "stretch stretch");
 }

@@ -1812,23 +1812,23 @@ mod tests {
         assert_eq!(rgba("hsl(from white h s l)"), Color::WHITE);
         assert_eq!(text("rgb(from red r g b)"), "color(srgb 1 0 0)");
         assert_eq!(text("rgb(from red g r b / 50%)"), "color(srgb 0 1 0 / 0.5)");
-        assert_eq!(text("rgb(from rgb(10 20 30 / 0.4) r g b)"), "color(srgb 0.03922 0.07843 0.11765 / 0.4)");
+        assert_eq!(text("rgb(from rgb(10 20 30 / 0.4) r g b)"), "color(srgb 0.0392157 0.0784314 0.117647 / 0.4)");
         assert_eq!(text("rgb(from #336699 calc(r + 51) calc(g * 2) calc(255 - b))"), "color(srgb 0.4 0.8 0.4)");
         assert_eq!(text("rgb(from red 50% 25% calc(alpha * 100%))"), "color(srgb 0.5 0.25 1)");
-        assert_eq!(text("rgb(from red 300 -20 b)"), "color(srgb 1.17647 -0.07843 0)");
-        assert_eq!(text("hsl(from green calc(h + 120) s l)"), "color(srgb 0 0 0.50196)");
+        assert_eq!(text("rgb(from red 300 -20 b)"), "color(srgb 1.17647 -0.0784314 0)");
+        assert_eq!(text("hsl(from green calc(h + 120) s l)"), "color(srgb 0 0 0.501961)");
         assert_eq!(text("hsl(from #00f h s calc(l / 2) / alpha)"), "color(srgb 0 0 0.5)");
-        assert_eq!(text("hwb(from #4080bf h w b)"), "color(srgb 0.25098 0.50196 0.74902)");
+        assert_eq!(text("hwb(from #4080bf h w b)"), "color(srgb 0.25098 0.501961 0.74902)");
         assert_eq!(text("hwb(from red h 50 b)"), "color(srgb 1 0.5 0.5)");
-        assert_eq!(text("lab(from red l a b)"), "lab(54.29054 80.80493 69.89097)");
-        assert_eq!(text("lch(from red l c h)"), "lch(54.29054 106.83718 40.85766)");
-        assert_eq!(text("oklab(from red l a b)"), "oklab(0.62796 0.22486 0.12585)");
-        assert_eq!(text("oklch(from red l c h)"), "oklch(0.62796 0.25768 29.23388)");
-        assert_eq!(text("oklch(from red calc(l + 0.1) c calc(h + 180) / 0.5)"), "oklch(0.72796 0.25768 209.23389 / 0.5)");
+        assert_eq!(text("lab(from red l a b)"), "lab(54.2905 80.8049 69.891)");
+        assert_eq!(text("lch(from red l c h)"), "lch(54.2905 106.837 40.8577)");
+        assert_eq!(text("oklab(from red l a b)"), "oklab(0.627955 0.224863 0.125846)");
+        assert_eq!(text("oklch(from red l c h)"), "oklch(0.627955 0.257683 29.2339)");
+        assert_eq!(text("oklch(from red calc(l + 0.1) c calc(h + 180) / 0.5)"), "oklch(0.727955 0.257683 209.234 / 0.5)");
         assert_eq!(text("color(from red srgb r g b)"), "color(srgb 1 0 0)");
-        assert_eq!(text("color(from red display-p3 r g b)"), "color(display-p3 0.91749 0.20029 0.13856)");
-        assert_eq!(text("color(from red xyz-d65 x y z)"), "color(xyz-d65 0.41239 0.21264 0.01933)");
-        assert_eq!(text("color(from red xyz y x z / 0.5)"), "color(xyz-d65 0.21264 0.41239 0.01933 / 0.5)");
+        assert_eq!(text("color(from red display-p3 r g b)"), "color(display-p3 0.917488 0.200287 0.138561)");
+        assert_eq!(text("color(from red xyz-d65 x y z)"), "color(xyz-d65 0.412391 0.212639 0.0193308)");
+        assert_eq!(text("color(from red xyz y x z / 0.5)"), "color(xyz-d65 0.212639 0.412391 0.0193308 / 0.5)");
         assert_eq!(text("color(from color(display-p3 1 0 0) display-p3 g r b)"), "color(display-p3 0 1 0)");
         assert_eq!(text("lab(from lab(50 20 -30) l a b)"), "lab(50 20 -30)");
         // `none` of the origin color: a keyword alone keeps it, and a calculation reads zero.
@@ -1843,7 +1843,7 @@ mod tests {
         assert!(matches!(parse("rgb(from currentColor b g r)"), Some(CssColor::Expr(_))));
         assert_eq!(text("rgb(from currentColor b g r)"), "color(srgb 1 0 0)");
         assert_eq!(rgba("rgb(from currentColor b g r / 0.5)"), Color::rgba(255, 0, 0, 128));
-        assert_eq!(text("oklch(from rgb(from currentcolor b g r) l c h)"), "oklch(0.62796 0.25768 29.23388)");
+        assert_eq!(text("oklch(from rgb(from currentcolor b g r) l c h)"), "oklch(0.627955 0.257683 29.2339)");
         assert_eq!(rgba("color-mix(in srgb, currentColor, red)"), Color::rgb(128, 0, 128));
     }
 
@@ -1861,7 +1861,7 @@ mod tests {
         // A sum that is less than 100% makes the alpha smaller.
         assert_eq!(text("color-mix(in srgb, red 20%, blue 20%)"), "color(srgb 0.5 0 0.5 / 0.4)");
         // The colors have the alpha as a factor while they are mixed.
-        assert_eq!(text("color-mix(in srgb, rgb(255 0 0 / 0.5), blue)"), "color(srgb 0.33333 0 0.66667 / 0.75)");
+        assert_eq!(text("color-mix(in srgb, rgb(255 0 0 / 0.5), blue)"), "color(srgb 0.333333 0 0.666667 / 0.75)");
         assert_eq!(text("color-mix(in srgb, red, transparent)"), "color(srgb 1 0 0 / 0.5)");
         assert_eq!(text("color-mix(in srgb-linear, red, blue)"), "color(srgb-linear 0.5 0 0.5)");
         assert_eq!(text("color-mix(in lab, lab(50 20 -30), lab(70 -20 30))"), "lab(60 0 0)");
@@ -1924,7 +1924,6 @@ mod tests {
             "color-mix(in unknown, red, blue)",
             "color-mix(in srgb, red -10%, blue)",
             "color-mix(in srgb, red 150%, blue)",
-            "color-mix(in srgb, red 0%, blue 0%)",
             "color-mix(in srgb longer hue, red, blue)",
             "color-mix(in oklch longer, red, blue)",
             "color-mix(in srgb, red, blue, green)",
