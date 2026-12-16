@@ -109,15 +109,16 @@ fn length(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// last path. The other shapes have lengths that follow the layout.
 fn measured(vm: &mut Vm, el: NodeId) -> JsResult<Option<Rc<Measured>>> {
     let keeps = ["path", "polyline", "polygon"].iter().any(|name| is_svg(vm, el, name));
-    let version = vm.tree_version();
-    let kept = |c: &Core| c.svgs.borrow().measured.as_ref().filter(|m| (m.0, m.1) == (el, version)).map(|m| m.2.clone());
+    // After a collection, a new element can have the id of a freed one.
+    let state = (el, vm.tree_version(), vm.heap.gc_count);
+    let kept = |c: &Core| c.svgs.borrow().measured.as_ref().filter(|m| m.0 == state).map(|m| m.1.clone());
     if let Some(found) = with_core(vm, |_, c| kept(c)).flatten().filter(|_| keeps) {
         return Ok(Some(found));
     }
     let Some(lines) = with_geometry(vm, el, false, |g, _| Rc::new(g.measured()))? else { return Ok(None) };
     if keeps && lines.points() <= MAX_KEPT {
         let keep = lines.clone();
-        with_core(vm, |vm, c| c.svgs.borrow_mut().measured = Some((el, vm.tree_version(), keep)));
+        with_core(vm, |vm, c| c.svgs.borrow_mut().measured = Some(((el, vm.tree_version(), vm.heap.gc_count), keep)));
     }
     Ok(Some(lines))
 }

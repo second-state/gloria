@@ -931,8 +931,8 @@ pub struct Store {
     canvas_waiting: Vec<(u32, NodeId)>,
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
-    /// The lines of the last path that a script measured: its element and the version of the tree.
-    pub(crate) measured: Option<(NodeId, u64, Rc<super::geometry::Measured>)>,
+    /// The lines of the last path that a script measured: its element, the version of the tree, and the number of collections.
+    pub(crate) measured: Option<((NodeId, u64, usize), Rc<super::geometry::Measured>)>,
     /// The document of the last hit test: its element, the versions of the page, and the document.
     hit: Option<(NodeId, (u64, u64), HitDocument)>,
     ids: Ids,
