@@ -650,6 +650,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "The highlights of scripts"; tests: `crates/gloria/tests/highlights.rs`). A highlight has no style slot:
   `RuleSet::highlight` computes its style for the paint. New code that changes a style, a layout, or a range without
   a restyle or a layout calls `Core::highlights_changed`.
+- Downloads are done: the `download` attribute, `Content-Disposition`, and the types that the page cannot show
+  (`crates/gloria/src/download.rs`; `docs/browser-design.md`, section 12, "Downloads"; tests: `crates/gloria/tests/downloads.rs`).
+  Each file goes through `Page::give_download`: it checks the sandbox and the limit. A name for the host comes only
+  from `download::name_for`. A new field of the document that asks for a navigation goes into `page::Initiator`.
 - The icons, the theme color, and the manifest URL of a page are done for the host (`Page::page_info`, `request_icon`;
   `crates/gloria/src/icons.rs`; `docs/browser-design.md`, section 12, "The icons and the theme color"; tests:
   `crates/gloria/tests/icons.rs`). Code that asks if a document has all its resources calls `Core::loads_done`.

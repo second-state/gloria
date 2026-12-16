@@ -1044,7 +1044,9 @@ impl Page {
 | `TitleChanged { title }` | `Page::title` changed. | Show the title. |
 | `LoadFinished { url }` | The document, its style sheets, its images, and its scripts are complete. | End the progress. Run the connectivity probe (section 7). |
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
-| `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
+| `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `Download` and `NavigationAborted` follow. | Nothing, if the host handles `Download`. |
+| `Download(file)` | The page gives a file to the host. | Ask the user, then save the file (section 6.3). |
+| `DownloadBlocked { url, reason }` | The page gave no file: a sandboxed frame, or too many files. | Nothing, or tell the user. |
 | `PageInfoChanged` | The icons, the theme color, or the manifest of the page changed. | Call `page_info` (section 6.2). |
 | `IconLoaded { url, ok }` | The load of an icon ended. | Call `take_icon` if `ok` is true (section 6.2). |
 | `FindUpdated(result)` | The result of the text search changed in a `pump`. | Show the numbers (section 6.1). |
@@ -1126,6 +1128,31 @@ To show an icon:
 5. Call `take_icon(&url) -> Option<Image>`. The image has RGBA pixels that are not premultiplied. Scale it to the size of the place.
 
 A new document ends the load of an icon without an event.
+
+### 6.3 Downloads
+
+`PageEvent::Download` has a `Download`:
+
+- `file_name`: a name without a path. It is safe as the name of a file. Add a number if the file is there already.
+- `url`, `mime_type`, and `length`: `mime_type` is empty and `length` is `None` if the page does not know them.
+- `origin`: the origin of the document that asked. Show it to the user.
+- `user_action`: false if the page asked without an action of the user. Ask the user before you save such a file.
+- `data: Option<FileData>`: the bytes (`FileData::bytes`). Drop the value after you saved the file: the bytes of a `blob:` URL count
+  in the memory of the page.
+- `request: Option<Request>`: the request that gets the file.
+
+To save a file:
+
+1. Use `data` if it is there.
+2. If not, send `request` with your network. It has the cookies of the page. Follow the redirects.
+3. When the headers of the response come, call `file.name_of_response(&headers)`: the server can give another name.
+
+Only a large response of a POST request has a request with another method than GET. Ask the user before you send it: the
+server can do its action two times.
+
+The page does not decide if a type is dangerous. Do not open a file without a question, and do not make it executable.
+
+`Page::set_download_limit(limit)` sets the number of files for one action of the user (default 10). 0: no files.
 
 ## 7. How to know that a network login is done
 
@@ -1498,6 +1525,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
 | `drag_over`, `drag_leave`, `drop_content`, `DragContent`, `DropEffect` | New. An event for a drag that leaves the page can come. |
 | `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
+| `Download`, `FileData`, `set_download_limit` | New. `Download` can get fields. |
 | `page_info`, `request_icon`, `take_icon`, `PageInfo`, `PageIcon`, `IconKind` | New. The structures can get fields. |
 | `find`, `find_next`, `find_result`, `end_find`, `FindOptions`, `FindResult` | New. The two structures can get fields. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |

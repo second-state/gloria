@@ -4709,7 +4709,9 @@ pub enum PageEvent {
     TitleChanged { title: String },
     LoadFinished { url: String },
     LoadFailed { url: String, error: String },
-    UnsupportedContent { url: String, content_type: String },    // the host can download the URL
+    UnsupportedContent { url: String, content_type: String },    // `Download` follows, if the page permits it
+    Download(Box<Download>),                                     // a file for the host: the name, the type, and the bytes or the request
+    DownloadBlocked { url: String, reason: String },             // the sandbox, or too many files
     PageInfoChanged,                                             // read `page_info` again: the icons, the theme color, the manifest
     IconLoaded { url: String, ok: bool },                        // the end of `request_icon`
     FindUpdated(FindResult),                                     // the result of the text search changed (section 12, "The text search")
@@ -5530,7 +5532,7 @@ More rules:
   document has an opaque origin. Without `allow-scripts` the page runs no script of the document: no `script`
   element, no event handler attribute, and no `javascript:` URL. The page enforces `allow-forms`,
   `allow-modals` (also for the question of `beforeunload`), `allow-popups`, `allow-popups-to-escape-sandbox`,
-  `allow-top-navigation`, and `allow-top-navigation-by-user-activation`. A sandboxed document navigates only its
+  `allow-top-navigation`, `allow-top-navigation-by-user-activation`, and `allow-downloads`. A sandboxed document navigates only its
   own frame, the frames in it, and, with a token, the top frame. The frames in the frame get the same limits.
   `frames::frame_sandbox` is the one function that gives the flags of a new document of a frame: the attribute
   that the element has when the document comes, with the flags of the document around the frame. Each path that
@@ -7361,6 +7363,39 @@ in each worker, as it did for `digest`: the first use is the login page of a net
 The tests are the unit tests of `crypto/*.rs` (the official vectors, with their sources), `tests/subtle.rs`, the
 attack tests of `tests/subtle_security.rs`, and the tests of an independent review (`tests/subtle_review.rs`).
 
+### Downloads
+
+The page writes no file. `PageEvent::Download` gives a file to the host (`crates/gloria/src/download.rs`; tests:
+`crates/gloria/tests/downloads.rs` and the unit tests of the module). Three things make this event:
+
+- **A link with a `download` attribute** (`a`, `area`, and `a` of SVG) with a `data:` URL, with a `blob:` URL of the origin
+  of the document, or with a URL of this origin (`Page::download_link`). The page does not navigate. For another
+  origin the attribute has no effect, and the link navigates, as in Chrome.
+- **A response of a navigation with `Content-Disposition: attachment`**, or with a type that is not known. The parameter
+  `filename*` (RFC 8187) is better than `filename`. A value of `filename` can be UTF-8 bytes or the escapes of a URL.
+- **A response of a navigation that the page cannot show.** `UnsupportedContent` comes first.
+
+Rules:
+
+- The document stays, and the session history does not change. A navigation ends with `NavigationAborted`. The other
+  events of a navigation in a frame stay in the page, but `Download` goes to the host from each frame.
+- A response with a status of 400 or more is not a file. The header has no effect then.
+- **The bytes.** `data` has the bytes for `blob:`, for `data:`, and for the response of a form with POST. A second POST can
+  repeat an action of the server, so the page reads this response, up to 64 MiB. For a GET request the page stops the
+  load at the headers, and `request` has the URL, the cookies, and the headers for the request of the host.
+- **A `blob:` URL** gives its bytes at the time of the click (`Action::SaveBlob`): most pages revoke the URL after
+  `click()`. The host shares the bytes (`FileData`), and they stay in the Blob budget until the host drops them.
+- **The name** is never a path. `clean_name` replaces the characters of a path and the characters that Windows does not
+  permit. It removes each control character and each mark of the direction, so `gpj.exe` cannot look like another type. A name has at
+  most 200 bytes and keeps its extension. A name without an extension gets one for a type of the list in `extension_of`.
+- **The limit.** One action of the user permits 10 files (`Page::set_download_limit`). Without an action in the last 5
+  seconds, the page gives one file. Only an action of the user and `Page::navigate` start the count again, so a page
+  that navigates itself gets no more files.
+- **The sandbox.** A document without `allow-downloads` gets no file, and it cannot use the navigation of another frame
+  for it (`Asker::no_downloads`). `DownloadBlocked` gives the reason.
+
+Not done: the encoded words of RFC 2047 in `filename`, and a document from a `blob:` URL (a link without `download`).
+
 ### The icons and the theme color
 
 `Page::page_info` gives a host what the document of the top frame says about its look in the frame of a browser
@@ -7586,7 +7621,7 @@ Not implemented:
   pseudo-element (`::file-selector-button:hover`) does not parse, and the button has no transitions and no animations.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
-- `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
+- `target`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
 - Reload and history traversal of an entry that came from a POST send a GET. The values of a form are not restored.
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.

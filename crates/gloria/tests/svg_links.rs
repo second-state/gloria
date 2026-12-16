@@ -39,11 +39,15 @@ fn click(h: &mut Harness) {
 
 #[test]
 fn a_click_follows_the_link() {
-    for attributes in ["href=/next", "xlink:href=/next", "href=' /next\n' xlink:href=/other", "href=/next target=_self", "href=/next target=nobody", "href=/next download", "href=/next rel=noopener"] {
+    for attributes in ["href=/next", "xlink:href=/next", "href=' /next\n' xlink:href=/other", "href=/next target=_self", "href=/next target=nobody", "href=/next rel=noopener"] {
         let mut h = link(attributes);
         click(&mut h);
         assert_eq!(url(&mut h), format!("{ORIGIN}/next"), "{attributes}");
     }
+    // The link gives a file, as in HTML.
+    let mut h = link("href=/next download");
+    click(&mut h);
+    assert!(h.page.take_events().iter().any(|e| matches!(e, gloria::navigate::PageEvent::Download(d) if d.url.ends_with("/next"))));
     // `xlink:href` has no effect when `href` is there, also when `href` is empty. The empty URL is the page.
     for attributes in ["", "id=l", "href='' xlink:href=/next", "data-href=/next", "xlink:title=/next"] {
         let mut h = link(attributes);

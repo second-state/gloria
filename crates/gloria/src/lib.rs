@@ -19,6 +19,7 @@ pub mod direction;
 pub mod dom;
 mod editing;
 pub mod filter;
+pub mod download;
 pub mod find;
 pub mod font;
 pub mod forms;

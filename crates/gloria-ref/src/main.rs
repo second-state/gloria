@@ -15,10 +15,13 @@
 //! `--dark` states that the user prefers a dark color scheme (`Page::set_color_scheme`).
 //! `--touch` states a touch screen with 5 fingers (`Page::set_touch_points`): the page has `ontouchstart`, and the
 //! media feature `pointer` is `coarse`. The steps `tap`, `swipe`, and `touch` work with it and without it.
+//! `--downloads DIR` writes the files that the page gives to the host (`PageEvent::Download`) into a directory. A file
+//! that needs a request is not written: the command prints its name and its URL.
 //! `--cache` gives the page an HTTP cache in memory (`Page::set_http_cache`). Without it, each load is a request.
 //!
 //! `cargo run -p gloria-ref -- --replay acceptance-pages/NAME --settle 3000 --events --out page.png`
 
+use gloria::download::Download;
 use gloria::host::{Clock, Entropy, ManualClock, Network};
 use gloria::navigate::PageEvent;
 use gloria::page::{ColorScheme, Hosts, LogLevel, Page, Viewport};
@@ -27,7 +30,7 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--cache] [--touch] [--dark] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--downloads DIR] [--cache] [--touch] [--dark] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -40,6 +43,7 @@ fn main() -> ExitCode {
     let mut fonts: Vec<String> = Vec::new();
     let mut replay = None;
     let mut cache = false;
+    let mut downloads = None;
     let (mut touch, mut dark) = (false, false);
     let (mut settle_ms, mut time_limit, mut events) = (0.0f32, 0.0f32, false);
     let mut heap_limit = None;
@@ -84,6 +88,7 @@ fn main() -> ExitCode {
             },
             "--replay" => replay = args.next(),
             "--events" => events = true,
+            "--downloads" => downloads = args.next(),
             "--cache" => cache = true,
             "--touch" => touch = true,
             "--dark" => dark = true,
@@ -165,7 +170,7 @@ fn main() -> ExitCode {
             engine.set_clock(Box::new(ReplayClock::new(time, engine_clock.clone())));
         }
     }));
-    let mut record = Record { events, start: Instant::now(), limit: time_limit, log: replay_log, loaded: false, stopped: false, pumps: 0, clock_end: 0.0 };
+    let mut record = Record { events, start: Instant::now(), limit: time_limit, log: replay_log, loaded: false, stopped: false, pumps: 0, clock_end: 0.0, downloads };
     page.navigate(&url);
     record.load(&mut page, &clock, f64::from(settle_ms));
     if full {
@@ -218,6 +223,8 @@ struct Record {
     /// The number of calls of `Page::pump` in the load, and the time of the clock of the page at its end.
     pumps: u32,
     clock_end: f64,
+    /// The directory of `--downloads`.
+    downloads: Option<String>,
 }
 
 impl Record {
@@ -284,6 +291,11 @@ impl Record {
                 }
                 PageEvent::UnsupportedEncoding { url, encoding } => self.line(&["unsupported-encoding", &url, &encoding]),
                 PageEvent::UnsupportedContent { url, content_type } => self.line(&["unsupported-content", &url, &content_type]),
+                PageEvent::Download(file) => {
+                    self.line(&["download", &file.url, &file.file_name, &file.mime_type, &file.length.map_or(String::new(), |n| n.to_string())]);
+                    self.save(&file);
+                }
+                PageEvent::DownloadBlocked { url, reason } => self.line(&["download-blocked", &url, &reason]),
                 PageEvent::LoadFailed { url, error } => self.line(&["load-failed", &url, &error]),
                 PageEvent::NavigationStarted { url } => self.line(&["navigation", &url]),
                 PageEvent::OpenUrlRequest { url } => self.line(&["open-url", &url]),
@@ -306,6 +318,18 @@ impl Record {
             for (method, url) in log.take_missing() {
                 self.line(&["missing", &method, &url]);
             }
+        }
+    }
+
+    /// Writes a file into the directory of `--downloads`. A file with the name stays as it is.
+    fn save(&self, file: &Download) {
+        let Some(dir) = &self.downloads else { return };
+        let path = Path::new(dir).join(&file.file_name);
+        let Some(data) = &file.data else { return println!("download: {} needs the request {}", file.file_name, file.url) };
+        let written = std::fs::File::create_new(&path).and_then(|mut f| std::io::Write::write_all(&mut f, data.bytes()));
+        match written {
+            Ok(()) => println!("download: {} ({} bytes)", path.display(), data.bytes().len()),
+            Err(error) => eprintln!("{}: {error}", path.display()),
         }
     }
 

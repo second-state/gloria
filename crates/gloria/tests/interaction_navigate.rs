@@ -355,8 +355,11 @@ fn a_response_that_is_not_html_has_a_sensible_result() {
     h.page.navigate(&url("/file.zip"));
     h.settle();
     assert_eq!(h.page.url(), url("/data.json"));
+    let mut events = h.page.take_events();
+    let file = events.remove(2);
+    assert!(matches!(&file, PageEvent::Download(d) if d.file_name == "file.zip"), "{file:?}");
     assert_eq!(
-        h.page.take_events(),
+        events,
         [
             PageEvent::NavigationStarted { url: url("/file.zip") },
             PageEvent::UnsupportedContent { url: url("/file.zip"), content_type: "application/zip".to_string() },

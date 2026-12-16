@@ -606,6 +606,8 @@ pub(crate) struct Timer {
 pub(crate) enum Action {
     /// The activation behavior of an element that got a `click` event that no listener canceled.
     Activate(NodeId),
+    /// The activation behavior of a link with a `download` attribute and a `blob:` URL: the file is here already.
+    SaveBlob(Box<crate::download::BlobFile>),
     /// `showPicker()` of a control. The call used the action of the user.
     ShowPicker(NodeId),
     /// `form.submit()` (`request` is false) and `form.requestSubmit()`.
@@ -654,12 +656,14 @@ pub(crate) struct Sandbox {
     /// `allow-top-navigation`, and `allow-top-navigation-to-custom-protocols`. The document of a frame does not
     /// give a URL of another scheme to the host (`Page::hand_to_host`).
     pub custom_protocols: bool,
+    /// The document asks the host for no download: the attribute has no `allow-downloads`.
+    pub downloads: bool,
 }
 
 impl Sandbox {
     /// The flags with each limit on.
     pub(crate) fn all() -> Sandbox {
-        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true, custom_protocols: true }
+        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true, custom_protocols: true, downloads: true }
     }
 
     /// Reads the attribute. No attribute gives the limits of the frame around this frame.
@@ -678,6 +682,7 @@ impl Sandbox {
             popups: inherited.popups || !has("allow-popups"),
             popups_keep: inherited.popups_keep || !has("allow-popups-to-escape-sandbox"),
             custom_protocols: inherited.custom_protocols || !(has("allow-popups") || !top || has("allow-top-navigation-to-custom-protocols")),
+            downloads: inherited.downloads || !has("allow-downloads"),
         }
     }
 }
@@ -760,6 +765,22 @@ pub(crate) struct Asker {
     pub(crate) policy: crate::navigate::ReferrerPolicy,
     /// The Content Security Policies of the document. A document without a response gets a copy of them.
     pub(crate) csp: Rc<crate::csp::Policies>,
+    /// The sandbox of the document forbids a download (`Sandbox::downloads`).
+    pub(crate) no_downloads: bool,
+    /// The user did something in the document in the last time.
+    pub(crate) active: bool,
+}
+
+/// The document that asked for a navigation, for its request and for a download that it becomes.
+#[derive(Clone, Debug)]
+pub(crate) struct Initiator {
+    /// `Asker::url`.
+    pub(crate) url: String,
+    pub(crate) policy: crate::navigate::ReferrerPolicy,
+    /// The document has an opaque origin.
+    pub(crate) opaque: bool,
+    pub(crate) no_downloads: bool,
+    pub(crate) active: bool,
 }
 
 /// What a document without a response (`about:blank`, `about:srcdoc`, a `data:` URL) gets from the document that
@@ -772,6 +793,10 @@ pub(crate) struct Creator {
 }
 
 impl Asker {
+    pub(crate) fn initiator(&self) -> Initiator {
+        Initiator { url: self.url.clone(), policy: self.policy, opaque: matches!(self.origin, DocOrigin::Opaque(_)), no_downloads: self.no_downloads, active: self.active }
+    }
+
     pub(crate) fn creator(&self) -> Creator {
         Creator { origin: self.origin.clone(), origin_url: self.origin_url.clone(), csp: self.csp.clone() }
     }
@@ -3436,10 +3461,11 @@ pub struct Page {
     /// the URL that gives the origin. The new document gets this origin (`frames::doc_identity`). `None`: the
     /// attributes of the `iframe` element asked, and the document gets the origin of the document around it.
     pub(crate) about_asker: Option<Creator>,
-    /// The URL of the document that asked for the navigation that starts now (`Asker::url`). `None`: the
-    /// current document asked. With the URL: the referrer policy of the request, and true if the document has an
-    /// opaque origin.
-    pub(crate) nav_initiator: Option<(String, crate::navigate::ReferrerPolicy, bool)>,
+    /// The document that asked for the navigation that starts now. `None`: the current document asked.
+    pub(crate) nav_initiator: Option<Initiator>,
+    /// The number of the downloads since the last action of the user, and the limit (`Page::set_download_limit`).
+    pub(crate) downloads: u32,
+    pub(crate) download_limit: u32,
     /// The record of the navigation that starts now, if the `src` attribute of a frame started it.
     pub(crate) frame_timing: Option<crate::navigate::FrameTiming>,
     /// The records of such navigations that ended (true: with an error). The documents around the frames get them
@@ -3694,6 +3720,8 @@ impl Page {
             later: Vec::new(),
             about_asker: None,
             nav_initiator: None,
+            downloads: 0,
+            download_limit: crate::download::DEFAULT_LIMIT,
             frame_timing: None,
             frame_timings: Vec::new(),
             nav_policy: None,
@@ -4059,6 +4087,7 @@ impl Page {
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
                 Action::Activate(n) => self.activate(n),
+                Action::SaveBlob(file) => self.save_blob(*file),
                 Action::ShowPicker(n) => self.show_picker(n),
                 Action::Submit { form, submitter, request: true } => self.submit_form(form, submitter),
                 Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
@@ -4267,6 +4296,8 @@ impl Page {
     /// Starts the request for a document. The page changes when the response is complete.
     /// The page keeps its document and its other requests until then.
     pub fn navigate(&mut self, url: &str) {
+        // The user of the host asked.
+        self.downloads = 0;
         self.start_navigation(NavRequest::get(url));
     }
 
@@ -4284,7 +4315,7 @@ impl Page {
         }
         // The document around the frame asked (`Page::load_frame`), or the document of the frame.
         let (asker, own) = match (self.about_asker.clone(), self.nav_initiator.clone()) {
-            (Some(Creator { origin, origin_url, csp }), Some((url, policy, _))) => (Asker { doc: 0, origin, origin_url, url, policy, csp }, false),
+            (Some(Creator { origin, origin_url, csp }), Some(i)) => (Asker { doc: 0, origin, origin_url, url: i.url, policy: i.policy, csp, no_downloads: i.no_downloads, active: i.active }, false),
             _ => (self.asker(), true),
         };
         self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
@@ -4296,7 +4327,7 @@ impl Page {
         // The base URL of a document is not its identity: a `base` element sets it to each URL.
         let url = if self.c.url.starts_with("about:") { self.c.origin_url().to_string() } else { self.c.url.clone() };
         let policy = self.nav_policy.unwrap_or_else(|| self.c.policy(&self.dom));
-        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone() }
+        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone(), no_downloads: self.c.sandbox.downloads, active: self.user_active() }
     }
 
     pub(crate) fn run_later(&mut self) {
@@ -4314,10 +4345,9 @@ impl Page {
                     continue;
                 }
                 // The document of an `about:` URL gets the origin of the document that asked.
-                let opaque = matches!(asker.origin, DocOrigin::Opaque(_));
                 self.about_asker = Some(asker.creator());
                 // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
-                self.nav_initiator = Some((asker.url, asker.policy, opaque));
+                self.nav_initiator = Some(asker.initiator());
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
                 self.about_asker = None;
                 self.nav_initiator = None;
@@ -6177,7 +6207,7 @@ pub(crate) fn held_nodes(
                 held.push(*form);
                 held.extend(*submitter);
             }
-            Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close => {}
+            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close => {}
         }
     }
     held.extend(dynamic_scripts.iter().copied());

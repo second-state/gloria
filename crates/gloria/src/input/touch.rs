@@ -449,6 +449,7 @@ impl Page {
     /// The finger is an action of the user in its document and in each document around it.
     fn activate_frames(&mut self, frame: u32) {
         self.c.picker_spent = false;
+        self.downloads = 0;
         let now = self.c.hosts.clock.now();
         let mut cur = Some(frame);
         while let Some(id) = cur {

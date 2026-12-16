@@ -713,7 +713,7 @@
   });
   const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
   reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
-  reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });
+  reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', alt: 'str', coords: 'str', shape: 'str' });
   reflect('HTMLBaseElement', { href: 'url', target: 'str' });
   reflect('HTMLButtonElement', { type: ['enum', 'type', ['submit', 'reset', 'button'], 'submit'], name: 'str', value: 'str', disabled: 'bool', autofocus: 'bool' });
   reflect('HTMLFieldSetElement', { disabled: 'bool', name: 'str' });

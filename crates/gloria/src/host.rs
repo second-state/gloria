@@ -236,7 +236,7 @@ pub enum ResourceKind {
     Other,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     /// An absolute URL.
     pub url: String,

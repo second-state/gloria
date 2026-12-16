@@ -17,7 +17,9 @@ use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
 use crate::frames::HandOff;
 use crate::policy::potentially_trustworthy;
-use crate::page::{Core, DocOrigin, Load, LogLevel, Page, Pending};
+use crate::download::{name_for, Disposition, Download, FileData};
+use crate::net::mime::MimeType;
+use crate::page::{Core, DocOrigin, Initiator, Load, LogLevel, Page, Pending};
 use std::cell::{Ref, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -44,8 +46,14 @@ pub enum PageEvent {
     LoadFinished { url: String },
     /// The request for a document failed. The page shows an error page.
     LoadFailed { url: String, error: String },
-    /// The response is not a document that the page can show. The host can save it.
+    /// The response is not a document that the page can show. `Download` follows, if the page permits the download.
     UnsupportedContent { url: String, content_type: String },
+    /// The page asks the host to save a file: the user activated a link with a `download` attribute, a response has
+    /// `Content-Disposition: attachment`, or the page cannot show a response.
+    Download(Box<crate::download::Download>),
+    /// The page gave no `Download` for this URL: the sandbox of a frame does not allow it, or the page asked for
+    /// too many files after one action of the user (`Page::set_download_limit`).
+    DownloadBlocked { url: String, reason: String },
     /// The icons, the theme color, or the manifest of the page changed (`Page::page_info`).
     PageInfoChanged,
     /// The load of an icon ended (`Page::request_icon`). `ok`: `Page::take_icon` gives its image.
@@ -169,6 +177,11 @@ pub(crate) struct PendingNav {
     policy: ReferrerPolicy,
     /// True if the document that asked has an opaque origin (a sandboxed frame).
     opaque: bool,
+    /// The sandbox of the document that asked forbids a download, and the user did something in that document.
+    no_downloads: bool,
+    active: bool,
+    /// The response is a file for the host with more bytes than the page keeps.
+    too_large: bool,
     /// The value of `Sec-Fetch-Site` of the requests of the navigation until now.
     site: Relation,
     redirects: u32,
@@ -178,6 +191,37 @@ pub(crate) struct PendingNav {
     /// The document around the frame and the entry of its performance timeline, if the `src` attribute of the frame
     /// started the navigation. The document does not learn of the other navigations of the frame.
     timing: Option<FrameTiming>,
+}
+
+/// True for the types of the documents that the page parses. A response without a type is HTML.
+fn is_html_type(essence: &str) -> bool {
+    matches!(essence, "" | "text/html" | "application/xhtml+xml")
+}
+
+/// True for the types that the page shows as text.
+fn is_text_type(mime: &MimeType) -> bool {
+    mime.essence().starts_with("text/") || mime.is_json() || mime.is_javascript() || mime.is_xml()
+}
+
+impl PendingNav {
+    fn mime(&self) -> Option<MimeType> {
+        http::extract_mime_type(&header_values(&self.headers, "content-type"))
+    }
+
+    fn mime_type(&self) -> String {
+        self.mime().map(|m| m.essence()).unwrap_or_default()
+    }
+
+    /// The server asks for a download. An error response is not a file.
+    fn is_attachment(&self) -> bool {
+        self.status < 400 && header(&self.headers, "content-disposition").is_some_and(|h| Disposition::parse(h).attachment)
+    }
+
+    /// True if the response is a file for the host and not a document. The headers decide.
+    fn is_file(&self) -> bool {
+        let shows = |m: &MimeType| m.is_image() || is_html_type(&m.essence()) || is_text_type(m);
+        !matches!(self.status, 204 | 205) && (self.is_attachment() || (self.status < 400 && self.mime().is_some_and(|m| !shows(&m))))
+    }
 }
 
 /// The identity of a document (`Core::doc_id`), and the record of a request for it.
@@ -691,6 +735,11 @@ impl Core {
     }
 }
 
+/// The URL text and the `download` attribute of a link that gives a file.
+pub(crate) fn link_download(dom: &Dom, n: NodeId) -> Option<(&str, &str)> {
+    Some((link_href(dom, n)?, dom.attr(n, "download")?)).filter(|_| !crate::editing::is_editable(dom, n))
+}
+
 /// The URL text of a link: an `a` or an `area` element of HTML with `href`, or an `a` element of SVG with `href`
 /// or `xlink:href`. This is the one function that decides if an element is a link that the user follows.
 pub(crate) fn link_href(dom: &Dom, n: NodeId) -> Option<&str> {
@@ -961,7 +1010,7 @@ impl Page {
 
     /// The activation behavior of a link (`link_href`): the page navigates to the URL.
     /// The `target` attribute names the frame that navigates. A target that names no frame is this frame: the
-    /// page has one view. The `download` attribute is not read.
+    /// page has one view. A link with a `download` attribute gives a file to the host (`Page::download_link`).
     pub fn follow_link(&mut self, link: NodeId) {
         let Some(href) = link_href(&self.dom, link) else { return };
         let url = resolve(&self.c.base_url, crate::ascii::trim_c0_space(href));
@@ -969,6 +1018,12 @@ impl Page {
         // `rel=noreferrer` and the `referrerpolicy` attribute give the policy of this navigation.
         let no_referrer = self.dom.attr(link, "rel").is_some_and(|rel| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("noreferrer")));
         self.nav_policy = if no_referrer { Some(ReferrerPolicy::NoReferrer) } else { crate::page::element_policy(&self.dom, link) };
+        if let Some(name) = self.dom.attr(link, "download").map(str::to_string) {
+            if !self.nav.unloading && self.download_link(&url, &name, self.nav_policy) {
+                self.nav_policy = None;
+                return;
+            }
+        }
         self.navigate_target(&target, self.nav_request(&url));
         self.nav_policy = None;
     }
@@ -1067,10 +1122,7 @@ impl Page {
         // A document with the URL `about:blank` or `about:srcdoc` sends the URL of its parent as the referrer.
         // Another document can ask for the navigation (`Page::run_later`, `Page::load_frame`): the request is
         // a request of that document.
-        let (initiator, policy, opaque) = self.nav_initiator.take().unwrap_or_else(|| {
-            let me = self.asker();
-            (me.url, me.policy, matches!(me.origin, crate::page::DocOrigin::Opaque(_)))
-        });
+        let Initiator { url: initiator, policy, opaque, no_downloads, active } = self.nav_initiator.take().unwrap_or_else(|| self.asker().initiator());
         // A document without a response gets the origin and the policies of the document that asked. Without a
         // document that asked from outside (`Page::run_later`), this document asked.
         let local = matches!(scheme.as_deref(), Some("about" | "data"));
@@ -1078,7 +1130,7 @@ impl Page {
             self.about_asker = Some(self.asker().creator());
         }
         let first = request.url.clone();
-        let mut pending = PendingNav { id: RequestId(0), kind, request, first, initiator, policy, opaque, site: Relation::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new(), timing: self.frame_timing.take() };
+        let mut pending = PendingNav { id: RequestId(0), kind, request, first, initiator, policy, opaque, no_downloads, active, too_large: false, site: Relation::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new(), timing: self.frame_timing.take() };
         match scheme.as_deref() {
             Some("about") => {
                 pending.status = 200;
@@ -1150,10 +1202,8 @@ impl Page {
         }
     }
 
-    fn fetch_document(&mut self, mut pending: PendingNav) {
-        if !self.permitted(&mut pending) {
-            return;
-        }
+    /// The request of a navigation, with its headers and cookies of now.
+    fn document_request(&mut self, pending: &mut PendingNav) -> Request {
         let request = &pending.request;
         let mut headers = self.common_headers("text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/png,image/jpeg,*/*;q=0.8");
         let has_body = !request.method.eq_ignore_ascii_case("GET") && !request.method.eq_ignore_ascii_case("HEAD");
@@ -1195,14 +1245,22 @@ impl Page {
                 }
             }
         }
+        let body = if has_body { request.body.clone() } else { Vec::new() };
+        Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document }
+    }
+
+    fn fetch_document(&mut self, mut pending: PendingNav) {
+        if !self.permitted(&mut pending) {
+            return;
+        }
+        let network_request = self.document_request(&mut pending);
+        let request = &pending.request;
         let now = self.c.script_clock();
         if let Some((_, t)) = &mut pending.timing {
             t.request(&pending.request.url, pending.redirects > 0, now);
         }
         let id = self.c.new_request_id();
         pending.id = id;
-        let body = if has_body { request.body.clone() } else { Vec::new() };
-        let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
         self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false, timing: None });
         // The partition of the document of the top frame is its own origin. A reload validates the stored
@@ -1438,6 +1496,14 @@ impl Page {
                     None => {
                         pending.status = status;
                         pending.headers = headers;
+                        // The host sends the request of a file again, so the page does not read the response. The
+                        // page reads the response of a form: a second request can repeat an action of the server.
+                        if pending.request.method.eq_ignore_ascii_case("GET") && pending.is_file() {
+                            self.c.hosts.network.cancel(pending.id);
+                            self.c.loads.remove(&pending.id);
+                            self.end_frame_timing(&mut pending, false);
+                            return self.document_done(pending);
+                        }
                         self.nav.pending = Some(pending);
                     }
                 }
@@ -1446,6 +1512,13 @@ impl Page {
                 pending.data.extend_from_slice(&bytes);
                 if let Some((_, t)) = &mut pending.timing {
                     t.data(bytes.len());
+                }
+                if pending.data.len() > crate::download::MAX_RESPONSE_BYTES && pending.is_file() {
+                    self.c.hosts.network.cancel(pending.id);
+                    self.c.loads.remove(&pending.id);
+                    self.end_frame_timing(&mut pending, false);
+                    pending.too_large = true;
+                    return self.document_done(pending);
                 }
                 self.nav.pending = Some(pending);
             }
@@ -1466,6 +1539,35 @@ impl Page {
         self.frame_timings.extend(pending.timing.take().map(|(doc, t)| (doc, t, failed)));
     }
 
+    /// Gives the response of a navigation to the host as a file.
+    fn download_response(&mut self, pending: &mut PendingNav) {
+        let url = pending.request.url.clone();
+        let network = !url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        let mime_type = pending.mime_type();
+        let name = header(&pending.headers, "content-disposition").and_then(|h| Disposition::parse(h).file_name);
+        let keep = !pending.too_large && (!network || !pending.request.method.eq_ignore_ascii_case("GET"));
+        let data = keep.then(|| FileData::new(std::mem::take(&mut pending.data), None));
+        // The length of a response with `Content-Encoding` is not the length of the file.
+        let length = header(&pending.headers, "content-length").filter(|_| header(&pending.headers, "content-encoding").is_none()).and_then(|l| l.trim_ascii().parse().ok());
+        let origin = match Url::parse(&pending.initiator, None) {
+            _ if pending.opaque => "null".to_string(),
+            Ok(url) => url.origin().serialize(),
+            Err(_) => String::new(),
+        };
+        let allowed = !pending.no_downloads && !self.c.sandbox.downloads;
+        let download = Download {
+            file_name: name_for(name.as_deref(), &url, &mime_type),
+            mime_type,
+            length: data.as_ref().map(|d| d.bytes().len() as u64).or(length),
+            origin,
+            user_action: pending.active,
+            data,
+            request: network.then(|| self.document_request(pending)),
+            url,
+        };
+        self.give_download(download, allowed);
+    }
+
     /// Shows an error page for a navigation that has no response.
     fn fail_navigation(&mut self, mut pending: PendingNav, error: &str) {
         self.end_frame_timing(&mut pending, true);
@@ -1477,7 +1579,7 @@ impl Page {
     }
 
     /// Selects what the page shows for a complete response.
-    fn document_done(&mut self, pending: PendingNav) {
+    fn document_done(&mut self, mut pending: PendingNav) {
         let url = pending.request.url.clone();
         let status = pending.status;
         if matches!(status, 204 | 205) {
@@ -1492,6 +1594,16 @@ impl Page {
                 return self.block_frame(&url, reason);
             }
         }
+        if pending.is_file() {
+            let unknown = !pending.is_attachment();
+            let content_type = pending.mime_type();
+            if unknown {
+                self.events.push(PageEvent::UnsupportedContent { url: url.clone(), content_type });
+            }
+            self.download_response(&mut pending);
+            self.events.push(PageEvent::NavigationAborted { url });
+            return;
+        }
         self.nav.next_referrer = Url::parse(&url, None).ok().and_then(|target| referrer_with(&pending.initiator, &target, pending.policy)).unwrap_or_default();
         self.c.next_policy = ReferrerPolicy::from_headers(&pending.headers);
         let mime = http::extract_mime_type(&header_values(&pending.headers, "content-type"));
@@ -1499,8 +1611,8 @@ impl Page {
         let charset = mime.as_ref().and_then(|m| m.charset()).map(str::to_string);
         let data = &pending.data;
         let is_image = mime.as_ref().map_or(is_image_bytes(data), |m| m.is_image());
-        let is_html = essence.is_empty() || essence == "text/html" || essence == "application/xhtml+xml";
-        let is_text = essence.starts_with("text/") || mime.as_ref().is_some_and(|m| m.is_json() || m.is_javascript() || m.is_xml());
+        let is_html = is_html_type(&essence);
+        let is_text = mime.as_ref().is_some_and(is_text_type);
 
         let made = (status >= 400 && data.is_empty()) || is_image || !is_html;
         self.c.next_csp = Some(if made { csp.for_made_document() } else { csp });
