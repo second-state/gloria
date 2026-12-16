@@ -1,0 +1,33 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><div id=d></div>
+<script src=lib.js></script><script>
+test(() => {
+    const d = el('#d');
+    const names = ['mask-position', 'mask-size', 'mask-repeat', 'mask-origin', 'mask-clip', 'mask-composite', 'mask-mode', 'mask-image'];
+    for (const v of ['none', 'url(data:,a) center / cover', 'url(data:,a) 0 0 / 10px', 'url(data:,a)', 'linear-gradient(red, blue) left', 'url(data:,a) center', 'url(data:,a) top right', 'url(data:,a) right 5px bottom 10%',
+        'url(data:,a) 0% 0%', 'url(data:,a) 0 0', 'url(data:,a) left top', 'url(data:,a) 0% 0% / auto', 'url(data:,a) 0 0 / auto 5px', 'url(data:,a) 1px / contain no-repeat', 'url(data:,a) repeat-x', 'url(data:,a) round space',
+        'url(data:,a) repeat repeat', 'url(data:,a) padding-box', 'url(data:,a) border-box', 'url(data:,a) content-box no-clip', 'url(data:,a) no-clip', 'url(data:,a) content-box padding-box', 'url(data:,a) border-box content-box',
+        'url(data:,a) intersect luminance', 'url(data:,a) alpha add', 'none center', 'none, url(data:,a) center', 'url(data:,a) center / 50% auto, none', 'url(data:,a) 20% / 10px 20px no-repeat exclude', 'inherit', 'center', 'no-repeat']) {
+        for (const p of ['mask', '-webkit-mask', 'background']) {
+            if (p === 'background' && / (no-clip|intersect|alpha|20%)/.test(v)) continue;
+            if (p === '-webkit-mask' && v.includes('no-clip')) continue;
+            d.style.cssText = '';
+            d.style.setProperty(p, v);
+            const name = p === 'background' ? p : 'mask';
+            out(p, v, '=>', d.style.cssText, '|', d.style[name]);
+            if (p === 'mask') out('computed', getComputedStyle(d)[name].replace('rgba(0, 0, 0, 0) ', ''));
+        }
+        if (!/url|inherit|none/.test(v)) continue;
+        d.style.cssText = ''; d.style.mask = v;
+        out('longhands', names.map((n) => d.style.getPropertyValue(n)).join('; '), '|', names.map((n) => getComputedStyle(d).getPropertyValue(n)).join('; '));
+    }
+    d.style.cssText = 'mask: url(data:,a); mask-position: center'; out(d.style.cssText);
+    d.style.cssText = 'mask-image: url(data:,a), none; mask-position: center'; out(d.style.cssText, '|', d.style.mask);
+    for (const p of ['background-position', 'mask-position', 'object-position', 'perspective-origin']) {
+        for (const v of ['center', 'left', 'top', 'bottom', '3px', '10%', 'center top', 'top center', 'bottom left', 'center left', 'left center', 'right 3px', '3px bottom', 'right 5px bottom 3px', 'bottom 3px right 5px']) {
+            d.style.cssText = p + ':' + v; out(d.style.cssText, getComputedStyle(d).getPropertyValue(p));
+        }
+    }
+    for (const v of ['auto', 'auto auto', '1px', '1px auto', 'auto 1px', '1px 1px', 'cover', '10%, contain, 2px 3px']) { d.style.cssText = 'background-size:' + v; out(d.style.cssText, getComputedStyle(d).backgroundSize); }
+
+});
+</script>

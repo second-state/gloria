@@ -589,6 +589,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   has its static position from the alignment (`AbsPending::anchor`). After a change of this code, run
   `crates/gloria-ref/tests/flex_grid.rs`: it compares 297 cases with the rectangles of Chrome.
   To add a case, use `flex_grid.py` of that directory.
+- `crates/gloria-ref/tests/chrome/` has small pages whose scripts write rectangles and computed values as text.
+  `chrome_pages.rs` compares the text with the text of Chrome (`NAME.txt`, written by `chrome.py`). A new CSS feature
+  gets a page there.
 - The text properties are done: tab stops, `text-align-last`, `text-justify`, `hanging` and `each-line` of
   `text-indent`, `hyphenate-character`, `full-width`, `line-clamp` (`layout/clamp.rs`), and the thickness, the offset,
   the style, and the gaps of the decorations (`paint/decoration.rs`; `docs/browser-design.md`, section 6, "Inline

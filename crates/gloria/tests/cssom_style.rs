@@ -86,7 +86,7 @@ fn the_shorthands_of_a_style_attribute_serialize_from_the_longhands() {
         ("background: red", "background", "red"),
         ("background: none", "background", "none"),
         ("background: none", "background-color", "transparent"),
-        ("background: url(http://portal.test/a.png) no-repeat 1px 2px / 3px auto fixed content-box red", "background", "IMG 1px 2px / 3px no-repeat fixed content-box red"),
+        ("background: url(http://portal.test/a.png) no-repeat 1px 2px / 3px auto fixed content-box red", "background", "IMG 1px 2px / 3px auto no-repeat fixed content-box red"),
         ("background: url(http://portal.test/a.png), red none", "background", "IMG, red"),
         ("background: url(http://portal.test/a.png), red none", "background-image", "IMG, none"),
         ("background: left top / cover", "background", "left top / cover"),
@@ -278,7 +278,7 @@ fn a_computed_style_gives_each_longhand() {
     for (css, name, value) in [
         ("background: url(a.png) right 10px bottom 5px / 10px auto round space local content-box padding-box", "background-image", "IMG"),
         ("background: url(a.png) right 10px top 5px / 10px auto", "background-position", "calc(100% - 10px) 5px"),
-        ("background-size: 10px, cover, auto 5%", "background-size", "10px, cover, auto 5%"),
+        ("background-size: 10px, cover, auto 5%", "background-size", "10px auto, cover, auto 5%"),
         ("background-repeat: repeat-x, repeat-y, no-repeat, round space", "background-repeat", "repeat-x, repeat-y, no-repeat, round space"),
         ("background-origin: content-box", "background-origin", "content-box"),
         ("background-clip: padding-box, border-box", "background-clip", "padding-box, border-box"),

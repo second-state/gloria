@@ -270,8 +270,7 @@ through its host. An element that the page does not show gives its text content.
 - **The fragment of a URL** (`#id`, `:target`) finds only an element of the document tree.
 - **Limits.** The Tab order is the order of the flat tree: a `tabindex` larger than zero is not local to its
   shadow tree. `ElementInternals.shadowRoot` gives the shadow root also when a script attached it before the
-  element had its definition. `getComputedStyle` gives the style of `::before`, `::after`, and `::marker`; it ignores
-  each other pseudo-element argument. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
+  element had its definition. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
 
 ### The cost
 
@@ -1039,6 +1038,9 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 - `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
 - `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 
+**Comparison with Chrome.** `crates/gloria-ref/tests/chrome/` has small pages whose scripts write rectangles and computed
+values as lines of text. `chrome.py` writes the lines of Chrome, and `chrome_pages.rs` compares the lines of Gloria with them.
+
 Later rounds: `::first-line`.
 
 ### Container queries
@@ -1357,8 +1359,10 @@ stack.
 - The events go to the element. Their `pseudoElement` is `::before`, `::after`, or `::marker`, and it is the
   empty string for the element.
 - `getComputedStyle(element, '::before')` reads the slot of the pseudo-element (also `::after`, `::marker`, and
-  the forms with one colon). A pseudo-element without a box gives empty values. The used values of `width` and
-  `height` are not calculated for a pseudo-element.
+  the forms with one colon). A pseudo-element without a style slot gets its style in the call (`RuleSet::pseudo_style`):
+  the rules that match it, and the inherited values of the element. `width` and `height` are used values if the
+  pseudo-element has a box (`Boxes::of_pseudo`). The text of an argument that is not a pseudo-element gives
+  empty values, and an argument without a colon gives the style of the element.
 
 **Time.** The time of the effects is the time of the Clock at the last `Animator::tick`, with the precision of the
 times of scripts (`Core::script_clock`; section 9, "The precision of time"): a script reads the sample through the
@@ -6221,8 +6225,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
 - The other `::-webkit-scrollbar` pseudo-elements, the scroll bars of a `textarea`, `caret-shape`, and `resize` of an `iframe`.
-  `caret-color` and `scrollbar-color` have no transition. A positioned box in a scroll container that has no stacking context
-  is painted above the scroll bar of the container.
+  `caret-color` and `scrollbar-color` have no transition.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
 - `::first-line` and `::highlight()` (`CSS.supports` is false for them). `::marker` uses only the color, the font properties, and `content`.

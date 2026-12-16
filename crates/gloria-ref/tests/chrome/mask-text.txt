@@ -1,0 +1,220 @@
+mask none => mask: none; | none
+computed none
+-webkit-mask none => mask: none; | none
+background none => background: none; | none
+longhands 0% 0%; auto; repeat; border-box; border-box; add; match-source; none | 0% 0%; auto; repeat; border-box; border-box; add; match-source; none
+mask url(data:,a) center / cover => mask: url("data:,a") center center / cover; | url("data:,a") center center / cover
+computed url("data:,a") 50% 50% / cover
+-webkit-mask url(data:,a) center / cover => mask: url("data:,a") center center / cover; | url("data:,a") center center / cover
+background url(data:,a) center / cover => background: url("data:,a") center center / cover; | url("data:,a") center center / cover
+longhands center center; cover; repeat; border-box; border-box; add; match-source; url("data:,a") | 50% 50%; cover; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) 0 0 / 10px => mask: url("data:,a") 0px 0px / 10px auto; | url("data:,a") 0px 0px / 10px auto
+computed url("data:,a") 0px 0px / 10px auto
+-webkit-mask url(data:,a) 0 0 / 10px => mask: url("data:,a") 0px 0px / 10px auto; | url("data:,a") 0px 0px / 10px auto
+background url(data:,a) 0 0 / 10px => background: url("data:,a") 0px 0px / 10px auto; | url("data:,a") 0px 0px / 10px auto
+longhands 0px 0px; 10px auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0px 0px; 10px auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) => mask: url("data:,a"); | url("data:,a")
+computed url("data:,a")
+-webkit-mask url(data:,a) => mask: url("data:,a"); | url("data:,a")
+background url(data:,a) => background: url("data:,a"); | url("data:,a")
+longhands 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask linear-gradient(red, blue) left => mask: linear-gradient(red, blue) left center; | linear-gradient(red, blue) left center
+computed linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 0% 50%
+-webkit-mask linear-gradient(red, blue) left => mask: linear-gradient(red, blue) left center; | linear-gradient(red, blue) left center
+background linear-gradient(red, blue) left => background: linear-gradient(red, blue) left center; | linear-gradient(red, blue) left center
+mask url(data:,a) center => mask: url("data:,a") center center; | url("data:,a") center center
+computed url("data:,a") 50% 50%
+-webkit-mask url(data:,a) center => mask: url("data:,a") center center; | url("data:,a") center center
+background url(data:,a) center => background: url("data:,a") center center; | url("data:,a") center center
+longhands center center; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 50% 50%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) top right => mask: url("data:,a") right top; | url("data:,a") right top
+computed url("data:,a") 100% 0%
+-webkit-mask url(data:,a) top right => mask: url("data:,a") right top; | url("data:,a") right top
+background url(data:,a) top right => background: url("data:,a") right top; | url("data:,a") right top
+longhands right top; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 100% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) right 5px bottom 10% => mask: url("data:,a") right 5px bottom 10%; | url("data:,a") right 5px bottom 10%
+computed url("data:,a") calc(100% - 5px) 90%
+-webkit-mask url(data:,a) right 5px bottom 10% => mask: url("data:,a") right 5px bottom 10%; | url("data:,a") right 5px bottom 10%
+background url(data:,a) right 5px bottom 10% => background: url("data:,a") right 5px bottom 10%; | url("data:,a") right 5px bottom 10%
+longhands right 5px bottom 10%; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | calc(100% - 5px) 90%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) 0% 0% => mask: url("data:,a"); | url("data:,a")
+computed url("data:,a")
+-webkit-mask url(data:,a) 0% 0% => mask: url("data:,a"); | url("data:,a")
+background url(data:,a) 0% 0% => background: url("data:,a"); | url("data:,a")
+longhands 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) 0 0 => mask: url("data:,a") 0px 0px; | url("data:,a") 0px 0px
+computed url("data:,a") 0px 0px
+-webkit-mask url(data:,a) 0 0 => mask: url("data:,a") 0px 0px; | url("data:,a") 0px 0px
+background url(data:,a) 0 0 => background: url("data:,a") 0px 0px; | url("data:,a") 0px 0px
+longhands 0px 0px; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0px 0px; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) left top => mask: url("data:,a") left top; | url("data:,a") left top
+computed url("data:,a")
+-webkit-mask url(data:,a) left top => mask: url("data:,a") left top; | url("data:,a") left top
+background url(data:,a) left top => background: url("data:,a") left top; | url("data:,a") left top
+longhands left top; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) 0% 0% / auto => mask: url("data:,a"); | url("data:,a")
+computed url("data:,a")
+-webkit-mask url(data:,a) 0% 0% / auto => mask: url("data:,a"); | url("data:,a")
+background url(data:,a) 0% 0% / auto => background: url("data:,a"); | url("data:,a")
+longhands 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) 0 0 / auto 5px => mask: url("data:,a") 0px 0px / auto 5px; | url("data:,a") 0px 0px / auto 5px
+computed url("data:,a") 0px 0px / auto 5px
+-webkit-mask url(data:,a) 0 0 / auto 5px => mask: url("data:,a") 0px 0px / auto 5px; | url("data:,a") 0px 0px / auto 5px
+background url(data:,a) 0 0 / auto 5px => background: url("data:,a") 0px 0px / auto 5px; | url("data:,a") 0px 0px / auto 5px
+longhands 0px 0px; auto 5px; repeat; border-box; border-box; add; match-source; url("data:,a") | 0px 0px; auto 5px; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) 1px / contain no-repeat => mask: url("data:,a") 1px center / contain no-repeat; | url("data:,a") 1px center / contain no-repeat
+computed url("data:,a") 1px 50% / contain no-repeat
+-webkit-mask url(data:,a) 1px / contain no-repeat => mask: url("data:,a") 1px center / contain no-repeat; | url("data:,a") 1px center / contain no-repeat
+background url(data:,a) 1px / contain no-repeat => background: url("data:,a") 1px center / contain no-repeat; | url("data:,a") 1px center / contain no-repeat
+longhands 1px center; contain; no-repeat; border-box; border-box; add; match-source; url("data:,a") | 1px 50%; contain; no-repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) repeat-x => mask: url("data:,a") repeat-x; | url("data:,a") repeat-x
+computed url("data:,a") repeat-x
+-webkit-mask url(data:,a) repeat-x => mask: url("data:,a") repeat-x; | url("data:,a") repeat-x
+background url(data:,a) repeat-x => background: url("data:,a") repeat-x; | url("data:,a") repeat-x
+longhands 0% 0%; auto; repeat-x; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat-x; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) round space => mask: url("data:,a") round space; | url("data:,a") round space
+computed url("data:,a") round space
+-webkit-mask url(data:,a) round space => mask: url("data:,a") round space; | url("data:,a") round space
+background url(data:,a) round space => background: url("data:,a") round space; | url("data:,a") round space
+longhands 0% 0%; auto; round space; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; round space; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) repeat repeat => mask: url("data:,a"); | url("data:,a")
+computed url("data:,a")
+-webkit-mask url(data:,a) repeat repeat => mask: url("data:,a"); | url("data:,a")
+background url(data:,a) repeat repeat => background: url("data:,a"); | url("data:,a")
+longhands 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) padding-box => mask: url("data:,a") padding-box; | url("data:,a") padding-box
+computed url("data:,a") padding-box
+-webkit-mask url(data:,a) padding-box => mask: url("data:,a") padding-box; | url("data:,a") padding-box
+background url(data:,a) padding-box => background: url("data:,a") padding-box; | url("data:,a") padding-box
+longhands 0% 0%; auto; repeat; padding-box; padding-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; padding-box; padding-box; add; match-source; url("data:,a")
+mask url(data:,a) border-box => mask: url("data:,a"); | url("data:,a")
+computed url("data:,a")
+-webkit-mask url(data:,a) border-box => mask: url("data:,a"); | url("data:,a")
+background url(data:,a) border-box => background: url("data:,a") border-box; | url("data:,a") border-box
+longhands 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; add; match-source; url("data:,a")
+mask url(data:,a) content-box no-clip => mask: url("data:,a") content-box no-clip; | url("data:,a") content-box no-clip
+computed url("data:,a") content-box no-clip
+longhands 0% 0%; auto; repeat; content-box; no-clip; add; match-source; url("data:,a") | 0% 0%; auto; repeat; content-box; no-clip; add; match-source; url("data:,a")
+mask url(data:,a) no-clip => mask: url("data:,a") no-clip; | url("data:,a") no-clip
+computed url("data:,a") no-clip
+longhands 0% 0%; auto; repeat; border-box; no-clip; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; no-clip; add; match-source; url("data:,a")
+mask url(data:,a) content-box padding-box => mask: url("data:,a") content-box padding-box; | url("data:,a") content-box padding-box
+computed url("data:,a") content-box padding-box
+-webkit-mask url(data:,a) content-box padding-box => mask: url("data:,a") content-box padding-box; | url("data:,a") content-box padding-box
+background url(data:,a) content-box padding-box => background: url("data:,a") content-box padding-box; | url("data:,a") content-box padding-box
+longhands 0% 0%; auto; repeat; content-box; padding-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; content-box; padding-box; add; match-source; url("data:,a")
+mask url(data:,a) border-box content-box => mask: url("data:,a") border-box content-box; | url("data:,a") border-box content-box
+computed url("data:,a") border-box content-box
+-webkit-mask url(data:,a) border-box content-box => mask: url("data:,a") border-box content-box; | url("data:,a") border-box content-box
+background url(data:,a) border-box content-box => background: url("data:,a") border-box content-box; | url("data:,a") border-box content-box
+longhands 0% 0%; auto; repeat; border-box; content-box; add; match-source; url("data:,a") | 0% 0%; auto; repeat; border-box; content-box; add; match-source; url("data:,a")
+mask url(data:,a) intersect luminance => mask: url("data:,a") intersect luminance; | url("data:,a") intersect luminance
+computed url("data:,a") intersect luminance
+-webkit-mask url(data:,a) intersect luminance => mask: url("data:,a") intersect luminance; | url("data:,a") intersect luminance
+longhands 0% 0%; auto; repeat; border-box; border-box; intersect; luminance; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; intersect; luminance; url("data:,a")
+mask url(data:,a) alpha add => mask: url("data:,a") alpha; | url("data:,a") alpha
+computed url("data:,a") alpha
+-webkit-mask url(data:,a) alpha add => mask: url("data:,a") alpha; | url("data:,a") alpha
+longhands 0% 0%; auto; repeat; border-box; border-box; add; alpha; url("data:,a") | 0% 0%; auto; repeat; border-box; border-box; add; alpha; url("data:,a")
+mask none center => mask: center center; | center center
+computed 50% 50%
+-webkit-mask none center => mask: center center; | center center
+background none center => background: center center; | center center
+longhands center center; auto; repeat; border-box; border-box; add; match-source; none | 50% 50%; auto; repeat; border-box; border-box; add; match-source; none
+mask none, url(data:,a) center => mask: none, url("data:,a") center center; | none, url("data:,a") center center
+computed none, url("data:,a") 50% 50%
+-webkit-mask none, url(data:,a) center => mask: none, url("data:,a") center center; | none, url("data:,a") center center
+background none, url(data:,a) center => background: none, url("data:,a") center center; | none, url("data:,a") center center
+longhands 0% 0%, center center; auto, auto; repeat, repeat; border-box, border-box; border-box, border-box; add, add; match-source, match-source; none, url("data:,a") | 0% 0%, 50% 50%; auto, auto; repeat, repeat; border-box, border-box; border-box, border-box; add, add; match-source, match-source; none, url("data:,a")
+mask url(data:,a) center / 50% auto, none => mask: url("data:,a") center center / 50% auto, none; | url("data:,a") center center / 50% auto, none
+computed url("data:,a") 50% 50% / 50% auto, none
+-webkit-mask url(data:,a) center / 50% auto, none => mask: url("data:,a") center center / 50% auto, none; | url("data:,a") center center / 50% auto, none
+background url(data:,a) center / 50% auto, none => background: url("data:,a") center center / 50% auto, none; | url("data:,a") center center / 50% auto, none
+longhands center center, 0% 0%; 50% auto, auto; repeat, repeat; border-box, border-box; border-box, border-box; add, add; match-source, match-source; url("data:,a"), none | 50% 50%, 0% 0%; 50% auto, auto; repeat, repeat; border-box, border-box; border-box, border-box; add, add; match-source, match-source; url("data:,a"), none
+mask url(data:,a) 20% / 10px 20px no-repeat exclude => mask: url("data:,a") 20% center / 10px 20px no-repeat exclude; | url("data:,a") 20% center / 10px 20px no-repeat exclude
+computed url("data:,a") 20% 50% / 10px 20px no-repeat exclude
+-webkit-mask url(data:,a) 20% / 10px 20px no-repeat exclude => mask: url("data:,a") 20% center / 10px 20px no-repeat exclude; | url("data:,a") 20% center / 10px 20px no-repeat exclude
+longhands 20% center; 10px 20px; no-repeat; border-box; border-box; exclude; match-source; url("data:,a") | 20% 50%; 10px 20px; no-repeat; border-box; border-box; exclude; match-source; url("data:,a")
+mask inherit => mask: inherit; | inherit
+computed none
+-webkit-mask inherit => mask: inherit; | inherit
+background inherit => background: inherit; | inherit
+longhands inherit; inherit; inherit; inherit; inherit; inherit; inherit; inherit | 0% 0%; auto; repeat; border-box; border-box; add; match-source; none
+mask center => mask: center center; | center center
+computed 50% 50%
+-webkit-mask center => mask: center center; | center center
+background center => background: center center; | center center
+mask no-repeat => mask: no-repeat; | no-repeat
+computed no-repeat
+-webkit-mask no-repeat => mask: no-repeat; | no-repeat
+background no-repeat => background: no-repeat; | no-repeat
+mask: url("data:,a") center center;
+mask-image: url("data:,a"), none; mask-position: center center; | 
+background-position: center center; 50% 50%
+background-position: left center; 0% 50%
+background-position: center top; 50% 0%
+background-position: center bottom; 50% 100%
+background-position: 3px center; 3px 50%
+background-position: 10% center; 10% 50%
+background-position: center top; 50% 0%
+background-position: center top; 50% 0%
+background-position: left bottom; 0% 100%
+background-position: left center; 0% 50%
+background-position: left center; 0% 50%
+background-position: right 3px; 100% 3px
+background-position: 3px bottom; 3px 100%
+background-position: right 5px bottom 3px; calc(100% - 5px) calc(100% - 3px)
+background-position: right 5px bottom 3px; calc(100% - 5px) calc(100% - 3px)
+mask-position: center center; 50% 50%
+mask-position: left center; 0% 50%
+mask-position: center top; 50% 0%
+mask-position: center bottom; 50% 100%
+mask-position: 3px center; 3px 50%
+mask-position: 10% center; 10% 50%
+mask-position: center top; 50% 0%
+mask-position: center top; 50% 0%
+mask-position: left bottom; 0% 100%
+mask-position: left center; 0% 50%
+mask-position: left center; 0% 50%
+mask-position: right 3px; 100% 3px
+mask-position: 3px bottom; 3px 100%
+mask-position: right 5px bottom 3px; calc(100% - 5px) calc(100% - 3px)
+mask-position: right 5px bottom 3px; calc(100% - 5px) calc(100% - 3px)
+object-position: center center; 50% 50%
+object-position: left center; 0% 50%
+object-position: center top; 50% 0%
+object-position: center bottom; 50% 100%
+object-position: 3px center; 3px 50%
+object-position: 10% center; 10% 50%
+object-position: center top; 50% 0%
+object-position: center top; 50% 0%
+object-position: left bottom; 0% 100%
+object-position: left center; 0% 50%
+object-position: left center; 0% 50%
+object-position: right 3px; 100% 3px
+object-position: 3px bottom; 3px 100%
+object-position: right 5px bottom 3px; calc(100% - 5px) calc(100% - 3px)
+object-position: right 5px bottom 3px; calc(100% - 5px) calc(100% - 3px)
+perspective-origin: center center; 400px 0px
+perspective-origin: left center; 0px 0px
+perspective-origin: center top; 400px 0px
+perspective-origin: center bottom; 400px 0px
+perspective-origin: 3px center; 3px 0px
+perspective-origin: 10% center; 80px 0px
+perspective-origin: center top; 400px 0px
+perspective-origin: center top; 400px 0px
+perspective-origin: left bottom; 0px 0px
+perspective-origin: left center; 0px 0px
+perspective-origin: left center; 0px 0px
+perspective-origin: right 3px; 800px 3px
+perspective-origin: 3px bottom; 3px 0px
+perspective-origin: right 5px bottom 3px; 795px -3px
+perspective-origin: right 5px bottom 3px; 795px -3px
+background-size: auto; auto
+background-size: auto; auto
+background-size: 1px auto; 1px auto
+background-size: 1px auto; 1px auto
+background-size: auto 1px; auto 1px
+background-size: 1px 1px; 1px 1px
+background-size: cover; cover
+background-size: 10% auto, contain, 2px 3px; 10% auto, contain, 2px 3px
