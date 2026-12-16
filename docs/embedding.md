@@ -1114,7 +1114,7 @@ impl Page {
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `Download` and `NavigationAborted` follow. | Nothing, if the host handles `Download`. |
 | `Download(file)` | The page gives a file to the host. | Ask the user, then save the file (section 6.3). |
-| `DownloadBlocked { url, reason }` | The page gave no file: a sandboxed frame, or too many files. | Nothing, or tell the user. |
+| `DownloadBlocked { url, reason }` | The page gave no file: a sandboxed frame, too many files, or no memory. `url` has at most 2048 characters. | Nothing, or tell the user. |
 | `PrintRequested { origin }` | A script of a document of `origin` called `window.print()`. | Show your print window (section 6.5), or ignore it. |
 | `FullscreenRequested { origin }` | A script of a document of `origin` asks for the full screen. | Answer with `set_fullscreen` (section 6.4). |
 | `FullscreenEnded` | The page left the full screen. | Show the usual window (section 6.4). |
@@ -1180,6 +1180,8 @@ page.end_find(true);               // ends the search and selects the active mat
    `PageEvent::FindUpdated` gives each new result. The event also comes when the page changes.
 5. Call `end_find` when the user closes the find bar. A new document of the page ends the search too: `find_result` is then `None`.
 
+With very many matches, only the matches around the active one have a highlight.
+
 The numbers include the frames of other origins. Do not give them to a script.
 
 ### 6.2 The icons, the theme color, and the manifest
@@ -1190,6 +1192,9 @@ The numbers include the frames of other origins. Do not give them to a script.
   an icon has `/favicon.ico` of its server: this file can be missing.
 - `theme_color: Option<Color>`: the color for the frame of the browser.
 - `manifest: Option<String>`: the URL of the web app manifest. The host loads and reads it.
+
+A page selects these URLs. The scheme of each URL is `http`, `https`, `data`, or the scheme of the document. The page does
+not examine the manifest with its security policies. Load it without cookies, and only if its URL has `http` or `https`.
 
 To show an icon:
 
@@ -1209,14 +1214,15 @@ A new document ends the load of an icon without an event.
 - `url`, `mime_type`, and `length`: `mime_type` is empty and `length` is `None` if the page does not know them.
 - `origin`: the origin of the document that asked. Show it to the user.
 - `user_action`: false if the page asked without an action of the user. Ask the user before you save such a file.
-- `data: Option<FileData>`: the bytes (`FileData::bytes`). Drop the value after you saved the file: the bytes of a `blob:` URL count
-  in the memory of the page.
+- `data: Option<FileData>`: the bytes (`FileData::bytes`). Drop the value after you saved the file: the bytes count in the
+  Blob memory of the page (`Page::blob_memory`).
 - `request: Option<Request>`: the request that gets the file.
 
 To save a file:
 
 1. Use `data` if it is there.
-2. If not, send `request` with your network. It has the cookies of the page. Follow the redirects.
+2. If not, send `request` with your network. It has the cookies of the page for this URL. Follow the redirects, but do
+   not send the `Cookie` header to another origin.
 3. When the headers of the response come, call `file.name_of_response(&headers)`: the server can give another name.
 
 Only a large response of a POST request has a request with another method than GET. Ask the user before you send it: the
