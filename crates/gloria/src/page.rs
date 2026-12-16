@@ -2665,8 +2665,9 @@ impl Core {
 
     /// Makes the fragment tree for the styles of now. Returns false if it is current.
     fn layout_pass(&mut self, dom: &mut Dom, rules: &RuleSet, foreign: bool) -> bool {
-        // A scroll can take away the room of a position option.
-        self.layout_dirty |= self.has_anchors() && self.move_boxes(dom).1;
+        // A scroll can take away the room of a position option. A layout that is not current can have nodes that the
+        // collector freed: the pass does not read it.
+        self.layout_dirty = self.layout_dirty || (self.has_anchors() && self.move_boxes(dom).1);
         let laid_out = self.layout_dirty;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
         for _ in 0..3 {
