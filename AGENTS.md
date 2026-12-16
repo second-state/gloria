@@ -670,6 +670,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   with the scroll offset of its element: new code that reads the range of a fragment uses `paint::build::range_of`, and a
   native function that reads the offset of an element calls `Core::measure_text` first. A new place that paints a caret uses
   `ComputedStyle::caret_color`.
+- The scroll bars with a style of the page (`::-webkit-scrollbar` and its parts with their states) are done
+  (`crates/gloria/src/bars.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests:
+  `crates/gloria/tests/scrollbar_parts.rs`). They take space: `BoxFrag::border` has it, so code that paints a border or a
+  background reads `BoxFrag::own_border`. The styles of the parts have no slot (`bars::Look`). `::details-content` has a slot and a
+  box: code that needs the style that a node inherits asks `DomTree::details_content` first.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout

@@ -1,0 +1,95 @@
+ |  | 100 100 100 100 100 300 0 100px 100px 0px 0,0,50,300
+c |  | 90 100 100 100 90 300 0 90px 100px 0px 0,0,50,300
+c w |  | 90 92 100 100 300 300 0 90px 92px 0px 0,0,300,300
+c e |  | 90 92 100 100 95 300 0 90px 92px 0px 0,0,95,300
+c p |  | 90 100 100 100 90 300 0 90px 100px 0px 0,0,90,300
+c n |  | 100 100 100 100 100 100 0 100px 100px 0px 0,0,50,20
+c n w |  | 100 92 100 100 300 92 0 100px 92px 0px 0,0,300,20
+c m |  | 100 100 100 100 100 100 0 100px 100px 0px 0,0,50,95
+c m w |  | 90 92 100 100 300 95 0 90px 92px 0px 0,0,300,95
+t |  | 100 100 100 100 100 300 0 100px 100px 0px 0,0,50,300
+z |  | 100 100 100 100 100 300 0 100px 100px 0px 0,0,50,300
+x w |  | 90 84 100 100 300 300 0 90px 84px 0px 0,0,300,300
+a w |  | 84 84 100 100 300 300 0 84px 84px 0px 0,0,300,300
+o w |  | 100 84 100 100 300 300 0 100px 84px 0px 0,0,300,300
+l w |  | 88 91 100 100 300 300 0 88px 91px 0px 0,0,300,300
+h w |  | 100 100 100 100 300 300 0 100px 100px 0px 0,0,300,300
+q w |  | 100 84 100 100 300 300 0 100px 84px 0px 0,0,300,300
+c | overflow: scroll | 90 92 100 100 90 300 0 90px 92px 0px 0,0,50,300
+c n | overflow: scroll | 90 92 100 100 90 92 0 90px 92px 0px 0,0,50,20
+c w | overflow: scroll; direction: rtl | 90 92 100 100 300 300 10 90px 92px 0px -200,0,300,300
+c | overflow: hidden | 100 100 100 100 100 300 0 100px 100px 0px 0,0,50,300
+c | scrollbar-width: thin | 100 100 100 100 100 300 0 100px 100px 0px 0,0,50,300
+c | scrollbar-color: red blue | 100 100 100 100 100 300 0 100px 100px 0px 0,0,50,300
+c | scrollbar-width: none | 100 100 100 100 100 300 0 100px 100px 0px 0,0,50,300
+c n | overflow: scroll; padding: 5px; border: 2px solid | 100 102 114 114 100 102 2 90px 92px 2px 7,7,50,20
+c n | overflow: scroll; box-sizing: border-box; padding: 5px; border: 2px solid | 86 88 100 100 86 88 2 100px 100px 2px 7,7,50,20
+c w | width: max-content | 300 100 310 100 300 300 0 300px 100px 0px 0,0,300,300
+c | height: auto | 100 300 100 300 100 300 0 100px 300px 0px 0,0,50,300
+c | scrollbar-gutter: stable; height: 400px | 90 400 100 400 90 400 0 90px 400px 0px 0,0,50,300
+c | scrollbar-gutter: stable both-edges | 80 100 100 100 80 300 10 80px 100px 0px 10,0,50,300
+c | scrollbar-gutter: stable; overflow: hidden | 90 100 100 100 90 300 0 90px 100px 0px 0,0,50,300
+c | min-width: 150px | 140 100 150 100 140 300 0 140px 100px 0px 0,0,50,300
+c f |  | 90 100 100 100 90 300 0 90px 100px 0px 0,0,50,300
+c g |  | 90 100 100 100 90 300 0 90px 100px 0px 0,0,50,300
+c w | max-height: 60px; height: auto | 90 52 100 60 300 300 0 90px 52px 0px 0,0,300,300
+c p | width: auto | 790 100 800 100 790 300 0 790px 100px 0px 0,0,790,300
+nested 90 50 80
+abs 0,0,90,100
+range 250
+size 50 300 90 100
+size 50 50 100 100
+size 95 100 100 100
+size 95 101 90 92
+size 300 50 100 92
+size 50 95 100 100
+size 50 92 100 100
+class 100
+class 100
+::-webkit-scrollbar 10px rgba(0, 0, 0, 0) 0px inline
+::-webkit-scrollbar-thumb auto rgb(255, 0, 0) 3px inline
+::-webkit-scrollbar-thumb:hover    
+::-webkit-scrollbar-track auto rgba(0, 0, 0, 0) 0px inline
+::-webkit-resizer auto rgba(0, 0, 0, 0) 0px inline
+::-webkit-scrollbar-thumb:hover true
+::-webkit-scrollbar-thumb:active true
+::-webkit-scrollbar-thumb:horizontal true
+::-webkit-scrollbar-button:start:decrement true
+::-webkit-scrollbar-thumb:window-inactive true
+::-webkit-scrollbar-thumb:focus false
+::-webkit-scrollbar-thumb:enabled true
+::-webkit-scrollbar-thumb:disabled true
+::-webkit-scrollbar-button:single-button true
+::-webkit-scrollbar-button:double-button true
+::-webkit-scrollbar-track:no-button true
+::-webkit-scrollbar-corner:corner-present true
+::-webkit-scrollbar:vertical true
+::-webkit-scrollbar-thumb:not(:hover) true
+::-webkit-scrollbar-thumb:is(:hover, :active) true
+::-webkit-scrollbar-thumb:first-child false
+::-webkit-scrollbar-thumb:checked false
+::-webkit-scrollbar-thumb.a false
+::-webkit-resizer:hover true
+::placeholder:hover false
+::before:hover false
+::backdrop:hover false
+::marker:hover false
+::-webkit-scrollbar-thumb:hover:active true
+::-webkit-scrollbar-thumb:hover::before false
+::part(a):hover true
+::part(a):focus true
+::part(a):enabled true
+:start true
+:horizontal true
+:increment true
+:single-button true
+:corner-present true
+::-webkit-foo false
+::-webkit-scrollbar-foo false
+:hover::-webkit-scrollbar-thumb true
+::-webkit-scrollbar-track-piece true
+::-webkit-scrollbar-corner true
+.a::-webkit-scrollbar-thumb:hover:horizontal
+::-webkit-scrollbar-button:vertical:start:increment
+:horizontal
+0

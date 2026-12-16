@@ -92,6 +92,8 @@ dd { margin-inline-start: 40px; }
 summary { cursor: pointer; }
 details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+details::details-content { display: block; content-visibility: hidden; }
+details[open]::details-content { content-visibility: visible; }
 slot { display: contents; }
 
 hr { color: gray; border: 1px inset; margin-block: 0.5em; margin-inline: auto; overflow: hidden; }

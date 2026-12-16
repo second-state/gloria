@@ -2557,11 +2557,36 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   the root has `visible`).
 - A bar is 6 pixels thick, 2 pixels from the edge of the padding box, with round ends. The length of the thumb is
   the part of the content that shows (20 pixels or more), and its place is the scroll offset.
+- A page can give the bars its own style ("The scroll bars with a style of the page", below).
 - `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
   the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
   host that draws its own.
-- `scrollbar-color` gives the colors of the thumb and of the track. The track then shows also for `overflow: auto`. The
+- `scrollbar-color` gives the colors of the thumb and of the track. The track then shows also for `overflow: auto`. These
   bars take no space, so `scrollbar-gutter` has no effect on the layout.
+- **The scroll bars with a style of the page** (`crates/gloria/src/bars.rs`). A rule for `::-webkit-scrollbar` that matches an
+  element gives it scroll bars that take space, as in Chrome. `scrollbar-width` and `scrollbar-color` win over the rule.
+  - The thickness is the `width` (the vertical bar) or the `height` (the horizontal bar) of `::-webkit-scrollbar`, with its
+    limits. `auto` is 16 pixels, and a percentage is zero.
+  - The space is between the border and the padding. The box tree gives the box a derived style with the space in
+    `ComputedStyle::bars` (`DerivedPart::Bars`), and `border_widths` adds it. Thus the padding box, the percentages of the
+    children, and `clientWidth` do not have it. The paint of the border and of the background uses `BoxFrag::own_border`.
+  - The layout does not know the overflow before its end. `Core::layout_pass` reads the bars that show from the fragment
+    tree (`Bars::settle`) and runs the layout again if the space changed, at most 8 times (`bars::MAX_PASSES`). The two bars go
+    away together if the content fits without them. A bar that went away one time in an update stays when it comes back, so a
+    layout that does not settle ends.
+  - `scrollbar-gutter` reserves the space of these bars. `direction: rtl` puts the vertical bar at the left.
+  - The parts are `-button`, `-thumb`, `-track`, `-track-piece`, `-corner`, and `::-webkit-resizer`. The states after a part are
+    `:hover`, `:active`, `:enabled`, `:disabled`, `:horizontal`, `:vertical`, `:start`, `:end`, `:increment`, `:decrement`,
+    `:no-button`, and `:corner-present`. `:single-button`, `:double-button`, and `:window-inactive` parse and match no part: the bars
+    of the engine have no buttons of their own, and the host does not say if its window is active. A bar has the four buttons of
+    WebKit with `display: block`; the page selects them with the states.
+  - The styles of the parts have no style slot. The page makes them before a paint (`bars::Look`, `Core::show_bars`) and keeps
+    them while the styles and the states are the same. Their bytes count for the layout limit. The paint and the hit test
+    read one geometry (`styled_bars` in `paint/build/parts.rs`). A press on a button scrolls by 40 pixels.
+  - Not done: the bars of the viewport and of a text control take no space (Chrome gives them space). The parts have no
+    transitions, as in Chrome.
+  - The values are the values of Chrome (`crates/gloria-ref/tests/chrome/scrollbar-parts.html`). The tests of the paint and of
+    the input are in `crates/gloria/tests/scrollbar_parts.rs`.
 - The user drags the thumb, and a press on the track scrolls by 0.875 of the scrollport, as in Chrome
   (`input/parts.rs`). The margins of a bar are a part of it. The press gives `pointerdown` and `mousedown` to the
   element, and no `click`. It moves no focus and no selection, and a listener that cancels `mousedown` does not stop
@@ -7028,7 +7053,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- The other `::-webkit-scrollbar` pseudo-elements, `caret-shape`, and `resize` of an `iframe`.
+- `caret-shape` and `resize` of an `iframe`.
   `caret-color` and `scrollbar-color` have no transition.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
@@ -7908,11 +7933,14 @@ Implemented:
   type after the call, so the page examines the type again.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
   - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
-    children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
-    no pointer event, and cannot have the focus, because the hit test and `is_focusable` read the layout. The cascade
-    still gives that content its styles, so `getComputedStyle` shows the values of the rules. The standard uses a
-    shadow tree of the user agent with two slots and `content-visibility: hidden` for this. The engine does not
-    make this tree, and the result is the same for a page.
+    children (elements and text) are in a box with the style of `::details-content` (`Pseudo::DetailsContent`). The style sheet of
+    the engine gives that box `content-visibility: hidden` if the element is not open: then the children get no box. Content
+    without a box takes no space, gets no pointer event, and cannot have the focus, because the hit test and
+    `is_focusable` read the layout. The cascade still gives that content its styles, so `getComputedStyle` shows the values
+    of the rules. The children inherit from `::details-content` (`DomTree::details_content`). The box can have transitions and
+    animations (`animate::Part::DetailsContent`). The standard uses a shadow tree of the user agent for this, and the engine
+    does not make this tree. Not done: `::details-content:hover` and `::details-content::before`.
+    The tests are `crates/gloria/tests/scrollbar_parts.rs` and `crates/gloria-ref/tests/chrome/details-content.html`.
   - The marker: the first `summary` is a list item with `list-style: disclosure-closed inside`, or
     `disclosure-open` (the rules of the user agent). `list-style: none` and `display: block` of a page remove it.
   - An element without a `summary` child shows a summary of the user agent with the text "Details". That summary

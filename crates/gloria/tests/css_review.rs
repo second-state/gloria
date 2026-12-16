@@ -188,6 +188,9 @@ impl Random {
 }
 
 const RULES: &[&str] = &[
+    "@media all { .c { overflow: auto; max-height: 20px } .c::-webkit-scrollbar { width: 6px; height: 4px } .c::-webkit-scrollbar-thumb:hover { color: var(--z) } }",
+    "@media all { ::-webkit-scrollbar { width: var(--x) } .b { overflow: scroll; scrollbar-gutter: stable both-edges } }", "::details-content { color: var(--z); content-visibility: visible; padding: 2px }",
+    "@media all { .a::details-content { display: contents } [open]::details-content { display: flex; --y: 6 } }",
     "@container (width > 200px) { .a { color: red } p { padding: 1cqw } }", "@container n (width < 300px) { .b { --x: 3px } }", "@container style(--x: 2px) { .c { color: blue; .a { --y: 4 } } }",
     "@container style(--y > 3) { * { outline: 1px solid } }", "@container not style(--x) { .b { width: 50% } }", "@container (orientation: portrait) or (height > 40px) { .c::before { content: 'q'; width: 2cqh } }",
     "@property --x { syntax: '<length>'; inherits: false; initial-value: 1px }", "@property --y { syntax: '<number>'; inherits: true; initial-value: 2 }", "@property --x { syntax: '*'; inherits: true }", "@property --z { syntax: '<color>'; inherits: true; initial-value: green }",
@@ -207,7 +210,7 @@ fn random_changes_give_the_result_of_a_full_update() {
         let mut r = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut h = harness("<!DOCTYPE html><style id=st></style><body></body>");
         eval(&mut h, "var made = 0; const at = (root, i) => { const l = root.querySelectorAll('.n'); return l[i % l.length]; };
-          const build = (root, depth) => { for (let i = 0; i < 3; i++) { const e = document.createElement(['section', 'div', 'p', 'dialog', 'input', 'div'][(made * 7 + i) % 6]); made++; e.className = 'n ' + 'abcd'[made % 4]; if (e.localName === 'input') e.type = 'file'; else e.append('t'); if (made % 5 === 0) e.popover = 'auto'; root.append(e); if (depth > 0 && e.localName !== 'input') { if (made % 4 === 1 && ['div', 'section', 'p'].includes(e.localName)) { const s = e.attachShadow({ mode: 'open' }); s.innerHTML = '<style></style><slot></slot>'; build(s, depth - 1); hosts.push(s); } build(e, depth - 1); } } };
+          const build = (root, depth) => { for (let i = 0; i < 3; i++) { const e = document.createElement(['section', 'div', 'p', 'dialog', 'input', 'div', 'details'][(made * 7 + i) % 7]); made++; e.className = 'n ' + 'abcd'[made % 4]; if (e.localName === 'input') e.type = 'file'; else e.append('t'); if (made % 5 === 0) e.popover = 'auto'; root.append(e); if (depth > 0 && e.localName !== 'input') { if (made % 4 === 1 && ['div', 'section', 'p'].includes(e.localName)) { const s = e.attachShadow({ mode: 'open' }); s.innerHTML = '<style></style><slot></slot>'; build(s, depth - 1); hosts.push(s); } build(e, depth - 1); } } };
           var hosts = [document], loose = document.createElement('p'); build(document.body, 2); var sheets = () => hosts.map((h) => h.querySelector('style')?.sheet).filter((s) => s); const node = (a, b) => at(hosts[a % hosts.length], b) ?? loose; 0");
         let mut log: Vec<String> = Vec::new();
         for _ in 0..40 {
@@ -218,7 +221,7 @@ fn random_changes_give_the_result_of_a_full_update() {
                 4 => format!("{{ const s = sheets()[{a} % sheets().length]; if (s.cssRules.length) s.deleteRule({b} % s.cssRules.length) }}"),
                 5 | 6 => format!("node({a}, {b}).classList.toggle('{class}')"),
                 7 => format!("node({a}, {b}).style.setProperty('--{}', '{}')", ["x", "y", "z"][c % 3], ["2px", "4", "red", "", "var(--y)", "1em"][d % 6]),
-                8 => format!("{{ const e = node({a}, {b}); try {{ if (e.localName === 'dialog') e.open ? e.close() : {c} % 2 ? e.showModal() : e.show(); else if (e.popover) e.togglePopover(); }} catch {{}} }}"),
+                8 => format!("{{ const e = node({a}, {b}); try {{ if (e.localName === 'details') e.open = !e.open; else if (e.localName === 'dialog') e.open ? e.close() : {c} % 2 ? e.showModal() : e.show(); else if (e.popover) e.togglePopover(); }} catch {{}} }}"),
                 9 => format!("{{ const e = node({a}, {b}), t = node({c}, {d}); if (!e.contains(t) && !t.contains(e) && e.getRootNode() === t.getRootNode()) t.after(e); }}"),
                 10 => format!("{{ const e = node({a}, {b}); e.style.colorScheme = ['dark', 'light', ''][{c} % 3]; }}"),
                 11 => format!("{{ const e = node({a}, {b}); e.style.containerType = ['size', 'inline-size', 'normal', ''][{c} % 4]; e.style.width = ['', '150px', '350px', '10cqw'][{d} % 4]; }}"),

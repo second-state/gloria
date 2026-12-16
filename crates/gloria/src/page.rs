@@ -1000,6 +1000,8 @@ frame_core! {
     registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
     containers: crate::css::container::Containers = Default::default(),
+    bars: crate::bars::Bars = Default::default(),
+    looks: crate::bars::Looks = Default::default(),
     style_fonts: Rc<Vec<crate::font::LoadedFace>> = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
@@ -1438,6 +1440,9 @@ pub(crate) struct Core {
     scope_rules: Scopes,
     /// The sizes of the containers of the container queries, and the elements that read them.
     pub(crate) containers: crate::css::container::Containers,
+    /// The space of the scroll bars with a style of the page, and the styles of their parts (`crate::bars`).
+    pub(crate) bars: crate::bars::Bars,
+    pub(crate) looks: crate::bars::Looks,
     /// The fonts of the document at the last pass of the cascade for the full document.
     style_fonts: Rc<Vec<crate::font::LoadedFace>>,
     quirks_sheet: Option<Rc<Stylesheet>>,
@@ -1608,9 +1613,14 @@ struct PageResources<'a> {
     /// The rule set of the document and the rule sets of its shadow trees: they have the `@counter-style` rules.
     rules: &'a RuleSet,
     scopes: &'a Scopes,
+    bars: &'a HashMap<NodeId, crate::geom::Edges>,
 }
 
 impl Resources for PageResources<'_> {
+    fn bars(&self, node: NodeId) -> Option<crate::geom::Edges> {
+        if self.bars.is_empty() { None } else { self.bars.get(&node).copied() }
+    }
+
     fn counter_style(&self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::css::counter::CounterStyleRule>> {
         self.scopes.counter_style(self.rules, dom, node, name)
     }
@@ -2889,8 +2899,17 @@ impl Core {
         // A scroll can take away the room of a position option.
         self.layout_dirty |= self.has_anchors() && self.move_boxes(dom).1;
         let laid_out = self.layout_dirty;
+        // The scroll bars that take space (`crate::bars`): the layout runs again after a bar comes or goes.
+        let styled_bars = self.scrollbars && rules.has_bars(&self.scope_rules);
+        if !styled_bars && !self.bars.is_empty() {
+            self.bars = Default::default();
+        }
+        self.bars.begin();
+        let mut bar_passes = 0;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
-        for _ in 0..3 {
+        let mut passes = 0;
+        while passes < 3 + bar_passes {
+            passes += 1;
             if !self.layout_dirty {
                 break;
             }
@@ -2898,7 +2917,7 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             crate::layout::meter::begin(self.layout_held.room(foreign));
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules, bars: &self.bars.space };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
@@ -2929,6 +2948,10 @@ impl Core {
                 self.has_sticky = crate::layout::sticky::any(f);
                 let states = crate::layout::anchor::states(f);
                 self.new_anchors = Some(states).filter(|s| !s.is_empty() || !self.anchors.is_empty());
+                if styled_bars && bar_passes < crate::bars::MAX_PASSES && self.bars.settle(dom, f) {
+                    self.layout_dirty = true;
+                    bar_passes += 1;
+                }
             }
             self.load_used_fonts(dom);
         }
@@ -3188,6 +3211,55 @@ impl Core {
         self.highlights = Some((shown, charge));
     }
 
+    /// Makes the styles of the parts of the scroll bars (`crate::bars::Look`) current for the next paint.
+    fn show_bars(&mut self, dom: &mut Dom) {
+        let rules = self.rules.clone().filter(|r| self.scrollbars && r.has_bars(&self.scope_rules));
+        let (Some(rules), Some(root)) = (rules, self.current_fragment(dom)) else {
+            self.looks.clear();
+            return;
+        };
+        let wanted = crate::bars::wanted(dom, root, &self.text_ranges, self.scroll_range);
+        let (scopes, containers, fonts) = (&self.scope_rules, &mut self.containers, &self.hosts.text);
+        let mut looks = std::mem::take(&mut self.looks);
+        let made = looks.update(self.style_version, wanted, &mut |w, hot| {
+            let parent = dom.style(w.node)?.clone();
+            Some(rules.bar_styles(dom, scopes, Some(fonts), containers, w.node, &parent, |style| crate::bars::Look::new(dom, w, hot, style)))
+        });
+        let mut urls = Vec::new();
+        for style in made.iter().flat_map(|l| l.styles()) {
+            style.image_urls(&mut |u| urls.push(resolve(&self.base_url, u)));
+        }
+        dom.steps = dom.steps.saturating_add(made.len() as u64 * crate::bars::STYLES as u64 * STEPS_PER_STYLE);
+        if !made.is_empty() {
+            let foreign = crate::frames::foreign_core(dom, self);
+            looks.charge = None;
+            if looks.bytes() > self.layout_held.room(foreign) {
+                looks.clear();
+            }
+            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(), foreign));
+        }
+        self.looks = looks;
+        for url in urls {
+            self.load_image(&url, "css");
+        }
+    }
+
+    /// Sets the part of a scroll bar below the pointer (`at` is 0) or the part that the user holds (`at` is 1).
+    pub(crate) fn set_hot_bar(&mut self, at: usize, part: Option<crate::bars::Hot>) {
+        if self.looks.hot[at] != part {
+            self.looks.hot[at] = part;
+            self.mark_paint();
+        }
+    }
+
+    /// The style of a part of a scroll bar for a script.
+    pub(crate) fn bar_style(&mut self, dom: &Dom, node: NodeId, piece: crate::bars::Piece) -> Option<Rc<crate::style::ComputedStyle>> {
+        let rules = self.rules.clone()?;
+        let parent = self.style_of(dom, node)?;
+        let own = rules.bar_styles(dom, &self.scope_rules, Some(&self.hosts.text), &mut self.containers, node, &parent, |style| style(piece, 0));
+        own.or_else(|| self.pseudo_style(dom, node, None))
+    }
+
     /// The highlights at a point of the viewport (`highlight::at_point`). `roots` has the trees whose text counts.
     pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> (Vec<(usize, Vec<usize>)>, u64) {
         self.update_sticky(dom);
@@ -3254,6 +3326,7 @@ impl Core {
             frames: &HashMap::new(),
             scrollbars,
             selection: &Default::default(),
+            looks: &self.looks,
             highlights: None,
             finds: None,
         };
@@ -3740,6 +3813,8 @@ impl Page {
             registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
             containers: Default::default(),
+            bars: Default::default(),
+            looks: Default::default(),
             style_fonts: Default::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
@@ -3885,6 +3960,8 @@ impl Page {
     pub fn set_scrollbars(&mut self, on: bool) {
         if self.c.scrollbars != on {
             self.c.scrollbars = on;
+            // A scroll bar with a style of the page takes space.
+            self.c.layout_dirty = true;
             self.c.mark_paint();
         }
     }
@@ -5648,6 +5725,7 @@ impl Page {
         self.c.control_items = self.paint_controls();
         let selection = self.paint_selection();
         self.c.show_highlights(&self.dom);
+        self.c.show_bars(&mut self.dom);
         let frames = self.child_lists();
         let top = self.frame == 0;
         // The items of this document are in the list of this frame, in the copy that the frame of the parent
@@ -5710,6 +5788,7 @@ impl Page {
                     frames: &frames,
                     scrollbars: core.scrollbars,
                     selection: &selection,
+                    looks: &core.looks,
                     highlights: core.highlights.as_ref().map(|h| &h.0),
                     finds: core.find.as_ref().and_then(|f| f.marks(find_key)),
                 };

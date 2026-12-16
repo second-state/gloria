@@ -194,7 +194,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
         // The flex base size, if it does not come from the content and does not need the size of the container.
         let basis = match &c.style.flex_basis {
             _ if !row => None,
-            Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(&c.style, lp.px.max(0.0), dims.bp_h())),
+            Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::inner_width(&c.style, lp.px.max(0.0), &dims)),
             Size::Auto | Size::Lp(_) | Size::Stretch => None,
             _ if matches!(c.kind, BoxKind::Replaced(_)) => None,
             kw => Some(cx.keyword_width(c, kw, f32::INFINITY, 0.0, &dims)),
@@ -315,7 +315,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         };
         let bp_main = if row { idims.bp_h() } else { idims.bp_v() };
         let to_content = |v: f32| match cs.box_sizing {
-            BoxSizing::ContentBox => v,
+            BoxSizing::ContentBox => LayoutCx::without_bars(v, if row { cs.bars.horizontal() } else { cs.bars.vertical() }),
             BoxSizing::BorderBox => (v - bp_main).max(0.0),
         };
         // `stretch`: the margin box has the main size of the container. `None` without a definite main size.

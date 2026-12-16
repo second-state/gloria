@@ -9,6 +9,7 @@ use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{take_font_read, CssColor, Ctx, FontParts, NORMAL_LINE_HEIGHT};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
+use crate::bars::{state, Piece};
 use crate::animate::{longhands_of, Animator, CustomValue, Important, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::geom::Color;
@@ -36,6 +37,8 @@ struct Rule {
     pseudo: Option<Pseudo>,
     /// The name of `::highlight(name)`.
     highlight: Option<select::Ident>,
+    /// The part of a scroll bar.
+    piece: Option<Piece>,
     specificity: u32,
     /// The number of the rule in cascade order. All selectors of one rule have the same number.
     order: u32,
@@ -669,6 +672,10 @@ impl RuleSet {
                             Some(select::PseudoElement::Highlight(name)) => Some(name.clone()),
                             _ => None,
                         },
+                        piece: match selector.pseudo_element() {
+                            Some(select::PseudoElement::Bar(piece)) => Some(*piece),
+                            _ => None,
+                        },
                         specificity: rule.weights.as_ref().map_or_else(|| selector.specificity(), |w| w[i]),
                         order,
                         layer: layer_of(rule.layer),
@@ -853,6 +860,7 @@ impl RuleSet {
             has_starting,
             starting: false,
             highlight: None,
+            piece: Piece::Bar,
             animator,
             scopes: &scopes.sets,
             shadow: dom.has_shadow_trees(),
@@ -978,6 +986,41 @@ impl RuleSet {
             fix_display(&mut style, false, Some(parent.display));
         }
         style
+    }
+
+    /// Calls `f` with a function that gives the style of a part of the scroll bars of an element in a state, or `None` if
+    /// no rule matches (`crate::bars`). The styles of the document are current, and `parent` is the style of the element.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bar_styles<R>(
+        &self,
+        dom: &Dom,
+        scopes: &Scopes,
+        fonts: Fonts,
+        containers: &mut Containers,
+        node: NodeId,
+        parent: &Rc<ComputedStyle>,
+        f: impl FnOnce(&mut dyn FnMut(Piece, u16) -> Option<Rc<ComputedStyle>>) -> R,
+    ) -> R {
+        let mut cx = self.context(dom, scopes, fonts, None, containers, None);
+        cx.set_root(dom.root_element().and_then(|r| dom.style(r)));
+        cx.matcher.set_ancestors(dom, node);
+        cx.set_levels(dom, node);
+        if cx.levels.on {
+            cx.push_level(node, parent);
+        }
+        f(&mut |piece, states| {
+            (cx.piece, cx.matcher.part) = (piece, states);
+            let decls = cx.collect(dom, node, Some(Pseudo::Scrollbar));
+            let style = (!decls.is_empty()).then(|| Rc::new(cx.compute(&decls, parent, false)));
+            cx.recycle(decls);
+            style
+        })
+    }
+
+    /// True if a rule of the document or of a shadow tree has `::-webkit-scrollbar` or a part of it.
+    pub(crate) fn has_bars(&self, scopes: &Scopes) -> bool {
+        let at = Pseudo::Scrollbar as usize;
+        self.has_pseudo[at] || scopes.sets.values().any(|s| s.has_pseudo[at])
     }
 
     /// True if a rule of the document or of a shadow tree has `::highlight()`.
@@ -1106,7 +1149,10 @@ impl RuleSet {
             cx.matcher.set_ancestors(dom, node);
             cx.set_levels(dom, node);
             match parent {
-                Some((display, style)) => cx.style_element(dom, node, &style, Some(display), false),
+                Some((display, style)) => match dom.details_content(node).cloned() {
+                    Some(content) => cx.style_element(dom, node, &content, Some(if content.display == Display::Contents { display } else { content.display }), false),
+                    None => cx.style_element(dom, node, &style, Some(display), false),
+                },
                 None if node == root => cx.style_element(dom, node, &initial, None, false),
                 // The parent has no box.
                 None => cx.clear(dom, node, true),
@@ -1184,9 +1230,11 @@ struct Cx<'a> {
     has_pseudo: [bool; Pseudo::COUNT],
     /// True if a rule set has a rule in an `@starting-style` rule.
     has_starting: bool,
-    /// The cascade collects the declarations of the starting style now: the rules in `@starting-style` apply.
     /// The name of the highlight whose style the pass computes.
     highlight: Option<&'a select::Ident>,
+    /// The part of a scroll bar whose rules the pass looks for. Its states are in `Matcher::part`.
+    piece: Piece,
+    /// The cascade collects the declarations of the starting style now: the rules in `@starting-style` apply.
     starting: bool,
     /// The shadow root of the tree of the element that the pass computes now, and the shadow root of the element.
     /// `@keyframes` rules of these trees come before the rules of the document.
@@ -1404,7 +1452,7 @@ impl<'a> Cx<'a> {
     /// Adds the style of an element whose parent has a style in `known` or in its slot. The matcher has the
     /// ancestors. False: the parent has no style.
     fn hidden_style(&mut self, dom: &Dom, node: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> bool {
-        let parent = dom.flat_parent_element(node).and_then(|p| known.get(&p).or_else(|| dom.style(p)).cloned());
+        let parent = dom.flat_parent_element(node).and_then(|p| known.get(&p).or_else(|| dom.details_content(node)).or_else(|| dom.style(p)).cloned());
         let Some(parent) = parent else { return false };
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, &parent, false);
@@ -1456,10 +1504,15 @@ impl<'a> Cx<'a> {
         }
         // An element with `display: contents` has no box: its children are the children of the box above it
         // (a child of such an element in a flex or grid container is a flex item or a grid item).
-        let display = if style.display == Display::Contents { parent_display } else { Some(style.display) };
+        let display_in = |s: &ComputedStyle, above| if s.display == Display::Contents { above } else { Some(s.display) };
+        let display = display_in(&style, parent_display);
+        let content = dom.pseudo_style(node, Pseudo::DetailsContent).cloned();
         self.matcher.enter(dom, node);
         for c in children {
-            self.style_element(dom, c, &style, display, all);
+            match content.as_ref().filter(|_| !crate::input::focus::is_details_summary(dom, c)) {
+                Some(content) => self.style_element(dom, c, content, display_in(content, display), all),
+                None => self.style_element(dom, c, &style, display, all),
+            }
         }
         self.matcher.leave(dom, node);
     }
@@ -1610,7 +1663,7 @@ impl<'a> Cx<'a> {
         }
         let mut pseudo_changed = false;
         let mut pseudo_paint = Vec::new();
-        // The style of the first line, and true if the children must read it again.
+        // The style of the first line, and true if the children must read it, or the style of `::details-content`, again.
         let mut line = None;
         let mut line_changed = false;
         if self.has_pseudo[Pseudo::FirstLine as usize] || dom.pseudo_style(node, Pseudo::FirstLine).is_some() {
@@ -1630,11 +1683,15 @@ impl<'a> Cx<'a> {
             Pseudo::Selection,
             Pseudo::FirstLetter,
             Pseudo::Scrollbar,
+            Pseudo::ScrollbarH,
             Pseudo::Backdrop,
             Pseudo::FileButton,
+            Pseudo::DetailsContent,
         ] {
+            // The rules of the two scroll bars are the same: the state is different.
+            let rules_of = if pseudo == Pseudo::ScrollbarH { Pseudo::Scrollbar } else { pseudo };
             // Each pseudo-element has a style only on the boxes that use it.
-            let wanted = self.has_pseudo[pseudo as usize]
+            let wanted = self.has_pseudo[rules_of as usize]
                 && match pseudo {
                     Pseudo::Before | Pseudo::After => style.display != Display::None,
                     Pseudo::Marker => style.display == Display::ListItem,
@@ -1642,7 +1699,8 @@ impl<'a> Cx<'a> {
                     // The selected text of each element can have the style.
                     Pseudo::Selection => true,
                     Pseudo::FirstLetter => block_container,
-                    Pseudo::Scrollbar => scrolls,
+                    Pseudo::Scrollbar | Pseudo::ScrollbarH => scrolls,
+                    Pseudo::DetailsContent => style.display != Display::None && dom.is_html(node, "details"),
                     Pseudo::Backdrop => top && style.display != Display::None,
                     Pseudo::FileButton => text_control && dom.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("file")),
                     // `first_line` makes these styles.
@@ -1654,7 +1712,14 @@ impl<'a> Cx<'a> {
             let mut on_line = None;
             let mut decls = Vec::new();
             if wanted {
-                decls = self.collect(dom, node, Some(pseudo));
+                self.matcher.part = 0;
+                decls = self.collect(dom, node, Some(rules_of));
+                // As in Chrome, a rule for `::-webkit-scrollbar` without a state must match.
+                if rules_of == Pseudo::Scrollbar && !decls.is_empty() {
+                    self.recycle(decls);
+                    self.matcher.part = if pseudo == Pseudo::ScrollbarH { state::HORIZONTAL } else { state::VERTICAL };
+                    decls = self.collect(dom, node, Some(rules_of));
+                }
                 if !decls.is_empty() {
                     let mut ps = self.compute(&decls, &style, false);
                     match pseudo {
@@ -1665,6 +1730,12 @@ impl<'a> Cx<'a> {
                                 ps.fix_overflow();
                                 slot = Some(Rc::new(ps));
                             }
+                        }
+                        Pseudo::DetailsContent => {
+                            fix_display(&mut ps, false, Some(style.display));
+                            ps.note_parent(&style);
+                            ps.fix_overflow();
+                            slot = Some(Rc::new(ps));
                         }
                         Pseudo::FirstLetter => {
                             // The box of the first letter is an inline box or a float.
@@ -1753,6 +1824,9 @@ impl<'a> Cx<'a> {
             if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
                 crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
             }
+            if pseudo == Pseudo::DetailsContent {
+                line_changed |= dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref();
+            }
             if self.partial.is_none() {
                 dom.set_pseudo_style(node, pseudo, slot);
             } else if dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref() {
@@ -1760,7 +1834,7 @@ impl<'a> Cx<'a> {
                 // get a new style without a layout. The other pseudo-elements have styles that the tree builder
                 // made from the slot.
                 match (dom.pseudo_style(node, pseudo), &slot) {
-                    (Some(old), Some(new)) if matches!(pseudo, Pseudo::Before | Pseudo::After | Pseudo::Backdrop) && old.same_layout(new) => pseudo_paint.push((old.clone(), new.clone())),
+                    (Some(old), Some(new)) if matches!(pseudo, Pseudo::Before | Pseudo::After | Pseudo::Backdrop | Pseudo::DetailsContent) && old.same_layout(new) => pseudo_paint.push((old.clone(), new.clone())),
                     _ => pseudo_changed = true,
                 }
                 dom.set_pseudo_style(node, pseudo, slot);
@@ -2009,6 +2083,9 @@ impl<'a> Cx<'a> {
                 continue;
             }
             if rule.highlight.is_some() && rule.highlight.as_ref() != self.highlight {
+                continue;
+            }
+            if rule.piece.is_some_and(|p| p != self.piece) {
                 continue;
             }
             let proximity = match &rule.scope {

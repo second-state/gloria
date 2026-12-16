@@ -1343,6 +1343,7 @@ pub(crate) enum Part {
     Before,
     After,
     Backdrop,
+    DetailsContent,
     /// A pseudo-element that has no effects in the engine (`::first-letter`, for example). An effect for it has
     /// its timing, and it shows nothing.
     Other,
@@ -1350,7 +1351,7 @@ pub(crate) enum Part {
 
 impl Part {
     /// The parts that have a style slot.
-    const STYLED: [Part; 5] = [Part::Element, Part::Marker, Part::Before, Part::After, Part::Backdrop];
+    const STYLED: [Part; 6] = [Part::Element, Part::Marker, Part::Before, Part::After, Part::Backdrop, Part::DetailsContent];
 
     pub(crate) fn of(pseudo: Pseudo) -> Part {
         match pseudo {
@@ -1358,6 +1359,7 @@ impl Part {
             Pseudo::Before => Part::Before,
             Pseudo::After => Part::After,
             Pseudo::Backdrop => Part::Backdrop,
+            Pseudo::DetailsContent => Part::DetailsContent,
             _ => Part::Other,
         }
     }
@@ -1368,6 +1370,7 @@ impl Part {
             Part::Before => Some(Pseudo::Before),
             Part::After => Some(Pseudo::After),
             Part::Backdrop => Some(Pseudo::Backdrop),
+            Part::DetailsContent => Some(Pseudo::DetailsContent),
             Part::Element | Part::Other => None,
         }
     }
@@ -1388,6 +1391,7 @@ impl Part {
             Part::Before => "::before",
             Part::After => "::after",
             Part::Backdrop => "::backdrop",
+            Part::DetailsContent => "::details-content",
             Part::Element | Part::Other => "",
         }
     }

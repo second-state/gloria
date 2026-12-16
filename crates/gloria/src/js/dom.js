@@ -515,14 +515,14 @@
     const r = $.rect(el);
     if (r[6] !== 1) return 0;
     const sides = i === 0 ? ['border-left-width', 'border-right-width'] : ['border-top-width', 'border-bottom-width'];
-    return Math.max(0, Math.round(r[2 + i] - px(el, sides[0]) - px(el, sides[1])));
+    return Math.max(0, Math.round(r[2 + i] - px(el, sides[0]) - px(el, sides[1]) - r[12 + i]));
   };
   mix(EP, {
     getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[7], r[8], r[9], r[10]); },
     getClientRects() { return S.rectList($.rects(this)); },
     get clientWidth() { return clientSize(this, 0); },
     get clientHeight() { return clientSize(this, 1); },
-    get clientLeft() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-left-width')); },
+    get clientLeft() { const r = $.rect(this); return r[6] !== 1 ? 0 : Math.round(px(this, 'border-left-width') + r[14]); },
     get clientTop() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-top-width')); },
     // The size of the scrollable overflow: the client size and the part of the content that is not in it.
     get scrollWidth() { return isRoot(this) ? $.viewport()[5] : clientSize(this, 0) + Math.round($.scrollArea(this)[0]); },

@@ -454,12 +454,25 @@ impl<'a> LayoutCx<'a> {
         )
     }
 
-    /// Changes a width or a height of the style to a content-box length.
-    fn content_size(style: &ComputedStyle, v: f32, bp: f32) -> f32 {
+    /// Changes a width of the style to the width of the content box. The scroll bars of `crate::bars` take their space
+    /// from it.
+    fn inner_width(style: &ComputedStyle, v: f32, dims: &Dims) -> f32 {
         match style.box_sizing {
-            BoxSizing::ContentBox => v,
-            BoxSizing::BorderBox => (v - bp).max(0.0),
+            BoxSizing::ContentBox => Self::without_bars(v, style.bars.horizontal()),
+            BoxSizing::BorderBox => (v - dims.bp_h()).max(0.0),
         }
+    }
+
+    /// The same for a height.
+    fn inner_height(style: &ComputedStyle, v: f32, dims: &Dims) -> f32 {
+        match style.box_sizing {
+            BoxSizing::ContentBox => Self::without_bars(v, style.bars.vertical()),
+            BoxSizing::BorderBox => (v - dims.bp_v()).max(0.0),
+        }
+    }
+
+    fn without_bars(v: f32, bars: f32) -> f32 {
+        if bars > 0.0 { (v - bars).max(0.0) } else { v }
     }
 
     /// The content-box width of `stretch` (CSS Sizing 4): the margin box has the width of the containing block. An
@@ -479,7 +492,7 @@ impl<'a> LayoutCx<'a> {
     fn width_of(style: &ComputedStyle, size: &Size, cb_width: f32, dims: &Dims) -> Option<f32> {
         match size {
             Size::Stretch => Some(Self::stretch_width(style, cb_width, dims)),
-            _ => size.resolve(Some(cb_width)).map(|v| Self::content_size(style, v, dims.bp_h())),
+            _ => size.resolve(Some(cb_width)).map(|v| Self::inner_width(style, v, dims)),
         }
     }
 
@@ -487,7 +500,7 @@ impl<'a> LayoutCx<'a> {
     fn height_of(style: &ComputedStyle, size: &Size, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
         match size {
             Size::Stretch => cb_height.map(|h| Self::stretch_height(style, h, dims)),
-            _ => size.resolve(cb_height).map(|v| Self::content_size(style, v, dims.bp_v())),
+            _ => size.resolve(cb_height).map(|v| Self::inner_height(style, v, dims)),
         }
     }
 
@@ -598,7 +611,7 @@ impl<'a> LayoutCx<'a> {
             Size::MinContent => min,
             Size::MaxContent => max,
             Size::FitContentFn(lp) => {
-                let limit = Self::content_size(&b.style, lp.resolve(cb_width).max(0.0), dims.bp_h());
+                let limit = Self::inner_width(&b.style, lp.resolve(cb_width).max(0.0), dims);
                 min.max(limit).min(max).max(0.0)
             }
             _ => min.max(available - dims.bp_h() - dims.margin.horizontal()).min(max).max(0.0),
@@ -627,7 +640,7 @@ impl<'a> LayoutCx<'a> {
     /// Applies the limits of the width that are lengths: no percentage, no keyword, and no `stretch`.
     fn clamp_by_lengths(style: &ComputedStyle, w: f32, dims: &Dims) -> f32 {
         let limit = |size: &Size| match size {
-            Size::Lp(lp) if !lp.has_percent() => Some(Self::content_size(style, lp.px, dims.bp_h())),
+            Size::Lp(lp) if !lp.has_percent() => Some(Self::inner_width(style, lp.px, dims)),
             _ => None,
         };
         w.min(limit(&style.max_width).unwrap_or(f32::INFINITY)).max(limit(&style.min_width).unwrap_or(0.0)).max(0.0)
@@ -1024,10 +1037,10 @@ impl<'a> LayoutCx<'a> {
         let dims = self.dims(style, 0.0);
         let extra = dims.bp_h() + dims.margin.horizontal();
         // A percentage in a limit of `fit-content()` has no base here: the size is `auto`.
-        let limit = |lp: &crate::css::values::LP| (!lp.has_percent()).then(|| Self::content_size(style, lp.px.max(0.0), dims.bp_h()));
+        let limit = |lp: &crate::css::values::LP| (!lp.has_percent()).then(|| Self::inner_width(style, lp.px.max(0.0), &dims));
         let (mut min, mut max) = match &style.width {
             Size::Lp(lp) if !lp.has_percent() => {
-                let w = Self::content_size(style, lp.px.max(0.0), dims.bp_h());
+                let w = Self::inner_width(style, lp.px.max(0.0), &dims);
                 (w, w)
             }
             Size::MinContent => {

@@ -1,0 +1,80 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+.s { width: 100px; height: 100px; overflow: auto }
+.s > i { display: block; width: 50px; height: 300px }
+.w > i { width: 300px } .e > i { width: 95px } .p > i { width: auto } .n > i { height: 20px } .m > i { height: 95px }
+.c::-webkit-scrollbar { width: 10px; height: 8px }
+.c::-webkit-scrollbar-thumb { background: red; border-radius: 3px }
+.c::-webkit-scrollbar-thumb:hover { background: blue }
+.t::-webkit-scrollbar-thumb { background: red }
+.z::-webkit-scrollbar { display: none }
+.x::-webkit-scrollbar { width: 10px }
+.a::-webkit-scrollbar { background: red }
+.o::-webkit-scrollbar { width: 0 }
+.l::-webkit-scrollbar { width: 30px; max-width: 12px; min-height: 9px; height: 2px }
+.h::-webkit-scrollbar:horizontal { height: 5px } .h::-webkit-scrollbar:vertical { width: 7px }
+.q::-webkit-scrollbar { width: 10% }
+.f { display: flex } .g { display: grid }
+</style>
+<body>
+<script src=lib.js></script>
+<script>
+const make = (c, css = '', parent = document.body) => {
+    const d = document.createElement('div');
+    d.className = 's ' + c;
+    d.style.cssText = css;
+    d.append(document.createElement('i'));
+    parent.append(d);
+    return d;
+};
+test(() => {
+    for (const [c, css] of [['', ''], ['c', ''], ['c w', ''], ['c e', ''], ['c p', ''], ['c n', ''], ['c n w', ''], ['c m', ''], ['c m w', ''],
+        ['t', ''], ['z', ''], ['x w', ''], ['a w', ''], ['o w', ''], ['l w', ''], ['h w', ''], ['q w', ''], ['c', 'overflow: scroll'],
+        ['c n', 'overflow: scroll'], ['c w', 'overflow: scroll; direction: rtl'], ['c', 'overflow: hidden'], ['c', 'scrollbar-width: thin'],
+        ['c', 'scrollbar-color: red blue'], ['c', 'scrollbar-width: none'], ['c n', 'overflow: scroll; padding: 5px; border: 2px solid'],
+        ['c n', 'overflow: scroll; box-sizing: border-box; padding: 5px; border: 2px solid'], ['c w', 'width: max-content'], ['c', 'height: auto'],
+        ['c', 'scrollbar-gutter: stable; height: 400px'], ['c', 'scrollbar-gutter: stable both-edges'], ['c', 'scrollbar-gutter: stable; overflow: hidden'],
+        ['c', 'min-width: 150px'], ['c f', ''], ['c g', ''], ['c w', 'max-height: 60px; height: auto'], ['c p', 'width: auto']]) {
+        const d = make(c, css);
+        out(c, '|', css, '|', d.clientWidth, d.clientHeight, d.offsetWidth, d.offsetHeight, d.scrollWidth, d.scrollHeight, d.clientLeft, style(d, 'width'), style(d, 'height'), style(d, 'borderRightWidth'), rect(d.firstChild));
+        d.remove();
+    }
+    // A box in a box, a flex item, and an absolutely positioned child.
+    const outer = make('c');
+    const inner = make('c', 'width: auto; height: 50%', outer);
+    out('nested', inner.offsetWidth, inner.offsetHeight, inner.clientWidth);
+    const abs = make('', 'position: absolute; inset: 0; width: auto; height: auto', outer);
+    outer.style.position = 'relative';
+    out('abs', rect(abs));
+    outer.scrollTop = 1e6;
+    out('range', outer.scrollTop);
+    // The content changes.
+    const d = make('c');
+    const child = d.firstChild;
+    for (const [w, h] of [[50, 300], [50, 50], [95, 100], [95, 101], [300, 50], [50, 95], [50, 92]]) {
+        (child.style.width = w + 'px', child.style.height = h + 'px');
+        out('size', w, h, d.clientWidth, d.clientHeight);
+    }
+    d.className = 's';
+    out('class', d.clientWidth);
+    d.className = 's c w';
+    out('class', d.clientWidth);
+    for (const p of ['::-webkit-scrollbar', '::-webkit-scrollbar-thumb', '::-webkit-scrollbar-thumb:hover', '::-webkit-scrollbar-track', '::-webkit-resizer'])
+        out(p, style(d, 'width', p), style(d, 'backgroundColor', p), style(d, 'borderTopLeftRadius', p), style(d, 'display', p));
+    for (const s of ['::-webkit-scrollbar-thumb:hover', '::-webkit-scrollbar-thumb:active', '::-webkit-scrollbar-thumb:horizontal',
+        '::-webkit-scrollbar-button:start:decrement', '::-webkit-scrollbar-thumb:window-inactive', '::-webkit-scrollbar-thumb:focus',
+        '::-webkit-scrollbar-thumb:enabled', '::-webkit-scrollbar-thumb:disabled', '::-webkit-scrollbar-button:single-button',
+        '::-webkit-scrollbar-button:double-button', '::-webkit-scrollbar-track:no-button', '::-webkit-scrollbar-corner:corner-present',
+        '::-webkit-scrollbar:vertical', '::-webkit-scrollbar-thumb:not(:hover)', '::-webkit-scrollbar-thumb:is(:hover, :active)',
+        '::-webkit-scrollbar-thumb:first-child', '::-webkit-scrollbar-thumb:checked', '::-webkit-scrollbar-thumb.a', '::-webkit-resizer:hover',
+        '::placeholder:hover', '::before:hover', '::backdrop:hover', '::marker:hover', '::-webkit-scrollbar-thumb:hover:active',
+        '::-webkit-scrollbar-thumb:hover::before', '::part(a):hover', '::part(a):focus', '::part(a):enabled', ':start', ':horizontal', ':increment', ':single-button', ':corner-present',
+        '::-webkit-foo', '::-webkit-scrollbar-foo', ':hover::-webkit-scrollbar-thumb', '::-webkit-scrollbar-track-piece', '::-webkit-scrollbar-corner'])
+        out(s, CSS.supports('selector(' + s + ')'));
+    const sheet = document.createElement('style');
+    sheet.textContent = '.a::-webkit-scrollbar-thumb:hover:horizontal{} ::-webkit-scrollbar-button:vertical:start:increment{} :horizontal{}';
+    document.head.append(sheet);
+    for (const r of sheet.sheet.cssRules) out(r.selectorText);
+    out(document.querySelectorAll(':horizontal, :start, :enabled').length);
+});
+</script>

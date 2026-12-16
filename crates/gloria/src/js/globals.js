@@ -334,8 +334,8 @@
             const style = getComputedStyle(target);
             vertical = style.writingMode !== 'horizontal-tb';
             const left = px(style.paddingLeft), top = px(style.paddingTop);
-            const edgeX = left + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth);
-            const edgeY = top + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
+            const edgeX = left + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth) + box[12];
+            const edgeY = top + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth) + box[13];
             border = [box[2], box[3]];
             content = [Math.max(0, box[2] - edgeX), Math.max(0, box[3] - edgeY)];
             origin = [left, top];

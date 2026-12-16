@@ -1,0 +1,55 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+details { width: 200px; margin: 5px; color: black } summary { height: 10px; list-style: none }
+p { margin: 0; height: 20px }
+.a::details-content { padding: 5px; border: 1px solid; color: red; font-size: 20px }
+.b::details-content { display: flex; gap: 10px }
+.c::details-content { display: none }
+.d::details-content { content-visibility: visible }
+.e { display: grid; gap: 5px; grid-template-columns: 50px 1fr }
+.g::details-content { display: contents }
+.h::details-content { width: 50%; margin: 10px }
+summary + p { color: inherit }
+</style>
+<body>
+<script src=lib.js></script>
+<script>
+const make = (c, open, body = '<p>A</p><p>B</p>') => {
+    const d = document.createElement('details');
+    d.className = c;
+    d.open = open;
+    d.innerHTML = '<summary>A</summary>' + body;
+    document.body.append(d);
+    return d;
+};
+test(async () => {
+    for (const c of ['', 'a', 'b', 'c', 'd', 'e', 'g', 'h']) {
+        for (const open of [true, false]) {
+            const d = make(c, open);
+            const [p, q] = d.querySelectorAll('p');
+            // Chrome makes the boxes of hidden content for a script that asks for them.
+            const shown = open || c === 'd' || c === 'g';
+            out(c, open, rect(d), shown ? rect(p) + ' ' + rect(q) : '', style(p, 'color'), style(p, 'fontSize'), style(p, 'display'), p.checkVisibility());
+            const s = (name) => style(d, name, '::details-content');
+            out(s('display'), s('contentVisibility'), s('width'), s('color'), s('paddingTop'), s('blockSize'));
+            d.remove();
+        }
+    }
+    const d = make('a', false);
+    out(rect(d));
+    d.open = true;
+    out(rect(d), style(d.lastChild, 'color'));
+    d.className = '';
+    out(rect(d), style(d.lastChild, 'color'));
+    d.className = 'd';
+    d.open = false;
+    out(rect(d));
+    d.remove();
+    out(CSS.supports('selector(::details-content)'));
+    // The transition of the size and of the visibility.
+    const f = make('f', false);
+    const a = f.animate({ opacity: [0, 1] }, { duration: 1000, pseudoElement: '::details-content' });
+    a.pause(), a.currentTime = 500;
+    out(a.effect.pseudoElement, style(f, 'opacity', '::details-content'));
+});
+</script>

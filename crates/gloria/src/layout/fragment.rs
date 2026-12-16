@@ -137,6 +137,18 @@ pub struct BoxFrag {
     pub role: &'static str,
 }
 
+impl BoxFrag {
+    /// The widths of the borders without the space of the scroll bars (`ComputedStyle::bars`).
+    pub(crate) fn own_border(&self) -> Edges {
+        let (b, bars) = (&self.border, &self.style.bars);
+        if bars.is_zero() {
+            return *b;
+        }
+        let less = |a: f32, b: f32| (a - b).max(0.0);
+        Edges::new(less(b.top, bars.top), less(b.right, bars.right), less(b.bottom, bars.bottom), less(b.left, bars.left))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TextFrag {
     pub text: String,
@@ -265,7 +277,8 @@ impl Fragment {
             return self.overflow();
         }
         let own = Rect::new(0.0, 0.0, self.rect.width, self.rect.height);
-        let mut all = own;
+        // The space of the scroll bars is not a part of the content.
+        let mut all = self.as_box().filter(|b| !b.style.bars.is_zero()).map_or(own, |b| own.inset(&b.style.bars));
         let style = self.as_box().filter(|b| !b.inline && b.style.makes_space()).map(|b| b.style.clone());
         let space = style.as_deref().map(|s| (s, own)).or(space);
         for c in &mut self.children {

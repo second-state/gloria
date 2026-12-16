@@ -1216,7 +1216,7 @@ fn column_span<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, tracks: &[Track], (st
         }
     };
     let definite = |v: &Size| match v {
-        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(s, lp.px.max(0.0), dims.bp_h()) + mbp),
+        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::inner_width(s, lp.px.max(0.0), &dims) + mbp),
         _ => None,
     };
     let mut minimum = if definite(&s.width).is_some() {
@@ -1351,7 +1351,7 @@ fn row_span(item: &Item, tracks: &[Track], (start, end): (usize, usize)) -> Span
     let mbp = dims.bp_v() + dims.margin.vertical();
     let height = item.frag.as_ref().map_or(0.0, |f| f.rect.height) + dims.margin.vertical() + item.shim;
     let definite = |v: &Size| match v {
-        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(s, lp.px.max(0.0), dims.bp_v()) + mbp),
+        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::inner_height(s, lp.px.max(0.0), dims) + mbp),
         _ => None,
     };
     let mut minimum = if definite(&s.height).is_some() {

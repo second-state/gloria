@@ -64,6 +64,8 @@ pub struct PaintInput<'a> {
     pub scrollbars: bool,
     /// The selection of the document and its caret.
     pub selection: &'a SelectionPaint,
+    /// The styles of the parts of the scroll bars.
+    pub(crate) looks: &'a crate::bars::Looks,
     /// The text with the highlights of `CSS.highlights`.
     pub(crate) highlights: Option<&'a crate::highlight::Shown>,
     /// The matches of the text search, and the index of the active match.
@@ -462,17 +464,19 @@ pub fn overflow_range(f: &Fragment) -> ScrollRange {
     let o = b.overflow;
     // Content that stays inside the border box does not scroll.
     let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
+    // The scroll bars with a style of the page are not a part of the port.
+    let bars = &b.style.bars;
     let (left, top) = overflow_sides(f);
     let mut range = ScrollRange::default();
     if left {
         range.min.x = if o.x < 0.0 { o.x - p.x } else { 0.0 };
     } else {
-        range.max.x = over(o.right(), f.rect.width, p.right());
+        range.max.x = over(o.right(), f.rect.width - bars.right, p.right());
     }
     if top {
         range.min.y = if o.y < 0.0 { o.y - p.y } else { 0.0 };
     } else {
-        range.max.y = over(o.bottom(), f.rect.height, p.bottom());
+        range.max.y = over(o.bottom(), f.rect.height - bars.bottom, p.bottom());
     }
     range
 }
@@ -695,7 +699,7 @@ pub(crate) fn shape_boxes(b: &BoxFrag, rect: Rect) -> crate::shape::Boxes {
 
 /// A box of a layer of a background or of a mask, with its corners. `rect` and `radii` are of the border box.
 fn layer_box(b: &BoxFrag, rect: Rect, radii: Radii, kind: BgBox) -> (Rect, Radii) {
-    let padding = || (rect.inset(&b.border), radii.shrink(&b.border));
+    let padding = || (rect.inset(&b.own_border()), radii.shrink(&b.own_border()));
     match kind {
         BgBox::BorderBox | BgBox::Text | BgBox::NoClip => (rect, radii),
         BgBox::PaddingBox => padding(),
@@ -1870,11 +1874,13 @@ impl<'a> Builder<'a> {
             });
         }
         self.background(f, b, rect, radii);
-        let padding_box = rect.inset(&b.border);
+        // The scroll bars are above the background and the inner shadows.
+        let border = b.own_border();
+        let padding_box = rect.inset(&border);
         for s in style.box_shadow.iter().rev().filter(|s| s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect: padding_box,
-                radii: radii.shrink(&b.border),
+                radii: radii.shrink(&border),
                 offset: Point::new(s.x, s.y),
                 blur: s.blur,
                 spread: s.spread,
@@ -1883,7 +1889,7 @@ impl<'a> Builder<'a> {
             });
         }
         let image = self.border_image(b, rect);
-        if !b.border.is_zero() || image.is_some() {
+        if !border.is_zero() || image.is_some() {
             let gap = match b.content {
                 BoxContent::BorderGap(gap) => Some(gap.translate(pos.x, pos.y)),
                 _ => None,
@@ -1897,7 +1903,7 @@ impl<'a> Builder<'a> {
                 Some(image) => self.paint_border_image(b, image, rect),
                 None => self.items.push(DisplayItem::Border {
                     rect,
-                    widths: b.border,
+                    widths: border,
                     colors: [
                         c(&style.border_top_color),
                         c(&style.border_right_color),
@@ -1905,10 +1911,10 @@ impl<'a> Builder<'a> {
                         c(&style.border_left_color),
                     ],
                     styles: [
-                        if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
-                        if b.border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
-                        if b.border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
-                        if b.border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
+                        if border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
+                        if border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
+                        if border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
+                        if border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
                     ],
                     radii,
                 }),
@@ -1920,7 +1926,7 @@ impl<'a> Builder<'a> {
         if b.role == "multicol" {
             self.column_rules(f, b, pos);
         }
-        let content_box = padding_box.inset(&b.padding);
+        let content_box = rect.inset(&b.border).inset(&b.padding);
         match &b.content {
             BoxContent::None => {
                 if let Some(list) = b.node.and_then(|n| self.input.frames.get(&n)).filter(|_| self.hit.is_none()) {
@@ -2547,7 +2553,7 @@ impl<'a> Builder<'a> {
         let source = self.tile(&style.border_image_source)?;
         // The fragments of an inline box show parts of the image of the full box.
         let (whole, border) = match &b.slice {
-            None => (rect, b.border),
+            None => (rect, b.own_border()),
             Some(s) => (rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)), s.border),
         };
         let border = [border.top, border.right, border.bottom, border.left];

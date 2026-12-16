@@ -2,6 +2,7 @@
 //! container or of the viewport, and the resize handle (`resize`).
 
 use super::*;
+use crate::bars::{Hot, Look, Slot};
 
 /// The length of the sides of the resize handle. It is also the smallest size that the user can give to a box.
 pub(crate) const HANDLE: f32 = 15.0;
@@ -30,9 +31,36 @@ pub(crate) struct Bar {
     /// The range of the scroll offset on the axis.
     min: f32,
     max: f32,
+    /// The page gives the bar its style (`crate::bars`).
+    styled: bool,
+    /// The place and the length of the full bar, and the lengths of its buttons in the order of `BUTTONS`.
+    full: (f32, f32),
+    buttons: [f32; 4],
 }
 
+/// The two buttons at the start of a bar and the two buttons at its end.
+const BUTTONS: [Slot; 4] = [Slot::BackStart, Slot::ForwardStart, Slot::BackEnd, Slot::ForwardEnd];
+
 impl Bar {
+    /// The distance from the start of the track to a button.
+    fn button_at(&self, i: usize) -> f32 {
+        let from = if i < 2 { self.full.0 } else { self.full.0 + self.full.1 - self.buttons[2] - self.buttons[3] };
+        from + if i % 2 == 1 { self.buttons[i - 1] } else { 0.0 } - self.start
+    }
+
+    /// The rectangle of a part of a bar with a style of the page. The thumb divides the track into two pieces.
+    fn slot_rect(&self, slot: Slot) -> Rect {
+        let middle = self.at + self.thumb / 2.0;
+        match slot {
+            Slot::Bar => self.rect(self.full.0 - self.start, self.full.1),
+            Slot::Track => self.rect(0.0, self.track),
+            Slot::Before => self.rect(0.0, middle),
+            Slot::After => self.rect(middle, self.track - middle),
+            Slot::Thumb => self.rect(self.at, self.thumb),
+            button => BUTTONS.iter().position(|b| *b == button).map_or(Rect::default(), |i| self.rect(self.button_at(i), self.buttons[i])),
+        }
+    }
+
     fn rect(&self, from: f32, len: f32) -> Rect {
         if self.vertical {
             Rect::new(self.cross, self.start + from, self.thickness, len)
@@ -56,11 +84,20 @@ impl Bar {
     fn part(&self, p: Point) -> Option<Part> {
         let across = (if self.vertical { p.x } else { p.y }) - self.cross;
         let along = self.along(p);
+        let axis = usize::from(!self.vertical);
+        if self.styled {
+            if !(0.0..self.thickness).contains(&across) || !(0.0..self.full.1).contains(&(along + self.start - self.full.0)) {
+                return None;
+            }
+            if let Some(i) = (0..4).find(|i| (0.0..self.buttons[*i]).contains(&(along - self.button_at(*i)))) {
+                return Some(Part::Button(axis, BUTTONS[i]));
+            }
+            return Some(if (self.at..self.at + self.thumb).contains(&along) { Part::Thumb(axis) } else { Part::Track(axis) });
+        }
         let margin = MARGIN * self.unit;
         if !(-margin..self.thickness + margin).contains(&across) || !(-margin..self.track + margin).contains(&along) {
             return None;
         }
-        let axis = usize::from(!self.vertical);
         Some(if (self.at..self.at + self.thumb).contains(&along) { Part::Thumb(axis) } else { Part::Track(axis) })
     }
 }
@@ -70,6 +107,8 @@ impl Bar {
 pub(crate) enum Part {
     Thumb(usize),
     Track(usize),
+    /// A button of a bar with a style of the page.
+    Button(usize, Slot),
     Handle,
 }
 
@@ -92,6 +131,22 @@ pub(crate) struct Parts {
     pub left: bool,
     /// The sizes that the handle changes.
     pub axes: (bool, bool),
+}
+
+impl Parts {
+    /// The part of a scroll bar at the point, for `:hover` and `:active`.
+    pub fn hot(&self) -> Option<Hot> {
+        let (axis, slot) = match self.part? {
+            Part::Thumb(axis) => (axis, Slot::Thumb),
+            Part::Track(axis) => {
+                let bar = self.bars[axis].as_ref()?;
+                (axis, if bar.along(self.point) < bar.at { Slot::Before } else { Slot::After })
+            }
+            Part::Button(axis, slot) => (axis, slot),
+            Part::Handle => return None,
+        };
+        Some((self.node, axis, slot))
+    }
 }
 
 /// The search for the parts in a hit test.
@@ -154,11 +209,18 @@ impl Builder<'_> {
         }
         let axes = self.handle_axes(b);
         let bars = if self.input.scrollbars { self.bars(f, pos, axes.is_some()) } else { [None; 2] };
+        let look = if b.inline { None } else { self.look_of(b) };
         if bars.iter().any(Option::is_some) {
-            self.paint_bars(f, &bars);
+            match look.as_deref().filter(|_| bars.iter().flatten().all(|b| b.styled)) {
+                Some(look) => self.paint_styled(look, &bars),
+                None => self.paint_bars(f, &bars),
+            }
         }
         if axes.is_some() {
             let corner = handle_rect(f, pos);
+            if let Some(style) = look.as_ref().and_then(|l| l.resizer.clone()) {
+                return self.styled_part(&style, corner);
+            }
             // Two lines from the bottom side to the other side, as in Chrome.
             let color = if b.style.inherited.dark { Color::rgba(255, 255, 255, 150) } else { Color::rgba(0, 0, 0, 150) };
             let left = b.style.direction == Direction::Rtl;
@@ -203,6 +265,55 @@ impl Builder<'_> {
         Some(b.style.resize.axes(crate::writing::Mode::of(b.style.writing_mode)))
     }
 
+    /// The styles of the page for the parts of the box.
+    fn look_of(&self, b: &BoxFrag) -> Option<std::rc::Rc<Look>> {
+        let owner = if b.role == "viewport" { None } else { Some(b.node?) };
+        self.input.looks.get(owner).cloned()
+    }
+
+    /// Paints the scroll bars with the styles of the page (`crate::bars`).
+    fn paint_styled(&mut self, look: &Look, bars: &[Option<Bar>; 2]) {
+        for (axis, bar) in bars.iter().enumerate() {
+            let Some(bar) = bar else { continue };
+            for slot in Slot::ALL {
+                if let Some(style) = look.style(axis, slot) {
+                    self.styled_part(style, bar.slot_rect(slot));
+                }
+            }
+        }
+        if let ([Some(v), Some(h)], Some(style)) = (bars, &look.corner) {
+            let (v, h) = (v.slot_rect(Slot::Bar), h.slot_rect(Slot::Bar));
+            self.styled_part(style, Rect::new(v.x, h.y, v.width, h.height));
+        }
+    }
+
+    /// Paints the decorations of a part of a scroll bar.
+    fn styled_part(&mut self, style: &std::rc::Rc<ComputedStyle>, rect: Rect) {
+        if rect.is_empty() {
+            return;
+        }
+        let b = BoxFrag {
+            style: style.clone(),
+            node: None,
+            border: style.border_widths(),
+            padding: Edges::default(),
+            margin: Edges::default(),
+            inset: Edges::default(),
+            content: BoxContent::None,
+            inline: false,
+            first_baseline: None,
+            last_baseline: None,
+            overflow: Rect::default(),
+            sticky: Default::default(),
+            flow: Default::default(),
+            order: 0,
+            slice: None,
+            role: "scrollbar",
+        };
+        let f = Fragment::new_box(Rect::new(0.0, 0.0, rect.width, rect.height), b);
+        self.decorations(&f, Point::new(rect.x, rect.y));
+    }
+
     /// The elements that give the properties of the scroll bars. For the viewport: the root element and `body`.
     fn owners(&self, f: &Fragment) -> Vec<NodeId> {
         let Some(b) = f.as_box() else { return Vec::new() };
@@ -243,7 +354,8 @@ impl Builder<'_> {
             if to_viewport {
                 return none;
             }
-            let p = f.padding_box();
+            // The bars with a style of the page have their space next to the padding box.
+            let p = Rect::new(0.0, 0.0, f.rect.width, f.rect.height).inset(&b.own_border());
             (p.translate(pos.x, pos.y), range)
         };
         // The place of the thumb is the distance from the smallest offset.
@@ -282,6 +394,12 @@ impl Builder<'_> {
         if b.role == "viewport" {
             scroll = Point::new(scroll.x + client.x, scroll.y + client.y);
         }
+        if let Some(look) = self.look_of(b).filter(|l| l.size[0].is_some()) {
+            let shows = |o: Overflow, max: f32| o == Overflow::Scroll || (o == Overflow::Auto && max > 0.5);
+            let shown = [shows(overflow_y, max.y), shows(overflow_x, max.x)];
+            let port = if b.role == "viewport" { client } else { f.padding_box() };
+            return styled_bars(&look, client, port, shown, (range, scroll), unit, handle, b.style.direction == Direction::Rtl);
+        }
         let shows = |o: Overflow, max: f32, hide: bool| !hide && (o == Overflow::Scroll || (o == Overflow::Auto && max > 0.5));
         let show_x = shows(overflow_x, max.x, hide_x);
         let show_y = shows(overflow_y, max.y, hide_y);
@@ -309,7 +427,7 @@ impl Builder<'_> {
             let thumb = (track * view / (view + size)).max(MIN_THUMB * unit).min(track);
             let at = if size > 0.0 { (track - thumb) * ((offset - min) / size).clamp(0.0, 1.0) } else { 0.0 };
             let (start, cross) = (start + margin + before, cross - margin - thickness);
-            Some(Bar { vertical, track_shows: overflow == Overflow::Scroll, start, track, cross, thickness, unit, at, thumb, view, min, max })
+            Some(Bar { vertical, track_shows: overflow == Overflow::Scroll, start, track, cross, thickness, unit, at, thumb, view, min, max, styled: false, full: (start, track), buttons: [0.0; 4] })
         };
         [show_y.then(|| bar(true, overflow_y)).flatten(), show_x.then(|| bar(false, overflow_x)).flatten()]
     }
@@ -330,6 +448,66 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// The scroll bars with the styles of the page. `client` is the box in its borders: the bars are at its edges. `port` is the
+/// part that shows the content.
+#[allow(clippy::too_many_arguments)]
+fn styled_bars(look: &Look, client: Rect, port: Rect, shown: [bool; 2], (range, scroll): (ScrollRange, Point), unit: f32, handle: bool, rtl: bool) -> [Option<Bar>; 2] {
+    let size = look.size.map(|s| s.unwrap_or(0.0) * unit);
+    let shown = [shown[0] && size[0] > 0.0, shown[1] && size[1] > 0.0];
+    let mut out = [None; 2];
+    for axis in [0, 1] {
+        let vertical = axis == 0;
+        if !shown[axis] {
+            continue;
+        }
+        let (mut start, mut length, view, min, max, offset) = if vertical {
+            (client.y, client.height, port.height, range.min.y, range.max.y, scroll.y)
+        } else {
+            (client.x, client.width, port.width, range.min.x, range.max.x, scroll.x)
+        };
+        // The corner has the other bar or the resize handle.
+        let corner = if shown[1 - axis] { size[1 - axis] } else if handle { HANDLE * unit } else { 0.0 };
+        length -= corner;
+        if !vertical && rtl {
+            start += corner;
+        }
+        if length <= 0.0 {
+            continue;
+        }
+        let full = (start, length);
+        let part = |slot: Slot| look.length(axis, slot, length / unit) * unit;
+        let mut buttons = BUTTONS.map(part);
+        let sum: f32 = buttons.iter().sum();
+        if sum > length {
+            // Buttons that do not fit get smaller, and there is no track.
+            buttons = buttons.map(|b| b * length / sum);
+        }
+        let margins = look.style(axis, Slot::Track).map_or([0.0; 2], |s| {
+            let m = s.margin(length);
+            if vertical { [m.top, m.bottom] } else { [m.left, m.right] }
+        });
+        start += buttons[0] + buttons[1] + margins[0] * unit;
+        let track = (length - buttons.iter().sum::<f32>() - (margins[0] + margins[1]) * unit).max(0.0);
+        let room = max - min;
+        let mut thumb = 0.0;
+        if room > 0.0 && view > 0.0 {
+            thumb = (track * view / (view + room)).round().max(part(Slot::Thumb));
+        }
+        // A thumb that does not fit does not show, as in Chrome.
+        if thumb > track {
+            thumb = 0.0;
+        }
+        let at = if room > 0.0 { (track - thumb) * ((offset - min) / room).clamp(0.0, 1.0) } else { 0.0 };
+        let cross = match (vertical, rtl) {
+            (true, true) => client.x,
+            (true, false) => client.right() - size[0],
+            (false, _) => client.bottom() - size[1],
+        };
+        out[axis] = Some(Bar { vertical, track_shows: true, start, track, cross, thickness: size[axis], unit, at, thumb, view, min, max, styled: true, full, buttons });
+    }
+    out
 }
 
 /// The resize handle is in the corner of the padding box at the bottom side and at the end side.

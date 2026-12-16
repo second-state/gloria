@@ -2295,6 +2295,9 @@ pub struct RarerStyle {
     pub resize: Resize,
     pub scrollbar_gutter: ScrollbarGutter,
     pub field_sizing: FieldSizing,
+    /// The space of the scroll bars that the page styles (`crate::bars`). It is not a property: only the style that the
+    /// box tree makes for the box has it (`tree::DerivedPart::Bars`).
+    pub bars: Edges,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -2639,6 +2642,7 @@ impl ComputedStyle {
             legacy_clamp: false,
             resize: Resize::None,
             scrollbar_gutter: ScrollbarGutter::Auto,
+            bars: Edges::default(),
             field_sizing: FieldSizing::Fixed,
         };
         let rare = RareStyle {
@@ -3033,15 +3037,17 @@ impl ComputedStyle {
         self.inherited.text_fill_color.resolve(self.color)
     }
 
-    /// The used border widths. A border with style `none` or `hidden` has no width.
+    /// The used border widths, with the space of the scroll bars (`bars`). A border with style `none` or `hidden` has no
+    /// width.
     pub fn border_widths(&self) -> Edges {
         let w = |style: BorderStyle, width: f32| if style.is_visible() { width } else { 0.0 };
-        Edges::new(
+        let border = Edges::new(
             w(self.border_top_style, self.border_top_width),
             w(self.border_right_style, self.border_right_width),
             w(self.border_bottom_style, self.border_bottom_width),
             w(self.border_left_style, self.border_left_width),
-        )
+        );
+        border.add(&self.bars)
     }
 
     /// The paddings. A percentage is a fraction of the width of the containing block.

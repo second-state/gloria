@@ -462,6 +462,7 @@ impl Page {
         }
         let to = self.element_at(x, y);
         self.set_hover(to);
+        self.hover_bar(x, y);
         if self.input.drag.is_some() {
             self.drag_selection(x, y);
         }
@@ -558,7 +559,7 @@ impl Page {
         self.input.drag = None;
         self.input.doc_drag = None;
         self.release_drag_press();
-        self.input.part = None;
+        self.release_part();
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -574,7 +575,8 @@ impl Page {
         self.input.press = None;
         self.input.drag = None;
         self.input.doc_drag = None;
-        self.input.part = None;
+        self.release_part();
+        self.c.set_hot_bar(0, None);
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);

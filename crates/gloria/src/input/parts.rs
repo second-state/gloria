@@ -31,6 +31,9 @@ impl PartDrag {
 /// The part of a page by which a press on the track scrolls, as in Chrome.
 const PAGE: f32 = 0.875;
 
+/// The distance by which a press on a button of a scroll bar scrolls, as in Chrome.
+const LINE: f32 = 40.0;
+
 impl Page {
     /// The cursor over a scroll bar or over a resize handle.
     pub(crate) fn part_cursor(&self, x: f32, y: f32) -> Option<Cursor> {
@@ -43,18 +46,39 @@ impl Page {
         })
     }
 
+    /// The part of a scroll bar below the pointer has `:hover`.
+    pub(crate) fn hover_bar(&mut self, x: f32, y: f32) {
+        // Without a style of the page for the parts of the bars the state changes nothing.
+        if !self.c.looks.is_empty() || self.c.looks.hot[0].is_some() {
+            let hot = self.c.parts_at(&self.dom, x, y, None).and_then(|p| p.hot());
+            self.c.set_hot_bar(0, hot);
+        }
+    }
+
+    /// The user releases the part that the pointer drags.
+    pub(crate) fn release_part(&mut self) {
+        self.input.part = None;
+        self.c.set_hot_bar(1, None);
+    }
+
     /// The default action of a pointer press on a scroll bar. Returns false if no bar is at the point.
     pub(crate) fn bar_pointer_down(&mut self, x: f32, y: f32) -> bool {
         let Some(parts) = self.c.parts_at(&self.dom, x, y, None) else { return false };
-        let (axis, track) = match parts.part {
-            Some(Part::Thumb(axis)) => (axis, false),
-            Some(Part::Track(axis)) => (axis, true),
+        let (axis, step) = match parts.part {
+            Some(Part::Thumb(axis)) => (axis, None),
+            Some(Part::Track(axis)) => (axis, Some(PAGE)),
+            Some(Part::Button(axis, _)) => (axis, Some(0.0)),
             _ => return false,
         };
         let Some(bar) = parts.bars[axis] else { return false };
+        self.c.set_hot_bar(1, parts.hot());
         let distance = bar.along(parts.point) - bar.at;
-        if track {
-            let step = if distance < 0.0 { -PAGE } else { PAGE } * bar.view;
+        if let Some(step) = step {
+            let step = match parts.part {
+                Some(Part::Button(_, slot)) => if slot.goes_back() { -LINE } else { LINE },
+                _ if distance < 0.0 => -step * bar.view,
+                _ => step * bar.view,
+            };
             let old = self.part_offset(parts.node);
             self.scroll_part(parts.node, axis, if axis == 0 { old.y } else { old.x } + step, false);
             self.input.part = Some(PartDrag::Track);

@@ -64,6 +64,8 @@ pub(crate) enum StyleOf {
     Element,
     /// `None`: a pseudo-element whose style the engine does not keep. It has only the inherited values.
     Pseudo(Option<crate::dom::Pseudo>),
+    /// A part of a scroll bar.
+    Bar(crate::bars::Piece),
     /// `::highlight(name)`.
     Highlight(std::rc::Rc<str>),
     /// The text is not a pseudo-element: the style has no property.
@@ -81,6 +83,7 @@ impl StyleOf {
             return StyleOf::Nothing;
         }
         crate::css::select::parse_pseudo(old.as_deref().unwrap_or(text)).map_or(StyleOf::Nothing, |p| match &p {
+            crate::css::select::PseudoElement::Bar(piece) => StyleOf::Bar(*piece),
             crate::css::select::PseudoElement::Highlight(name) => StyleOf::Highlight((*name.0).into()),
             _ => StyleOf::Pseudo(crate::css::select::pseudo_slot(&p)),
         })
@@ -1325,6 +1328,7 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
     let style = match of {
         StyleOf::Element => with_core(vm, |vm, core| core.style_of(vm, el)).flatten(),
         StyleOf::Pseudo(pseudo) => with_core(vm, |vm, core| core.pseudo_style(vm, el, pseudo)).flatten(),
+        StyleOf::Bar(piece) => with_core(vm, |vm, core| core.bar_style(vm, el, piece)).flatten(),
         StyleOf::Highlight(ref name) => with_core(vm, |vm, core| core.highlight_style(vm, el, name)).flatten(),
         StyleOf::Nothing => None,
     };

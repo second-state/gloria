@@ -100,8 +100,13 @@ impl Features {
     fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) {
         let mut iter = selector.iter();
         loop {
+            let mut bar = false;
             for component in &mut iter {
-                self.component(component, reach);
+                bar |= matches!(component, Component::PseudoElement(super::select::PseudoElement::Bar(_)));
+                // The states after a part of a scroll bar are not the states of an element (`crate::bars`).
+                if !bar {
+                    self.component(component, reach);
+                }
             }
             match iter.next_sequence() {
                 None => break,
@@ -256,7 +261,7 @@ impl Features {
                 self.attr("value", reach);
             }
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
-            P::Visited | P::Never(_) | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
+            P::Visited | P::Never(_) | P::Bar(_) | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
         }
     }
 

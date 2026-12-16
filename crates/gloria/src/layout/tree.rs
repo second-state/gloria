@@ -1,6 +1,7 @@
 //! The box tree: the boxes that the elements and the text nodes of the DOM tree make.
 
 use super::fragment::{FragKind, Fragment};
+use crate::geom::Edges;
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::paint::ImageId;
 use crate::css::counter::{counter_text, marker_text, CounterStyleRule};
@@ -401,6 +402,11 @@ pub trait Resources {
         }
     }
 
+    /// The space that the scroll bars of an element take (`crate::bars`).
+    fn bars(&self, _node: NodeId) -> Option<Edges> {
+        None
+    }
+
     /// The `@counter-style` rule of the style sheets for a name in a style of the element `node`. `None`: the
     /// name is the name of a predefined style, or it has no rule.
     fn counter_style(&self, _dom: &Dom, _node: NodeId, _name: &str) -> Option<Rc<CounterStyleRule>> {
@@ -613,18 +619,25 @@ pub(crate) struct Derived {
 }
 
 /// What a box without an element is.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum DerivedPart {
     /// A box with only the inherited properties.
     Anonymous,
     /// The box of the content of a `fieldset`.
     Fieldset,
+    /// The box of an element whose scroll bars take this space (`crate::bars`).
+    Bars(Edges),
 }
 
 impl Derived {
     fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> ComputedStyle {
         if part == DerivedPart::Fieldset {
             return ComputedStyle::fieldset_content(from, display);
+        }
+        if let DerivedPart::Bars(edges) = part {
+            let mut s = from.clone();
+            s.bars = edges;
+            return s;
         }
         let mut s = ComputedStyle::anonymous(from, display);
         // The marker box has no box properties of its own in this implementation: only the text properties count.
@@ -696,6 +709,14 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
     }
     walk(root, &mut map);
     map.values().all(|(_, found)| *found)
+}
+
+/// The styles of the text boxes of one element: an element can have many text nodes.
+#[derive(Default)]
+struct TextStyles {
+    own: Option<Rc<ComputedStyle>>,
+    /// On the first line.
+    line: Option<Rc<ComputedStyle>>,
 }
 
 struct Builder<'a> {
@@ -1239,7 +1260,11 @@ impl Builder<'_> {
         if style.display == Display::Contents {
             return Start::Contents(style);
         }
-        let mut b = LayoutBox::new(style.clone(), Some(node), kind_for(style.display));
+        let own = match self.resources.bars(node).filter(|_| name != "fieldset") {
+            Some(edges) => self.derive(&style, style.display, None, DerivedPart::Bars(edges)),
+            None => style.clone(),
+        };
+        let mut b = LayoutBox::new(own, Some(node), kind_for(style.display));
         if html && name == "button" {
             b.control = Some(Control::Button);
         }
@@ -1484,23 +1509,64 @@ impl Builder<'_> {
         }
     }
 
-    /// The children of a `details` element that have boxes, in the order of their boxes (HTML Standard, section
-    /// 15.6.1): the first `summary` child, then the other children if the element has the `open` attribute.
-    /// The content of an element that is closed has no boxes, as the content of an element with `display: none`:
-    /// it takes no space, it gets no pointer event, and it cannot have the focus. An element without a `summary`
-    /// child gets a summary with the text "Details" in `out`.
+    /// The boxes of the children of a `details` element (HTML Standard, section 15.6.1): the first `summary` child, and a
+    /// box for the other children with the style of `::details-content`. The style sheet of the engine gives that box
+    /// `content-visibility: hidden` if the element has no `open` attribute: then the content has no boxes, it gets no
+    /// pointer event, and it cannot have the focus. An element without a `summary` child gets a summary with the text
+    /// "Details".
     #[inline(never)]
-    fn details_children(&self, node: NodeId, style: &Rc<ComputedStyle>, out: &mut Vec<LayoutBox>) -> Vec<NodeId> {
+    fn details_children(&self, node: NodeId, style: &Rc<ComputedStyle>, out: &mut Vec<LayoutBox>) {
         let dom = self.dom;
         let open = dom.has_attr(node, "open");
         let summary = dom.children(node).find(|c| dom.is_html(*c, "summary"));
-        if summary.is_none() {
+        if let Some(summary) = summary {
+            out.extend(self.element(summary));
+        } else {
             let mut b = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
             b.children.push(self.text_box(style, None, &format!("{} Details", DISCLOSURE[if open { 0 } else { 1 }])));
             out.push(b);
         }
-        let rest = dom.children(node).filter(|c| open && Some(*c) != summary);
-        summary.into_iter().chain(rest).collect()
+        let Some(own) = dom.pseudo_style(node, Pseudo::DetailsContent).filter(|s| s.display != Display::None) else { return };
+        let mut b = LayoutBox::new(own.clone(), None, kind_for(own.display));
+        let mut children = Vec::new();
+        if !own.skips_content(own.display.is_inline_box()) {
+            let mut text = TextStyles::default();
+            for c in dom.children(node).filter(|c| Some(*c) != summary) {
+                if super::meter::over() {
+                    break;
+                }
+                self.child(c, own, None, &mut text, &mut children);
+            }
+        }
+        if own.display == Display::Contents {
+            out.extend(children);
+        } else if b.kind == BoxKind::Inline {
+            out.extend(self.split_inline(b, children));
+        } else {
+            b.children = self.fix_children(&b, children).into();
+            out.push(b);
+        }
+    }
+
+    /// The boxes of one child of an element with the style `style`. `line` is the style of the first line.
+    fn child(&self, c: NodeId, style: &Rc<ComputedStyle>, line: Option<&Rc<ComputedStyle>>, text_styles: &mut TextStyles, out: &mut Vec<LayoutBox>) {
+        let dom = self.dom;
+        match dom.kind(c) {
+            NodeKind::Element => out.extend(self.element(c)),
+            NodeKind::Text => {
+                let text = dom.text(c).unwrap_or("");
+                if !text.is_empty() {
+                    let s = text_styles.own.get_or_insert_with(|| self.anonymous(style, Display::Inline)).clone();
+                    let mut b = self.text_box_with(s, style, Some(c), text);
+                    if let Some(line) = line {
+                        let s = text_styles.line.get_or_insert_with(|| self.anonymous(line, Display::Inline)).clone();
+                        b.set_line(Some(self.text_on_line(s, line, style, text)));
+                    }
+                    out.push(b);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The boxes of the children of an element, with the boxes of `::before` and `::after`.
@@ -1514,32 +1580,16 @@ impl Builder<'_> {
         let outside = self.counters.borrow_mut().enter_children(style.containment(false).has(Contain::STYLE));
         self.pseudo_box(node, Pseudo::Before, &mut out);
         // The children in the flat tree: the shadow tree of a host, and the assigned nodes of a slot.
-        // A `details` element shows its summary first, and its other content only if it is open.
-        let order = if dom.is_html(node, "details") { Some(self.details_children(node, style, &mut out)) } else { None };
-        let flat = if order.is_none() { Some(dom.flat_children(node)) } else { None };
-        // The text boxes of one element have one style: an element can have many text nodes.
-        let mut text_style: Option<Rc<ComputedStyle>> = None;
-        let line = dom.pseudo_style(node, Pseudo::FirstLine);
-        let mut line_style: Option<Rc<ComputedStyle>> = None;
-        for c in order.into_iter().flatten().chain(flat.into_iter().flatten()) {
-            if super::meter::over() {
-                break;
-            }
-            match dom.kind(c) {
-                NodeKind::Element => out.extend(self.element(c)),
-                NodeKind::Text => {
-                    let text = dom.text(c).unwrap_or("");
-                    if !text.is_empty() {
-                        let s = text_style.get_or_insert_with(|| self.anonymous(style, Display::Inline)).clone();
-                        let mut b = self.text_box_with(s, style, Some(c), text);
-                        if let Some(line) = line {
-                            let s = line_style.get_or_insert_with(|| self.anonymous(line, Display::Inline)).clone();
-                            b.set_line(Some(self.text_on_line(s, line, style, text)));
-                        }
-                        out.push(b);
-                    }
+        if dom.is_html(node, "details") {
+            self.details_children(node, style, &mut out);
+        } else {
+            let line = dom.pseudo_style(node, Pseudo::FirstLine);
+            let mut text = TextStyles::default();
+            for c in dom.flat_children(node) {
+                if super::meter::over() {
+                    break;
                 }
-                _ => {}
+                self.child(c, style, line, &mut text, &mut out);
             }
         }
         self.pseudo_box(node, Pseudo::After, &mut out);

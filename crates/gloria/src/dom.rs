@@ -146,8 +146,12 @@ pub enum Pseudo {
     /// The selected text of an element.
     Selection,
     FirstLetter,
-    /// `::-webkit-scrollbar`: a page hides the scroll bars of a box with it.
+    /// `::-webkit-scrollbar` for the vertical scroll bar (`crate::bars`). A page also hides the scroll bars of a box with it.
     Scrollbar,
+    /// The same for the horizontal scroll bar.
+    ScrollbarH,
+    /// `::details-content`: the box of the content of a `details` element.
+    DetailsContent,
     /// The box below an element of the top layer.
     Backdrop,
     /// `::file-selector-button`: the button of a file control.
@@ -164,7 +168,7 @@ pub enum Pseudo {
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 16;
     pub const ALL: [Pseudo; Pseudo::COUNT] = [
         Pseudo::Before,
         Pseudo::After,
@@ -173,6 +177,8 @@ impl Pseudo {
         Pseudo::Selection,
         Pseudo::FirstLetter,
         Pseudo::Scrollbar,
+        Pseudo::ScrollbarH,
+        Pseudo::DetailsContent,
         Pseudo::Backdrop,
         Pseudo::FileButton,
         Pseudo::FirstLine,
@@ -2791,13 +2797,22 @@ pub trait DomTree {
         let root = self.root_element() == Some(n);
         self.style(n).is_some_and(|s| s.contains_absolute(root, node(self.vm(), n).inline_box))
     }
+    /// The style of `::details-content` that a child of a `details` element inherits. `None`: the node is the summary, or
+    /// its parent is another element.
+    fn details_content(&self, n: NodeId) -> Option<&Rc<ComputedStyle>> {
+        let style = self.pseudo_style(self.parent(n)?, Pseudo::DetailsContent)?;
+        (!crate::input::focus::is_details_summary(self.vm(), n)).then_some(style)
+    }
+
     /// True if an element around the node does not show its content (`content-visibility: hidden`).
     fn is_skipped(&self, n: NodeId) -> bool {
-        let mut at = self.flat_parent_element(n);
+        let (mut below, mut at) = (n, self.flat_parent_element(n));
         while let Some(p) = at {
-            if self.style(p).is_some_and(|s| s.skips_content(s.display.is_inline_box())) {
+            let skips = |s: &Rc<ComputedStyle>| s.skips_content(s.display.is_inline_box());
+            if self.style(p).is_some_and(skips) || self.details_content(below).is_some_and(|s| s.display == crate::style::Display::None || skips(s)) {
                 return true;
             }
+            below = p;
             at = self.flat_parent_element(p);
         }
         false

@@ -1,0 +1,38 @@
+ true 5,5,200,50 5,15,200,20 5,35,200,20 rgb(0, 0, 0) 10px block true
+block visible 200px rgb(0, 0, 0) 0px 40px
+ false 5,5,200,10  rgb(0, 0, 0) 10px block false
+block hidden 200px rgb(0, 0, 0) 0px 0px
+a true 5,5,200,62 11,21,188,20 11,41,188,20 rgb(255, 0, 0) 20px block true
+block visible 188px rgb(255, 0, 0) 5px 40px
+a false 5,5,200,22  rgb(255, 0, 0) 20px block false
+block hidden 188px rgb(255, 0, 0) 5px 0px
+b true 5,5,200,30 5,15,10,20 25,15,10,20 rgb(0, 0, 0) 10px block true
+flex visible 200px rgb(0, 0, 0) 0px 20px
+b false 5,5,200,10  rgb(0, 0, 0) 10px block false
+flex hidden 200px rgb(0, 0, 0) 0px 0px
+c true 5,5,200,10 0,0,0,0 0,0,0,0 rgb(0, 0, 0) 10px block false
+none visible auto rgb(0, 0, 0) 0px auto
+c false 5,5,200,10  rgb(0, 0, 0) 10px block false
+none hidden auto rgb(0, 0, 0) 0px auto
+d true 5,5,200,50 5,15,200,20 5,35,200,20 rgb(0, 0, 0) 10px block true
+block visible 200px rgb(0, 0, 0) 0px 40px
+d false 5,5,200,50 5,15,200,20 5,35,200,20 rgb(0, 0, 0) 10px block true
+block visible 200px rgb(0, 0, 0) 0px 40px
+e true 5,5,200,40 60,5,145,20 60,25,145,20 rgb(0, 0, 0) 10px block true
+block visible 145px rgb(0, 0, 0) 0px 40px
+e false 5,5,200,10  rgb(0, 0, 0) 10px block false
+block hidden 145px rgb(0, 0, 0) 0px 10px
+g true 5,5,200,50 5,15,200,20 5,35,200,20 rgb(0, 0, 0) 10px block true
+contents visible auto rgb(0, 0, 0) 0px auto
+g false 5,5,200,50 5,15,200,20 5,35,200,20 rgb(0, 0, 0) 10px block true
+contents hidden auto rgb(0, 0, 0) 0px auto
+h true 5,5,200,60 15,25,100,20 15,45,100,20 rgb(0, 0, 0) 10px block true
+block visible 100px rgb(0, 0, 0) 0px 40px
+h false 5,5,200,20  rgb(0, 0, 0) 10px block false
+block hidden 100px rgb(0, 0, 0) 0px 0px
+5,5,200,22
+5,5,200,62 rgb(255, 0, 0)
+5,5,200,50 rgb(0, 0, 0)
+5,5,200,50
+true
+::details-content 0.5
