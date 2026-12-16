@@ -9,7 +9,8 @@ main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hg
 menu, ol, ul, fieldset, details, summary, optgroup, option { display: block; }
 
 area, base, basefont, datalist, head, link, meta, noembed, noframes, noscript, param, rp, script, style, template, title,
-[hidden], dialog:not([open]), input[type=hidden i] { display: none; }
+[hidden]:not([hidden=until-found i]), dialog:not([open]), input[type=hidden i] { display: none; }
+[hidden=until-found i] { content-visibility: hidden; }
 
 dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 1em;
   background-color: Canvas; color: CanvasText; }

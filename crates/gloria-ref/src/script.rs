@@ -16,6 +16,8 @@
 //! - `pick VALUE`: the value of a picker of the host for the control with the focus (`Page::set_picked_value`).
 //! - `files PATH...`: reads local files and gives them to the file control that asked for a picker last
 //!   (`Page::set_picked_files`). Without a path, the user closed the picker.
+//! - `find TEXT`: starts a text search (`Page::find`) and prints its result. `findnext` and `findprev` go to the next
+//!   match and to the match before, and `findend` ends the search and selects the active match.
 //! - `wheel X,Y DY`: the wheel at a place. A positive number scrolls down.
 //! - `wait MS`: moves the clock.
 //! - `back`, `forward`, `reload`: the session history.
@@ -23,6 +25,7 @@
 
 use std::path::Path;
 
+use gloria::find::FindOptions;
 use gloria::host::ManualClock;
 use gloria::input::{parse_key, DragContent, DropEffect, PickedFile, PickerKind};
 use gloria::navigate::PageEvent;
@@ -49,6 +52,14 @@ pub fn settle(page: &mut Page) {
 fn point(text: Option<&str>, step: &str) -> Result<(f32, f32), String> {
     let parsed = text.and_then(|t| t.split_once(',')).and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
     parsed.ok_or_else(|| format!("`{step}` needs a place X,Y"))
+}
+
+/// Runs a text search to its end and prints the result.
+fn print_find(page: &mut Page) {
+    settle(page);
+    if let Some(r) = page.find_result() {
+        println!("find: {} of {}{}", r.active.unwrap_or(0), r.matches, if r.limited { " or more" } else { "" });
+    }
 }
 
 fn number(text: Option<&str>, step: &str) -> Result<f64, String> {
@@ -190,6 +201,15 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 let dy = number(words.next(), step)? as f32;
                 page.handle_event(InputEvent::Wheel { x, y, dx: 0.0, dy });
             }
+            "find" => {
+                page.find(rest, FindOptions::default());
+                print_find(page);
+            }
+            "findnext" | "findprev" => {
+                page.find_next(step.starts_with("findprev"));
+                print_find(page);
+            }
+            "findend" => page.end_find(true),
             "wait" => clock.advance(number(words.next(), step)?),
             "back" => page.go_back(),
             "forward" => page.go_forward(),

@@ -650,6 +650,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "The highlights of scripts"; tests: `crates/gloria/tests/highlights.rs`). A highlight has no style slot:
   `RuleSet::highlight` computes its style for the paint. New code that changes a style, a layout, or a range without
   a restyle or a layout calls `Core::highlights_changed`.
+- The text search of the host is done (`Page::find`; `crates/gloria/src/find.rs`; `docs/browser-design.md`, section 12, "The
+  text search"; tests: `crates/gloria/tests/find.rs`). A new element that is one piece, or a new control that shows text, must
+  be in `FrameFind::node`. A change of a text that a control shows without a layout must count in `DocumentData::shown_values`.
+  `Page::reveal` shows the content of `hidden=until-found` and of a closed `details` element.
 - `::first-line` is done (`cascade::first_line`, `Builder::mark_first_line`, `layout/inline/first.rs`; `docs/browser-design.md`,
   sections 5 and 6, "The first line"; tests: `crates/gloria/tests/first_line.rs`, `first-line*.html` of
   `crates/gloria-ref/tests/chrome`). A paragraph with it has two sets of units. A new kind of unit that is not text must be

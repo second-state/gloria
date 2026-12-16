@@ -707,6 +707,21 @@ struct Builder<'a> {
     placed: Cell<Option<NodeId>>,
 }
 
+/// The text of a button that is an `input` element. `None` for each other element.
+pub(crate) fn button_label(dom: &Dom, node: NodeId) -> Option<String> {
+    if !dom.is_html(node, "input") {
+        return None;
+    }
+    let default = match &*dom.attr(node, "type")?.to_ascii_lowercase() {
+        "submit" => "Submit",
+        "reset" => "Reset",
+        "button" => "",
+        _ => return None,
+    };
+    let value = dom.control_value(node);
+    Some(if value.is_empty() { default.to_string() } else { value })
+}
+
 /// The text after `text-transform`.
 pub(crate) fn transform_text(text: &str, transform: TextTransform) -> String {
     if transform.full_width || transform.full_size_kana {
@@ -1550,7 +1565,9 @@ impl Builder<'_> {
             let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
             b.control = Some(control);
             if !text.is_empty() {
-                b.children.push(self.text_box(text_style, None, text));
+                // The text of a button has the element as its node: the text search finds the fragment with it.
+                let of = matches!(b.control, Some(Control::Button)).then_some(node);
+                b.children.push(self.text_box(text_style, of, text));
             }
             Some(b)
         };
@@ -1624,22 +1641,13 @@ impl Builder<'_> {
             }
             "input" => {
                 let ty = dom.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
-                let value = dom.control_value(node);
-                let value = value.as_str();
                 match ty.as_str() {
                     "hidden" => None,
                     "checkbox" | "radio" => replaced(Replaced::Check {
                         radio: ty == "radio",
                         checked: dom.state(node).contains(ElementState::CHECKED),
                     }),
-                    "submit" | "button" | "reset" => {
-                        let label = match (value, ty.as_str()) {
-                            ("", "submit") => "Submit",
-                            ("", "reset") => "Reset",
-                            (v, _) => v,
-                        };
-                        block_with_text(label, Control::Button, style)
-                    }
+                    "submit" | "button" | "reset" => block_with_text(&button_label(dom, node).unwrap_or_default(), Control::Button, style),
                     "image" => {
                         let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
                         replaced(Replaced::Image { info, density: 1.0 })

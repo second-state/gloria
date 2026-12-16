@@ -692,9 +692,18 @@
   const inputTypes = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number',
     'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
-  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', inert: 'bool', autofocus: 'bool', accessKey: 'str', translate: 'str' });
+  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', inert: 'bool', autofocus: 'bool', accessKey: 'str', translate: 'str' });
   // Without the attribute, an image with a source and a link with a URL are draggable.
   mix(P('HTMLElement'), {
+    get hidden() {
+      const v = $.attr(this, 'hidden');
+      return v !== null && (asciiLower(v) === 'until-found' ? 'until-found' : true);
+    },
+    // The type is (boolean or unrestricted double or DOMString).
+    set hidden(v) {
+      if (v !== null && typeof v !== 'boolean' && typeof v !== 'number') v = str(v);
+      $.setAttr(this, 'hidden', !v ? null : typeof v === 'string' && asciiLower(v) === 'until-found' ? 'until-found' : '');
+    },
     get draggable() {
       const v = asciiLower($.attr(this, 'draggable') ?? '');
       if (v === 'true' || v === 'false') return v === 'true';

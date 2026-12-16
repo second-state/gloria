@@ -671,6 +671,10 @@ impl Page {
             let focused = self.dom.document_data().focus == Some(n);
             let composing = self.input.composition.as_ref().is_some_and(|c| c.node == n);
             let value = self.dom.control_value(n);
+            let marks: Vec<_> = match self.c.find_marks(&self.dom) {
+                Some((all, active)) => all.controls.get(&n).into_iter().flatten().map(|m| (m.0 as usize, m.1 as usize, crate::find::colors(active == Some(m.2), style.inherited.dark))).collect(),
+                None => Vec::new(),
+            };
             let mut items = Vec::new();
             let view = (content.width, content.height);
             let old = self.dom.scroll_offset(n);
@@ -701,6 +705,7 @@ impl Page {
                         height: content.height,
                     };
                     text::paint(host, &layout, &paint, &mut items);
+                    text::paint_marks(host, &layout, &paint, &marks, &mut items);
                 }
             }
             let Some((layout, caret)) = self.text_layout(n, &geom) else { continue };
@@ -731,6 +736,9 @@ impl Page {
                 height: content.height,
             };
             text::paint(host, &layout, &paint, &mut items);
+            if !value.is_empty() && !composing {
+                text::paint_marks(host, &layout, &paint, &marks, &mut items);
+            }
             out.insert(n, items);
         }
         self.input.reveal_caret = false;

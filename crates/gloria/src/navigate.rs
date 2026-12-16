@@ -46,6 +46,9 @@ pub enum PageEvent {
     LoadFailed { url: String, error: String },
     /// The response is not a document that the page can show. The host can save it.
     UnsupportedContent { url: String, content_type: String },
+    /// The result of the text search changed (`Page::find`): the search read more of the page, or the page changed. A call of
+    /// `find` or of `find_next` gives its result to the caller, and it gives no event.
+    FindUpdated(crate::find::FindResult),
     /// The user activated a link with a scheme that the page does not load (`mailto:`, `tel:`, and others), or
     /// a script called `window.open(url)`. The page does not open a second view: the host decides.
     OpenUrlRequest { url: String },
@@ -1702,6 +1705,10 @@ impl Page {
             return;
         }
         if std::mem::take(&mut self.nav.scroll_to_target) {
+            // The target of a fragment shows, also in an element that hides its content (`Page::reveal`).
+            if self.nav.target.is_some_and(|n| self.reveal(n)) {
+                self.update_layout();
+            }
             match self.nav.target.and_then(|n| self.page_rect(n)) {
                 Some(rect) => {
                     let margin = self.nav.target.and_then(|n| self.dom.style(n)).map_or(0.0, |s| s.scroll_margin_top);

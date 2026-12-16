@@ -4702,6 +4702,7 @@ pub enum PageEvent {
     LoadFinished { url: String },
     LoadFailed { url: String, error: String },
     UnsupportedContent { url: String, content_type: String },    // the host can download the URL
+    FindUpdated(FindResult),                                     // the result of the text search changed (section 12, "The text search")
     OpenUrlRequest { url: String },                              // a scheme that the page does not load, for example `mailto:`
     FrameBlocked { url: String, reason: String },                // a frame did not load a document (section 9, "Frames")
     UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
@@ -7349,6 +7350,54 @@ in each worker, as it did for `digest`: the first use is the login page of a net
 
 The tests are the unit tests of `crypto/*.rs` (the official vectors, with their sources), `tests/subtle.rs`, the
 attack tests of `tests/subtle_security.rs`, and the tests of an independent review (`tests/subtle_review.rs`).
+
+### The text search
+
+`Page::find` is the "find in page" function of a browser (`crates/gloria/src/find.rs`; tests: `crates/gloria/tests/find.rs`
+and the unit tests of the module). The rules of the text are the results of `window.find` of Chrome 159 for the list of
+cases in the first test.
+
+**The text.** The walk follows the flat tree with the styles of the last layout, and it keeps its own stack.
+
+- The text of one inline formatting context is one piece. A block, a float, a box that is out of the flow, an inline block,
+  `br`, a ruby annotation, a kept line break, and an element that is one piece (`img`, `svg`, `canvas`, `iframe`, `select`) end it.
+- White space collapses as in the layout. The soft hyphen and the characters without a width do not count.
+- The search reads the values and the placeholders of the text controls, the labels of the buttons, and the options of a list
+  box. It does not read the value of a password field, the list of a closed `select`, generated content, the text of an SVG
+  drawing, and the content of an `inert` element. Chrome finds the text of an SVG drawing.
+- It reads the content of `hidden=until-found` and of a closed `details` element. It does not read other content without a box.
+
+**The comparison.** The two texts go through one function (`fold`): NFKD, no accents, one case, hiragana for katakana, and
+straight quotation marks. With `match_case` it is NFD with the case and the accents, and `text-transform` applies. A match has
+whole characters of the source. `whole_word` uses letters, digits, and marks. A letter of Chinese or Japanese is a
+word of its own, because there is no dictionary.
+
+**The order.** The matches of a document come first, then the matches of its frames, in the order of the frames. The active
+match is a place in the folded text of one document, not a node. When the page changes, the search reads the changed document
+again: the same part of the same node stays active, or the next match.
+
+**The start.** A new search starts at the active match of the search before, else at the selection, else at the start of
+the page. It does not start at the first match that the viewport shows.
+
+**The limits.** One call has 1 Mi steps: each node, each byte of text, and a part of the length of the text to find for each
+candidate. Then `FindResult::complete` is false, and `pump` continues and asks for its next call. The page keeps at most
+100000 matches and 400000 parts (`FindResult::limited`). The text to find has at most 4096 bytes after the folding. The marks of
+the paint count for the layout limit.
+
+**The paint.** A match has a background and a text color in a clip above the selection and the highlights of scripts. The active
+match is orange, and the others are yellow. A match in an element with the dark color scheme has dark yellow and white text.
+The page paints the matches of a text control with its text (`input::text::paint_marks`).
+
+**The view.** The active match scrolls to the center of each scroll container that does not show it, of the viewport, and of
+the viewports of the frames around it. Before this, `Page::reveal` runs the "ancestor revealing algorithm" of the HTML
+Standard: a trusted `beforematch` event, then the `hidden` attribute goes away, and a closed `details` element gets `open`. The
+navigation to a fragment uses the same function.
+
+**What a script sees.** Scripts see the scroll, `beforematch`, and the changed attributes, as in Chrome. They see no other
+sign: the search changes no selection, no focus, and no style. `Page::end_find(true)` selects the active match,
+as Chrome does when the user closes its find bar. The numbers go only to the host, because they tell about frames of other origins.
+
+`window.find` is not defined: no standard has it.
 
 ### Interaction, forms, and navigation
 

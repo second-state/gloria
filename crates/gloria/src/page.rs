@@ -955,6 +955,8 @@ frame_core! {
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
     highlights: Option<(crate::highlight::Shown, crate::budget::Charge)> = None,
+    layout_count: u64 = 0,
+    find: Option<Box<crate::find::FrameFind>> = None,
     highlight_edits: u64 = 0,
     hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>) = Default::default(),
     style_work: u64 = 0,
@@ -1395,6 +1397,11 @@ pub(crate) struct Core {
     /// The highlighted parts of the text (`crate::highlight`) for the layout and the styles of now. `None`: the next
     /// paint makes them.
     highlights: Option<(crate::highlight::Shown, crate::budget::Charge)>,
+    /// The number of the fragment trees of the document that the page made or freed. A search of the text (`crate::find`)
+    /// reads it to know if its result is old.
+    pub(crate) layout_count: u64,
+    /// The text search in this document.
+    pub(crate) find: Option<Box<crate::find::FrameFind>>,
     /// The number of changes of the ranges that the last update saw.
     pub(crate) highlight_edits: u64,
     /// The styles that scripts read of elements without a style slot (`style_of`), for a version of the tree and of the
@@ -2888,6 +2895,7 @@ impl Core {
         self.derived = Vec::new();
         self.layout_charge = None;
         self.highlights = None;
+        self.layout_count += 1;
         self.boxes.take();
     }
 
@@ -3102,6 +3110,7 @@ impl Core {
             scrollbars,
             selection: &Default::default(),
             highlights: None,
+            finds: None,
         };
         Some(f(root, &input))
     }
@@ -3433,6 +3442,8 @@ pub struct Page {
     pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
     /// The drag and drop operation that runs now (`crate::input::drag`).
     pub(crate) dnd: Option<crate::input::drag::Operation>,
+    /// The text search of the host (`crate::find`).
+    pub(crate) find: Option<crate::find::Find>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
     pub(crate) frame_loaded: Vec<u32>,
     /// The frames that the page must unload because their navigation went to a document that they must not show:
@@ -3601,6 +3612,8 @@ impl Page {
             history_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_HISTORY_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
             highlights: None,
+            layout_count: 0,
+            find: None,
             highlight_edits: 0,
             hidden_styles: Default::default(),
             style_work: 0,
@@ -3668,6 +3681,7 @@ impl Page {
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
             dnd: None,
+            find: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),
@@ -4387,6 +4401,8 @@ impl Page {
         core.layout_refused = false;
         core.list_refused = false;
         core.seen_tree = None;
+        core.find = None;
+        self.find = None;
         core.control_items.clear();
         core.animator = Default::default();
         core.timers.clear();
@@ -4880,6 +4896,10 @@ impl Page {
             }
             needs_paint |= self.update();
         }
+        if self.find.is_some() {
+            self.pump_find();
+            needs_paint |= self.update();
+        }
         // No display list has the images of the documents that went away.
         let core = &mut *self.c;
         for id in &core.stale_images {
@@ -4901,9 +4921,9 @@ impl Page {
             let actions = (!page.c.actions.is_empty()).then(|| page.c.clock_now());
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
-        // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
-        // policy, wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, and
+        // the rest of a text search wait for the next call.
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -5342,6 +5362,7 @@ impl Page {
         let mut refused = false;
         let core = &mut *self.c;
         let now = core.script_clock();
+        let find_key = core.find_key(&self.dom);
         core.svgs.get_mut().begin(&self.dom, now, std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded(), foreign, self.frame, |id| id == 0 || core.frames.iter().any(|f| f.id == id));
         core.list = match &core.fragment {
             Some(f) => {
@@ -5388,6 +5409,7 @@ impl Page {
                     scrollbars: core.scrollbars,
                     selection: &selection,
                     highlights: core.highlights.as_ref().map(|h| &h.0),
+                    finds: core.find.as_ref().and_then(|f| f.marks(find_key)),
                 };
                 match build_within(f, &input, room) {
                     Some((mut list, bytes)) => {

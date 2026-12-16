@@ -1045,6 +1045,7 @@ impl Page {
 | `LoadFinished { url }` | The document, its style sheets, its images, and its scripts are complete. | End the progress. Run the connectivity probe (section 7). |
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
+| `FindUpdated(result)` | The result of the text search changed in a `pump`. | Show the numbers (section 6.1). |
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
 | `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), the response forbids a frame (`X-Frame-Options`, `frame-ancestors`), or the document around the frame does not permit the URL (`frame-src` of its `Content-Security-Policy`, or a URL without TLS in a document with HTTPS). The frame is an empty box. A sandboxed frame without `allow-popups-to-escape-sandbox` called `window.open(url)`: the page does not give the host a view that must keep the sandbox, and the frame keeps its document. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
 | `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
@@ -1085,6 +1086,25 @@ fn read_events(page: &mut Page) -> bool {
 
 The session history: `can_go_back`, `can_go_forward`, `go_back`, `go_forward`, `reload`, `stop`, and
 `history() -> (Vec<&str>, usize)` (the URLs and the index of the current entry).
+
+### 6.1 Find in page
+
+```rust
+use gloria::find::{FindOptions, FindResult};
+
+let r: FindResult = page.find("text", FindOptions { match_case: false, whole_word: false, backward: false });
+let r = page.find_next(false);     // the next match; `true` is the match before
+page.end_find(true);               // ends the search and selects the active match
+```
+
+1. Call `find` each time the user changes the text. The active match stays if the longer text matches there too.
+2. Show `r.active` (the first match is 1) and `r.matches`. `r.limited` says that the page has more matches.
+3. Call `pump` and paint: the matches have a highlight, and the active match is in the view.
+4. If `r.complete` is false, the page is large. `pump` continues the search, `Pump::next_timer` asks for the next call, and
+   `PageEvent::FindUpdated` gives each new result. The event also comes when the page changes.
+5. Call `end_find` when the user closes the find bar. A new document of the page ends the search too: `find_result` is then `None`.
+
+The numbers include the frames of other origins. Do not give them to a script.
 
 ## 7. How to know that a network login is done
 
@@ -1457,6 +1477,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
 | `drag_over`, `drag_leave`, `drop_content`, `DragContent`, `DropEffect` | New. An event for a drag that leaves the page can come. |
 | `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
+| `find`, `find_next`, `find_result`, `end_find`, `FindOptions`, `FindResult` | New. The two structures can get fields. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
