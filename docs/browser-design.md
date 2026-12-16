@@ -2672,7 +2672,7 @@ interfaces did not change: the host draws an `Image` item.
    initial value) or the bounding box of the element (`fill-box`, `content-box`). `border-box` and `stroke-box` are not done.
    An SVG file has these properties in its style sheet too.
    A reference (`use`, a paint, a clip path, a mask, a marker, a filter) can name an element of another `svg` element of the same
-   document, also one with `display: none`. The elements in an element with `display: none` have no style in the
+   document, also one with `display: none`. In a shadow tree, it names an element of the same shadow tree, as in Chrome. The elements in an element with `display: none` have no style in the
    tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`) one time for
    each version of the tree and of the rules, for at most 20 000 elements.
 

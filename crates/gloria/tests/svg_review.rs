@@ -33,6 +33,13 @@ fn within(seconds: u64, attack: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Makes the step budget small with `GLORIA_GC_STRESS`: a loop to the end of the budget collects at each safepoint.
+fn endless(h: &mut Harness) {
+    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
+        h.page.set_step_budget(20_000);
+    }
+}
+
 /// A page with `body` and the file `/a.svg`.
 fn load(body: &str, file: &str) -> Harness {
     let mut h = empty();
@@ -211,6 +218,7 @@ fn the_geometry_and_the_clock_of_a_large_drawing_cost_steps() {
         let s = "<rect width=9 height=9 />".repeat(20_000);
         for call in ["s.getBBox()", "s.getCurrentTime()", "s.setCurrentTime(1)", "document.elementFromPoint(5, 5)", "s.lastChild.getCTM()"] {
             let mut h = load(&format!("<svg id=s width=10 height=10>{s}</svg>"), "");
+            endless(&mut h);
             assert_eq!(h.page.eval(&format!("const s = document.getElementById('s'); for (;;) {call}")), Err("the task stopped".to_string()), "{call}");
         }
     });
@@ -409,6 +417,7 @@ fn a_loop_over_a_long_attribute_has_an_end() {
         ] {
             let body = format!("<svg id=s width=100 height=100><polyline id=p points='{points}' /><path id=d d='M0 0{path}L1 1' /><text id=t x='{points}'>abc</text></svg>");
             let mut h = load(&body, "");
+            endless(&mut h);
             let start = Instant::now();
             let out = h.page.eval(&format!("const [s, p, d, t] = ['s', 'p', 'd', 't'].map((id) => document.getElementById(id)); for (let k = 0;; k++) {{ {code} }}"));
             assert!(out.is_err(), "{code}");
@@ -562,4 +571,22 @@ fn a_hidden_group_after_its_child_has_its_styles() {
     let i = images(&h)[0];
     let at = (25 * i.width as usize + 5) * 4;
     assert_eq!(i.rgba[at..at + 4], [255, 0, 0, 255]);
+}
+
+/// A reference names an element of the tree of its own element: the shadow tree, or the document of the element.
+#[test]
+fn a_reference_stays_in_its_tree() {
+    let sprite = "<svg width=0 height=0><symbol id=x><rect width=9 height=9 /></symbol></svg><svg width=30 height=9><use id=u href=#x /><use id=v href=#only x=15 /></svg>";
+    let mut h = load("<svg width=0 height=0><symbol id=x><rect width=20 height=9 /></symbol><symbol id=only><rect width=9 height=9 /></symbol></svg><div id=host></div><svg width=30 height=9><use href=#x /></svg>", "");
+    let code = format!(
+        "const shadow = document.getElementById('host').attachShadow({{ mode: 'open' }}); shadow.innerHTML = `{sprite}`;
+         const other = new DOMParser().parseFromString(`{sprite}`, 'text/html');
+         return [shadow, other].map((t) => ['u', 'v'].map((id) => t.getElementById(id).getBBox().width)).join(' ')"
+    );
+    // Nothing in the document of a parser has a box.
+    assert_eq!(eval(&mut h, &code), "9,0 0,0");
+    h.settle();
+    let shown: Vec<usize> = widths(&h).into_iter().filter(|w| *w > 0).collect();
+    // The style of the page makes its own `svg` element a block, and the one in the shadow tree is inline: it comes last.
+    assert_eq!(shown, [20, 9]);
 }

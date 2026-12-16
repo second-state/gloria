@@ -105,16 +105,16 @@ pub fn intrinsic(dom: &Dom, node: NodeId, font_size: f32) -> (Option<f32>, Optio
     (width, height, ratio)
 }
 
-/// The elements of the HTML document by their ids. The page makes the map only when an `svg` element refers to
-/// an element outside of itself.
+/// The elements of a tree (a document or a shadow tree) by their ids. The page makes the map of a tree only when an
+/// `svg` element in it refers to an element outside of itself.
 #[derive(Default)]
-pub struct Ids(Option<HashMap<String, NodeId>>);
+pub struct Ids(HashMap<NodeId, HashMap<String, NodeId>>);
 
 impl Ids {
-    fn get(&mut self, dom: &Dom, id: &str) -> Option<NodeId> {
-        let map = self.0.get_or_insert_with(|| {
+    fn get(&mut self, dom: &Dom, root: NodeId, id: &str) -> Option<NodeId> {
+        let map = self.0.entry(root).or_insert_with(|| {
             let mut map = HashMap::new();
-            for n in dom.descendants(dom.document()) {
+            for n in dom.descendants(root) {
                 if let Some(id) = dom.element(n).and_then(|e| e.id()) {
                     map.entry(id.to_string()).or_insert(n);
                 }
@@ -123,6 +123,11 @@ impl Ids {
         });
         map.get(id).copied()
     }
+}
+
+/// The root of the tree in which an element finds its references: its shadow root, or its document.
+fn scope_of(dom: &Dom, el: NodeId) -> NodeId {
+    dom.containing_shadow_root(el).unwrap_or_else(|| dom.document_of(el))
 }
 
 /// The largest number of elements whose hidden styles a page keeps.
@@ -453,7 +458,8 @@ fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around:
     let room = around.held.room(around.foreign);
     let mut left = room;
     copy(dom, hidden, root, is_svg(dom, root, "svg"), &mut tree, nodes, &mut left)?;
-    import(dom, &mut tree, nodes, hidden, around, references, &mut |id| ids.get(dom, id), &mut left);
+    let scope = scope_of(dom, root);
+    import(dom, &mut tree, nodes, hidden, around, references, &mut |id| ids.get(dom, scope, id), &mut left);
     if left == 0 {
         return None;
     }
@@ -755,11 +761,12 @@ impl Store {
         if whole || from != el {
             let last = tree.nodes.len();
             let mut room = around.held.room(around.foreign).max(1);
+            let scope = scope_of(dom, el);
             let copied = copy(dom, &hidden, from, last == 0 && is_svg(dom, from, "svg"), &mut tree, &mut nodes, &mut room)?;
             if let Some(parent) = last.checked_sub(1) {
                 tree.nodes[parent].children.push(copied);
             }
-            import(dom, &mut tree, &mut nodes, &mut hidden, around, shape_references, &mut |id| dom.element_by_id(dom.document(), id), &mut room);
+            import(dom, &mut tree, &mut nodes, &mut hidden, around, shape_references, &mut |id| dom.element_by_id(scope, id), &mut room);
         }
         let leaf = nodes.iter().position(|n| *n == el)? as u32;
         let initial = ComputedStyle::initial();
@@ -990,7 +997,7 @@ impl Store {
     /// device pixel ratio.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn filter(&mut self, dom: &Dom, id: &str, [width, height]: [f32; 2], zoom: f32, ratio: f32, around: &Surroundings, mut env: Env) -> Option<Rc<SvgFilter>> {
-        let node = self.ids.get(dom, id).filter(|n| is_svg(dom, *n, "filter"))?;
+        let node = self.ids.get(dom, dom.document(), id).filter(|n| is_svg(dom, *n, "filter"))?;
         let key = (node, [width, height, zoom].map(f32::to_bits));
         let filter = match self.filters.get(&key) {
             Some(filter) => filter.clone(),
@@ -1010,7 +1017,7 @@ impl Store {
 
     /// The `mask` or the `clipPath` element with this id.
     pub(crate) fn cover(&mut self, dom: &Dom, id: &str, name: &str) -> Option<NodeId> {
-        self.ids.get(dom, id).filter(|n| is_svg(dom, *n, name))
+        self.ids.get(dom, dom.document(), id).filter(|n| is_svg(dom, *n, name))
     }
 
     /// The drawing of a source for a box of `width` by `height` CSS pixels: the image and its size in pixels.
