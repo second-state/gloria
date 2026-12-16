@@ -1,0 +1,137 @@
+ | one | 0,0,100,30 ; 4,10,92,10 | 10px 10px
+ | two | 0,0,100,50 ; 4,10,92,10 ; 4,30,92,10 | 10px 10px, 10px 10px
+ | nested | 0,0,100,50 ; 4,10,92,30 ; 8,10,84,10 ; 8,30,84,10 | 10px 10px, 10px 10px, 10px 10px
+ | nested with a border | 0,0,100,52 ; 4,10,92,32 ; 9,21,82,10 | 10px 10px, 10px 10px
+ | deep | 0,0,100,70 ; 4,10,92,10 ; 8,10,84,10 ; 12,10,76,10 ; 4,30,92,10 ; 4,50,92,10 ; 8,50,84,10 ; 12,50,76,10 | 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px
+ | empty first | 0,0,100,30 ; 4,10,92,0 ; 4,10,92,10 ; 4,30,92,0 | 10px 10px, 10px 10px, 10px 10px
+ | only empty | 0,0,100,10 ; 4,10,92,0 | 10px 10px
+ | negative | 0,0,100,5 ; 0,-5,100,10 ; 0,0,100,10 | -5px -5px, -5px -5px
+ | text | 0,0,100,66 ; 4,28,92,10 | 10px 10px
+ | text and a box | 0,0,100,78 ; 4,10,92,10 ; 4,58,92,10 | 10px 10px, 10px 10px
+ | float | 0,0,100,30 ; 4,10,20,10 ; 32,10,20,10 ; 4,10,92,10 | 10px 10px, 10px 10px, 10px 10px
+ | float last | 0,0,100,60 ; 4,10,92,10 ; 4,40,20,10 | 10px 10px, 10px 10px
+ | abs | 0,0,100,30 ; 4,10,5,10 ; 4,10,92,10 ; 4,40,5,10 | 10px 10px, 10px 10px, 10px 10px
+ | inline-block | 0,0,100,36 ; 4,10,20,10 | 10px 10px
+ | bfc | 0,0,100,70 ; 4,10,92,10 ; 4,30,92,10 ; 4,50,92,10 | 10px 10px, 10px 10px, 10px 10px
+ | bfc nested | 0,0,100,50 ; 4,10,92,30 ; 8,20,84,10 | 10px 10px, 10px 10px
+ | flex | 0,0,100,30 ; 4,10,92,10 | 10px 10px
+ | table | 0,0,100,50 ; 4,10,0,10 ; 4,30,0,10 | 10px 10px, 10px 10px
+ | replaced | 0,0,100,30 ; 10,10,10,10 | 10px 10px
+ | clear | 0,0,100,50 ; 4,10,20,10 ; 4,30,92,10 | 10px 10px, 10px 10px
+ | relative | 0,0,100,30 ; 4,12,92,10 | 10px 10px
+ | auto | 0,0,100,10 ; 0,0,100,10 | 0px 0px
+margin-trim: block | one | 0,0,100,10 ; 4,0,92,10 | 10px 10px
+margin-trim: block | two | 0,0,100,30 ; 4,0,92,10 ; 4,20,92,10 | 10px 10px, 10px 10px
+margin-trim: block | nested | 0,0,100,30 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block | nested with a border | 0,0,100,32 ; 4,0,92,32 ; 9,11,82,10 | 10px 10px, 10px 10px
+margin-trim: block | deep | 0,0,100,50 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10 | 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px
+margin-trim: block | empty first | 0,0,100,10 ; 4,0,92,0 ; 4,0,92,10 ; 4,10,92,0 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block | only empty | 0,0,100,0 ; 4,0,92,0 | 10px 10px
+margin-trim: block | negative | 0,0,100,15 ; 0,0,100,10 ; 0,5,100,10 | -5px -5px, -5px -5px
+margin-trim: block | text | 0,0,100,66 ; 4,28,92,10 | 10px 10px
+margin-trim: block | text and a box | 0,0,100,58 ; 4,0,92,10 ; 4,48,92,10 | 10px 10px, 10px 10px
+margin-trim: block | float | 0,0,100,30 ; 4,10,20,10 ; 32,10,20,10 ; 4,0,92,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block | float last | 0,0,100,40 ; 4,0,92,10 ; 4,20,20,10 | 10px 10px, 10px 10px
+margin-trim: block | abs | 0,0,100,10 ; 4,10,5,10 ; 4,0,92,10 ; 4,20,5,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block | inline-block | 0,0,100,36 ; 4,10,20,10 | 10px 10px
+margin-trim: block | bfc | 0,0,100,50 ; 4,0,92,10 ; 4,20,92,10 ; 4,40,92,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block | bfc nested | 0,0,100,30 ; 4,0,92,30 ; 8,10,84,10 | 10px 10px, 10px 10px
+margin-trim: block | flex | 0,0,100,10 ; 4,0,92,10 | 10px 10px
+margin-trim: block | table | 0,0,100,30 ; 4,0,0,10 ; 4,20,0,10 | 10px 10px, 10px 10px
+margin-trim: block | replaced | 0,0,100,10 ; 10,0,10,10 | 10px 10px
+margin-trim: block | clear | 0,0,100,40 ; 4,10,20,10 ; 4,30,92,10 | 10px 10px, 10px 10px
+margin-trim: block | relative | 0,0,100,10 ; 4,2,92,10 | 10px 10px
+margin-trim: block | auto | 0,0,100,10 ; 0,0,100,10 | 0px 0px
+margin-trim: block-start | one | 0,0,100,20 ; 4,0,92,10 | 10px 10px
+margin-trim: block-start | two | 0,0,100,40 ; 4,0,92,10 ; 4,20,92,10 | 10px 10px, 10px 10px
+margin-trim: block-start | nested | 0,0,100,40 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-start | nested with a border | 0,0,100,42 ; 4,0,92,32 ; 9,11,82,10 | 10px 10px, 10px 10px
+margin-trim: block-start | deep | 0,0,100,60 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10 | 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-start | empty first | 0,0,100,20 ; 4,0,92,0 ; 4,0,92,10 ; 4,20,92,0 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-start | only empty | 0,0,100,0 ; 4,0,92,0 | 10px 10px
+margin-trim: block-start | negative | 0,0,100,10 ; 0,0,100,10 ; 0,5,100,10 | -5px -5px, -5px -5px
+margin-trim: block-start | text | 0,0,100,66 ; 4,28,92,10 | 10px 10px
+margin-trim: block-start | text and a box | 0,0,100,68 ; 4,0,92,10 ; 4,48,92,10 | 10px 10px, 10px 10px
+margin-trim: block-start | float | 0,0,100,30 ; 4,10,20,10 ; 32,10,20,10 ; 4,0,92,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-start | float last | 0,0,100,50 ; 4,0,92,10 ; 4,30,20,10 | 10px 10px, 10px 10px
+margin-trim: block-start | abs | 0,0,100,20 ; 4,10,5,10 ; 4,0,92,10 ; 4,30,5,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-start | inline-block | 0,0,100,36 ; 4,10,20,10 | 10px 10px
+margin-trim: block-start | bfc | 0,0,100,60 ; 4,0,92,10 ; 4,20,92,10 ; 4,40,92,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-start | bfc nested | 0,0,100,40 ; 4,0,92,30 ; 8,10,84,10 | 10px 10px, 10px 10px
+margin-trim: block-start | flex | 0,0,100,20 ; 4,0,92,10 | 10px 10px
+margin-trim: block-start | table | 0,0,100,40 ; 4,0,0,10 ; 4,20,0,10 | 10px 10px, 10px 10px
+margin-trim: block-start | replaced | 0,0,100,20 ; 10,0,10,10 | 10px 10px
+margin-trim: block-start | clear | 0,0,100,50 ; 4,10,20,10 ; 4,30,92,10 | 10px 10px, 10px 10px
+margin-trim: block-start | relative | 0,0,100,20 ; 4,2,92,10 | 10px 10px
+margin-trim: block-start | auto | 0,0,100,10 ; 0,0,100,10 | 0px 0px
+margin-trim: block-end | one | 0,0,100,20 ; 4,10,92,10 | 10px 10px
+margin-trim: block-end | two | 0,0,100,40 ; 4,10,92,10 ; 4,30,92,10 | 10px 10px, 10px 10px
+margin-trim: block-end | nested | 0,0,100,40 ; 4,10,92,30 ; 8,10,84,10 ; 8,30,84,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-end | nested with a border | 0,0,100,42 ; 4,10,92,32 ; 9,21,82,10 | 10px 10px, 10px 10px
+margin-trim: block-end | deep | 0,0,100,60 ; 4,10,92,10 ; 8,10,84,10 ; 12,10,76,10 ; 4,30,92,10 ; 4,50,92,10 ; 8,50,84,10 ; 12,50,76,10 | 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-end | empty first | 0,0,100,20 ; 4,10,92,0 ; 4,10,92,10 ; 4,20,92,0 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-end | only empty | 0,0,100,0 ; 4,0,92,0 | 10px 10px
+margin-trim: block-end | negative | 0,0,100,10 ; 0,-5,100,10 ; 0,0,100,10 | -5px -5px, -5px -5px
+margin-trim: block-end | text | 0,0,100,66 ; 4,28,92,10 | 10px 10px
+margin-trim: block-end | text and a box | 0,0,100,68 ; 4,10,92,10 ; 4,58,92,10 | 10px 10px, 10px 10px
+margin-trim: block-end | float | 0,0,100,30 ; 4,10,20,10 ; 32,10,20,10 ; 4,10,92,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-end | float last | 0,0,100,50 ; 4,10,92,10 ; 4,30,20,10 | 10px 10px, 10px 10px
+margin-trim: block-end | abs | 0,0,100,20 ; 4,10,5,10 ; 4,10,92,10 ; 4,30,5,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-end | inline-block | 0,0,100,36 ; 4,10,20,10 | 10px 10px
+margin-trim: block-end | bfc | 0,0,100,60 ; 4,10,92,10 ; 4,30,92,10 ; 4,50,92,10 | 10px 10px, 10px 10px, 10px 10px
+margin-trim: block-end | bfc nested | 0,0,100,40 ; 4,10,92,30 ; 8,20,84,10 | 10px 10px, 10px 10px
+margin-trim: block-end | flex | 0,0,100,20 ; 4,10,92,10 | 10px 10px
+margin-trim: block-end | table | 0,0,100,40 ; 4,10,0,10 ; 4,30,0,10 | 10px 10px, 10px 10px
+margin-trim: block-end | replaced | 0,0,100,20 ; 10,10,10,10 | 10px 10px
+margin-trim: block-end | clear | 0,0,100,40 ; 4,10,20,10 ; 4,30,92,10 | 10px 10px, 10px 10px
+margin-trim: block-end | relative | 0,0,100,20 ; 4,12,92,10 | 10px 10px
+margin-trim: block-end | auto | 0,0,100,10 ; 0,0,100,10 | 0px 0px
+overflow: visible | two | 0,0,100,30 ; 4,0,92,10 ; 4,20,92,10
+overflow: visible | nested | 0,0,100,30 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10
+overflow: visible | deep | 0,0,100,50 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10
+overflow: visible; padding: 5px | two | 0,0,110,40 ; 9,5,92,10 ; 9,25,92,10
+overflow: visible; padding: 5px | nested | 0,0,110,40 ; 9,5,92,30 ; 13,5,84,10 ; 13,25,84,10
+overflow: visible; padding: 5px | deep | 0,0,110,60 ; 9,5,92,10 ; 13,5,84,10 ; 17,5,76,10 ; 9,25,92,10 ; 9,45,92,10 ; 13,45,84,10 ; 17,45,76,10
+overflow: visible; border: 1px solid | two | 0,0,102,32 ; 5,1,92,10 ; 5,21,92,10
+overflow: visible; border: 1px solid | nested | 0,0,102,32 ; 5,1,92,30 ; 9,1,84,10 ; 9,21,84,10
+overflow: visible; border: 1px solid | deep | 0,0,102,52 ; 5,1,92,10 ; 9,1,84,10 ; 13,1,76,10 ; 5,21,92,10 ; 5,41,92,10 ; 9,41,84,10 ; 13,41,76,10
+height: 80px | two | 0,0,100,80 ; 4,0,92,10 ; 4,20,92,10
+height: 80px | nested | 0,0,100,80 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10
+height: 80px | deep | 0,0,100,80 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10
+display: inline-block; width: auto | two | 0,0,8,30 ; 4,0,0,10 ; 4,20,0,10
+display: inline-block; width: auto | nested | 0,0,16,30 ; 4,0,8,30 ; 8,0,0,10 ; 8,20,0,10
+display: inline-block; width: auto | deep | 0,0,24,50 ; 4,0,16,10 ; 8,0,8,10 ; 12,0,0,10 ; 4,20,16,10 ; 4,40,16,10 ; 8,40,8,10 ; 12,40,0,10
+display: flex | two | 0,0,100,30 ; 4,10,0,10 ; 12,10,0,10
+display: flex | nested | 0,0,100,70 ; 4,10,8,50 ; 8,20,0,10 ; 8,40,0,10
+display: flex | deep | 0,0,100,50 ; 4,10,16,30 ; 8,20,8,10 ; 12,20,0,10 ; 28,10,0,10 ; 36,10,16,30 ; 40,20,8,10 ; 44,20,0,10
+display: flex; flex-direction: column | two | 0,0,100,60 ; 4,10,92,10 ; 4,40,92,10
+display: flex; flex-direction: column | nested | 0,0,100,70 ; 4,10,92,50 ; 8,20,84,10 ; 8,40,84,10
+display: flex; flex-direction: column | deep | 0,0,100,130 ; 4,10,92,30 ; 8,20,84,10 ; 12,20,76,10 ; 4,60,92,10 ; 4,90,92,30 ; 8,100,84,10 ; 12,100,76,10
+display: flex; flex-wrap: wrap | two | 0,0,100,30 ; 4,10,0,10 ; 12,10,0,10
+display: flex; flex-wrap: wrap | nested | 0,0,100,70 ; 4,10,8,50 ; 8,20,0,10 ; 8,40,0,10
+display: flex; flex-wrap: wrap | deep | 0,0,100,50 ; 4,10,16,30 ; 8,20,8,10 ; 12,20,0,10 ; 28,10,0,10 ; 36,10,16,30 ; 40,20,8,10 ; 44,20,0,10
+display: grid | two | 0,0,100,60 ; 4,10,92,10 ; 4,40,92,10
+display: grid | nested | 0,0,100,70 ; 4,10,92,50 ; 8,20,84,10 ; 8,40,84,10
+display: grid | deep | 0,0,100,130 ; 4,10,92,30 ; 8,20,84,10 ; 12,20,76,10 ; 4,60,92,10 ; 4,90,92,30 ; 8,100,84,10 ; 12,100,76,10
+display: grid; grid: auto / 1fr 1fr | two | 0,0,100,30 ; 4,10,42,10 ; 54,10,42,10
+display: grid; grid: auto / 1fr 1fr | nested | 0,0,100,70 ; 4,10,42,50 ; 8,20,34,10 ; 8,40,34,10
+display: grid; grid: auto / 1fr 1fr | deep | 0,0,100,100 ; 4,10,42,30 ; 8,20,34,10 ; 12,20,26,10 ; 54,10,42,10 ; 4,60,42,30 ; 8,70,34,10 ; 12,70,26,10
+columns: 2; column-gap: 0 | deep | 0,0,100,25 ; 4,0,42,10 ; 8,0,34,10 ; 12,0,26,10 ; 4,0,92,25 ; 54,15,42,10 ; 58,15,34,10 ; 62,15,26,10
+position: relative | two | 0,0,100,30 ; 4,0,92,10 ; 4,20,92,10
+position: relative | nested | 0,0,100,30 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10
+position: relative | deep | 0,0,100,50 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10
+display: list-item | two | 0,0,100,30 ; 4,0,92,10 ; 4,20,92,10
+display: list-item | nested | 0,0,100,30 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10
+display: list-item | deep | 0,0,100,50 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10
+writing-mode: vertical-rl | two | 0,0,100,30 ; 100,10,0,10 ; 100,10,0,10
+writing-mode: vertical-rl | nested | 0,0,100,50 ; 100,10,0,30 ; 100,20,0,10 ; 100,20,0,10
+writing-mode: vertical-rl | deep | 0,0,100,70 ; 100,10,0,50 ; 100,20,0,30 ; 100,30,0,10 ; 100,10,0,10 ; 100,10,0,50 ; 100,20,0,30 ; 100,30,0,10
+float: left | two | 0,0,100,30 ; 4,0,92,10 ; 4,20,92,10
+float: left | nested | 0,0,100,30 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10
+float: left | deep | 0,0,100,50 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10
+display: block; overflow: visible; display: table-cell | two | 0,0,100,30 ; 4,0,92,10 ; 4,20,92,10
+display: block; overflow: visible; display: table-cell | nested | 0,0,100,30 ; 4,0,92,30 ; 8,0,84,10 ; 8,20,84,10
+display: block; overflow: visible; display: table-cell | deep | 0,0,100,50 ; 4,0,92,10 ; 8,0,84,10 ; 12,0,76,10 ; 4,20,92,10 ; 4,40,92,10 ; 8,40,84,10 ; 12,40,76,10
+margin-trim: block | 0,0,100,90 ; 4,10,92,10 ; 4,30,92,30 ; 8,30,84,10 ; 8,50,84,10 ; 4,70,92,10
+margin-trim: block; overflow: hidden | 0,0,100,90 ; 4,10,92,10 ; 4,30,92,30 ; 8,30,84,10 ; 8,50,84,10 ; 4,70,92,10
+margin-trim: block; padding: 1px | 0,0,100,92 ; 4,10,92,10 ; 4,30,92,32 ; 9,31,82,10 ; 9,51,82,10 ; 4,72,92,10

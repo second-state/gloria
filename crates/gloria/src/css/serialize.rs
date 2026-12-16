@@ -98,6 +98,8 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::VAlign
         | Syn::Gap
         | Syn::ColumnWidth
+        | Syn::RuleInset
+        | Syn::Reflect
         | Syn::Indent
         | Syn::AutoLp
         | Syn::DecorThickness
@@ -503,6 +505,11 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             Ok(v) => v.clamp(i32::MIN.into(), i32::MAX.into()).to_string(),
             Err(_) => text,
         },
+        Syn::Reflect => match components(&text)[..] {
+            [side] => format!("{side} 0px"),
+            [side, image] if image.ends_with(')') && !image.starts_with("calc(") => format!("{side} 0px {image}"),
+            _ => text,
+        },
         Syn::Ratio => {
             let sides = components(&text).into_iter().filter(|w| *w != "auto").collect::<Vec<_>>().join(" ");
             let auto = components(&text).contains(&"auto");
@@ -830,6 +837,24 @@ fn border_image_text(text: &str) -> String {
     if fill.is_empty() { edges } else { edges + " fill" }
 }
 
+/// The computed values of a border image for the four sides, in the shortest form.
+pub(crate) fn edges_text(edges: &[BorderImageEdge; 4]) -> String {
+    let text = edges.each_ref().map(|e| match e {
+        BorderImageEdge::Auto => "auto".to_string(),
+        BorderImageEdge::Number(n) => number(*n),
+        BorderImageEdge::Lp(l) => lp(l),
+    });
+    sides(&text.each_ref().map(String::as_str))
+}
+
+pub(crate) fn slice_text(slice: &BorderSlice) -> String {
+    edges_text(&slice.edges) + if slice.fill { " fill" } else { "" }
+}
+
+pub(crate) fn border_repeat_text((x, y): (BorderRepeat, BorderRepeat)) -> String {
+    pair(&kw(&x), &kw(&y))
+}
+
 /// The texts of the longhands of a declaration without `var()`: each longhand with its specified value.
 /// `None` if the value is not valid for the property.
 pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
@@ -846,12 +871,14 @@ fn declared_in(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
         let own = |text: &str| !others.iter().any(|o| text.starts_with(o));
         sources.iter().rev().find(|(v, text)| v == value && own(text)).map(|(_, text)| text.as_str())
     };
+    // One value of a list for the gaps has the syntax of the property of one line.
+    let syntax = |prop: Prop| if let Syn::Rule(rule) = prop.syntax() { rule.value() } else { prop.syntax() };
     let one = |prop: Prop, value: &Sv| match match prop.syntax() {
         Syn::Layers(LayerSyn::Axis(false)) => on_axis(value, ["top", "bottom"]),
         Syn::Layers(LayerSyn::Axis(true)) => on_axis(value, ["left", "right"]),
         _ => source(value),
     } {
-        Some(text) => specified(prop.syntax(), value, text),
+        Some(text) => specified(syntax(prop), value, text),
         None => initial_text(prop, value),
     };
     let len = |l: &Len| match source(&Sv::Len(l.clone())) {
@@ -870,9 +897,14 @@ fn declared_in(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
                     PValue::RevertLayer => "revert-layer".to_string(),
                     PValue::Value(v @ Sv::List(_)) if matches!(prop.syntax(), Syn::BorderSlice | Syn::BorderEdges(_) | Syn::BorderRepeat) => match source(v) {
                         Some(text) => border_image_text(&normal(text, syntax_rules(prop.syntax()))),
+                        None if prop.name().starts_with("-webkit-") => "initial".to_string(),
                         None => BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == prop.name()).map_or(String::new(), |(_, text)| text.to_string()),
                     },
                     PValue::Value(v @ Sv::List(_)) if matches!(prop.syntax(), Syn::Cursor) => normal(source(v).unwrap_or("auto"), syntax_rules(Syn::Cursor)),
+                    PValue::Value(Sv::GapList(parts)) => {
+                        let part = |(times, list): &(Times, Vec<Sv>)| times.text(&list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(", "));
+                        parts.iter().map(part).collect::<Vec<_>>().join(", ")
+                    }
                     PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::Indent) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(" "),
                     PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::TwoColors) => {
                         let color = |v: &Sv| source(v).map_or_else(|| initial_text(prop, v), |text| specified(Syn::Color, v, text));
@@ -935,7 +967,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" | "gap"
         | "overflow" | "overscroll-behavior" | "contain-intrinsic-size" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start"
-        | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule" => {
+        | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" => {
             // `border` sets the border image to its initial value, so it cannot represent another one.
             let image = |n: &str| BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == n).map(|(_, initial)| *initial);
             if names.iter().zip(v).any(|(n, v)| image(n).is_some_and(|initial| initial != *v)) {
@@ -951,12 +983,10 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             // The text of a line in which each part has its initial value.
             let initial = match name {
                 "outline" => "none",
-                "column-rule" => "medium",
                 _ if name.contains("-inline-") || name.contains("-block-") => "none",
                 _ => "",
             };
             match current {
-                Some(_) if name == "column-rule" && style == "none" => format!("{width} {color}"),
                 Some(_) => format!("{width} {style} {color}"),
                 // `border: none` has no text: the longhands have it.
                 None => Some(join(&[(width, "medium"), (style, "none"), (color, "currentcolor")], initial)).filter(|t| !t.is_empty())?,
@@ -1079,7 +1109,39 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             let anchor = if v[4] == "auto" { String::new() } else { format!(" / {}", v[4]) };
             format!("{}{anchor}", parts.join(" "))
         }
-        "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
+        "columns" => {
+            let widths = join(&[(v[0], "auto"), (v[1], "auto")], "auto");
+            // Chrome does not write `column-wrap`.
+            match v[2] {
+                "auto" => widths,
+                height => format!("{widths} / {height}"),
+            }
+        }
+        "-webkit-mask-box-image" if current.is_none() => return None,
+        "-webkit-mask-box-image" if v[0] == "none" => "none".to_string(),
+        "-webkit-mask-box-image" => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
+        "column-rule" | "row-rule" => return rules(v[0], v[1], v[2], current.is_some()),
+        "rule" => return (v[..3] == v[3..]).then(|| rules(v[0], v[1], v[2], current.is_some()))?,
+        "rule-width" | "rule-style" | "rule-color" | "rule-break" | "rule-visibility-items" => return (v[0] == v[1]).then(|| v[0].to_string()),
+        name if name.contains("rule-inset") => {
+            // The two axes need the same values.
+            let one = if name.starts_with("rule") {
+                let (a, b) = v.split_at(v.len() / 2);
+                if a != b {
+                    return None;
+                }
+                a
+            } else {
+                v
+            };
+            match *one {
+                [a, b] if name.ends_with("-start") || name.ends_with("-end") => return (a == b).then(|| a.to_string()),
+                [a, b] => pair(a, b),
+                [a, b, c, d] if a == b && b == c && c == d => a.to_string(),
+                [a, b, c, d] => format!("{a} {b} / {c} {d}"),
+                _ => return None,
+            }
+        }
         "text-decoration" => join(&[(v[0], "none"), (v[1], "auto"), (v[2], "solid"), (v[3], current.unwrap_or("currentcolor"))], "none"),
         "text-box" => match (v[0], v[1]) {
             ("none", "auto") => "normal".to_string(),
@@ -1095,6 +1157,41 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         "animation" => animation(v, current.is_some()),
         _ => return None,
     })
+}
+
+/// The text of `column-rule` or `row-rule` from the lists of the widths, of the styles, and of the colors. The three lists need
+/// the same structure.
+fn rules(width: &str, style: &str, color: &str, computed: bool) -> Option<String> {
+    let lists = [items(width), items(style), items(color)];
+    let count = lists[0].len();
+    if lists.iter().any(|l| l.len() != count) {
+        return None;
+    }
+    let line = |[width, style, color]: [&str; 3]| {
+        let parts = [(width, "medium"), (style, "none"), (color, "currentcolor")];
+        let shown = |(v, initial): &(&str, &str)| v != initial && !(computed && *v == "none") || (computed && *initial != "none");
+        let parts: Vec<&str> = parts.iter().filter(|p| shown(p)).map(|p| p.0).collect();
+        if parts.is_empty() { "medium".to_string() } else { parts.join(" ") }
+    };
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let one = [lists[0][i], lists[1][i], lists[2][i]];
+        let inner = one.map(|t| t.strip_prefix("repeat(").and_then(|t| t.strip_suffix(')')));
+        let [Some(a), Some(b), Some(c)] = inner else {
+            if inner.iter().any(Option::is_some) {
+                return None;
+            }
+            out.push(line(one));
+            continue;
+        };
+        let parts = [items(a), items(b), items(c)];
+        if parts.iter().any(|p| p.len() != parts[0].len() || p[0] != parts[0][0]) {
+            return None;
+        }
+        let lines: Vec<String> = (1..parts[0].len()).map(|k| line([parts[0][k], parts[1][k], parts[2][k]])).collect();
+        out.push(format!("repeat({}, {})", parts[0][0], lines.join(", ")));
+    }
+    Some(out.join(", "))
 }
 
 /// The shortest text of two values.
@@ -1870,6 +1967,8 @@ impl Computed<'_> {
         use Prop as P;
         let s = self.style;
         let seconds = |ms: &f32| format!("{}s", number(ms / 1000.0));
+        let px = |v: f32| format!("{}px", number(v));
+        let inset = |i: &RuleInset| i.0.as_ref().map_or("overlap-join".to_string(), lp);
         let tracks = |t: &[TrackSize<LP>]| t.iter().map(|t| track_text(t, &|l| lp(l))).collect::<Vec<_>>().join(" ");
         Some(match prop {
             P::BackgroundImage => list(&s.background_image, |i| self.image(i)),
@@ -1943,6 +2042,40 @@ impl Computed<'_> {
             P::ShapeMargin => lp(&s.shape_margin),
             P::ShapeImageThreshold => number(s.shape_image_threshold.clamp(0.0, 1.0)),
             P::ObjectViewBox => self.shape(&s.object_view_box, ShapeBox::Content),
+            P::ColumnRuleWidth => s.rules.column.width.text(|w| px(*w)),
+            P::ColumnRuleStyle => s.rules.column.style.text(|v| kw(v)),
+            P::ColumnRuleColor => s.rules.column.color.text(|c| (self.color)(c)),
+            P::ColumnRuleBreak => kw(&s.rules.column.breaks),
+            P::ColumnRuleVisibilityItems => kw(&s.rules.column.items),
+            P::ColumnRuleInsetCapStart => inset(&s.rules.column.cap_start),
+            P::ColumnRuleInsetCapEnd => inset(&s.rules.column.cap_end),
+            P::ColumnRuleInsetJunctionStart => inset(&s.rules.column.junction_start),
+            P::ColumnRuleInsetJunctionEnd => inset(&s.rules.column.junction_end),
+            P::RowRuleWidth => s.rules.row.width.text(|w| px(*w)),
+            P::RowRuleStyle => s.rules.row.style.text(|v| kw(v)),
+            P::RowRuleColor => s.rules.row.color.text(|c| (self.color)(c)),
+            P::RowRuleBreak => kw(&s.rules.row.breaks),
+            P::RowRuleVisibilityItems => kw(&s.rules.row.items),
+            P::RowRuleInsetCapStart => inset(&s.rules.row.cap_start),
+            P::RowRuleInsetCapEnd => inset(&s.rules.row.cap_end),
+            P::RowRuleInsetJunctionStart => inset(&s.rules.row.junction_start),
+            P::RowRuleInsetJunctionEnd => inset(&s.rules.row.junction_end),
+            P::RuleOverlap => kw(&s.rules.overlap),
+            P::ColumnHeight => if let Size::Lp(l) = &s.column_height { lp(l) } else { "auto".to_string() },
+            P::ColumnWrap => if s.column_wrap == ColumnWrap::NoWrap { "nowrap".to_string() } else { kw(&s.column_wrap) },
+            P::MarginTrim => kw(&s.margin_trim),
+            P::WebkitMaskBoxImageSource => self.image(&s.mask_box.source),
+            P::WebkitMaskBoxImageSlice => slice_text(&s.mask_box.slice),
+            P::WebkitMaskBoxImageWidth => edges_text(&s.mask_box.width),
+            P::WebkitMaskBoxImageOutset => edges_text(&s.mask_box.outset),
+            P::WebkitMaskBoxImageRepeat => border_repeat_text(s.mask_box.repeat),
+            P::WebkitBoxReflect => s.box_reflect.as_ref().map_or("none".to_string(), |r| {
+                let image = match &r.mask {
+                    BoxImage { source: BgImage::None, .. } => "none".to_string(),
+                    m => format!("{} {} / {} / {} {}", self.image(&m.source), slice_text(&m.slice), edges_text(&m.width), edges_text(&m.outset), border_repeat_text(m.repeat)),
+                };
+                format!("{} {} {image}", kw(&r.side), lp(&r.offset))
+            }),
             P::CornerTopLeftShape => s.edge.top_left.text(),
             P::CornerTopRightShape => s.edge.top_right.text(),
             P::CornerBottomRightShape => s.edge.bottom_right.text(),

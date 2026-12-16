@@ -13,7 +13,9 @@ mod align;
 mod anchor;
 mod font;
 mod edge;
+mod mask_box;
 mod motion;
+mod rules;
 mod text;
 mod ui;
 
@@ -21,7 +23,9 @@ pub use align::*;
 pub use anchor::*;
 pub use font::*;
 pub use edge::*;
+pub use mask_box::*;
 pub use motion::*;
+pub use rules::*;
 pub use text::*;
 pub use ui::*;
 
@@ -326,6 +330,26 @@ impl FromSv for TextOverflow {
 
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(ColumnSpan { None = "none", All = "all" });
+keywords!(ColumnWrap {
+    Auto = "auto", NoWrap = "nowrap", Wrap = "wrap",
+});
+
+keywords!(MarginTrim {
+    None = "none", Block = "block", BlockStart = "block-start", BlockEnd = "block-end",
+});
+
+impl MarginTrim {
+    /// True if the box trims the margins of its first children.
+    pub(crate) fn start(self) -> bool {
+        matches!(self, MarginTrim::Block | MarginTrim::BlockStart)
+    }
+
+    /// True if the box trims the margins of its last children.
+    pub(crate) fn end(self) -> bool {
+        matches!(self, MarginTrim::Block | MarginTrim::BlockEnd)
+    }
+}
+
 keywords!(ColumnFill { Balance = "balance", Auto = "auto" });
 // `break-before` and `break-after`. Only the values for columns have an effect: there are no pages.
 keywords!(BreakBetween {
@@ -2249,10 +2273,15 @@ pub struct RarerStyle {
     pub column_count: Option<i32>,
     /// `column-width`: `auto` or a length.
     pub column_width: Size,
-    pub column_rule_width: f32,
-    pub column_rule_style: BorderStyle,
-    pub column_rule_color: CssColor,
     pub column_fill: ColumnFill,
+    /// `column-height`: `auto` or a length.
+    pub column_height: Size,
+    pub column_wrap: ColumnWrap,
+    pub rules: Shared<GapRules>,
+    pub margin_trim: MarginTrim,
+    /// `-webkit-mask-box-image`.
+    pub mask_box: Shared<BoxImage>,
+    pub box_reflect: Option<Rc<Reflect>>,
     pub grid_template_columns: Rc<TrackList<LP>>,
     pub grid_template_rows: Rc<TrackList<LP>>,
     pub grid_template_areas: Rc<GridAreas>,
@@ -2520,6 +2549,9 @@ impl RarerStyle {
             + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
             + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |svg| svg.d.0.as_ref().map_or(0, |d| d.len())))
+            + INITIAL.with(|initial| self.rules.bytes(&initial.rarer.rules, GapRules::bytes))
+            + INITIAL.with(|initial| self.mask_box.bytes(&initial.rarer.mask_box, |m| image_bytes(&m.source)))
+            + self.box_reflect.as_ref().map_or(0, |r| part(r, std::mem::size_of::<Reflect>() + r.offset.bytes() + image_bytes(&r.mask.source)))
             + INITIAL.with(|initial| self.edge.bytes(&initial.rarer.edge, |e| e.border.iter().map(crate::shape::bytes).sum()))
             + INITIAL.with(|initial| self.motion.bytes(&initial.rarer.motion, |m| m.path.0.as_ref().map_or(0, |p| part(p, p.bytes()))))
     }
@@ -2616,10 +2648,13 @@ impl ComputedStyle {
             animation_composition: Layers::one(AnimationComposition::Replace),
             column_count: None,
             column_width: Size::Auto,
-            column_rule_width: 3.0,
-            column_rule_style: BorderStyle::None,
-            column_rule_color: CssColor::Current,
             column_fill: ColumnFill::Balance,
+            column_height: Size::Auto,
+            column_wrap: ColumnWrap::Auto,
+            rules: Shared::new(GapRules::default()),
+            margin_trim: MarginTrim::None,
+            mask_box: Shared::new(BoxImage::default()),
+            box_reflect: None,
             grid_template_columns: Rc::new(Vec::new()),
             grid_template_rows: Rc::new(Vec::new()),
             grid_template_areas: Rc::new(GridAreas::default()),
@@ -3025,7 +3060,7 @@ impl ComputedStyle {
                 mask_image mask_position_x mask_position_y mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
                 background_blend_mode user_drag animation_composition
                 border_image_slice border_image_width border_image_outset border_image_repeat
-                column_rule_width column_rule_style column_rule_color
+                mask_box box_reflect
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion edge
@@ -3037,6 +3072,11 @@ impl ComputedStyle {
             // These two make a containing block too, and they change seldom.
             if to.perspective.is_some() == from.perspective.is_some() {
                 to.perspective = from.perspective;
+            }
+            // The layout makes the gaps only for a container whose rules show, and the gaps of columns without content
+            // only for some values of `column-rule-visibility-items`.
+            if to.rules.shows() == from.rules.shows() && to.rules.column.items == from.rules.column.items {
+                to.rules = from.rules.clone();
             }
             if same_image {
                 to.border_image_source = from.border_image_source.clone();
@@ -3066,7 +3106,7 @@ impl ComputedStyle {
         copy!(
             align_content align_items justify_content justify_items flex_direction flex_wrap row_gap column_gap
             grid_template_columns grid_template_rows grid_template_areas grid_auto_columns grid_auto_rows grid_auto_flow
-            column_count column_width column_fill column_rule_width column_rule_style column_rule_color
+            column_count column_width column_fill column_height column_wrap rules
             text_overflow unicode_bidi
         );
         s
@@ -3083,7 +3123,7 @@ impl ComputedStyle {
     /// Calls `f` with the URL of each image that the style shows: the background, the border, the list marker, and
     /// the images of `content`.
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
-        for image in self.background_image.0.iter().chain(self.mask_image.0.iter()).chain([&self.list_style_image, &self.border_image_source]) {
+        for image in self.background_image.0.iter().chain(self.mask_image.0.iter()).chain([&self.list_style_image, &self.border_image_source, &self.mask_box.source]).chain(self.box_reflect.iter().map(|r| &r.mask.source)) {
             if let Some(u) = image.url() {
                 f(u);
             }
@@ -3163,7 +3203,7 @@ impl ComputedStyle {
 
     /// True if the box is a multi-column container: `column-count` or `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
-        self.column_count.is_some() || self.column_width != Size::Auto
+        self.column_count.is_some() || self.column_width != Size::Auto || self.column_height != Size::Auto
     }
 
     /// True if `white-space-collapse` keeps the spaces of the text.
@@ -3200,8 +3240,9 @@ impl ComputedStyle {
         if self.outline_offset.fract() != 0.0 {
             self.outline_offset = self.outline_offset.trunc();
         }
-        if snap(self.column_rule_width) != self.column_rule_width {
-            self.column_rule_width = snap(self.column_rule_width);
+        let rules = &self.rules;
+        if rules.column.width.iter().chain(rules.row.width.iter()).any(|w| snap(*w) != *w) {
+            self.rules.map_widths(snap);
         }
     }
 
@@ -3300,6 +3341,7 @@ impl ComputedStyle {
             && self.clip.is_none()
             && !self.clips_overflow()
             && !self.has_mask()
+            && self.box_reflect.is_none()
             && !self.containment(false).has(Contain::PAINT)
             && !self.will_change.has(WillChange::FLAT)
     }
@@ -3373,14 +3415,15 @@ impl ComputedStyle {
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
             || self.isolation == Isolation::Isolate
             || self.has_mask()
+            || self.box_reflect.is_some()
             || self.containment(inline).has(Contain::LAYOUT | Contain::PAINT)
             || self.will_change.has(WillChange::STACKS)
             || (self.will_change.has(WillChange::FIXED) && !inline)
     }
 
-    /// True if a layer of `mask-image` is not `none`.
+    /// True if a layer of `mask-image` is not `none`, or if the box has a `-webkit-mask-box-image`.
     pub fn has_mask(&self) -> bool {
-        self.mask_image.0.iter().any(|i| !matches!(i, BgImage::None))
+        self.mask_box.source != BgImage::None || self.mask_image.0.iter().any(|i| !matches!(i, BgImage::None))
     }
 
     /// True if a box with this style is the containing block of its descendants with `position: absolute` and

@@ -49,7 +49,7 @@ viewport <anon> 0,0 400x300
           text "日本語日" 273,50 10x40
         line 260,50 12x40
           text "本語" 261,50 10x20
-        column-rule <anon> 248,40 36x10
+        gaps <anon> 284,0 0x0
       block <p> 236,0 12x300
         block <span> 240,0 8x20
         block <span> 240,280 8x20

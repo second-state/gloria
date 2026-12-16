@@ -8,6 +8,7 @@
 //! An item can get its width from the height of its area (an image with `height: 100%`, for example). Then the
 //! columns get their sizes again after the rows (section 11.1, step 3 and 4; `set_area_heights`).
 
+use super::gaps::Gaps;
 use super::fragment::Fragment;
 use super::tree::{BoxKind, LayoutBox, Replaced};
 use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
@@ -1650,6 +1651,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let mut first_baseline: Option<((usize, usize), f32)> = None;
     // The column lines of a grid from right to left go from the right edge of the content box.
     let rtl = style.direction == Direction::Rtl;
+    if style.rules.shows() {
+        let items: Vec<_> = grid.items.iter().map(|i| [i.span[COL], i.span[ROW]]).collect();
+        let mut gaps = Gaps::grid([col_pos, row_pos], &items);
+        gaps.mirror = rtl.then_some(content_w);
+        frag.children.extend(gaps.fragment(cx, ox, oy));
+    }
     for mut item in std::mem::take(&mut grid.items) {
         let (mut ax, aw) = area(col_pos, item.span[COL]);
         if rtl {

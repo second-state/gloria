@@ -17,6 +17,8 @@ use crate::style::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod gaps;
+mod reflect;
 pub(crate) mod parts;
 
 /// A function from the id, the element of the box, the size of the box, and the zoom to a filter.
@@ -155,6 +157,8 @@ struct Builder<'a> {
     /// The scroll containers without a stacking context that have a positioned box in them: the stacking context
     /// paints their scroll bars after that box, because the box can cover the place of the bars.
     late_parts: Vec<*const Fragment>,
+    /// The number of items of the boxes with a reflection.
+    reflected: usize,
 }
 
 struct Space {
@@ -327,7 +331,7 @@ pub(crate) fn hit_list(root: &Fragment, input: &PaintInput, x: f32, y: f32) -> (
 }
 
 fn run_hit<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, state: HitState<'f>) -> Option<HitState<'f>> {
-    let mut b = Builder { input, owners: None, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0 };
     b.context(root, Point::default(), true);
     b.hit
 }
@@ -602,7 +606,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, owners: None, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0 };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -741,6 +745,8 @@ fn tints(f: &Fragment, style: &ComputedStyle) -> bool {
         && f.children.iter().all(|c| matches!(c.kind, FragKind::Line) && c.children.is_empty())
         && !border.iter().any(|b| b.is_visible())
         && style.border_image_source == BgImage::None
+        && style.mask_box.source == BgImage::None
+        && style.box_reflect.is_none()
         && !style.outline_style.line.is_visible()
         && style.box_shadow.is_empty()
 }
@@ -1321,7 +1327,12 @@ impl<'a> Builder<'a> {
             self.items.push(DisplayItem::PushOpacity { opacity: style.opacity, bounds: o.union(&rect) });
         }
         let has_effect = effect.is_some();
+        let reflect = style.box_reflect.as_deref().filter(|_| group && !b.inline && self.hit.is_none() && !split_planes);
+        let mut reflected = None;
         if let Some(mut item) = effect {
+            if let (DisplayItem::PushEffect { filters, .. }, Some(_)) = (&mut item, reflect) {
+                reflected = Some(std::mem::take(filters));
+            }
             if let DisplayItem::PushEffect { bounds, opacity, backdrop, .. } = &mut item {
                 // The backdrop has no polygon: a group before the box has it, in a clip.
                 if let Some(edge) = backdrop.as_ref().and_then(|_| Edge::of(b, rect, border_radii(style, &rect))) {
@@ -1333,6 +1344,7 @@ impl<'a> Builder<'a> {
             }
             self.items.push(item);
         }
+        let before = reflect.map(|_| self.start_reflect());
 
         self.decorations(f, pos);
         let split = entries.partition_point(|e| e.z < 0);
@@ -1349,6 +1361,10 @@ impl<'a> Builder<'a> {
         }
 
         self.parts(f, pos);
+        if let (Some(before), Some(reflect)) = (before, reflect) {
+            let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
+            self.end_reflect(before, b, reflect, rect, bounds, reflected.unwrap_or_default());
+        }
         if has_opacity {
             self.items.push(DisplayItem::PopOpacity);
         }
@@ -1942,7 +1958,7 @@ impl<'a> Builder<'a> {
                 inset: true,
             });
         }
-        let image = self.border_image(b, rect);
+        let image = self.border_image(b, BoxImageRef::border(&b.style), rect);
         if !border.is_zero() || image.is_some() {
             let gap = match b.content {
                 BoxContent::BorderGap(gap) => Some(gap.translate(pos.x, pos.y)),
@@ -1984,8 +2000,8 @@ impl<'a> Builder<'a> {
     fn box_content(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii) {
         let style = &b.style;
         let padding_box = rect.inset(&b.own_border());
-        if b.role == "multicol" {
-            self.column_rules(f, b, Point::new(rect.x, rect.y));
+        if style.rules.shows() {
+            self.gap_rules(f, b, rect);
         }
         let content_box = rect.inset(&b.border).inset(&b.padding);
         match &b.content {
@@ -2041,7 +2057,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) => {}
+            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) | BoxContent::Gaps(_) => {}
             BoxContent::SelectArrow if style.appearance == Appearance::None => {}
             BoxContent::SelectArrow => {
                 // A small arrow at the right side of the padding box.
@@ -2115,7 +2131,7 @@ impl<'a> Builder<'a> {
             self.blurred(area, s.blur, Edge::ring(around(area), hole), fill(area, s.color.resolve(style.color)));
             self.pop_clip();
         }
-        if let Some(image) = self.border_image(b, rect) {
+        if let Some(image) = self.border_image(b, BoxImageRef::border(&b.style), rect) {
             self.paint_border_image(b, image, rect);
         } else if !b.own_border().is_zero() || !edge.has_sides() {
             let area = reach(&outer, 0.0);
@@ -2142,7 +2158,7 @@ impl<'a> Builder<'a> {
             }
             self.pop_clip();
         }
-        if b.role == "multicol" || !matches!(b.content, BoxContent::None) || b.node.is_some_and(|n| self.input.frames.contains_key(&n)) {
+        if style.rules.shows() || !matches!(b.content, BoxContent::None) || b.node.is_some_and(|n| self.input.frames.contains_key(&n)) {
             self.push_polygon(edge.inner(&Edges::default()));
             self.box_content(f, b, rect, Radii::ZERO);
             self.pop_clip();
@@ -2160,48 +2176,6 @@ impl<'a> Builder<'a> {
         self.pop_clip();
         if blur > 0.0 {
             self.items.push(DisplayItem::PopEffect);
-        }
-    }
-
-    /// Paints the rules of a multi-column container: a line in the middle of each gap between two columns
-    /// (`layout::multicol`). The rules are above the background of the container and below its content.
-    fn column_rules(&mut self, f: &Fragment, b: &BoxFrag, pos: Point) {
-        let style = &b.style;
-        let width = style.column_rule_width;
-        if !style.column_rule_style.is_visible() || width <= 0.0 {
-            return;
-        }
-        // The rules move with the content of a scroll container, and the container clips them.
-        let clip = self.clip_of(f, pos);
-        if let Some(clip) = &clip {
-            self.push_box_clip(clip);
-        }
-        let scroll = self.scroll_of(f);
-        let color = style.column_rule_color.resolve(style.color);
-        for gap in f.children.iter().filter(|c| c.as_box().is_some_and(|g| g.role == crate::layout::multicol::RULE)) {
-            if f.flow().is_vertical() {
-                // The columns of a vertical container are one below the other: the rule is horizontal.
-                let y = pos.y - scroll.y + gap.rect.y + (gap.rect.height - width) / 2.0;
-                self.items.push(DisplayItem::Border {
-                    rect: Rect::new(pos.x - scroll.x + gap.rect.x, y, gap.rect.width, width),
-                    widths: Edges::new(width, 0.0, 0.0, 0.0),
-                    colors: [color; 4],
-                    styles: [style.column_rule_style, BorderStyle::None, BorderStyle::None, BorderStyle::None],
-                    radii: Radii::ZERO,
-                });
-                continue;
-            }
-            let x = pos.x - scroll.x + gap.rect.x + (gap.rect.width - width) / 2.0;
-            self.items.push(DisplayItem::Border {
-                rect: Rect::new(x, pos.y - scroll.y + gap.rect.y, width, gap.rect.height),
-                widths: Edges::new(0.0, 0.0, 0.0, width),
-                colors: [color; 4],
-                styles: [BorderStyle::None, BorderStyle::None, BorderStyle::None, style.column_rule_style],
-                radii: Radii::ZERO,
-            });
-        }
-        if clip.is_some() {
-            self.pop_clip();
         }
     }
 
@@ -2464,6 +2438,10 @@ impl<'a> Builder<'a> {
         }
         self.items = outer;
         self.seen = self.items.len();
+        if style.mask_box.source != BgImage::None {
+            let items = self.box_image_layer(b, &style.mask_box, rect);
+            layers.push(super::MaskLayer { items, luminance: false, composite: MaskComposite::Add });
+        }
         (!layers.is_empty()).then(|| Box::new(super::GroupMask { layers }))
     }
 
@@ -2724,16 +2702,15 @@ impl<'a> Builder<'a> {
     }
 
     /// The border image of a box, or `None` if the box has no image that can show. `rect` is the border box.
-    fn border_image<'s>(&self, b: &'s BoxFrag, rect: Rect) -> Option<BorderImage<'s>> {
-        let style = &b.style;
-        let source = self.tile(&style.border_image_source)?;
+    fn border_image<'s>(&self, b: &BoxFrag, parts: BoxImageRef<'s>, rect: Rect) -> Option<BorderImage<'s>> {
+        let source = self.tile(parts.source)?;
         // The fragments of an inline box show parts of the image of the full box.
         let (whole, border) = match &b.slice {
             None => (rect, b.own_border()),
             Some(s) => (rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)), s.border),
         };
         let border = [border.top, border.right, border.bottom, border.left];
-        let outset = |i: usize| match &style.border_image_outset[i] {
+        let outset = |i: usize| match &parts.outset[i] {
             BorderImageEdge::Number(n) => n * border[i],
             BorderImageEdge::Lp(l) => l.px,
             BorderImageEdge::Auto => 0.0,
@@ -2749,28 +2726,27 @@ impl<'a> Builder<'a> {
             Tile::Gradient(_) => (area.width, area.height),
         };
         let side = |i: usize, horizontal: f32, vertical: f32| if i % 2 == 1 { horizontal } else { vertical };
-        let slice = |i: usize| match &style.border_image_slice.edges[i] {
+        let slice = |i: usize| match &parts.slice.edges[i] {
             BorderImageEdge::Number(n) => *n,
             BorderImageEdge::Lp(l) => l.resolve_positive(side(i, size.0, size.1)),
             BorderImageEdge::Auto => 0.0,
         };
         let slices = [slice(0), slice(1), slice(2), slice(3)];
-        let width = |i: usize| match &style.border_image_width[i] {
+        let width = |i: usize| match &parts.width[i] {
             BorderImageEdge::Number(n) => n * border[i],
             BorderImageEdge::Lp(l) => l.resolve_positive(side(i, area.width, area.height)),
-            // The natural size of the slice. A gradient has no natural size.
-            BorderImageEdge::Auto if matches!(source, Tile::Image(..)) => slices[i].min(side(i, size.0, size.1)),
-            BorderImageEdge::Auto => border[i],
+            // The natural size of the slice. Chrome gives a gradient the size of the area, and no border width.
+            BorderImageEdge::Auto => slices[i].min(side(i, size.0, size.1)),
         };
         let widths = [width(0), width(1), width(2), width(3)];
-        Some(BorderImage { source, area, size, slices, widths, outset })
+        Some(BorderImage { source, area, size, slices, widths, outset, fill: parts.slice.fill, repeat: parts.repeat })
     }
 
     /// Paints a border image. `rect` is the border box of the fragment.
     fn paint_border_image(&mut self, b: &BoxFrag, image: BorderImage, rect: Rect) {
         let style = &b.style;
-        let BorderImage { source, area, size: (iw, ih), slices, widths, outset } = image;
-        let pieces = super::border_image::pieces(area, (iw, ih), slices, widths, style.border_image_slice.fill, style.border_image_repeat);
+        let BorderImage { source, area, size: (iw, ih), slices, widths, outset, fill, repeat } = image;
+        let pieces = super::border_image::pieces(area, (iw, ih), slices, widths, fill, repeat);
         if pieces.is_empty() {
             return;
         }
@@ -2836,6 +2812,24 @@ struct BorderImage<'s> {
     slices: [f32; 4],
     widths: [f32; 4],
     outset: [f32; 4],
+    fill: bool,
+    repeat: (BorderRepeat, BorderRepeat),
+}
+
+/// The values of a border image, or of a mask with the same parts.
+#[derive(Clone, Copy)]
+struct BoxImageRef<'s> {
+    source: &'s BgImage,
+    slice: &'s BorderSlice,
+    width: &'s [BorderImageEdge; 4],
+    outset: &'s [BorderImageEdge; 4],
+    repeat: (BorderRepeat, BorderRepeat),
+}
+
+impl<'s> BoxImageRef<'s> {
+    fn border(style: &'s ComputedStyle) -> Self {
+        BoxImageRef { source: &style.border_image_source, slice: &style.border_image_slice, width: &style.border_image_width, outset: &style.border_image_outset, repeat: style.border_image_repeat }
+    }
 }
 
 /// True if the point is in the polygon.

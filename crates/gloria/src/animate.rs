@@ -134,6 +134,9 @@ pub(crate) enum Value {
     Shape(ShapeValue<LP>),
     Shapes([ShapeValue<LP>; 2]),
     Corner(Curve),
+    RuleWidths(GapList<f32>),
+    RuleColors(GapList<Color>),
+    RuleInset(RuleInset),
     /// The value of a property that has no other `Value`: a style that has the value. Two such values have no
     /// values between them.
     Discrete(Whole),
@@ -300,6 +303,18 @@ animate_plain!(LineHeight, LineHeight);
 animate_plain!(ShapeValue<LP>, Shape);
 animate_plain!([ShapeValue<LP>; 2], Shapes);
 animate_plain!(Curve, Corner);
+animate_plain!(GapList<f32>, RuleWidths);
+animate_plain!(RuleInset, RuleInset);
+
+impl Animate for GapList<CssColor> {
+    fn value(&self, style: &ComputedStyle) -> Value {
+        Value::RuleColors(self.map(|c| c.resolve(style.color)))
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        if let Value::RuleColors(list) = v { Some(list.map(|c| CssColor::Rgba(*c))) } else { None }
+    }
+}
+
 animate_plain!(Layers<LP>, Positions);
 animate_plain!(Layers<BgSize>, BgSizes);
 animate_plain!(Rc<TrackList<LP>>, Tracks);
@@ -590,8 +605,19 @@ animatable! {
     ColumnGap => column_gap,
     ColumnCount => column_count,
     ColumnWidth => column_width,
-    ColumnRuleColor => column_rule_color,
-    ColumnRuleWidth => column_rule_width,
+    ColumnHeight => column_height,
+    ColumnRuleColor => rules.column.color,
+    ColumnRuleWidth => rules.column.width,
+    ColumnRuleInsetCapStart => rules.column.cap_start,
+    ColumnRuleInsetCapEnd => rules.column.cap_end,
+    ColumnRuleInsetJunctionStart => rules.column.junction_start,
+    ColumnRuleInsetJunctionEnd => rules.column.junction_end,
+    RowRuleColor => rules.row.color,
+    RowRuleWidth => rules.row.width,
+    RowRuleInsetCapStart => rules.row.cap_start,
+    RowRuleInsetCapEnd => rules.row.cap_end,
+    RowRuleInsetJunctionStart => rules.row.junction_start,
+    RowRuleInsetJunctionEnd => rules.row.junction_end,
     BoxShadow => box_shadow,
     TextShadow => text_shadow,
     Filter => filter,
@@ -667,7 +693,7 @@ fn non_negative(p: Prop) -> bool {
             | P::PaddingBottom | P::PaddingLeft | P::BorderTopWidth | P::BorderRightWidth | P::BorderBottomWidth
             | P::BorderLeftWidth | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius
             | P::BorderBottomLeftRadius | P::OutlineWidth | P::FontSize | P::FlexGrow | P::FlexShrink | P::FlexBasis
-            | P::RowGap | P::ColumnGap | P::ColumnWidth | P::ColumnRuleWidth
+            | P::RowGap | P::ColumnGap | P::ColumnWidth | P::ColumnHeight | P::ColumnRuleWidth | P::RowRuleWidth
     )
 }
 
@@ -682,6 +708,7 @@ fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
         let lp = |l: LP| if !l.has_percent() { LP::px(l.px.max(0.0)) } else { l };
         let v = match v {
             Value::Num(n) => Value::Num(n.max(0.0)),
+            Value::RuleWidths(list) => Value::RuleWidths(list.map(|n| n.max(0.0))),
             Value::Lp(l) => Value::Lp(lp(l.clone())),
             Value::Size(Size::Lp(l)) => Value::Size(Size::Lp(lp(l.clone()))),
             // The end of a transition to a keyword is the keyword.
@@ -753,6 +780,9 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
             let one = |a, b| crate::shape::mix(a, b, t, &|a, b| lp_mix(a, b, t));
             Value::Shapes([one(a, c)?, if b.is_some() { one(b, d)? } else { None }])
         }
+        (Value::RuleWidths(x), Value::RuleWidths(y)) => Value::RuleWidths(x.mix(y, |x, y| Some(lerp(*x, *y, t)))?),
+        (Value::RuleColors(x), Value::RuleColors(y)) => Value::RuleColors(x.mix(y, |x, y| Some(color_mix(*x, *y, t)))?),
+        (Value::RuleInset(RuleInset(Some(x))), Value::RuleInset(RuleInset(Some(y)))) => Value::RuleInset(RuleInset(Some(lp_mix(x, y, t)?))),
         (Value::Corner(x), Value::Corner(y)) => Value::Corner(x.mix(*y, t)),
         (Value::LineHeight(LineHeight::Number(x)), Value::LineHeight(LineHeight::Number(y))) => Value::LineHeight(LineHeight::Number(lerp(*x, *y, t))),
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
@@ -1370,7 +1400,7 @@ fn damage_of(p: Prop) -> Damage {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
         | P::CornerTopLeftShape | P::CornerTopRightShape | P::CornerBottomRightShape | P::CornerBottomLeftShape | P::BorderShape
-        | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::ColumnRuleWidth | P::BoxShadow | P::Transform | P::TransformOrigin
+        | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::RowRuleColor | P::WebkitMaskBoxImageWidth | P::WebkitBoxReflect | P::BoxShadow | P::Transform | P::TransformOrigin
         | P::StopColor | P::StopOpacity | P::Translate | P::Rotate | P::Scale
         | P::OffsetPath | P::OffsetDistance | P::OffsetRotate | P::OffsetAnchor | P::OffsetPosition | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
         _ => Damage::Layout,

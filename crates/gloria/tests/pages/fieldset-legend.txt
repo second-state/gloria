@@ -137,7 +137,6 @@ viewport <anon> 0,0 400x1292
           block <p> 115,914 95x12
             line 115,914 95x12
               text "c" 115,915 5x10
-          column-rule <anon> 105,914 10x12
       fieldset <fieldset#second> 0,943 220x64
         block <legend> 10,943 50x20
           line 10,943 50x12

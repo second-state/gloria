@@ -1,5 +1,6 @@
 //! Flex layout: the algorithm of CSS Flexible Box Layout Level 1, section 9.
 
+use super::gaps::Gaps;
 use super::fragment::Fragment;
 use super::tree::{BoxKind, LayoutBox};
 use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
@@ -748,6 +749,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     if n_lines == 1 && !wrap {
         line_pos = 0.0;
     }
+    // The lines with the gaps between their items, for the rules in the gaps.
+    let ruled = style.rules.shows();
+    let mut ruled_lines: Vec<super::gaps::FlexLine> = Vec::new();
     for (li, &(s, e)) in lines.iter().enumerate() {
         let lc = line_cross[li];
         for item in &mut items[s..e] {
@@ -789,6 +793,25 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 item.cross_pos = cross_size - item.cross_pos - item.cross;
             }
         }
+        if ruled {
+            let start = if cross_flipped { cross_size - line_pos - lc } else { line_pos };
+            let boxes: Vec<(f32, f32)> = items[s..e]
+                .iter()
+                .map(|item| {
+                    let m = &item.dims.margin;
+                    let before = item.auto_margins[usize::from(reverse)] + if row { m.left } else { m.top };
+                    (item.main_pos - before, item.outer_main(row) + item.auto_margins[0] + item.auto_margins[1])
+                })
+                .collect();
+            let between = boxes.windows(2).filter_map(|w| {
+                let end = (w[0].0 + w[0].1).min(w[1].0 + w[1].1);
+                let gap = w[0].0.max(w[1].0) - end;
+                (gap > 0.01).then_some((end, gap))
+            });
+            let rtl = style.direction == Direction::Rtl;
+            let mirror = |(at, size): (f32, f32), horizontal: bool| if rtl && horizontal { (content_w - at - size, size) } else { (at, size) };
+            ruled_lines.push((mirror((start, lc), !row), between.map(|g| mirror(g, row)).collect()));
+        }
         line_pos += lc + cross_gap + line_between;
     }
 
@@ -796,6 +819,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let content = if row { GSize::new(content_w, cross_size) } else { GSize::new(content_w, main_size) };
     let mut frag = cx.make_box(b, content, &dims, "flex");
     let (ox, oy) = (dims.content_x(), dims.content_y());
+    if ruled {
+        let mut gaps = Gaps::flex(&ruled_lines, usize::from(!row), main_size);
+        gaps.mirror = (style.direction == Direction::Rtl).then_some(content_w);
+        frag.children.extend(gaps.fragment(cx, ox, oy));
+    }
     // The static position of a box out of flow is the place that it has as the only item (section 4.1).
     for c in b.children.iter().filter(|c| c.is_out_of_flow()) {
         let flip = |part: f32, reversed: bool| if reversed { 1.0 - part } else { part };

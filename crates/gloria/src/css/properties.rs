@@ -29,6 +29,10 @@ pub enum Sv {
     Origin([Len; 3]),
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
+    /// The values for the gaps of a container. A single value is not in a list.
+    GapList(Vec<(Times, Vec<Sv>)>),
+    /// `-webkit-box-reflect`: the side, the distance, and the five values of the image.
+    Reflect(String, Len, Box<[Sv; 5]>),
     Shape(ShapeValue<Len>),
     /// `border-shape`: the outer shape and the inner shape.
     Shapes([ShapeValue<Len>; 2]),
@@ -267,6 +271,24 @@ fn flow_alias(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The syntax of one value of a list for the gaps of a container.
+#[derive(Clone, Copy)]
+pub enum RuleSyn {
+    Width,
+    Style,
+    Color,
+}
+
+impl RuleSyn {
+    pub(super) fn value(self) -> Syn {
+        match self {
+            RuleSyn::Width => Syn::BorderWidth,
+            RuleSyn::Style => Prop::BorderTopStyle.syntax(),
+            RuleSyn::Color => Syn::Color,
+        }
+    }
+}
+
 /// The syntax of the value of a longhand.
 #[derive(Clone, Copy)]
 pub enum Syn {
@@ -338,6 +360,14 @@ pub enum Syn {
     /// `offset-path`: the syntax of `d`.
     OffsetPath,
     OffsetRotate,
+    /// A value for each gap of a container (CSS Gap Decorations 1): one value, or a list with commas and `repeat()`.
+    Rule(RuleSyn),
+    /// `overlap-join`, or a length with a percentage.
+    RuleInset,
+    /// `-webkit-box-reflect`.
+    Reflect,
+    /// `none | block | [block-start || block-end]`.
+    MarginTrim,
     /// `offset-anchor`: `auto`, or a position.
     OffsetAnchor,
     /// `auto`, `normal`, or a position.
@@ -650,9 +680,34 @@ properties! {
     ColumnGap, "column-gap", column_gap, false, Syn::Gap;
     ColumnCount, "column-count", column_count, false, Syn::ColumnCount;
     ColumnWidth, "column-width", column_width, false, Syn::ColumnWidth;
-    ColumnRuleWidth, "column-rule-width", column_rule_width, false, Syn::BorderWidth;
-    ColumnRuleStyle, "column-rule-style", column_rule_style, false, Syn::Kw(|s| border_style_kw(s).is_some());
-    ColumnRuleColor, "column-rule-color", column_rule_color, false, Syn::Color;
+    ColumnRuleWidth, "column-rule-width", rules.column.width, false, Syn::Rule(RuleSyn::Width);
+    ColumnRuleStyle, "column-rule-style", rules.column.style, false, Syn::Rule(RuleSyn::Style);
+    ColumnRuleColor, "column-rule-color", rules.column.color, false, Syn::Rule(RuleSyn::Color);
+    ColumnRuleBreak, "column-rule-break", rules.column.breaks, false, kw!(RuleBreak);
+    ColumnRuleVisibilityItems, "column-rule-visibility-items", rules.column.items, false, kw!(RuleItems);
+    ColumnRuleInsetCapStart, "column-rule-inset-cap-start", rules.column.cap_start, false, Syn::RuleInset;
+    ColumnRuleInsetCapEnd, "column-rule-inset-cap-end", rules.column.cap_end, false, Syn::RuleInset;
+    ColumnRuleInsetJunctionStart, "column-rule-inset-junction-start", rules.column.junction_start, false, Syn::RuleInset;
+    ColumnRuleInsetJunctionEnd, "column-rule-inset-junction-end", rules.column.junction_end, false, Syn::RuleInset;
+    RowRuleWidth, "row-rule-width", rules.row.width, false, Syn::Rule(RuleSyn::Width);
+    RowRuleStyle, "row-rule-style", rules.row.style, false, Syn::Rule(RuleSyn::Style);
+    RowRuleColor, "row-rule-color", rules.row.color, false, Syn::Rule(RuleSyn::Color);
+    RowRuleBreak, "row-rule-break", rules.row.breaks, false, kw!(RuleBreak);
+    RowRuleVisibilityItems, "row-rule-visibility-items", rules.row.items, false, kw!(RuleItems);
+    RowRuleInsetCapStart, "row-rule-inset-cap-start", rules.row.cap_start, false, Syn::RuleInset;
+    RowRuleInsetCapEnd, "row-rule-inset-cap-end", rules.row.cap_end, false, Syn::RuleInset;
+    RowRuleInsetJunctionStart, "row-rule-inset-junction-start", rules.row.junction_start, false, Syn::RuleInset;
+    RowRuleInsetJunctionEnd, "row-rule-inset-junction-end", rules.row.junction_end, false, Syn::RuleInset;
+    RuleOverlap, "rule-overlap", rules.overlap, false, kw!(RuleOverlap);
+    ColumnHeight, "column-height", column_height, false, Syn::ColumnWidth;
+    ColumnWrap, "column-wrap", column_wrap, false, kw!(ColumnWrap);
+    MarginTrim, "margin-trim", margin_trim, false, Syn::MarginTrim;
+    WebkitMaskBoxImageSource, "-webkit-mask-box-image-source", mask_box.source, false, Syn::Image;
+    WebkitMaskBoxImageSlice, "-webkit-mask-box-image-slice", mask_box.slice, false, Syn::BorderSlice;
+    WebkitMaskBoxImageWidth, "-webkit-mask-box-image-width", mask_box.width, false, Syn::BorderEdges(true);
+    WebkitMaskBoxImageOutset, "-webkit-mask-box-image-outset", mask_box.outset, false, Syn::BorderEdges(false);
+    WebkitMaskBoxImageRepeat, "-webkit-mask-box-image-repeat", mask_box.repeat, false, Syn::BorderRepeat;
+    WebkitBoxReflect, "-webkit-box-reflect", box_reflect, false, Syn::Reflect;
     ColumnSpan, "column-span", column_span, false, kw!(ColumnSpan);
     ColumnFill, "column-fill", column_fill, false, kw!(ColumnFill);
     BreakBefore, "break-before", break_before, false, kw!(BreakBetween);
@@ -1050,12 +1105,13 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "container" => vec![P::ContainerName, P::ContainerType],
         "offset" => vec![P::OffsetPosition, P::OffsetPath, P::OffsetDistance, P::OffsetRotate, P::OffsetAnchor],
-        "columns" => vec![P::ColumnWidth, P::ColumnCount],
+        "columns" => vec![P::ColumnWidth, P::ColumnCount, P::ColumnHeight, P::ColumnWrap],
         // The old names are shorthands (CSS Fragmentation 3, section 3.4). They are not in `SHORTHANDS`: a
         // declaration block shows the longhands.
         "page-break-before" => vec![P::BreakBefore],
         "page-break-after" => vec![P::BreakAfter],
-        "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
+        "-webkit-mask-box-image" => mask_box_initial().map(|(p, _)| p).to_vec(),
+        name if name.contains("rule") => return rule_shorthand(name),
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
         "text-box" => vec![P::TextBoxTrim, P::TextBoxEdge],
         "-webkit-text-stroke" => vec![P::TextStrokeWidth, P::TextStrokeColor],
@@ -1081,17 +1137,21 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 83] = [
-    "-webkit-text-stroke", "animation", "background", "background-position", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
-    "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
-    "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
-    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container",
+pub const SHORTHANDS: [&str; 106] = [
+    "-webkit-mask-box-image", "-webkit-text-stroke", "animation", "background", "background-position", "border", "border-block", "border-block-color",
+    "border-block-end", "border-block-start", "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image",
+    "border-inline", "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left",
+    "border-radius", "border-right", "border-style", "border-top", "border-width", "column-rule", "column-rule-inset", "column-rule-inset-cap",
+    "column-rule-inset-end", "column-rule-inset-junction", "column-rule-inset-start", "columns", "contain-intrinsic-size", "container",
     "corner-block-end-shape", "corner-block-start-shape", "corner-bottom-shape", "corner-inline-end-shape", "corner-inline-start-shape",
-    "corner-left-shape", "corner-right-shape", "corner-shape", "corner-top-shape", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
-    "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
-    "margin", "margin-block", "margin-inline", "marker", "mask", "mask-position", "offset", "outline", "overflow", "overscroll-behavior", "padding",
-    "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
-    "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-box", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
+    "corner-left-shape", "corner-right-shape", "corner-shape", "corner-top-shape", "flex", "flex-flow", "font", "font-synthesis", "font-variant",
+    "gap", "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style", "margin",
+    "margin-block", "margin-inline", "marker", "mask", "mask-position", "offset", "outline", "overflow", "overscroll-behavior", "padding",
+    "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "row-rule", "row-rule-inset",
+    "row-rule-inset-cap", "row-rule-inset-end", "row-rule-inset-junction", "row-rule-inset-start", "rule", "rule-break", "rule-color", "rule-inset",
+    "rule-inset-cap", "rule-inset-end", "rule-inset-junction", "rule-inset-start", "rule-style", "rule-visibility-items", "rule-width",
+    "scroll-margin", "scroll-margin-block", "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-box",
+    "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
 
 /// The flow-relative longhands. `canonical_name` gives the longhand of each for `horizontal-tb` and `ltr`.
@@ -2179,6 +2239,28 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
         Syn::Lines => parse_integer(input, 1).map(|i| Sv::Num(i as f32)),
         Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| parse_integer(input, 1).map(|i| Sv::Num(i as f32))),
+        Syn::Rule(rule) => Ok(gap_values(parse_gap_list(input, |i| parse_longhand(rule.value(), i, quirk))?)),
+        Syn::MarginTrim => {
+            let first = ident_in(input, |s| MarginTrim::from_kw(s).is_some())?;
+            let other = match first.as_str() {
+                "block-start" => "block-end",
+                "block-end" => "block-start",
+                _ => return Ok(Sv::Kw(first)),
+            };
+            Ok(if ident_in(input, |s| s == other).is_ok() { kwv("block") } else { Sv::Kw(first) })
+        }
+        Syn::RuleInset => kw(input, &["overlap-join"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::Reflect => {
+            // Chrome does not accept `none`, the initial value.
+            let side = ident_in(input, |s| ReflectSide::from_kw(s).is_some())?;
+            let mut mask = mask_box_initial().map(|(_, v)| v);
+            let offset = input.try_parse(|i| parse_len(i, true, false));
+            if let Ok(image) = input.try_parse(|i| if offset.is_ok() { box_image(i) } else { Err(()) }) {
+                mask.iter_mut().zip(with_fill(image)).for_each(|(v, new)| if let Some(new) = new { *v = new });
+            }
+            let offset = offset.unwrap_or(Len::ZERO);
+            Ok(Sv::Reflect(side, offset, Box::new(mask)))
+        }
         Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
         Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
@@ -3130,8 +3212,169 @@ fn border_image_initial() -> [(Prop, Sv); 5] {
     ]
 }
 
-/// Parses `border-image`: `<source> || <slice> [ / <width> | / <width>? / <outset> ]? || <repeat>`.
-fn parse_border_image(input: &mut Parser, out: &mut Out) -> PR<()> {
+/// The longhands of `-webkit-mask-box-image` with their initial values.
+fn mask_box_initial() -> [(Prop, Sv); 5] {
+    let mut slice = vec![Sv::Num(0.0); 4];
+    slice.push(kwv("fill"));
+    [
+        (P::WebkitMaskBoxImageSource, Sv::Image(BgImage::None)),
+        (P::WebkitMaskBoxImageSlice, Sv::List(slice)),
+        (P::WebkitMaskBoxImageWidth, Sv::List(vec![kwv("auto"); 4])),
+        (P::WebkitMaskBoxImageOutset, Sv::List(vec![Sv::Num(0.0); 4])),
+        (P::WebkitMaskBoxImageRepeat, Sv::List(vec![kwv("stretch"); 2])),
+    ]
+}
+
+/// The middle of the image is always a part of the mask of a shorthand.
+fn with_fill(mut image: [Option<Sv>; 5]) -> [Option<Sv>; 5] {
+    if let Some(Sv::List(slice)) = &mut image[1] {
+        if slice.len() == 4 {
+            let before = Sv::List(slice.clone());
+            slice.push(kwv("fill"));
+            SOURCES.with(|s| {
+                if let Some(list) = s.borrow_mut().as_mut() {
+                    if let Some((_, text)) = list.iter().rev().find(|(v, _)| *v == before) {
+                        let text = format!("{text} fill");
+                        list.push((Sv::List(slice.clone()), text));
+                    }
+                }
+            });
+        }
+    }
+    image
+}
+
+type GapParts<T> = Vec<(Times, Vec<T>)>;
+
+/// Parses `[ <value> | repeat( [ <integer> | auto ], <value># ) ]#` with at most one automatic `repeat()`.
+fn parse_gap_list<T>(input: &mut Parser, value: impl Fn(&mut Parser) -> PR<T>) -> PR<GapParts<T>> {
+    let mut parts: GapParts<T> = Vec::new();
+    loop {
+        if input.try_parse(|i| i.expect_function_matching("repeat")).is_ok() {
+            let part = input.parse_nested_block(|i| {
+                let part = |i: &mut Parser| {
+                let times = if i.try_parse(|i| i.expect_ident_matching("auto")).is_ok() { Times::Auto } else { Times::Count(parse_integer(i, 1)?.min(MAX_RULE_REPEAT as i32) as u32) };
+                let mut list = Vec::new();
+                while i.expect_comma().is_ok() {
+                    list.push(value(i)?);
+                }
+                    if list.is_empty() { Err(()) } else { Ok((times, list)) }
+                };
+                part(i).map_err(|_| i.new_custom_error::<(), ()>(()))
+            });
+            let part: (Times, Vec<T>) = part.map_err(|_| ())?;
+            if part.0 == Times::Auto && parts.iter().any(|p| p.0 == Times::Auto) {
+                return Err(());
+            }
+            parts.push(part);
+        } else {
+            parts.push((Times::Once, vec![value(input)?]));
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            return Ok(parts);
+        }
+    }
+}
+
+/// The value of a property from the parts of its list.
+fn gap_values(mut parts: GapParts<Sv>) -> Sv {
+    match &mut parts[..] {
+        [(Times::Once, list)] if list.len() == 1 => list.remove(0),
+        _ => Sv::GapList(parts),
+    }
+}
+
+/// Parses `<line-width> || <line-style> || <color>`.
+fn parse_line(input: &mut Parser, style_syn: Syn, quirk: bool) -> PR<[Sv; 3]> {
+    let syntax = [Syn::BorderWidth, style_syn, Syn::Color];
+    let mut found: [Option<Sv>; 3] = [const { None }; 3];
+    // Each step finds one more component.
+    while (0..3).any(|k| {
+        let missing = found[k].is_none();
+        if missing {
+            found[k] = input.try_parse(|i| parse_longhand(syntax[k], i, quirk)).ok();
+        }
+        missing && found[k].is_some()
+    }) {}
+    if found.iter().all(Option::is_none) {
+        return Err(());
+    }
+    let [width, style, color] = found;
+    Ok([width.unwrap_or(kwv("medium")), style.unwrap_or(kwv("none")), color.unwrap_or(Sv::Color(CssColor::Current))])
+}
+
+/// The longhands of a shorthand of the gap decorations, in the order of the shorthand.
+fn rule_shorthand(name: &str) -> Option<Vec<Prop>> {
+    let column = [
+        P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor, P::ColumnRuleBreak, P::ColumnRuleVisibilityItems,
+        P::ColumnRuleInsetCapStart, P::ColumnRuleInsetCapEnd, P::ColumnRuleInsetJunctionStart, P::ColumnRuleInsetJunctionEnd,
+    ];
+    let row = [
+        P::RowRuleWidth, P::RowRuleStyle, P::RowRuleColor, P::RowRuleBreak, P::RowRuleVisibilityItems,
+        P::RowRuleInsetCapStart, P::RowRuleInsetCapEnd, P::RowRuleInsetJunctionStart, P::RowRuleInsetJunctionEnd,
+    ];
+    let (both, rest) = match name.strip_prefix("column-").map(|n| (0, n)).or(name.strip_prefix("row-").map(|n| (1, n))) {
+        Some((axis, rest)) => (Some(axis), rest),
+        None => (None, name),
+    };
+    let rest = rest.strip_prefix("rule")?;
+    // The places in the lists, and true if the rows come first.
+    let (at, rows): (&[usize], bool) = match rest {
+        "" => (&[0, 1, 2], false),
+        "-inset" => (&[5, 6, 7, 8], true),
+        "-inset-cap" => (&[5, 6], true),
+        "-inset-junction" => (&[7, 8], true),
+        "-inset-start" => (&[5, 7], false),
+        "-inset-end" => (&[6, 8], false),
+        "-width" if both.is_none() => (&[0], false),
+        "-style" if both.is_none() => (&[1], false),
+        "-color" if both.is_none() => (&[2], false),
+        "-break" if both.is_none() => (&[3], true),
+        "-visibility-items" if both.is_none() => (&[4], false),
+        _ => return None,
+    };
+    let of = |list: &[Prop; 9]| at.iter().map(|i| list[*i]).collect::<Vec<_>>();
+    Some(match both {
+        Some(0) => of(&column),
+        Some(_) => of(&row),
+        None if rows => [of(&row), of(&column)].concat(),
+        None => [of(&column), of(&row)].concat(),
+    })
+}
+
+fn parse_rule_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -> PR<()> {
+    let props = rule_shorthand(name).ok_or(())?;
+    let values = if name.ends_with("rule") {
+        let parts = parse_gap_list(input, |i| parse_line(i, P::BorderTopStyle.syntax(), quirk))?;
+        (0..3).map(|k| gap_values(parts.iter().map(|(t, list)| (*t, list.iter().map(|line| line[k].clone()).collect())).collect())).collect()
+    } else {
+        let one = |input: &mut Parser| parse_longhand(props[0].syntax(), input, quirk);
+        let first = one(input)?;
+        let pair = |input: &mut Parser, first: Sv| {
+            let second = input.try_parse(one).unwrap_or_else(|_| first.clone());
+            vec![first, second]
+        };
+        if name.ends_with("-cap") || name.ends_with("-junction") {
+            pair(input, first)
+        } else if name.ends_with("-inset") {
+            let caps = pair(input, first);
+            let junctions = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                let first = one(input)?;
+                pair(input, first)
+            } else {
+                caps.clone()
+            };
+            [caps, junctions].concat()
+        } else {
+            vec![first]
+        }
+    };
+    out.extend(props.into_iter().zip(values.into_iter().cycle()));
+    Ok(())
+}
+
+/// Parses `<source> || <slice> [ / <width> | / <width>? / <outset> ]? || <repeat>`: the value of `border-image`.
+fn box_image(input: &mut Parser) -> PR<[Option<Sv>; 5]> {
     let mut found: [Option<Sv>; 5] = [const { None }; 5];
     loop {
         if found[0].is_none() {
@@ -3162,9 +3405,11 @@ fn parse_border_image(input: &mut Parser, out: &mut Out) -> PR<()> {
         }
         break;
     }
-    if found.iter().all(|v| v.is_none()) {
-        return Err(());
-    }
+    if found.iter().all(|v| v.is_none()) { Err(()) } else { Ok(found) }
+}
+
+fn parse_border_image(input: &mut Parser, out: &mut Out) -> PR<()> {
+    let found = box_image(input)?;
     out.extend(border_image_initial().into_iter().zip(found).map(|((p, initial), v)| (p, v.unwrap_or(initial))));
     Ok(())
 }
@@ -3608,6 +3853,8 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             }
             out.push((P::ColumnWidth, width.unwrap_or(kwv("auto"))));
             out.push((P::ColumnCount, count.unwrap_or(kwv("auto"))));
+            let height = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::ColumnWidth, input, quirk)? } else { kwv("auto") };
+            out.extend([(P::ColumnHeight, height), (P::ColumnWrap, kwv("auto"))]);
             Ok(())
         }
         "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
@@ -3737,7 +3984,6 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         | "border-bottom"
         | "border-left"
         | "outline"
-        | "column-rule"
         | "border-block-start"
         | "border-block-end"
         | "border-inline-start"
@@ -3745,44 +3991,9 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         | "border-inline"
         | "border-block" => {
             let outline = name == "outline";
-            let (mut width, mut style, mut color) = (None, None, None);
-            let style_syn = if outline {
-                P::OutlineStyle.syntax()
-            } else {
-                P::BorderTopStyle.syntax()
-            };
-            for _ in 0..3 {
-                if width.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::BorderWidth, i, quirk)) {
-                        width = Some(v);
-                        continue;
-                    }
-                }
-                if style.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(style_syn, i, quirk)) {
-                        style = Some(v);
-                        continue;
-                    }
-                }
-                if color.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, quirk)) {
-                        color = Some(v);
-                        continue;
-                    }
-                }
-                break;
-            }
-            if width.is_none() && style.is_none() && color.is_none() {
-                return Err(());
-            }
-            let width = width.unwrap_or(kwv("medium"));
-            let style = style.unwrap_or(kwv("none"));
-            let color = color.unwrap_or(Sv::Color(CssColor::Current));
-            if name == "column-rule" {
-                out.push((P::ColumnRuleWidth, width));
-                out.push((P::ColumnRuleStyle, style));
-                out.push((P::ColumnRuleColor, color));
-            } else if outline {
+            let style_syn = if outline { P::OutlineStyle.syntax() } else { P::BorderTopStyle.syntax() };
+            let [width, style, color] = parse_line(input, style_syn, quirk)?;
+            if outline {
                 out.push((P::OutlineWidth, width));
                 out.push((P::OutlineStyle, style));
                 out.push((P::OutlineColor, color));
@@ -3817,6 +4028,12 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "border-image" => parse_border_image(input, out),
+        "-webkit-mask-box-image" => {
+            let found = with_fill(box_image(input)?);
+            out.extend(mask_box_initial().into_iter().zip(found).map(|((p, initial), v)| (p, v.unwrap_or(initial))));
+            Ok(())
+        }
+        name if rule_shorthand(name).is_some() => parse_rule_shorthand(name, input, quirk, out),
         "marker" => {
             let value = parse_longhand(P::MarkerStart.syntax(), input, false)?;
             out.extend([P::MarkerStart, P::MarkerMid, P::MarkerEnd].map(|p| (p, value.clone())));

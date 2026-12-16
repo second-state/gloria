@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0 } #w { width: 320px } #m { column-gap: 10px } .k { width: 20px }
+</style>
+<div id=w></div>
+<script src=lib.js></script>
+<script>
+const w = el('#w');
+const boxes = (...heights) => heights.map((h) => `<div class=k style="height:${h}px"></div>`).join('');
+const span = (css = 'height:10px') => `<div class=k style="column-span:all;${css}"></div>`;
+const run = (css, content) => {
+    w.innerHTML = `<div id=m style="${css}">${content}</div>`;
+    out(css, '|', content.replace(/<div class=k style="|<\/div>/g, '').replace(/">/g, ';'));
+    out('', rect('#m'), css.includes('nowrap') ? '' : el('#m').scrollWidth, el('#m').scrollHeight, '|', [...w.querySelectorAll('.k')].map((k) => rects(k)).join(' ; '));
+};
+test(() => {
+    const six = boxes(20, 20, 20, 20, 20, 20), ten = boxes(20, 20, 20, 20, 20, 20, 20, 20, 20, 20);
+    for (const css of ['columns: 3; column-height: 40px', 'columns: 3; column-height: 40px; row-gap: 8px', 'columns: 2; column-height: 40px; row-gap: 8px', 'columns: 2; column-height: 40px; row-gap: 8px; column-fill: auto',
+        'columns: 2; column-height: 40px; column-wrap: nowrap', 'columns: 2; column-wrap: wrap', 'columns: 2; column-wrap: wrap; height: 40px; row-gap: 8px', 'columns: 2; column-wrap: wrap; max-height: 40px; row-gap: 8px',
+        'columns: 2; column-height: 40px; height: 30px; column-fill: auto', 'columns: 2; column-height: 40px; height: 200px; row-gap: 8px', 'column-height: 40px; row-gap: 0px', 'columns: 100px; column-height: 60px; row-gap: 4px',
+        'columns: 2 / 40px; row-gap: 10%', 'columns: 2 / 40px; row-gap: 10%; height: 200px', 'columns: 2 / 30px; row-gap: 5px', 'columns: 2 / 200px', 'columns: 2 / 200px; column-fill: auto', 'columns: 2 / 40px; row-gap: 5px; padding: 3px; border: 2px solid',
+        'columns: 2 / 40px; row-gap: 5px; direction: rtl', 'columns: 2 / 40px; row-gap: 5px; box-sizing: border-box; padding: 5px', 'columns: 2 / 40px; row-gap: 5px; min-height: 150px', 'columns: 2 / 40px; row-gap: 5px; max-height: 60px']) {
+        run(css, six);
+        run(css, ten);
+    }
+    for (const css of ['columns: 2; column-height: 40px; row-gap: 8px', 'columns: 2; column-height: 60px; row-gap: 8px', 'columns: 2; column-height: 60px; row-gap: 8px; column-fill: auto']) {
+        run(css, boxes(20, 20, 20) + span() + boxes(20, 20, 20));
+        run(css, boxes(20, 20, 20, 20, 20, 20) + span() + boxes(20, 20, 20, 20, 20, 20, 20, 20));
+        run(css, boxes(20) + span('height:70px') + boxes(20, 20));
+    }
+    run('columns: 2 / 40px; row-gap: 8px', boxes(100, 30));
+    run('columns: 2 / 40px; row-gap: 8px', boxes(200) + boxes(10));
+    run('columns: 2 / 40px; row-gap: 8px; writing-mode: vertical-rl; width: 100px; height: 100px', boxes(20, 20));
+    run('columns: 2 / 40px; row-gap: 8px', '<div class=k style="height:20px"></div><div class=k style="height:20px;break-before:column"></div><div class=k style="height:20px;break-before:column"></div>');
+    run('columns: 2 / 1px; row-gap: 8px', boxes(4));
+});
+</script>

@@ -196,8 +196,9 @@ impl<'a> LayoutCx<'a> {
         if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
             return m;
         }
+        let trim = b.style.margin_trim;
         if self.collapses_through(b, cb_width) {
-            for c in &b.children {
+            for c in b.children.iter().filter(|_| trim == MarginTrim::None) {
                 if !c.is_inline_level() && !c.is_out_of_flow() && !c.is_floating() {
                     m.merge(self.top_margin_chain(c, cb_width, sides));
                 }
@@ -205,7 +206,7 @@ impl<'a> LayoutCx<'a> {
             m.merge(Margin::of(dims.margin.bottom));
             return m;
         }
-        if dims.border.top != 0.0 || dims.padding.top != 0.0 || b.has_inline_children() {
+        if dims.border.top != 0.0 || dims.padding.top != 0.0 || b.has_inline_children() || trim.start() {
             return m;
         }
         let mut sides = sides;
@@ -270,6 +271,11 @@ impl<'a> LayoutCx<'a> {
         let mut first = trim.start;
         let last = if trim.end { b.children.iter().rposition(in_flow) } else { None };
         let mut flow = Flow { trims_end: trim.end, ..Flow::default() };
+        // `margin-trim`: the margins before the first child with a size and after the last one are zero.
+        let mut trims_top = b.style.margin_trim.start();
+        let solid = |c: &LayoutBox| in_flow(c) && !self.collapses_through(c, content_w);
+        // The number of the children up to the last one with a size.
+        let trims_after = if b.style.margin_trim.end() { b.children.iter().rposition(solid).map_or(0, |i| i + 1) } else { usize::MAX };
         let mut y = 0.0f32;
         let mut pending = Margin::default();
         let mut at_top = collapse_top;
@@ -291,10 +297,11 @@ impl<'a> LayoutCx<'a> {
                 own_floats |= side_bit(c.style.float_side());
                 continue;
             }
-            let mut top = self.top_margin_chain(c, content_w, 0);
+            let trimmed = trims_top || i >= trims_after;
+            let mut top = if trimmed { Margin::default() } else { self.top_margin_chain(c, content_w, 0) };
             let mut total = pending;
             total.merge(top);
-            if floats.sides() != 0 && y + total.value() < floats.bottom() - origin.y {
+            if !trimmed && floats.sides() != 0 && y + total.value() < floats.bottom() - origin.y {
                 // A float before the box can give clearance to a first child: the margin of that child is not here.
                 top = self.top_margin_chain(c, content_w, floats.sides());
                 total = pending;
@@ -358,7 +365,8 @@ impl<'a> LayoutCx<'a> {
             // The relative offset moves the fragment. It does not move the flow.
             let (_, ry) = self.relative_offset(&c.style, cb, false);
             y = frag.rect.y - ry + frag.rect.height;
-            pending = placed.bottom_margin;
+            pending = if i + 1 == trims_after { Margin::default() } else { placed.bottom_margin };
+            trims_top = false;
             flow.fragments.push(frag);
         }
         let marker = matches!(b.children.first(), Some(LayoutBox { kind: BoxKind::Marker(_), .. }));

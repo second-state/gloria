@@ -923,9 +923,8 @@ Round 1 (this round):
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
-`row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
-`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `hanging-punctuation`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, `shape-image-threshold`, `object-view-box`, the `corner-*-shape` properties, `border-shape`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
+`row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-height`, `column-wrap`, the gap decorations (`column-rule-*`, `row-rule-*`, `rule-overlap`; section 6, "Gap decorations"), `margin-trim`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `hanging-punctuation`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, `shape-image-threshold`, `object-view-box`, the `corner-*-shape` properties, `border-shape`, the `mask` properties, the `-webkit-mask-box-image-*` properties, `-webkit-box-reflect`, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
 `translate`, `rotate`, `scale`, `content`, `word-break`,
@@ -986,7 +985,8 @@ A border or an outline that is not zero has at least one device pixel, and its o
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `column-rule`, `offset`.
+`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `offset`, `-webkit-mask-box-image`, and the ones of the gap decorations
+(`rule`, `column-rule`, `row-rule`, `rule-width`, `rule-inset`, `column-rule-inset-cap`, and the others).
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`. `page-break-before` and
 `page-break-after` are old shorthands of them, with `always` as the name of `page`.
@@ -1010,9 +1010,8 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
   (`animation-timeline`, `animation-range-*`, `scroll-timeline-*`, `view-timeline-*`, `timeline-*`, `animation-trigger`,
   `trigger-scope`), the scroll markers (`scroll-marker-group`, `scroll-target-group`, `scroll-initial-target`), the paged
   media (`page`, `size`, `page-orientation`), and MathML (`math-depth`, `math-shift`, `math-style`).
-- With an effect: `-webkit-mask-box-image-*`, `-webkit-box-reflect`, `font-palette`, `-webkit-user-modify`,
-  `initial-letter`, `text-autospace`, `text-spacing-trim`, `margin-trim`, the gap
-  decorations (`row-rule-*`, `rule-*`, and the lists and the insets of `column-rule-*`), `column-height`, `column-wrap`,
+- With an effect: `font-palette`, `-webkit-user-modify`,
+  `initial-letter`, `text-autospace`, `text-spacing-trim`,
   `font-variant-emoji`, `baseline-source`, `color-interpolation`, `ruby-overhang`, `reading-flow`, `reading-order`,
   `caret-animation`, `caret-shape`, `text-decoration-inset`, `text-fit`, `overlay`, `flex-line-count`,
   `frame-sizing`, `scroll-axis-lock`, `-webkit-text-combine`, `-webkit-border-horizontal-spacing`,
@@ -2138,10 +2137,13 @@ collapse; then the next row starts. A block around the box has parts in the two 
 places away for the box that it lays out, so a box in a float, in an inline-block, or in a flex item is not a
 spanning box. A box with this value always makes a block formatting context.
 
-**The rules.** For each gap between two columns that have content, the container has a fragment with the role
-`column-rule`: the rectangle of the gap. The paint puts a border item with one side into the middle of each gap,
-above the background of the container (`Builder::column_rules`). `column-rule-width`, `column-rule-style`, and
-`column-rule-color` are paint properties: a change needs no layout. The display list has no new item.
+**The rows of columns.** With a `column-height`, or with `column-wrap: wrap` and a height or a `max-height`, the content
+that does not fit into the columns makes a new row of columns below the first one (`Wrapping`; CSS Multi-column Layout 2).
+`row-gap` is between the rows, and `normal` is 1em. Each row is as high as `column-height`; the columns of the last row are
+balanced. `column-wrap: nowrap` keeps the columns in one row. A spanning box that does not fit below the columns of a row
+starts the next row. The step to a later row is a division, and a container has at most 1000 columns in all its rows.
+
+**The rules.** "Gap decorations" below has them.
 
 **Intrinsic widths.** The min-content width of a container is the min-content width of its content (not more than
 `column-width`), and the max-content width is the max-content width of its content (not less than `column-width`);
@@ -2173,6 +2175,43 @@ The limits of multi-column layout:
 
 The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol-*.html`, and
 `crates/gloria-ref/pages/multicol.html`.
+
+### Gap decorations
+
+The rules in the gaps of a grid, a flex container, and a multi-column container are CSS Gap Decorations 1
+(`layout/gaps.rs`, `paint/build/gaps.rs`, `style/rules.rs`). `column-rule-*` has the rules between columns, and `row-rule-*` has
+the rules between rows. Each has `width`, `style`, `color`, `break`, `visibility-items`, and four insets
+(`inset-cap-start`, `inset-cap-end`, `inset-junction-start`, `inset-junction-end`). `rule-overlap` says which rules are on top.
+
+- The layout makes a list of the gaps of the two axes (`Gaps`). A gap has pieces: a piece is between two gaps of the other axis. A
+  piece records the gap before it and after it, if an item goes across it, and if an item is at each side.
+  The list is in a fragment without a size, the first child of the container (`BoxContent::Gaps`). A container whose rules do
+  not show has no list.
+- The paint joins the pieces (`runs`) and puts a border item with one side into the middle of each gap, above the background
+  of the container and below its items. The display list has no new item. The rules take no events.
+- A change of the width, the style, the color, the break, or the insets needs only a paint.
+- `rule-break: normal` joins the pieces, but not across an item that covers the gap. `none` makes one line, and `intersection` ends the
+  line at each crossing. The row rules of columns go through the crossings, and the column rules end at them.
+- `rule-visibility-items`: `normal` is `all` in a grid and in a flex container, and `between` in columns.
+- An inset is from the end of the content (`cap`) or from a crossing (`junction`). A percentage is a part of the crossing gap.
+  `overlap-join` puts the end into the middle of the crossing gap, and it adds one half of the width of the crossing rule.
+- `width`, `style`, and `color` are lists with `repeat(N, ...)` and one `repeat(auto, ...)` (`GapList`). `GapList::values` gives the values for
+  all gaps in one pass. A list has at most 10000 values, and an interpolation makes at most 1000.
+- A grid with more than 2^18 cells has no rules (`MAX_CELLS`).
+
+A gap without a distance has no rule in a grid and in a flex container, as in Chrome. The differences from Chrome: the last row of columns
+that forced breaks fill, the rows before a spanning box that starts the next row (Chrome makes the rules longer), and a hidden track of `auto-fit`.
+
+The tests are `crates/gloria/tests/box_decorations.rs` (the rectangles are the pixels of Chrome) and the pages
+`gap-rule-values.html` and `column-rows.html` of `crates/gloria-ref/tests/chrome`.
+
+### `margin-trim`
+
+`margin-trim: block`, `block-start`, and `block-end` have an effect in a block container with block-level children
+(`LayoutCx::layout_flow`), as in Chrome. The margins before the first child with a size and after the last one are zero, also the margins that
+collapse with them from the descendants. The margins of floats and of positioned boxes stay. The margins of a container with
+`block-start` do not collapse with the margins of its children. The computed margins of the children do not change. The test is
+the page `margin-trim.html` of `crates/gloria-ref/tests/chrome`.
 
 ### Vertical writing
 
@@ -3470,6 +3509,18 @@ The density divides the natural size in a background, a mask, and a border image
 
 The tests are `crates/gloria/tests/masks.rs`, `tests/shapes.rs`, and `a_mask_multiplies_the_group` in
 `crates/gloria-ref/tests/render.rs`.
+
+**`-webkit-mask-box-image`.** The image has the parts of a border image (`style::BoxImage`), and `Builder::box_image_layer` paints it with the
+code of the border images into one more layer of the mask. The layer is added to the layers of `mask-image`. The shorthand
+always has `fill`.
+
+**`-webkit-box-reflect`.** The paint puts the items of the stacking context two times into the list: first in a `PushTransform` with the
+mirror matrix, then in their place (`paint/build/reflect.rs`). The mask of the reflection is a group in the transform. The filters of the
+box apply before the reflection; its opacity, its mask, and its clip apply to the two pictures. The reflection takes no events and no space. An inline box has
+none. Reflections in reflections double the items for each level, so all reflections of a display list have at most 20000 items
+(`MAX_REFLECTED`): above the limit, a box has no reflection.
+
+`auto` in the width of a border image and of a mask image is the size of the slice, also for a gradient, as in Chrome.
 
 ### Containment
 

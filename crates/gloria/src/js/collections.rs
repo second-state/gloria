@@ -816,24 +816,6 @@ fn lp_text(l: &crate::css::values::LP) -> String {
     crate::css::serialize::lp(l)
 }
 
-/// The values of a property of the border image for the four sides, in the shortest form.
-fn border_edges(edges: &[crate::style::BorderImageEdge; 4]) -> String {
-    use crate::style::BorderImageEdge as E;
-    let [top, right, bottom, left] = edges;
-    let count = match () {
-        _ if right != left => 4,
-        _ if top != bottom => 3,
-        _ if top != right => 2,
-        _ => 1,
-    };
-    let text = |e: &E| match e {
-        E::Auto => "auto".to_string(),
-        E::Number(n) => number_text(*n),
-        E::Lp(l) => lp_text(l),
-    };
-    edges[..count].iter().map(text).collect::<Vec<_>>().join(" ")
-}
-
 /// The computed value of a list of shadows as text. A text shadow has no spread.
 fn shadows_text(list: &[crate::style::Shadow], spread: bool, s: &ComputedStyle) -> String {
     if list.is_empty() {
@@ -1055,17 +1037,12 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         },
         "column-span" => return kw(&s.column_span),
         "column-fill" => return kw(&s.column_fill),
-        "column-rule-style" => return kw(&s.column_rule_style),
         "break-inside" => return kw(&s.break_inside),
         "border-top-style" => return kw(&s.border_top_style),
-        "border-image-slice" if s.border_image_slice.fill => border_edges(&s.border_image_slice.edges) + " fill",
-        "border-image-slice" => border_edges(&s.border_image_slice.edges),
-        "border-image-width" => border_edges(&s.border_image_width),
-        "border-image-outset" => border_edges(&s.border_image_outset),
-        "border-image-repeat" => {
-            let (x, y) = s.border_image_repeat;
-            if x == y { kebab(&format!("{x:?}")) } else { format!("{} {}", kebab(&format!("{x:?}")), kebab(&format!("{y:?}"))) }
-        }
+        "border-image-slice" => crate::css::serialize::slice_text(&s.border_image_slice),
+        "border-image-width" => crate::css::serialize::edges_text(&s.border_image_width),
+        "border-image-outset" => crate::css::serialize::edges_text(&s.border_image_outset),
+        "border-image-repeat" => crate::css::serialize::border_repeat_text(s.border_image_repeat),
         "border-right-style" => return kw(&s.border_right_style),
         "border-bottom-style" => return kw(&s.border_bottom_style),
         "border-left-style" => return kw(&s.border_left_style),
@@ -1097,8 +1074,6 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "column-width" => size(&s.column_width),
         "column-gap" if s.column_gap.is_normal() => "normal".to_string(),
         "column-gap" => lp_text(&s.column_gap),
-        "column-rule-width" => px(s.column_rule_width),
-        "column-rule-color" => color(&s.column_rule_color, s),
         "letter-spacing" if s.letter_spacing == 0.0 => "normal".to_string(),
         "letter-spacing" => px(s.letter_spacing),
         "word-spacing" => px(s.word_spacing),

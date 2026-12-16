@@ -731,11 +731,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   names it. A place that a property does not want for a break is in a list of `Strip` (`avoid`, `nested`, `blocks`),
   and `Strip::judge` says how bad a break is. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
   `block-part`. A box with `column-span: all` records its place in `LayoutCx::spanners`; a new path into a formatting
-  context that does not go through `layout_box` must take that list away. The rules are fragments with the role
-  `column-rule`, and the paint reads their style from the container. A flex container, a grid, a table, a
+  context that does not go through `layout_box` must take that list away. The columns wrap into rows with
+  `Wrapping`. A flex container, a grid, a table, a
   multi-column container, and a box with a transform or a filter do not break between columns. The first column
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
+- The gap decorations, `margin-trim`, `-webkit-mask-box-image`, and `-webkit-box-reflect` are done (`layout/gaps.rs`, `paint/build/gaps.rs`,
+  `paint/build/reflect.rs`; `docs/browser-design.md`, section 6, "Gap decorations"; tests: `crates/gloria/tests/box_decorations.rs`). A
+  layout mode with gaps gives its gaps and their pieces to the paint as one `Gaps`, and only if `GapRules::shows` is true. New code
+  that paints a thing two times counts its items, as `MAX_REFLECTED` does.
 - The math functions of CSS Values 4 are done (`crates/gloria/src/css/math.rs`; `docs/browser-design.md`, section 5,
   "The math functions", has the rules and the limits; tests: `crates/gloria/tests/css_math.rs`). A new value parser
   reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,

@@ -1,0 +1,116 @@
+columns: 3; column-height: 40px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40 320 40 | 0,0,20,20 ; 0,20,20,20 ; 110,0,20,20 ; 110,20,20,20 ; 220,0,20,20 ; 220,20,20,20
+columns: 3; column-height: 40px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,96 320 96 | 0,0,20,20 ; 0,20,20,20 ; 110,0,20,20 ; 110,20,20,20 ; 220,0,20,20 ; 220,20,20,20 ; 0,56,20,20 ; 0,76,20,6.7 110,56,20,13.3 ; 110,69.3,20,13.3 220,56,20,6.7 ; 220,62.7,20,20
+columns: 3; column-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40 320 40 | 0,0,20,20 ; 0,20,20,20 ; 110,0,20,20 ; 110,20,20,20 ; 220,0,20,20 ; 220,20,20,20
+columns: 3; column-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,88 320 88 | 0,0,20,20 ; 0,20,20,20 ; 110,0,20,20 ; 110,20,20,20 ; 220,0,20,20 ; 220,20,20,20 ; 0,48,20,20 ; 0,68,20,6.7 110,48,20,13.3 ; 110,61.3,20,13.3 220,48,20,6.7 ; 220,54.7,20,20
+columns: 2; column-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,88 320 88 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 165,48,20,20
+columns: 2; column-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,136 320 136 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 0,68,20,20 ; 165,48,20,20 ; 165,68,20,20 ; 0,96,20,20 ; 165,96,20,20
+columns: 2; column-height: 40px; row-gap: 8px; column-fill: auto | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,88 320 88 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 0,68,20,20
+columns: 2; column-height: 40px; row-gap: 8px; column-fill: auto | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,136 320 136 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 0,68,20,20 ; 165,48,20,20 ; 165,68,20,20 ; 0,96,20,20 ; 0,116,20,20
+columns: 2; column-height: 40px; column-wrap: nowrap | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40  40 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 330,0,20,20 ; 330,20,20,20
+columns: 2; column-height: 40px; column-wrap: nowrap | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40  40 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 330,0,20,20 ; 330,20,20,20 ; 495,0,20,20 ; 495,20,20,20 ; 660,0,20,20 ; 660,20,20,20
+columns: 2; column-wrap: wrap | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,60 320 60 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 165,40,20,20
+columns: 2; column-wrap: wrap | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,100 320 100 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 0,60,20,20 ; 0,80,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 165,40,20,20 ; 165,60,20,20 ; 165,80,20,20
+columns: 2; column-wrap: wrap; height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40 320 68 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 165,48,20,20
+columns: 2; column-wrap: wrap; height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40 320 116 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 0,68,20,20 ; 165,48,20,20 ; 165,68,20,20 ; 0,96,20,20 ; 165,96,20,20
+columns: 2; column-wrap: wrap; max-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40 320 68 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 165,48,20,20
+columns: 2; column-wrap: wrap; max-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,40 320 116 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 0,68,20,20 ; 165,48,20,20 ; 165,68,20,20 ; 0,96,20,20 ; 165,96,20,20
+columns: 2; column-height: 40px; height: 30px; column-fill: auto | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,30 320 96 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,56,20,20 ; 0,76,20,20
+columns: 2; column-height: 40px; height: 30px; column-fill: auto | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,30 320 152 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,56,20,20 ; 0,76,20,20 ; 165,56,20,20 ; 165,76,20,20 ; 0,112,20,20 ; 0,132,20,20
+columns: 2; column-height: 40px; height: 200px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 165,48,20,20
+columns: 2; column-height: 40px; height: 200px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 0,68,20,20 ; 165,48,20,20 ; 165,68,20,20 ; 0,96,20,20 ; 165,96,20,20
+column-height: 40px; row-gap: 0px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,120 320 120 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 0,60,20,20 ; 0,80,20,20 ; 0,100,20,20
+column-height: 40px; row-gap: 0px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 0,60,20,20 ; 0,80,20,20 ; 0,100,20,20 ; 0,120,20,20 ; 0,140,20,20 ; 0,160,20,20 ; 0,180,20,20
+columns: 100px; column-height: 60px; row-gap: 4px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,60 320 60 | 0,0,20,20 ; 0,20,20,20 ; 110,0,20,20 ; 110,20,20,20 ; 220,0,20,20 ; 220,20,20,20
+columns: 100px; column-height: 60px; row-gap: 4px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,124 320 124 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 110,0,20,20 ; 110,20,20,20 ; 110,40,20,20 ; 220,0,20,20 ; 220,20,20,20 ; 220,40,20,20 ; 0,64,20,6.7 110,64,20,6.7 220,64,20,6.7
+columns: 2 / 40px; row-gap: 10% | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,80 320 80 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,40,20,20 ; 165,40,20,20
+columns: 2 / 40px; row-gap: 10% | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,120 320 120 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,40,20,20 ; 0,60,20,20 ; 165,40,20,20 ; 165,60,20,20 ; 0,80,20,20 ; 165,80,20,20
+columns: 2 / 40px; row-gap: 10%; height: 200px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,60,20,20 ; 165,60,20,20
+columns: 2 / 40px; row-gap: 10%; height: 200px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,60,20,20 ; 0,80,20,20 ; 165,60,20,20 ; 165,80,20,20 ; 0,120,20,20 ; 165,120,20,20
+columns: 2 / 30px; row-gap: 5px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,65 320 65 | 0,0,20,20 ; 0,20,20,10 165,0,20,10 ; 165,10,20,20 ; 0,35,20,20 ; 0,55,20,10 165,35,20,10 ; 165,45,20,20
+columns: 2 / 30px; row-gap: 5px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,135 320 135 | 0,0,20,20 ; 0,20,20,10 165,0,20,10 ; 165,10,20,20 ; 0,35,20,20 ; 0,55,20,10 165,35,20,10 ; 165,45,20,20 ; 0,70,20,20 ; 0,90,20,10 165,70,20,10 ; 165,80,20,20 ; 0,105,20,10 165,105,20,10
+columns: 2 / 200px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 165,40,20,20
+columns: 2 / 200px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 0,60,20,20 ; 0,80,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 165,40,20,20 ; 165,60,20,20 ; 165,80,20,20
+columns: 2 / 200px; column-fill: auto | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 0,60,20,20 ; 0,80,20,20 ; 0,100,20,20
+columns: 2 / 200px; column-fill: auto | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,200 320 200 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 0,60,20,20 ; 0,80,20,20 ; 0,100,20,20 ; 0,120,20,20 ; 0,140,20,20 ; 0,160,20,20 ; 0,180,20,20
+columns: 2 / 40px; row-gap: 5px; padding: 3px; border: 2px solid | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,95 316 91 | 5,5,20,20 ; 5,25,20,20 ; 165,5,20,20 ; 165,25,20,20 ; 5,50,20,20 ; 165,50,20,20
+columns: 2 / 40px; row-gap: 5px; padding: 3px; border: 2px solid | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,140 316 136 | 5,5,20,20 ; 5,25,20,20 ; 165,5,20,20 ; 165,25,20,20 ; 5,50,20,20 ; 5,70,20,20 ; 165,50,20,20 ; 165,70,20,20 ; 5,95,20,20 ; 165,95,20,20
+columns: 2 / 40px; row-gap: 5px; direction: rtl | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,85 320 85 | 300,0,20,20 ; 300,20,20,20 ; 135,0,20,20 ; 135,20,20,20 ; 300,45,20,20 ; 135,45,20,20
+columns: 2 / 40px; row-gap: 5px; direction: rtl | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,130 320 130 | 300,0,20,20 ; 300,20,20,20 ; 135,0,20,20 ; 135,20,20,20 ; 300,45,20,20 ; 300,65,20,20 ; 135,45,20,20 ; 135,65,20,20 ; 300,90,20,20 ; 135,90,20,20
+columns: 2 / 40px; row-gap: 5px; box-sizing: border-box; padding: 5px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,95 320 95 | 5,5,20,20 ; 5,25,20,20 ; 165,5,20,20 ; 165,25,20,20 ; 5,50,20,20 ; 165,50,20,20
+columns: 2 / 40px; row-gap: 5px; box-sizing: border-box; padding: 5px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,140 320 140 | 5,5,20,20 ; 5,25,20,20 ; 165,5,20,20 ; 165,25,20,20 ; 5,50,20,20 ; 5,70,20,20 ; 165,50,20,20 ; 165,70,20,20 ; 5,95,20,20 ; 165,95,20,20
+columns: 2 / 40px; row-gap: 5px; min-height: 150px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,150 320 150 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,45,20,20 ; 165,45,20,20
+columns: 2 / 40px; row-gap: 5px; min-height: 150px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,150 320 150 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,45,20,20 ; 0,65,20,20 ; 165,45,20,20 ; 165,65,20,20 ; 0,90,20,20 ; 165,90,20,20
+columns: 2 / 40px; row-gap: 5px; max-height: 60px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,60 320 65 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,45,20,20 ; 165,45,20,20
+columns: 2 / 40px; row-gap: 5px; max-height: 60px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,60 320 110 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,45,20,20 ; 0,65,20,20 ; 165,45,20,20 ; 165,65,20,20 ; 0,90,20,20 ; 165,90,20,20
+columns: 2; column-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;column-span:all;height:10px;height:20px;height:20px;height:20px;
+ 0,0,320,88 320 88 | 0,0,20,20 ; 0,20,20,10 165,0,20,10 ; 165,10,20,20 ; 0,30,20,10 ; 0,48,20,20 ; 0,68,20,10 165,48,20,10 ; 165,58,20,20
+columns: 2; column-height: 40px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;column-span:all;height:10px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,184 320 184 | 0,0,20,20 ; 0,20,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 0,48,20,20 ; 165,48,20,20 ; 0,68,20,10 ; 0,78,20,10 165,78,20,10 ; 0,96,20,20 ; 0,116,20,20 ; 165,96,20,20 ; 165,116,20,20 ; 0,144,20,20 ; 0,164,20,10 165,144,20,10 ; 165,154,20,20
+columns: 2; column-height: 40px; row-gap: 8px | height:20px;column-span:all;height:70px;height:20px;height:20px;
+ 0,0,320,184 320 184 | 0,0,20,10 165,0,20,10 ; 0,48,20,70 ; 0,118,20,18 165,118,20,2 ; 165,120,20,16 0,144,20,2 165,144,20,2
+columns: 2; column-height: 60px; row-gap: 8px | height:20px;height:20px;height:20px;column-span:all;height:10px;height:20px;height:20px;height:20px;
+ 0,0,320,128 320 128 | 0,0,20,20 ; 0,20,20,10 165,0,20,10 ; 165,10,20,20 ; 0,30,20,10 ; 0,40,20,20 ; 165,40,20,20 ; 0,68,20,10 165,68,20,10
+columns: 2; column-height: 60px; row-gap: 8px | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;column-span:all;height:10px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,196 320 196 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 165,40,20,20 ; 0,68,20,10 ; 0,78,20,20 ; 0,98,20,20 ; 0,118,20,10 165,78,20,10 ; 165,88,20,20 ; 165,108,20,20 ; 0,136,20,20 ; 0,156,20,10 165,136,20,10 ; 165,146,20,20
+columns: 2; column-height: 60px; row-gap: 8px | height:20px;column-span:all;height:70px;height:20px;height:20px;
+ 0,0,320,196 320 196 | 0,0,20,10 165,0,20,10 ; 0,68,20,70 ; 0,138,20,20 ; 165,138,20,20
+columns: 2; column-height: 60px; row-gap: 8px; column-fill: auto | height:20px;height:20px;height:20px;column-span:all;height:10px;height:20px;height:20px;height:20px;
+ 0,0,320,128 320 128 | 0,0,20,20 ; 0,20,20,10 165,0,20,10 ; 165,10,20,20 ; 0,30,20,10 ; 0,40,20,20 ; 165,40,20,20 ; 0,68,20,20
+columns: 2; column-height: 60px; row-gap: 8px; column-fill: auto | height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;column-span:all;height:10px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;height:20px;
+ 0,0,320,196 320 196 | 0,0,20,20 ; 0,20,20,20 ; 0,40,20,20 ; 165,0,20,20 ; 165,20,20,20 ; 165,40,20,20 ; 0,68,20,10 ; 0,78,20,20 ; 0,98,20,20 ; 0,118,20,10 165,78,20,10 ; 165,88,20,20 ; 165,108,20,20 ; 0,136,20,20 ; 0,156,20,20 ; 0,176,20,20
+columns: 2; column-height: 60px; row-gap: 8px; column-fill: auto | height:20px;column-span:all;height:70px;height:20px;height:20px;
+ 0,0,320,196 320 196 | 0,0,20,10 165,0,20,10 ; 0,68,20,70 ; 0,138,20,20 ; 0,158,20,20
+columns: 2 / 40px; row-gap: 8px | height:100px;height:30px;
+ 0,0,320,88 320 88 | 0,0,20,40 165,0,20,40 0,48,20,20 ; 0,68,20,5 165,48,20,25
+columns: 2 / 40px; row-gap: 8px | height:200px;height:10px;
+ 0,0,320,136 320 136 | 0,0,20,40 165,0,20,40 0,48,20,40 165,48,20,40 0,96,20,25 165,96,20,15 ; 165,111,20,10
+columns: 2 / 40px; row-gap: 8px; writing-mode: vertical-rl; width: 100px; height: 100px | height:20px;height:20px;
+ 0,0,100,100 100 100 | 80,0,20,20 ; 80,55,20,20
+columns: 2 / 40px; row-gap: 8px | height:20px;height:20px;break-before:column;height:20px;break-before:column;
+ 0,0,320,88 320 88 | 0,0,20,20 ; 165,0,20,20 ; 0,48,20,10 165,48,20,10
+columns: 2 / 1px; row-gap: 8px | height:4px;
+ 0,0,320,10 320 10 | 0,0,20,1 165,0,20,1 0,9,20,1 165,9,20,1

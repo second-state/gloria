@@ -9,6 +9,7 @@ pub mod flex;
 pub mod flip;
 pub mod float;
 pub mod fragment;
+pub(crate) mod gaps;
 pub mod grid;
 pub mod inline;
 mod kana;

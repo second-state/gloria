@@ -88,6 +88,8 @@ pub enum BoxContent {
     Fieldset(Rect),
     /// The paint of the box of a `fieldset` (`paint::build`): no border shows behind the rectangle.
     BorderGap(Rect),
+    /// The gaps of a container whose rules show (`layout::gaps`).
+    Gaps(std::rc::Rc<super::gaps::Gaps>),
 }
 
 /// The place of a fragment of an inline box in the full box, for a box with a background image or a border image
@@ -197,7 +199,8 @@ impl Fragment {
             + match &self.kind {
                 FragKind::Box(b) => {
                     let slice = b.slice.as_ref().map_or(0, |_| std::mem::size_of::<Slice>() + BLOCK);
-                    std::mem::size_of::<BoxFrag>() + BLOCK + slice + b.sticky.bytes()
+                    let gaps = if let BoxContent::Gaps(gaps) = &b.content { gaps.bytes() } else { 0 };
+                    std::mem::size_of::<BoxFrag>() + BLOCK + slice + gaps + b.sticky.bytes()
                 }
                 FragKind::Line => 0,
                 FragKind::Text(t) => std::mem::size_of::<TextFrag>() + 2 * BLOCK + t.text.capacity(),

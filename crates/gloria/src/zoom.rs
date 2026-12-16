@@ -364,7 +364,7 @@ macro_rules! rare_lengths {
 macro_rules! rarer_lengths {
     ($then:ident, $style:expr, $with:expr) => {
         $then!($style, $with;
-            object_position border_image_width border_image_outset mask_position_x mask_position_y mask_size column_width column_rule_width
+            object_position border_image_width border_image_outset mask_position_x mask_position_y mask_size column_width column_height
             grid_template_columns grid_template_rows grid_auto_columns grid_auto_rows clip_path shape_outside object_view_box shape_margin clip
             perspective perspective_origin scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left
             scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left
@@ -389,6 +389,8 @@ impl RarerStyle {
         let mut sum = self.border_image_slice.edges.bytes();
         rarer_lengths!(bytes, self, sum);
         sum += self.edge.border.bytes();
+        sum += self.mask_box.slice.edges.bytes() + self.mask_box.width.bytes() + self.mask_box.outset.bytes();
+        sum += self.box_reflect.as_ref().map_or(0, |r| r.mask.slice.edges.bytes() + r.mask.width.bytes() + r.mask.outset.bytes());
         sum += self.motion.distance.bytes() + self.motion.anchor.iter().flatten().map(LP::bytes).sum::<usize>();
         if let OffsetPosition::At(at) = &self.motion.position {
             sum += at.iter().map(LP::bytes).sum::<usize>();
@@ -458,6 +460,20 @@ impl ComputedStyle {
         rarer_lengths!(scale, rarer, f);
         if rarer.edge.border[0].is_some() {
             rarer.edge.border.scale(f);
+        }
+        // The initial group stays shared for all styles.
+        if *rarer.rules != GapRules::default() {
+            rarer.rules.scale(f);
+        }
+        if rarer.mask_box.source != BgImage::None {
+            rarer.mask_box.width.scale(f);
+            rarer.mask_box.outset.scale(f);
+        }
+        if let Some(reflect) = &mut rarer.box_reflect {
+            let reflect = Rc::make_mut(reflect);
+            reflect.offset.scale(f);
+            reflect.mask.width.scale(f);
+            reflect.mask.outset.scale(f);
         }
         if rarer.motion.path.0.is_some() {
             let motion = &mut *rarer.motion;
