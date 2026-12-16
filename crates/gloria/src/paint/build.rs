@@ -20,6 +20,9 @@ pub(crate) mod parts;
 /// A function from the id, the element of the box, the size of the box, and the zoom to a filter.
 type FindFilter<'a> = dyn Fn(&str, Option<NodeId>, [f32; 2], f32) -> Option<Rc<crate::svg::SvgFilter>> + 'a;
 
+/// A function from the id, the name, and the element of the box to an SVG element.
+type FindCover<'a> = dyn Fn(&str, &str, Option<NodeId>) -> Option<NodeId> + 'a;
+
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
     pub dom: &'a Dom,
@@ -33,7 +36,7 @@ pub struct PaintInput<'a> {
     /// The SVG `filter` element with an id, for a box with this size and zoom. `None`: there is no such element.
     pub filter: &'a FindFilter<'a>,
     /// The SVG element with this id and this name (`mask` or `clipPath`) in the tree of an element.
-    pub cover: &'a dyn Fn(&str, &str, Option<NodeId>) -> Option<NodeId>,
+    pub cover: &'a FindCover<'a>,
     /// For a hit test: the element that an `svg` element shows at a point of its content box, and the size of that box.
     pub shape: &'a dyn Fn(NodeId, Point, GSize) -> Option<NodeId>,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
