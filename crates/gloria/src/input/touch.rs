@@ -17,7 +17,7 @@ use gloria_js::Value;
 const SLOP: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug)]
-struct Finger {
+pub(super) struct Finger {
     /// The number that the host gave.
     id: u32,
     /// `Touch.identifier`: the smallest number that no other finger has.
@@ -33,7 +33,7 @@ struct Finger {
     at: Point,
     /// The places on the screen. The distances of the gestures are here: they do not depend on the scale.
     screen_start: Point,
-    screen: Point,
+    pub(super) screen: Point,
     /// The document gets the events of the finger. False after the start of a scroll, and for a finger on the
     /// open list of a `select`.
     live: bool,
@@ -42,7 +42,7 @@ struct Finger {
     /// A listener canceled `touchstart`: the finger does not tap and does not scroll.
     no_default: bool,
     /// The actions of `TouchAction` that the target and the elements around it permit, also around its frame.
-    permits: u8,
+    pub(super) permits: u8,
 }
 
 /// The axes on which a finger scrolls.
@@ -112,12 +112,14 @@ pub(crate) struct TouchState {
     fingers: Vec<Finger>,
     gesture: Gesture,
     pub tap: Option<Tap>,
+    /// A tap that waits for a second one (`gesture`).
+    pub(super) waiting: Option<super::gesture::Waiting>,
 }
 
 impl TouchState {
     pub fn new() -> TouchState {
         // The mouse is the pointer 1.
-        TouchState { next_pointer: 2, fingers: Vec::new(), gesture: Gesture::Tap, tap: None }
+        TouchState { next_pointer: 2, fingers: Vec::new(), gesture: Gesture::Tap, tap: None, waiting: None }
     }
 }
 
@@ -192,8 +194,9 @@ impl Page {
     }
 
     fn touch_start(&mut self, id: u32, screen: Point) {
-        let at = self.c.view().point_in_page(screen);
         let first = self.touch.fingers.is_empty();
+        self.second_touch(screen, first);
+        let at = self.c.view().point_in_page(screen);
         if first {
             self.touch.gesture = Gesture::Tap;
         } else if matches!(self.touch.gesture, Gesture::Tap | Gesture::Undecided) {
@@ -622,7 +625,10 @@ impl Page {
         }
         tap &= go == Some(true) && !f.no_default;
         if tap {
-            self.tap(&f);
+            self.tap_ends(f);
+        } else if self.touch.fingers.is_empty() {
+            // The finger after the first tap was no tap.
+            self.give_waiting_tap();
         }
     }
 
@@ -641,9 +647,7 @@ impl Page {
     /// can change the tree, so the page looks for the element again. The events go only to the document that the
     /// finger touched: a page that moves a frame of another origin below the finger gives that frame no click, and
     /// no action of the user.
-    fn tap(&mut self, f: &Finger) {
-        // Two fast taps are not a double click: the second one does not select a word.
-        self.in_frame(f.frame, |page| page.input.last_down = None);
+    pub(super) fn tap(&mut self, f: &Finger) {
         self.touch.tap = Some(Tap { pointer: f.pointer, mouse: !f.no_mouse });
         let Point { x, y } = f.start;
         let button = PointerButton::Primary;

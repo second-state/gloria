@@ -40,11 +40,13 @@ pub(crate) struct Pinch {
     tag: Option<Tag>,
     /// The scale that the tag gives, if the user does not zoom.
     initial: f32,
+    /// The scale that the last double tap gave (`input::gesture`).
+    pub zoomed: Option<f32>,
 }
 
 impl Default for Pinch {
     fn default() -> Pinch {
-        Pinch { scale: 1.0, offset: Point::default(), min: 1.0, max: MAX_SCALE, tag: None, initial: 1.0 }
+        Pinch { scale: 1.0, offset: Point::default(), min: 1.0, max: MAX_SCALE, tag: None, initial: 1.0, zoomed: None }
     }
 }
 

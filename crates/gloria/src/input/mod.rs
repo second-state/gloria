@@ -24,6 +24,7 @@ pub(crate) mod drag;
 pub(crate) mod editing;
 pub(crate) mod focus;
 pub(crate) mod gauge;
+mod gesture;
 mod history;
 mod parts;
 pub(crate) mod picker;
@@ -279,6 +280,8 @@ const BLINK: f64 = 530.0;
 /// The largest time in milliseconds and the largest distance in pixels between the two presses of a double click.
 const DOUBLE_CLICK_TIME: f64 = 500.0;
 const DOUBLE_CLICK_DISTANCE: f32 = 6.0;
+/// The same distance for two taps that are no zoom.
+const DOUBLE_TAP_DISTANCE: f32 = 20.0;
 
 /// The kind of the text control of an element, or `None` if the element is not a text control.
 /// The date and time types are text controls: Gloria has no pickers for them (`picker`).
@@ -464,6 +467,22 @@ impl Page {
         self.slider_pointer_move(x);
     }
 
+    /// Counts a press of the primary button: the fast presses at one place have the numbers 1, 2, 3, and so on.
+    pub(crate) fn count_press(&mut self, x: f32, y: f32) {
+        let now = self.c.hosts.clock.now();
+        let (time, distance) = if self.touch.tap.is_some() { (gesture::DOUBLE_TAP_TIME, DOUBLE_TAP_DISTANCE) } else { (DOUBLE_CLICK_TIME, DOUBLE_CLICK_DISTANCE) };
+        let count = match self.input.last_down {
+            Some((then, at, count)) if now - then <= time && (at.x - x).abs() <= distance && (at.y - y).abs() <= distance => count.saturating_add(1),
+            _ => 1,
+        };
+        self.input.last_down = Some((now, Point::new(x, y), count));
+    }
+
+    /// The number of the last press of the primary button (`UIEvent.detail` of its events).
+    pub(crate) fn click_count(&self) -> u32 {
+        self.input.last_down.map_or(1, |(_, _, count)| count)
+    }
+
     /// The default action of a pointer press: the active state, the focus, the caret, and the list of a `select`.
     pub fn pointer_down_default(&mut self, x: f32, y: f32, button: PointerButton) {
         if self.popup_pointer_down(x, y) {
@@ -486,17 +505,8 @@ impl Page {
             return;
         }
 
-        // The count of the presses at one place: 2 selects a word, 3 selects all.
-        let now = self.c.hosts.clock.now();
-        let count = match self.input.last_down {
-            Some((time, at, count))
-                if now - time <= DOUBLE_CLICK_TIME && (at.x - x).abs() <= DOUBLE_CLICK_DISTANCE && (at.y - y).abs() <= DOUBLE_CLICK_DISTANCE =>
-            {
-                count % 3 + 1
-            }
-            _ => 1,
-        };
-        self.input.last_down = Some((now, Point::new(x, y), count));
+        // 2 presses at one place select a word, and 3 select all. Two fast taps do not select a word.
+        let count = if self.touch.tap.is_some() { 1 } else { (self.click_count().max(1) - 1) % 3 + 1 };
 
         // A press on the selection or on a draggable element does not start a selection: a move can drag it.
         self.input.press = to.and_then(|n| self.drag_press(n, Point::new(x, y), count));

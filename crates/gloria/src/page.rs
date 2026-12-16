@@ -198,6 +198,15 @@ impl DomEvent {
         self
     }
 
+    /// Gives a field of the event another value.
+    pub(crate) fn set(mut self, name: &'static str, value: EventField) -> DomEvent {
+        match self.fields.iter_mut().find(|f| f.0 == name) {
+            Some(field) => field.1 = value,
+            None => self.fields.push((name, value)),
+        }
+        self
+    }
+
     pub fn interface(mut self, name: &'static str) -> DomEvent {
         self.interface = name;
         self
@@ -4827,6 +4836,7 @@ impl Page {
         debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
         self.run_later();
         self.drag_tick();
+        self.touch_tick();
         self.sync_all_frames();
         // A script of one frame can ask for work in each other frame.
         self.each_frame(false, |page| page.frame_work());
@@ -4924,7 +4934,7 @@ impl Page {
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
         let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
-        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
+        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -5939,7 +5949,13 @@ impl Page {
         let target = captured.filter(|n| self.dom.is_connected(*n)).or(hit);
         self.move_over(Border::Mouse, target, at, pressed);
         match target {
-            Some(t) => self.tell(t, DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed)),
+            Some(t) => {
+                let mut event = DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed);
+                if name != "move" && button == PointerButton::Primary {
+                    event = event.set("detail", EventField::Number(self.click_count() as f64));
+                }
+                self.tell(t, event)
+            }
             None => true,
         }
     }
@@ -6020,6 +6036,9 @@ impl Page {
                 if self.touch.tap.is_none() {
                     self.pointer_state(MOUSE).down = true;
                 }
+                if button == PointerButton::Primary {
+                    self.count_press(x, y);
+                }
                 let go = self.fire_mouse(hit, "down", Point::new(x, y), button, true);
                 self.light_dismiss(true, hit, Point::new(x, y));
                 self.update_layout();
@@ -6051,8 +6070,13 @@ impl Page {
                     let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
                     let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);
                     self.dom.document_data_mut().copied_link = self.link_in_copy(target, x, y).map(|link| (target, link));
-                    self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false));
+                    self.hold(&[target]);
+                    let count = EventField::Number(self.click_count() as f64);
+                    self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false).set("detail", count.clone()));
                     self.dom.document_data_mut().copied_link = None;
+                    if self.click_count() == 2 && self.dom.is_connected(target) {
+                        self.tell(target, DomEvent::pointer("MouseEvent", "dblclick", x, y, button, false).set("detail", count));
+                    }
                 }
             }
             InputEvent::Wheel { x, y, dx, dy } => {
