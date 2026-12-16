@@ -3197,7 +3197,10 @@ Ctrl key or the Alt key (`Page::set_modifiers`) copies. A drop of a selection on
 
 **The end.** The release of the button gives `drop` (or `dragleave` if the place takes no drop) and then `dragend` with
 the operation that the drop did. The Escape key and `InputEvent::PointerCancel` end the operation without a drop. If the
-document of the source goes away, the operation ends without events at the source.
+document of the source goes away, the operation ends without events at the source. If the document of the page goes
+away, the heap goes away too: the operation forgets its nodes (`Operation::forget_nodes`). A listener can remove each
+node of the operation, so a step keeps the nodes that it uses after an event in `Operation::held`. The related target of
+`dragenter` and `dragleave` is an element of the same document, not only of the same frame.
 
 **The data.** `DataTransfer` has `items`, `files`, `types`, `getData`, `setData`, and `clearData`. A listener of
 `dragstart` writes the data, a listener of `drop` reads it, and the other events are in the protected mode: a script sees

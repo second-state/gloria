@@ -3657,6 +3657,9 @@ impl Page {
         self.repaint.clear();
         self.frame_lists.clear();
         self.later.clear();
+        if let Some(d) = &mut self.dnd {
+            d.forget_nodes();
+        }
         let core = &mut *self.c;
         // The documents with an opaque origin go away, and their storage areas with them.
         core.storage.drop_opaque();
