@@ -2099,14 +2099,14 @@ pub trait DomTree {
     fn is_connected(&self, n: NodeId) -> bool {
         // A node that is connected has the document of its shadow-including root as its owner document.
         let connected = node(self.vm(), n).connected && self.doc_data(self.document_of(n)).shown;
-        debug_assert!(near_root(self.vm(), n).is_none_or(|root| connected == matches!(&node(self.vm(), root).data, NodeData::Document(d) if d.shown)));
+        debug_assert!(crate::work::uncounted(|| near_root(self.vm(), n).is_none_or(|root| connected == matches!(&node(self.vm(), root).data, NodeData::Document(d) if d.shown))));
         connected
     }
 
     /// True if the shadow-including root of the node is a document: the `isConnected` of the DOM Standard.
     fn in_document(&self, n: NodeId) -> bool {
         let connected = node(self.vm(), n).connected;
-        debug_assert!(near_root(self.vm(), n).is_none_or(|root| connected == (self.kind(root) == NodeKind::Document)));
+        debug_assert!(crate::work::uncounted(|| near_root(self.vm(), n).is_none_or(|root| connected == (self.kind(root) == NodeKind::Document))));
         connected
     }
 

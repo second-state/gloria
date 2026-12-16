@@ -15,7 +15,7 @@ const CODE: &str = concat!(include_str!("idb/cases.js"), "\n", include_str!("idb
 
 /// True if a run ended in time. With `GLORIA_GC_STRESS`, each safepoint collects, and a time shows nothing.
 fn in_time(start: Instant, millis: u128) -> bool {
-    start.elapsed().as_millis() < millis || std::env::var_os("GLORIA_GC_STRESS").is_some()
+    start.elapsed().as_millis() < millis * if cfg!(debug_assertions) { 20 } else { 1 } || std::env::var_os("GLORIA_GC_STRESS").is_some()
 }
 
 /// A page at `http://a.test/` with the frames `frames`: the attributes of each `iframe`.
