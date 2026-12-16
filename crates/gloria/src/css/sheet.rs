@@ -3,13 +3,14 @@
 use super::counter::{CounterStyleRule, Source};
 use super::font_face::FontFaceRule;
 use super::properties::{has_var, parse_property, Decl, Declaration};
-use super::select::{parse_selectors, Impl};
+use super::select::{parse_scope_bounds, parse_scoped_selectors, parse_selectors, supports_selector, Impl};
 use super::values::{dimension, parse_ident, parse_len, parse_number, Ctx, Len};
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
 };
 use selectors::SelectorList;
+use crate::host::FontFormats;
 use crate::style::Easing;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -384,6 +385,20 @@ pub struct StyleRule {
     /// The rule is in an `@starting-style` rule: its declarations apply only to the starting style of an
     /// element (CSS Transitions 2, section 3.3).
     pub starting: bool,
+    /// The innermost `@scope` rule around this rule.
+    pub scope: Option<Rc<Scope>>,
+}
+
+/// An `@scope` rule (CSS Cascade 6, section 2.5). Its rules apply to the elements from a scoping root down to its
+/// limits.
+pub struct Scope {
+    /// The selectors of the scoping roots. `None`: the root is the parent element of the `style` or `link` element
+    /// of the sheet.
+    pub start: Option<SelectorList<Impl>>,
+    /// The selectors of the limits. A limit and its descendants are not in the scope.
+    pub end: Option<SelectorList<Impl>>,
+    /// The `@scope` rule around this rule: a scoping root must be in its scope.
+    pub outer: Option<Rc<Scope>>,
 }
 
 pub struct Import {
@@ -469,6 +484,8 @@ pub struct Stylesheet {
     /// `@import` rule loaded. The layer declaration `j` of the sheet has the place `import_path` and `2 * j + 1`,
     /// so the places of all declarations of a document compare in the order of the text.
     pub import_path: Vec<u32>,
+    /// The sheet has an `@scope` rule without a start: its rules depend on the place of the element of the sheet.
+    pub implicit_scope: bool,
 }
 
 impl Stylesheet {
@@ -666,6 +683,8 @@ enum AtPrelude {
     /// `@keyframes` with the name of the animation.
     Keyframes(String),
     Supports(bool),
+    /// `@scope` with the selectors of the scoping roots and of the limits.
+    Scope(Option<SelectorList<Impl>>, Option<SelectorList<Impl>>),
     /// `@starting-style`.
     StartingStyle,
     /// `@counter-style` with the name of the style.
@@ -694,6 +713,12 @@ struct RuleParser<'a> {
     starting: bool,
     /// Who wrote the `@counter-style` rules of the sheet.
     source: super::counter::Source,
+    /// The `@scope` rule of the rules that the parser reads now.
+    scope: Option<Rc<Scope>>,
+    /// The declarations that are in an `@scope` rule without a style rule, until the next rule.
+    bare: Vec<Declaration>,
+    /// The formats of the font files that the page reads, for `font-format()`.
+    fonts: FontFormats,
 }
 
 /// The CSS-wide keywords. They are not valid as a segment of a layer name.
@@ -760,8 +785,56 @@ impl RuleParser<'_> {
         if crate::guard::stack_low() {
             return;
         }
-        let mut iter = StyleSheetParser::new(input, self);
+        if self.scope.is_none() {
+            let mut iter = StyleSheetParser::new(input, self);
+            while iter.next().is_some() {}
+            return;
+        }
+        // The block of an `@scope` rule can have declarations too. They are for the scoping root.
+        let mut iter = RuleBodyParser::new(input, self);
         while iter.next().is_some() {}
+        self.flush_bare();
+    }
+
+    fn push_rule(&mut self, selectors: SelectorList<Impl>, declarations: Vec<Declaration>, starting: bool) {
+        self.sheet.rules.push(StyleRule {
+            selectors,
+            declarations: Rc::new(declarations),
+            media: self.media.clone(),
+            layer: self.layer_index,
+            starting,
+            scope: self.scope.clone(),
+        });
+    }
+
+    /// Makes a rule for the scoping root from the declarations before this place. The selector has no specificity.
+    fn flush_bare(&mut self) {
+        if !self.bare.is_empty() {
+            let declarations = std::mem::take(&mut self.bare);
+            self.push_rule(SelectorList::implicit_scope(), declarations, self.starting);
+        }
+    }
+}
+
+impl<'i> DeclarationParser<'i> for RuleParser<'_> {
+    type Declaration = ();
+    type Error = ();
+
+    fn parse_value<'t>(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i, 't>, _start: &ParserState) -> Result<(), ParseError<'i, ()>> {
+        let start = input.position();
+        while input.next().is_ok() {}
+        let declarations = parse_declaration(&name, input.slice_from(start), self.quirk).ok_or_else(|| input.new_custom_error(()))?;
+        self.bare.extend(declarations);
+        Ok(())
+    }
+}
+
+impl<'i> RuleBodyItemParser<'i, (), ()> for RuleParser<'_> {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+    fn parse_qualified(&self) -> bool {
+        true
     }
 }
 
@@ -770,70 +843,78 @@ pub fn supports_declaration(name: &str, value: &str) -> bool {
     parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(name, value, &d))
 }
 
-/// Evaluates the text of a condition of `@supports` (`CSS.supports`).
+/// Evaluates the text of a condition of `@supports`.
 pub fn supports_text(condition: &str) -> bool {
-    let mut input = ParserInput::new(condition);
-    let mut parser = Parser::new(&mut input);
-    supports_condition(&mut parser)
+    page_supports(condition, FontFormats::NONE)
 }
 
-/// Evaluates the condition of `@supports`.
-fn supports_condition(input: &mut Parser) -> bool {
+/// The same as `supports_text`, for a page that reads the font files with the formats `fonts` (`CSS.supports`).
+pub(crate) fn page_supports(condition: &str, fonts: FontFormats) -> bool {
+    let mut input = ParserInput::new(condition);
+    let mut parser = Parser::new(&mut input);
+    supports_condition(&mut parser, fonts).unwrap_or(false)
+}
+
+/// Evaluates the condition of `@supports` (CSS Conditional 3, section 6): one term, `not` and one term, or terms with
+/// `and` or with `or` between them. `None`: the text is not a condition.
+fn supports_condition(input: &mut Parser, fonts: FontFormats) -> Option<bool> {
     if crate::guard::stack_low() {
-        return false;
+        return None;
     }
-    let mut result: Option<bool> = None;
-    let mut negate_next = false;
-    let mut op_and = true;
-    while let Ok(token) = input.next().cloned() {
-        match token {
-            Token::Ident(ref word) => match word.to_ascii_lowercase().as_str() {
-                "not" => negate_next = true,
-                "and" => op_and = true,
-                "or" => op_and = false,
-                _ => return false,
-            },
-            Token::ParenthesisBlock => {
-                let inner: Result<bool, ParseError<()>> = input.parse_nested_block(|i| {
-                    let state = i.state();
-                    if let Ok(name) = i.expect_ident_cloned() {
-                        if i.expect_colon().is_ok() {
-                            let start = i.position();
-                            while i.next().is_ok() {}
-                            return Ok(supports_declaration(&name, i.slice_from(start)));
-                        }
-                    }
-                    i.reset(&state);
-                    Ok(supports_condition(i))
-                });
-                let mut v = inner.unwrap_or(false);
-                if negate_next {
-                    v = !v;
-                    negate_next = false;
-                }
-                result = Some(match result {
-                    None => v,
-                    Some(r) if op_and => r && v,
-                    Some(r) => r || v,
-                });
-            }
-            Token::Function(_) => {
-                // `selector()` and `font-tech()` are not evaluated: the answer is false.
-                let _: Result<(), ParseError<()>> = input.parse_nested_block(|i| {
-                    while i.next().is_ok() {}
-                    Ok(())
-                });
-                negate_next = false;
-                result = Some(match result {
-                    None => false,
-                    Some(r) if op_and => false && r,
-                    Some(r) => r,
-                });
-            }
-            _ => return false,
+    if input.try_parse(|i| i.expect_ident_matching("not")).is_ok() {
+        let term = supports_term(input, fonts)?;
+        return input.is_exhausted().then_some(!term);
+    }
+    let mut result = supports_term(input, fonts)?;
+    let mut all = None;
+    while !input.is_exhausted() {
+        let and = match input.next().ok()? {
+            Token::Ident(word) if word.eq_ignore_ascii_case("and") => true,
+            Token::Ident(word) if word.eq_ignore_ascii_case("or") => false,
+            _ => return None,
+        };
+        // One condition has only `and` or only `or`.
+        if all.is_some_and(|a| a != and) {
+            return None;
         }
+        all = Some(and);
+        let term = supports_term(input, fonts)?;
+        result = if and { result && term } else { result || term };
     }
-    result.unwrap_or(false)
+    Some(result)
+}
+
+/// Evaluates one term of a condition of `@supports`. A function or a block in parentheses that the engine does not
+/// know is false.
+fn supports_term(input: &mut Parser, fonts: FontFormats) -> Option<bool> {
+    let term: Result<bool, ParseError<()>> = match input.next().ok()?.clone() {
+        Token::ParenthesisBlock => input.parse_nested_block(|i| {
+            let state = i.state();
+            if let Ok(name) = i.expect_ident_cloned() {
+                if i.expect_colon().is_ok() {
+                    let start = i.position();
+                    while i.next().is_ok() {}
+                    return Ok(supports_declaration(&name, i.slice_from(start)));
+                }
+            }
+            i.reset(&state);
+            let inner = supports_condition(i, fonts);
+            while i.next().is_ok() {}
+            Ok(inner.unwrap_or(false))
+        }),
+        Token::Function(name) => input.parse_nested_block(|i| {
+            let answer = match name.to_ascii_lowercase().as_str() {
+                "selector" => supports_selector(i),
+                "font-format" => i.expect_ident_cloned().is_ok_and(|name| i.is_exhausted() && fonts.contains(super::font_face::format_named(&name.to_ascii_lowercase()))),
+                // `font-tech()`: the engine does not know what the fonts of the host can do.
+                _ => false,
+            };
+            while i.next().is_ok() {}
+            Ok(answer)
+        }),
+        _ => return None,
+    };
+    Some(term.unwrap_or(false))
 }
 
 impl<'i> AtRuleParser<'i> for RuleParser<'_> {
@@ -878,7 +959,20 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 input.expect_exhausted()?;
                 AtPrelude::Keyframes(name)
             }
-            "supports" => AtPrelude::Supports(supports_condition(input)),
+            "supports" => AtPrelude::Supports(supports_condition(input, self.fonts).unwrap_or(false)),
+            "scope" => {
+                // In another `@scope` rule, the start has scoped selectors of that rule.
+                let scoped = self.scope.is_some();
+                let start = if input.try_parse(|i| i.expect_parenthesis_block()).is_ok() { Some(scope_bound(input, scoped)?) } else { None };
+                let end = if input.try_parse(|i| i.expect_ident_matching("to")).is_ok() {
+                    input.expect_parenthesis_block()?;
+                    Some(scope_bound(input, true)?)
+                } else {
+                    None
+                };
+                input.expect_exhausted()?;
+                AtPrelude::Scope(start, end)
+            }
             "starting-style" => {
                 input.expect_exhausted()?;
                 AtPrelude::StartingStyle
@@ -941,6 +1035,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
         _start: &ParserState,
         input: &mut Parser<'i, 't>,
     ) -> Result<(), ParseError<'i, ()>> {
+        self.flush_bare();
         match prelude {
             AtPrelude::Media(list) => {
                 self.media.push(Rc::new(list));
@@ -948,6 +1043,13 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 self.media.pop();
             }
             AtPrelude::Supports(true) | AtPrelude::Group => self.nested(input),
+            AtPrelude::Scope(start, end) => {
+                self.sheet.implicit_scope |= start.is_none();
+                let outer = self.scope.take();
+                self.scope = Some(Rc::new(Scope { start, end, outer: outer.clone() }));
+                self.nested(input);
+                self.scope = outer;
+            }
             AtPrelude::StartingStyle => {
                 let outer = std::mem::replace(&mut self.starting, true);
                 self.nested(input);
@@ -996,6 +1098,11 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
         }
         Ok(())
     }
+}
+
+/// Parses the selectors in the parentheses of the prelude of an `@scope` rule.
+fn scope_bound<'i>(input: &mut Parser<'i, '_>, scoped: bool) -> Result<SelectorList<Impl>, ParseError<'i, ()>> {
+    input.parse_nested_block(|i| parse_scope_bounds(i, scoped).map_err(|_| i.new_custom_error(())))
 }
 
 /// The parser of the keyframes in the block of an `@keyframes` rule.
@@ -1113,7 +1220,8 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
         &mut self,
         input: &mut Parser<'i, 't>,
     ) -> Result<SelectorList<Impl>, ParseError<'i, ()>> {
-        parse_selectors(input).map_err(|_| input.new_custom_error(()))
+        let parse = if self.scope.is_some() { parse_scoped_selectors } else { parse_selectors };
+        parse(input).map_err(|_| input.new_custom_error(()))
     }
 
     fn parse_block<'t>(
@@ -1124,44 +1232,74 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
     ) -> Result<(), ParseError<'i, ()>> {
         let (declarations, starting) = parse_style_block(input, self.quirk);
         // The declarations of a style rule in an `@starting-style` rule are all for the starting style.
-        let nested = (!starting.is_empty()).then(|| StyleRule {
-            selectors: selectors.clone(),
-            declarations: Rc::new(starting),
-            media: self.media.clone(),
-            layer: self.layer_index,
-            starting: true,
-        });
-        self.sheet.rules.push(StyleRule {
-            selectors,
-            declarations: Rc::new(declarations),
-            media: self.media.clone(),
-            layer: self.layer_index,
-            starting: self.starting,
-        });
-        self.sheet.rules.extend(nested);
+        self.flush_bare();
+        let nested = (!starting.is_empty()).then(|| selectors.clone());
+        self.push_rule(selectors, declarations, self.starting);
+        if let Some(selectors) = nested {
+            self.push_rule(selectors, starting, true);
+        }
         Ok(())
     }
 }
 
 /// Parses the text of the predefined counter styles (`super::counter`).
 pub(crate) fn parse_predefined_counter_styles(css: &str) -> Vec<Rc<CounterStyleRule>> {
-    parse_sheet(css, false, Source::Predefined).counter_styles
+    parse_sheet(css, false, Source::Predefined, FontFormats::NONE).counter_styles
 }
 
 /// Parses the text of one `@counter-style` rule for `CSSCounterStyleRule`. `None`: the text is not such a rule.
 /// A rule that defines no counter style is a rule here.
 pub(crate) fn parse_counter_style_rule(css: &str) -> Option<Rc<CounterStyleRule>> {
-    let mut rules = parse_sheet(css, false, Source::Cssom).counter_styles;
+    let mut rules = parse_sheet(css, false, Source::Cssom, FontFormats::NONE).counter_styles;
     (rules.len() == 1).then(|| rules.pop()).flatten()
+}
+
+/// The texts of the start and of the limits in the prelude of an `@scope` rule, for `CSSScopeRule`. `None`: the text is
+/// not such a rule.
+pub(crate) fn scope_rule_bounds(css: &str) -> Option<[Option<String>; 2]> {
+    let mut input = ParserInput::new(css);
+    let mut input = Parser::new(&mut input);
+    if !matches!(input.next(), Ok(Token::AtKeyword(name)) if name.eq_ignore_ascii_case("scope")) {
+        return None;
+    }
+    // In another `@scope` rule the start can have scoped selectors. The style sheet decides if they are valid.
+    let bound = |input: &mut Parser| -> Option<String> {
+        input.expect_parenthesis_block().ok()?;
+        let text: Result<String, ParseError<()>> = input.parse_nested_block(|i| {
+            i.skip_whitespace();
+            let start = i.position();
+            parse_scope_bounds(i, true).map_err(|_| i.new_custom_error(()))?;
+            Ok(i.slice_from(start).trim_ascii().to_string())
+        });
+        text.ok()
+    };
+    let mut bounds = [None, None];
+    let state = input.state();
+    if matches!(input.next(), Ok(Token::ParenthesisBlock)) {
+        input.reset(&state);
+        bounds[0] = Some(bound(&mut input)?);
+    } else {
+        input.reset(&state);
+    }
+    if input.try_parse(|i| i.expect_ident_matching("to")).is_ok() {
+        bounds[1] = Some(bound(&mut input)?);
+    }
+    input.expect_curly_bracket_block().ok()?;
+    Some(bounds)
 }
 
 /// Parses a style sheet. Rules and declarations that are not valid are dropped.
 /// `quirk` permits lengths without a unit (quirks mode).
 pub fn parse_stylesheet(css: &str, quirk: bool) -> Stylesheet {
-    parse_sheet(css, quirk, Source::Page)
+    parse_page_stylesheet(css, quirk, FontFormats::NONE)
 }
 
-fn parse_sheet(css: &str, quirk: bool, source: Source) -> Stylesheet {
+/// The same as `parse_stylesheet`, for a page that reads the font files with the formats `fonts`.
+pub(crate) fn parse_page_stylesheet(css: &str, quirk: bool, fonts: FontFormats) -> Stylesheet {
+    parse_sheet(css, quirk, Source::Page, fonts)
+}
+
+fn parse_sheet(css: &str, quirk: bool, source: Source, fonts: FontFormats) -> Stylesheet {
     let mut sheet = Stylesheet::default();
     let mut input = ParserInput::new(css);
     let mut parser = Parser::new(&mut input);
@@ -1175,6 +1313,9 @@ fn parse_sheet(css: &str, quirk: bool, source: Source) -> Stylesheet {
         declared: HashSet::new(),
         starting: false,
         source,
+        scope: None,
+        bare: Vec::new(),
+        fonts,
     };
     rules.nested(&mut parser);
     sheet

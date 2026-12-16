@@ -3,12 +3,12 @@
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
 use super::select::{Impl, Matcher};
-use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Stylesheet};
+use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{CssColor, Ctx, NORMAL_LINE_HEIGHT};
 use crate::animate::{Animator, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
-use selectors::parser::{AncestorHashes, Combinator, Component, Selector};
+use selectors::parser::{AncestorHashes, Combinator, Component, Selector, SelectorList};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -35,7 +35,13 @@ struct Rule {
     declarations: Rc<Vec<Declaration>>,
     /// The rule is in an `@starting-style` rule.
     starting: bool,
+    /// The `@scope` rule around the rule, and the owner of the sheet (`Sheets`).
+    scope: Option<(Rc<Scope>, Option<NodeId>)>,
 }
+
+/// Style sheets in cascade order. The node is the scoping root of the `@scope` rules without a start in the sheet
+/// (`Stylesheet::implicit_scope`).
+pub(crate) type Sheets = Vec<(Origin, Rc<Stylesheet>, Option<NodeId>)>;
 
 /// The style sheets of a page, in cascade order.
 pub struct Stylist {
@@ -51,8 +57,9 @@ const AUTHOR_IMPORTANT: u8 = 4;
 const UA_IMPORTANT: u8 = 6;
 
 /// The place of a declaration in the cascade: the level, the rank of the tree of its rule, 1 for a declaration of
-/// the `style` attribute, the cascade layer, the specificity, and the order of the rule. The declaration with the
-/// largest key wins.
+/// the `style` attribute, the cascade layer, the specificity, the scoping proximity, and the order of the rule. The
+/// declaration with the largest key wins. The proximity is larger for a nearer scoping root, and it is 0 for a rule
+/// without a scope.
 ///
 /// The rank orders the trees of the rules that can match one element (CSS Scoping, section 3.3). The tree of the
 /// element has the rank 0. A tree outside of it (a rule with `::part()`) has a larger rank, and a tree inside of
@@ -62,7 +69,7 @@ const UA_IMPORTANT: u8 = 6;
 /// The layer is the place of the layer of the rule in the layer order of its origin and its tree
 /// (`LayerTree::ranks`): the unlayered rules have the largest number. For a declaration with `!important` the
 /// key has the bitwise complement of the number: there the first layer wins, and the unlayered rules lose.
-type Key = (u8, i32, u8, u32, u32, u32);
+type Key = (u8, i32, u8, u32, u32, u32, u32);
 
 /// The part of a key that names a cascade layer of one origin and one tree: the level, the rank, the flag of the
 /// `style` attribute, and the layer.
@@ -274,8 +281,9 @@ impl Scopes {
 enum How {
     /// The selectors are selectors of the document, and the matcher has the ancestors of the element.
     Document,
-    /// The selectors are selectors of a shadow tree with this host, or of the document (no host).
-    Tree(Option<NodeId>),
+    /// The selectors are selectors of a shadow tree with this host, or of the document (no host). The node is the
+    /// element of that tree: the element, the slot of a slotted element, or the host of a part.
+    Tree(Option<NodeId>, NodeId),
     /// The element is the host of the shadow tree of the selectors.
     Host,
 }
@@ -313,6 +321,19 @@ fn subject(selector: &Selector<Impl>) -> Subject {
     }
 }
 
+/// True if a scoping root can match the compound selector of the subject.
+fn names_scope(selector: &Selector<Impl>) -> bool {
+    let mut iter = selector.iter();
+    loop {
+        if (&mut iter).any(|c| matches!(c, Component::Scope | Component::ImplicitScope | Component::ParentSelector | Component::Is(_) | Component::Where(_))) {
+            return true;
+        }
+        if iter.next_sequence() != Some(Combinator::PseudoElement) {
+            return false;
+        }
+    }
+}
+
 impl Stylist {
     pub fn new(device: Device) -> Stylist {
         Stylist {
@@ -327,7 +348,8 @@ impl Stylist {
 
     /// The rule set of the style sheets for the device.
     pub(crate) fn rule_set(&self) -> RuleSet {
-        RuleSet::new(&self.sheets, self.device)
+        let sheets: Sheets = self.sheets.iter().map(|(origin, sheet)| (*origin, sheet.clone(), None)).collect();
+        RuleSet::new(&sheets, self.device)
     }
 
     /// Computes the style of each element of the document and puts it into the style slot.
@@ -410,7 +432,7 @@ pub(crate) struct RuleSet {
     counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
     pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
-    sheets: Vec<(Origin, Rc<Stylesheet>)>,
+    sheets: Sheets,
     device: Device,
     /// What the selectors read, for `invalidate`.
     pub(crate) features: Features,
@@ -438,7 +460,7 @@ struct Partial {
 }
 
 impl RuleSet {
-    pub(crate) fn new(sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> RuleSet {
+    pub(crate) fn new(sheets: &Sheets, device: Device) -> RuleSet {
         let mut set = RuleSet {
             rules: Vec::new(),
             ids: HashMap::new(),
@@ -454,7 +476,7 @@ impl RuleSet {
             keyframes: HashMap::new(),
             counter_styles: HashMap::new(),
             font_faces: Vec::new(),
-            sheets: sheets.to_vec(),
+            sheets: sheets.clone(),
             device,
             features: Features::default(),
         };
@@ -464,7 +486,7 @@ impl RuleSet {
         // in an `@media` rule that does not match declares nothing.
         let mut trees = [LayerTree::new(), LayerTree::new()];
         let mut decls: Vec<(usize, u32)> = Vec::new();
-        for (i, (_, sheet)) in sheets.iter().enumerate() {
+        for (i, (_, sheet, _)) in sheets.iter().enumerate() {
             let matching = sheet.layer_decls.iter().enumerate().filter(|(_, d)| d.media.iter().all(|m| m.matches(&device)));
             decls.extend(matching.map(|(j, _)| (i, j as u32)));
         }
@@ -484,7 +506,7 @@ impl RuleSet {
             });
             let mut cache = [HashMap::new(), HashMap::new()];
             for (i, j) in decls {
-                let (origin, sheet) = &sheets[i];
+                let (origin, sheet, _) = &sheets[i];
                 let (tree, cache) = (&mut trees[*origin as usize], &mut cache[*origin as usize]);
                 let name = &sheet.layer_names[sheet.layer_decls[j as usize].name as usize];
                 if let Some(base) = tree.prefix_node(sheet.layer_prefix.as_ref(), true, cache) {
@@ -494,8 +516,9 @@ impl RuleSet {
         }
         let ranks = trees.each_ref().map(LayerTree::ranks);
         let mut cache = [HashMap::new(), HashMap::new()];
+        let mut seen = HashSet::new();
         let mut order = 0;
-        for (origin, sheet) in sheets {
+        for (origin, sheet, owner) in sheets {
             let (tree, ranks, cache) = (&mut trees[*origin as usize], &ranks[*origin as usize], &mut cache[*origin as usize]);
             // A layer that has no declaration that matches has no rule that matches.
             let base = tree.prefix_node(sheet.layer_prefix.as_ref(), false, cache).unwrap_or(0);
@@ -506,6 +529,11 @@ impl RuleSet {
                 order += 1;
                 if !rule.media.iter().all(|m| m.matches(&device)) {
                     continue;
+                }
+                let mut scope = rule.scope.as_ref();
+                while let Some(s) = scope.filter(|s| seen.insert(Rc::as_ptr(s))) {
+                    s.start.iter().chain(&s.end).flat_map(|list| list.slice()).for_each(|selector| set.features.add_scope(selector));
+                    scope = s.outer.as_ref();
                 }
                 for selector in rule.selectors.slice() {
                     let pseudo = match selector.pseudo_element() {
@@ -521,7 +549,13 @@ impl RuleSet {
                     }
                     let index = set.rules.len() as u32;
                     match subject(selector) {
-                        Subject::Tree => set.add_to_index(selector, index),
+                        Subject::Tree => {
+                            // The host of a shadow tree can be the scoping root.
+                            if rule.scope.is_some() && names_scope(selector) {
+                                set.host_rules.push(index);
+                            }
+                            set.add_to_index(selector, index)
+                        }
                         Subject::Host => set.host_rules.push(index),
                         Subject::Slotted => set.slotted_rules.push(index),
                         Subject::Part => set.part_rules.push(index),
@@ -537,6 +571,7 @@ impl RuleSet {
                         origin: *origin,
                         declarations: rule.declarations.clone(),
                         starting: rule.starting,
+                        scope: rule.scope.clone().map(|s| (s, *owner)),
                     });
                     set.has_starting |= rule.starting;
                 }
@@ -646,18 +681,18 @@ impl RuleSet {
     }
 
     /// True if the rule set comes from these style sheets (the same objects) and this device.
-    pub(crate) fn is_for(&self, sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> bool {
+    pub(crate) fn is_for(&self, sheets: &Sheets, device: Device) -> bool {
         self.device == device && self.has_sheets(sheets)
     }
 
-    fn has_sheets(&self, sheets: &[(Origin, Rc<Stylesheet>)]) -> bool {
-        self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
+    fn has_sheets(&self, sheets: &Sheets) -> bool {
+        self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1) && a.2 == b.2)
     }
 
     /// Gives the rule set a new device, if the set comes from these style sheets and each media query has the same
     /// answer for the two devices: the rules and the index are the same then. Returns false if the caller must make
     /// a new rule set.
-    pub(crate) fn set_device(&mut self, sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> bool {
+    pub(crate) fn set_device(&mut self, sheets: &Sheets, device: Device) -> bool {
         let old = self.device;
         let same = |media: &[Rc<MediaList>]| media.iter().all(|m| m.matches(&old) == m.matches(&device));
         let same_rules = |s: &Stylesheet| {
@@ -667,7 +702,7 @@ impl RuleSet {
                 && s.counter_styles.iter().all(|c| same(&c.media))
                 && s.layer_decls.iter().all(|d| same(&d.media))
         };
-        let keep = self.has_sheets(sheets) && sheets.iter().all(|(_, s)| same_rules(s));
+        let keep = self.has_sheets(sheets) && sheets.iter().all(|(_, s, _)| same_rules(s));
         if keep {
             self.device = device;
         }
@@ -700,6 +735,7 @@ impl RuleSet {
             scratch: Vec::new(),
             matched: Vec::new(),
             partial,
+            scope_roots: ScopeRoots::default(),
         }
     }
 
@@ -822,6 +858,84 @@ struct Cx<'a> {
     matched: Matched<'a>,
     /// `None` in a pass for the full document.
     partial: Option<Partial>,
+    scope_roots: ScopeRoots,
+}
+
+/// True if the selector of a rule matches the element.
+fn matches(matcher: &mut Matcher, rule: &Rule, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, how: How) -> bool {
+    match how {
+        How::Document => matcher.matches_fast(&rule.selector, &rule.hashes, dom, node, pseudo),
+        How::Tree(host, _) => matcher.matches_scoped(&rule.selector, dom, node, pseudo, host),
+        How::Host => matcher.matches_host(&rule.selector, dom, node, pseudo),
+    }
+}
+
+/// The largest number of scoping roots of one `@scope` rule for an element. An element with more ancestors that are
+/// roots has the nearest ones.
+const MAX_SCOPE_ROOTS: usize = 64;
+
+/// The largest number of items in `ScopeRoots`.
+const MAX_SCOPE_ITEMS: usize = 1 << 18;
+
+/// The scoping roots of the elements that the pass examined, for each `@scope` rule. The roots of an element come from
+/// the roots of its parent, so nested roots and nested `@scope` rules do not multiply the work.
+#[derive(Default)]
+struct ScopeRoots {
+    /// The roots whose scope has the element, from the nearest root, with the number of steps. The key has the
+    /// `@scope` rule, the owner of its sheet, the host of the tree of the sheet, and the element. Two shadow trees
+    /// with the same rule set can have one element: the host of the one is an element of the other.
+    known: HashMap<(*const Scope, Option<NodeId>, Option<NodeId>, NodeId), Roots>,
+    /// The number of items in `known`.
+    items: usize,
+}
+
+type Roots = Rc<[(NodeId, u32)]>;
+
+impl ScopeRoots {
+    /// The scoping roots of the element `node` of the tree of the sheet. `host` is the host of that tree, if it is a
+    /// shadow tree: the host can be a root, but it has no name and no class there (`Matcher::matches_host`).
+    fn find(&mut self, matcher: &mut Matcher, dom: &Dom, scope: &Rc<Scope>, owner: Option<NodeId>, node: NodeId, host: Option<NodeId>) -> Roots {
+        // The function calls itself for the `@scope` rule around the rule.
+        if crate::guard::stack_low() {
+            return Rc::new([]);
+        }
+        let mut roots: Roots = Rc::new([]);
+        let mut todo = Vec::new();
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if let Some(known) = self.known.get(&(Rc::as_ptr(scope), owner, host, n)) {
+                roots = known.clone();
+                break;
+            }
+            todo.push(n);
+            cur = if Some(n) == host { None } else { dom.parent_element(n).or(host) };
+        }
+        while let Some(n) = todo.pop() {
+            // `@scope` around the rule: a root must be in its scope, and the start can name its root.
+            let outer = scope.outer.as_ref().map(|outer| self.find(matcher, dom, outer, owner, n, host));
+            let mut hit = |list: &SelectorList<Impl>, root: Option<NodeId>| {
+                matcher.set_scope(root);
+                let hit = list.slice().iter().any(|s| if Some(n) == host { matcher.matches_host(s, dom, n, None) } else { matcher.matches_scoped(s, dom, n, None, host) });
+                matcher.set_scope(None);
+                hit
+            };
+            let starts = match (&scope.start, &outer) {
+                (None, outer) => owner == Some(n) && outer.as_ref().is_none_or(|roots| !roots.is_empty()),
+                (Some(start), None) => hit(start, None),
+                (Some(start), Some(outer)) => outer.iter().any(|(root, _)| hit(start, Some(*root))),
+            };
+            let all = starts.then_some((n, 0)).into_iter().chain(roots.iter().map(|(root, hops)| (*root, hops + 1)));
+            let inside = all.filter(|(root, _)| !scope.end.as_ref().is_some_and(|end| hit(end, Some(*root))));
+            roots = inside.take(MAX_SCOPE_ROOTS).collect();
+            self.items += roots.len() + 1;
+            if self.items > MAX_SCOPE_ITEMS {
+                self.known.clear();
+                self.items = roots.len() + 1;
+            }
+            self.known.insert((Rc::as_ptr(scope), owner, host, n), roots.clone());
+        }
+        roots
+    }
 }
 
 impl<'a> Cx<'a> {
@@ -1106,24 +1220,44 @@ impl<'a> Cx<'a> {
             if rule.pseudo != pseudo || (!author && rule.origin == Origin::Author) || (rule.starting && !self.starting) {
                 continue;
             }
-            let hit = match how {
-                How::Document => self.matcher.matches_fast(&rule.selector, &rule.hashes, dom, node, pseudo),
-                How::Tree(host) => self.matcher.matches_scoped(&rule.selector, dom, node, pseudo, host),
-                How::Host => self.matcher.matches_host(&rule.selector, dom, node, pseudo),
+            let proximity = match &rule.scope {
+                None if matches(&mut self.matcher, rule, dom, node, pseudo, how) => 0,
+                None => continue,
+                Some((scope, owner)) => match self.scoped_match(rule, scope, *owner, dom, node, pseudo, how) {
+                    Some(hops) => u32::MAX - hops,
+                    None => continue,
+                },
             };
-            if !hit {
-                continue;
-            }
             for d in rule.declarations.iter() {
                 let key = match (rule.origin, d.important) {
-                    (Origin::UserAgent, false) => (UA, 0, 0, rule.layer, rule.specificity, rule.order),
-                    (Origin::UserAgent, true) => (UA_IMPORTANT, 0, 0, !rule.layer, rule.specificity, rule.order),
-                    (Origin::Author, false) => (AUTHOR, rank, 0, rule.layer, rule.specificity, rule.order),
-                    (Origin::Author, true) => (AUTHOR_IMPORTANT, -rank, 0, !rule.layer, rule.specificity, rule.order),
+                    (Origin::UserAgent, false) => (UA, 0, 0, rule.layer, rule.specificity, 0, rule.order),
+                    (Origin::UserAgent, true) => (UA_IMPORTANT, 0, 0, !rule.layer, rule.specificity, 0, rule.order),
+                    (Origin::Author, false) => (AUTHOR, rank, 0, rule.layer, rule.specificity, proximity, rule.order),
+                    (Origin::Author, true) => (AUTHOR_IMPORTANT, -rank, 0, !rule.layer, rule.specificity, proximity, rule.order),
                 };
                 matched.push((key, Found::Sheet(d)));
             }
         }
+    }
+
+    /// Matches a rule in an `@scope` rule. `None`: the rule does not match. Else the result is the number of steps
+    /// from the element up to the nearest scoping root with which the selector matches.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn scoped_match(&mut self, rule: &Rule, scope: &Rc<Scope>, owner: Option<NodeId>, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, how: How) -> Option<u32> {
+        // The element of the tree of the sheet that the rule is about.
+        let (at, host) = match how {
+            How::Document => (node, None),
+            How::Tree(host, at) => (at, host),
+            How::Host => (node, Some(node)),
+        };
+        let roots = self.scope_roots.find(&mut self.matcher, dom, scope, owner, at, host);
+        let hit = roots.iter().find(|(root, _)| {
+            self.matcher.set_scope(Some(*root));
+            matches(&mut self.matcher, rule, dom, node, pseudo, how)
+        });
+        self.matcher.set_scope(None);
+        hit.map(|(_, hops)| *hops)
     }
 
     /// Adds the declarations of the rules of other trees that match an element: `:host` of its shadow tree,
@@ -1138,7 +1272,7 @@ impl<'a> Cx<'a> {
         if let Some(set) = root.and_then(|r| scopes.get(&r)) {
             let mut candidates = std::mem::take(&mut self.scratch);
             set.candidates(dom, node, &mut candidates);
-            self.add_matches(set, &candidates, dom, node, pseudo, true, How::Tree(root.and_then(host_of)), 0, matched);
+            self.add_matches(set, &candidates, dom, node, pseudo, true, How::Tree(root.and_then(host_of), node), 0, matched);
             self.scratch = candidates;
         }
         // `:host` in the shadow tree of the element.
@@ -1151,7 +1285,7 @@ impl<'a> Cx<'a> {
         while let Some(s) = slot.filter(|_| rank >= -MAX_SCOPES) {
             let slot_root = dom.containing_shadow_root(s);
             if let Some(set) = slot_root.and_then(|r| scopes.get(&r)) {
-                self.add_matches(set, &set.slotted_rules, dom, node, pseudo, true, How::Tree(slot_root.and_then(host_of)), rank, matched);
+                self.add_matches(set, &set.slotted_rules, dom, node, pseudo, true, How::Tree(slot_root.and_then(host_of), s), rank, matched);
             }
             slot = dom.assigned_slot(s);
             rank -= 1;
@@ -1167,7 +1301,7 @@ impl<'a> Cx<'a> {
                     None => Some(doc),
                 };
                 if let Some(set) = set {
-                    self.add_matches(set, &set.part_rules, dom, node, pseudo, true, How::Tree(outer.and_then(host_of)), rank, matched);
+                    self.add_matches(set, &set.part_rules, dom, node, pseudo, true, How::Tree(outer.and_then(host_of), host), rank, matched);
                 }
                 if !dom.has_attr(host, "exportparts") {
                     break;
@@ -1205,12 +1339,12 @@ impl<'a> Cx<'a> {
         }
         if pseudo.is_none() {
             for d in presentational_hints(dom, node, &rules.device) {
-                matched.push(((HINT, 0, 0, 0, 0, 0), Found::Made(Box::new(d))));
+                matched.push(((HINT, 0, 0, 0, 0, 0, 0), Found::Made(Box::new(d))));
             }
             if let Some(text) = crate::policy::style_text(dom, node) {
                 // The declarations of the attribute have no layer.
                 for d in parse_style_attribute(text, self.quirks) {
-                    let key = if d.important { (AUTHOR_IMPORTANT, 0, 1, 0, 0, 0) } else { (AUTHOR, 0, 1, u32::MAX, 0, 0) };
+                    let key = if d.important { (AUTHOR_IMPORTANT, 0, 1, 0, 0, 0, 0) } else { (AUTHOR, 0, 1, u32::MAX, 0, 0, 0) };
                     matched.push((key, Found::Made(Box::new(d))));
                 }
             }

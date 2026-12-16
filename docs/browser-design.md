@@ -395,8 +395,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
-  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), and `@starting-style` (the section
-  "Transitions and animations"). Other at-rules are skipped.
+  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), and `@starting-style` (the
+  section "Transitions and animations"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -417,7 +417,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 The order, from low to high:
 
 1. user-agent declarations
-2. author declarations (in order of the cascade layer, then of specificity, then of source order)
+2. author declarations (in order of the cascade layer, then of specificity, then of the scoping proximity, then of
+   source order)
 3. the `style` attribute
 4. author `!important` declarations, then the `style` attribute `!important`
 5. user-agent `!important` declarations
@@ -467,6 +468,39 @@ There is no user style sheet.
   first read of `cssRules`.
 - **Limits.** Two `style` elements with the same text in one shadow tree have one sheet: their anonymous layers are
   one layer. `CSS.supports('at-rule(@layer)')` is false: `at-rule()` is not implemented.
+
+### Scoped rules
+
+`@scope` is done (CSS Cascade 6, section 2.5; tests: `crates/gloria/tests/css_scope.rs`, with the values of Chrome).
+
+- **The parser.** `sheet::Scope` has the selectors of the start, the selectors of the limits (`to (...)`), and the
+  `@scope` rule around it. Each style rule has its innermost scope. `select::parse_scoped_selectors` parses the
+  selectors in an `@scope` rule, the limits, and the start in another `@scope` rule: `:scope` and `&` are the scoping
+  root, and a selector can start with a combinator. A selector without `:scope` and without `&` gets the part
+  `:where(:scope) ` at its front, so it does not match the root itself. A prelude with a selector that is not valid
+  or that has a pseudo-element makes the rule not valid. The declarations directly in the block are a rule for the
+  root without specificity.
+- **The scoping roots.** An element has a list of roots for each scope: itself and its ancestors that match the start,
+  without the roots below which it or an ancestor of it is a limit. `cascade::ScopeRoots` makes the list of an
+  element from the list of its parent, and it keeps the lists for the pass. Thus the work for an element is the
+  number of its roots, also for `@scope` rules in `@scope` rules. An element has at most 64 roots for one rule
+  (`MAX_SCOPE_ROOTS`): the nearest ones. The cascade examines the roots only for a rule whose index key fits the
+  element, so a page without `@scope` does nothing.
+- **The proximity.** The rule applies with the nearest root with which its selector matches. The number of steps to this
+  root is in the cascade key between the specificity and the order: the nearest root wins, and each scoped rule wins
+  over a rule without a scope with the same specificity.
+- **A scope without a start.** The root is the parent element of the `style` or `link` element, the host for an element
+  at the top of a shadow tree, and the root element or the host for an adopted sheet. The list of the sheets of a rule
+  set has this node (`cascade::Sheets`), so a move of the element makes a new rule set.
+- **Shadow trees.** The host can be a root, with `:host` in the start or without a start. For `::slotted()` the
+  element of the scope is the slot, and for `::part()` it is the host.
+- **Changes.** `Features::add_scope` records the names of the start and of the limits with the reach of a subtree.
+- **The CSSOM.** `CSSScopeRule` has `start`, `end`, and the members of `CSSGroupingRule`. The declarations directly in
+  the block are a `CSSRule` in `cssRules`: `CSSNestedDeclarations` is not defined.
+- **Limits.** `@scope` in a style rule is not valid, because the engine has no nested style rules.
+
+In `querySelector`, `querySelectorAll`, `matches`, and `closest`, `:scope` is the element of the call
+(`Matcher::set_scope`).
 
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
 sheet changes or a media query has a new answer (`RuleSet::set_device`). Each selector is in a list of the rule set: the list of the
@@ -868,6 +902,15 @@ regions).
 `text-combine-upright: digits` does not parse.
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
+
+`css::sheet::supports_condition` evaluates a condition (CSS Conditional 3, section 6). A function that the engine does
+not know is false, so `not foo(x)` is true; a text that is not a condition is false.
+
+- `selector(S)` is true if `S` is one complex selector and each part of it has an effect (`select::has_effect`). It is
+  false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and `:indeterminate`, which
+  match no element, for `&`, and for an alternative of `:is()` that is not valid.
+- `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
+- `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 
 Later rounds: 3D transforms,
 `@container`, `::first-line`.
@@ -5881,7 +5924,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |

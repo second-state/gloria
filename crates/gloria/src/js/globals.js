@@ -584,18 +584,20 @@
   };
   const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, 'counter-style': 11, supports: 12 };
   // The text of a rule. A script can give a rule its own `cssText`.
-  let ruleText, ruleSheet, childRules, setRuleText, ruleChanged;
+  let ruleText, ruleSheet, ruleParent, childRules, setRuleText, spliceRules, ruleChanged;
   class CSSRule {
     #text; #sheet; #parent; #rules = null;
     static {
       ruleText = (r) => r.#text;
       ruleSheet = (r) => r.#sheet;
+      ruleParent = (r) => r.#parent;
       // The rules in the block of a rule. The list is made at the first read, so that a deep nest of blocks
       // makes no deep recursion when a sheet is made.
       childRules = (r) => {
         if (r.#rules === null) {
           const text = r.#text;
-          r.#rules = splitRules(text.slice(text.indexOf('{') + 1, text.length - 1)).map((t) => makeRule(t, r.#sheet, r));
+          // The last declaration in an `@scope` rule has no `;`.
+          r.#rules = splitRules(`${text.slice(text.indexOf('{') + 1, text.length - 1)};`).map((t) => makeRule(t, r.#sheet, r));
         }
         return r.#rules;
       };
@@ -608,7 +610,14 @@
           p.#text = `${head} ${childRules(p).map(ruleText).join(' ')} }`;
           top = p;
         }
-        ruleChanged(r.#sheet, top);
+        // A rule that a script removed has no sheet.
+        if (r.#sheet !== null) ruleChanged(r.#sheet, top);
+      };
+      // Removes `remove` rules at the index in the block of a rule and inserts the rules with the texts.
+      spliceRules = (r, index, remove, ...texts) => {
+        for (const old of childRules(r).splice(index, remove, ...texts.map((t) => makeRule(t, r.#sheet, r)))) old.#sheet = old.#parent = null;
+        const text = r.#text;
+        setRuleText(r, `${text.slice(0, text.indexOf('{') + 1)} ${childRules(r).map(ruleText).join(' ')} }`);
       };
     }
     constructor(key, text, sheet, parent) {
@@ -638,28 +647,68 @@
     set selectorText(v) {
       const block = $.styleText(this.#block());
       v = trimAscii(str(v));
-      if ($.selectorValid(v)) setRuleText(this, styleRuleText(v, block, ruleText(this)));
+      if ($.selectorValid(v, isScoped(this))) setRuleText(this, styleRuleText(v, block, ruleText(this)));
     }
     get style() { return this.#block(); }
     set style(v) { $.setStyleText(this.#block(), str(v)); }
     get cssText() { return styleRuleText(ruleSelector(ruleText(this)), $.styleText(this.#block()), ruleText(this)); }
   }
+  // The text of the rule for `insertRule`.
+  const oneRule = (text) => {
+    const parts = splitRules(text);
+    if (parts.length !== 1 || !/[;}]$/.test(parts[0]) || /^[{};]/.test(parts[0])) fail('SyntaxError', 'The text is not one rule');
+    return parts[0];
+  };
+  const ruleIndex = (value, limit) => {
+    const i = Math.trunc(num(value)) || 0;
+    if (i < 0 || i > limit) fail('IndexSizeError', 'The index is not in the range of the rules');
+    return i;
+  };
+  // A rule with a block of rules (CSS Conditional 3, section 7.1).
+  class CSSGroupingRule extends CSSRule {
+    #group = true;
+    get cssRules() { this.#group; return childRules(this); }
+    insertRule(rule, index = 0) {
+      this.#group;
+      const text = str(rule);
+      const i = ruleIndex(index, childRules(this).length);
+      const one = oneRule(text);
+      if (/^@(import|namespace)\b/i.test(one)) fail('HierarchyRequestError', 'The rule cannot be in another rule');
+      spliceRules(this, i, 0, one);
+      return i;
+    }
+    deleteRule(index) {
+      this.#group;
+      spliceRules(this, ruleIndex(index, childRules(this).length - 1), 1);
+    }
+  }
+  // `@scope` (CSS Cascade 6, section 2.5). `start` and `end` are the selectors of the prelude, or `null`.
+  class CSSScopeRule extends CSSGroupingRule {
+    #bounds;
+    constructor(key, text, sheet, parent, bounds) {
+      super(key, text, sheet, parent);
+      this.#bounds = bounds;
+    }
+    get start() { return this.#bounds[0]; }
+    get end() { return this.#bounds[1]; }
+  }
+  // True if the rule is in an `@scope` rule: its selectors are scoped selectors.
+  const isScoped = (r) => {
+    for (let p = ruleParent(r); p !== null; p = ruleParent(p)) if (/^@scope\b/i.test(ruleText(p))) return true;
+    return false;
+  };
   // The rules of cascade layers (CSS Cascade 5, section 6.4.6). The text after `@layer` has the names.
   const layerText = (text) => text.slice(6, text.endsWith('}') ? text.indexOf('{') : text.length - 1);
-  class CSSLayerBlockRule extends CSSRule {
+  class CSSLayerBlockRule extends CSSGroupingRule {
     #name;
     constructor(key, text, sheet, parent) {
       super(key, text, sheet, parent);
       this.#name = trimAscii(layerText(text));
     }
     get name() { return this.#name; }
-    get cssRules() { this.#name; return childRules(this); }
   }
   // `@starting-style` with a block of rules (CSS Transitions 2, section 3.3.1).
-  class CSSStartingStyleRule extends CSSRule {
-    #block = true;
-    get cssRules() { this.#block; return childRules(this); }
-  }
+  class CSSStartingStyleRule extends CSSGroupingRule {}
   // `@counter-style` (CSS Counter Styles 3, section 8). The rule keeps its text; Rust reads a descriptor from the
   // text, and it makes the text with a new value. A value that is not valid changes nothing.
   class CSSCounterStyleRule extends CSSRule {
@@ -717,6 +766,10 @@
     const name = at === null ? '' : at[1].toLowerCase();
     if (name === 'layer') return new (text.endsWith('}') ? CSSLayerBlockRule : CSSLayerStatementRule)(secret, text, sheet, parent);
     if (name === 'starting-style' && text.endsWith('}')) return new CSSStartingStyleRule(secret, text, sheet, parent);
+    if (name === 'scope') {
+      const bounds = $.scopeRule(text);
+      if (bounds !== null) return new CSSScopeRule(secret, text, sheet, parent, bounds);
+    }
     if (name === 'counter-style') {
       // The rule has the text of its valid descriptors. A text that is not such a rule is a rule without a class.
       const counter = $.counterRule(text);
@@ -856,18 +909,13 @@
     insertRule(rule, index = 0) {
       const text = str(rule);
       const list = this.#open;
-      const i = Math.trunc(num(index)) || 0;
-      if (i < 0 || i > list.length) fail('IndexSizeError', 'The index is not in the range of the rules');
-      const parts = splitRules(text);
-      if (parts.length !== 1 || !/[;}]$/.test(parts[0]) || /^[{};]/.test(parts[0])) fail('SyntaxError', 'The text is not one rule');
-      this.#splice(i, 0, makeRule(parts[0], this, null));
+      const i = ruleIndex(index, list.length);
+      this.#splice(i, 0, makeRule(oneRule(text), this, null));
       return i;
     }
     deleteRule(index) {
       const list = this.#open;
-      const i = Math.trunc(num(index)) || 0;
-      if (i < 0 || i >= list.length) fail('IndexSizeError', 'The index is not in the range of the rules');
-      this.#splice(i, 1);
+      this.#splice(ruleIndex(index, list.length - 1), 1);
     }
     addRule(selector, style, index) {
       const text = `${str(selector)} { ${str(style)} }`;
@@ -922,7 +970,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSGroupingRule, CSSScopeRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

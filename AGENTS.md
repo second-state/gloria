@@ -553,6 +553,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `parse_integer`, `parse_percentage`, `parse_time`, `parse_angle`), never with `expect_number` of cssparser: these
   functions take a math function and move its result into the range. A new unit goes into `math::UNITS`. A `Ctx` is
   made with `Ctx::new`. `LP` can have a step: code that reads `lo` and `hi` asks `LP::step` first.
+- `@scope` is done (`cascade::ScopeRoots`; `docs/browser-design.md`, section 5, "Scoped rules"; tests:
+  `crates/gloria/tests/css_scope.rs`). A selector in an `@scope` rule is parsed with `select::parse_scoped_selectors`
+  and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
+  `Cx::add_matches`, which examines the scope. `selector()` in a condition of `@supports` reads `select::has_effect`:
+  a new pseudo-class or pseudo-element that parses and has no effect must be false there. CSS nesting is not done.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
   and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:

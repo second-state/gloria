@@ -83,17 +83,30 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         crate::css::sheet::supports_declaration(&first, &value)
     } else {
         // The text is a condition of `@supports`, or one declaration without its parentheses.
-        crate::css::sheet::supports_text(&first) || crate::css::sheet::supports_text(&format!("({first})"))
+        use crate::host::TextHost;
+        let fonts = core(vm).map_or(crate::host::FontFormats::NONE, |c| crate::font::page_formats(c.hosts.text.font_formats()));
+        crate::css::sheet::page_supports(&first, fonts) || crate::css::sheet::page_supports(&format!("({first})"), fonts)
     };
     Ok(Value::bool(ok))
 }
 
-/// `$.selectorValid(text)`: true if the text is a list of selectors for a style rule.
+/// `$.selectorValid(text, scoped)`: true if the text is a list of selectors for a style rule. `scoped`: the rule is in
+/// an `@scope` rule.
 fn selector_valid(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let mut input = cssparser::ParserInput::new(&text);
-    let ok = crate::css::select::parse_selectors(&mut cssparser::Parser::new(&mut input)).is_ok();
+    let parse = if arg(args, 1) == Value::TRUE { crate::css::select::parse_scoped_selectors } else { crate::css::select::parse_selectors };
+    let ok = parse(&mut cssparser::Parser::new(&mut input)).is_ok();
     Ok(Value::bool(ok))
+}
+
+/// `$.scopeRule(text)`: the two selector lists in the prelude of an `@scope` rule, each a text or `null`. The result is
+/// `null` if the text is not such a rule.
+fn scope_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(bounds) = crate::css::sheet::scope_rule_bounds(&text) else { return Ok(Value::NULL) };
+    let values = bounds.iter().map(|b| b.as_ref().map_or(Value::NULL, |text| vm.str(text))).collect();
+    Ok(Value::obj(vm.new_array(values)))
 }
 
 /// `$.counterRule(text)`: the text of an `@counter-style` rule with its valid descriptors, or `null` if the text
@@ -228,7 +241,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 1, selector_valid), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 2, selector_valid), ("scopeRule", 1, scope_rule), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

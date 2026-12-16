@@ -67,6 +67,12 @@ impl Features {
         self.scan(selector, Reach::Element);
     }
 
+    /// Adds the things that a selector of the prelude of an `@scope` rule reads. It decides for the element that it
+    /// matches and for the descendants of the element if the rules of the scope apply.
+    pub(crate) fn add_scope(&mut self, selector: &Selector<Impl>) {
+        self.scan(selector, Reach::Subtree);
+    }
+
     /// Adds the things that the selectors of another rule set read.
     pub(crate) fn merge(&mut self, other: &Features) {
         self.unknown |= other.unknown;
@@ -160,9 +166,11 @@ impl Features {
             | Component::Namespace(..)
             | Component::Root
             | Component::Scope
+            | Component::ImplicitScope
+            | Component::ParentSelector
             | Component::PseudoElement(_)
             | Component::Combinator(_) => {}
-            // `:has()`, `:nth-child(... of S)`, and the parts for nesting.
+            // `:has()` and `:nth-child(... of S)`.
             _ => self.unknown = true,
         }
     }

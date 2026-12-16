@@ -5,9 +5,9 @@
 //! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
 //! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
-use crate::css::cascade::{Origin, RuleSet, Scopes};
+use crate::css::cascade::{Origin, RuleSet, Scopes, Sheets};
 use crate::css::invalidate;
-use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
+use crate::css::sheet::{parse_page_stylesheet, parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
 use crate::css::ua::{self, QUIRKS_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
@@ -336,6 +336,9 @@ pub(crate) struct DocSheet {
     edited: Option<Rc<str>>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
     scope: Option<NodeId>,
+    /// The scoping root of an `@scope` rule without a start: the parent element of the element. For an adopted
+    /// sheet, and for an element at the top of a shadow tree, it is the root element or the host.
+    owner: Option<NodeId>,
 }
 
 pub(crate) enum Pending {
@@ -835,7 +838,6 @@ frame_core! {
     slots: Vec<SheetSlot> = Vec::new(),
     free_slots: Vec<usize> = Vec::new(),
     file_count: usize = 0,
-    top_slots: Vec<usize> = Vec::new(),
     doc_sheets: Vec<DocSheet> = Vec::new(),
     loads: HashMap<RequestId, Load> = HashMap::new(),
     outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
@@ -1154,7 +1156,6 @@ pub(crate) struct Core {
     free_slots: Vec<usize>,
     /// The number of the last file of a sheet (`SheetFile::id`).
     file_count: usize,
-    top_slots: Vec<usize>,
     doc_sheets: Vec<DocSheet>,
     pub(crate) loads: HashMap<RequestId, Load>,
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
@@ -1654,7 +1655,7 @@ impl Core {
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
-        let mut sheet = parse_stylesheet(css, self.quirks);
+        let mut sheet = parse_page_stylesheet(css, self.quirks, crate::font::page_formats(self.hosts.text.font_formats()));
         sheet.resolve_urls(base);
         sheet.enter_layers(layers);
         for rule in &mut sheet.rules {
@@ -1851,15 +1852,17 @@ impl Core {
         }
     }
 
-    fn flatten(&self, slot: usize, out: &mut Vec<Rc<Stylesheet>>) {
+    /// Adds the sheets of a slot: the imported sheets first. `owner` is `DocSheet::owner`: it is in the list only
+    /// for a sheet that reads it, so that two shadow trees with the same sheets have one rule set.
+    fn flatten(&self, slot: usize, owner: Option<NodeId>, out: &mut Sheets) {
         if crate::guard::stack_low() {
             return;
         }
         for &i in &self.slots[slot].imports {
-            self.flatten(i, out);
+            self.flatten(i, owner, out);
         }
         if let Some(s) = &self.slots[slot].sheet {
-            out.push(s.clone());
+            out.push((Origin::Author, s.clone(), owner.filter(|_| s.implicit_scope)));
         }
     }
 
@@ -2011,7 +2014,6 @@ impl Core {
         self.refresh_base(dom);
         self.title.clear();
         let old = std::mem::take(&mut self.doc_sheets);
-        self.top_slots.clear();
         let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string();
         let mut has_title = false;
         for &n in &nodes {
@@ -2053,10 +2055,8 @@ impl Core {
                 };
                 let file = is_link.then_some(slot);
                 let (slot, edited) = if is_link { self.edited_slot(dom, n, slot, &media, &old) } else { (slot, None) };
-                if scope.is_none() {
-                    self.top_slots.push(slot);
-                }
-                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope });
+                let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
+                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
@@ -2091,10 +2091,11 @@ impl Core {
                     self.install_sheet(slot, &text, &base, media, 0, &ImportLayers::default());
                     slot
                 });
-                if scope.is_none() {
-                    self.top_slots.push(slot);
-                }
-                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope });
+                let owner = match scope {
+                    Some(root) => dom.shadow_host(root),
+                    None => dom.children(root).find(|c| dom.is_element(*c)),
+                };
+                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope, owner });
             }
         }
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
@@ -2112,17 +2113,14 @@ impl Core {
         }
         let device = self.device();
         // The sheets of each shadow root, in the order of the tree.
-        type Sheets = Vec<(Origin, Rc<Stylesheet>)>;
         let mut sheets: Vec<(NodeId, Sheets)> = Vec::new();
         for s in self.doc_sheets.iter().filter(|s| s.scope.is_some()) {
             let root = s.scope.expect("a sheet of a shadow tree");
-            let mut list = Vec::new();
-            self.flatten(s.slot, &mut list);
-            let list = list.into_iter().map(|sheet| (Origin::Author, sheet));
-            match sheets.iter_mut().find(|(r, _)| *r == root) {
-                Some((_, all)) => all.extend(list),
-                None => sheets.push((root, list.collect())),
-            }
+            let i = sheets.iter().position(|(r, _)| *r == root).unwrap_or_else(|| {
+                sheets.push((root, Sheets::new()));
+                sheets.len() - 1
+            });
+            self.flatten(s.slot, s.owner, &mut sheets[i].1);
         }
         let mut changed: Vec<NodeId> = Vec::new();
         let mut sets: HashMap<NodeId, Rc<RuleSet>> = HashMap::new();
@@ -2178,15 +2176,13 @@ impl Core {
     /// The rule set of the style sheets of the page for the device of now. The page keeps it until a style sheet
     /// or the device changes; then all elements need new styles.
     fn rule_set(&mut self) -> Rc<RuleSet> {
-        let mut sheets = vec![(Origin::UserAgent, self.ua_sheet.clone())];
+        let mut sheets: Sheets = vec![(Origin::UserAgent, self.ua_sheet.clone(), None)];
         if self.quirks {
-            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone()));
+            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone(), None));
         }
-        let mut author = Vec::new();
-        for &slot in &self.top_slots {
-            self.flatten(slot, &mut author);
+        for s in self.doc_sheets.iter().filter(|s| s.scope.is_none()) {
+            self.flatten(s.slot, s.owner, &mut sheets);
         }
-        sheets.extend(author.into_iter().map(|s| (Origin::Author, s)));
         let device = self.device();
         if let Some(rules) = &self.rules {
             if rules.is_for(&sheets, device) {
@@ -2892,7 +2888,6 @@ impl Page {
             slots: Vec::new(),
             free_slots: Vec::new(),
             file_count: 0,
-            top_slots: Vec::new(),
             doc_sheets: Vec::new(),
             loads: HashMap::new(),
             outbox: Vec::new(),
@@ -3650,7 +3645,6 @@ impl Page {
         core.title.clear();
         core.slots.clear();
         core.free_slots.clear();
-        core.top_slots.clear();
         core.doc_sheets.clear();
         core.images.clear();
         core.svgs.borrow_mut().clear();

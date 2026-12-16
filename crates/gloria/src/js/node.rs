@@ -973,6 +973,7 @@ fn query_selector(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let list = selectors_of(vm, &text)?;
     let mut matcher = Matcher::new();
+    matcher.set_scope(Some(root));
     // The walk stops at the first element that matches.
     let mut cur = vm.first_child(root);
     while let Some(n) = cur {
@@ -989,6 +990,7 @@ fn query_selector_all(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let list = selectors_of(vm, &text)?;
     let mut matcher = Matcher::new();
+    matcher.set_scope(Some(root));
     let found: Vec<Value> = vm
         .descendants(root)
         .into_iter()
@@ -1002,7 +1004,9 @@ fn matches(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let text = string(vm, arg(args, 0))?;
     let list = selectors_of(vm, &text)?;
-    Ok(Value::bool(matches_any(vm, &mut Matcher::new(), &list, el)))
+    let mut matcher = Matcher::new();
+    matcher.set_scope(Some(el));
+    Ok(Value::bool(matches_any(vm, &mut matcher, &list, el)))
 }
 
 fn closest(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -1010,6 +1014,7 @@ fn closest(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let list = selectors_of(vm, &text)?;
     let mut matcher = Matcher::new();
+    matcher.set_scope(Some(el));
     count_ancestors(vm, el)?;
     let mut cur = Some(el);
     while let Some(e) = cur {

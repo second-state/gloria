@@ -25,18 +25,22 @@ pub struct FontSource {
     pub format: Option<String>,
 }
 
+/// The format with a name of `format()`, in lower case.
+pub(crate) fn format_named(name: &str) -> FontFormats {
+    match name {
+        "truetype" | "opentype" | "truetype-variations" | "opentype-variations" | "ttf" | "otf" => FontFormats::SFNT,
+        "woff" | "woff-variations" => FontFormats::WOFF,
+        "woff2" | "woff2-variations" => FontFormats::WOFF2,
+        _ => FontFormats::NONE,
+    }
+}
+
 impl FontSource {
     /// The format of the file: from `format()`, or else from the URL. `None`: the entry does not say.
     /// `Some(FontFormats::NONE)`: a format that no host can state (a collection, SVG, EOT).
     pub fn format(&self) -> Option<FontFormats> {
-        let named = |name: &str| match name {
-            "truetype" | "opentype" | "truetype-variations" | "opentype-variations" | "ttf" | "otf" => FontFormats::SFNT,
-            "woff" | "woff-variations" => FontFormats::WOFF,
-            "woff2" | "woff2-variations" => FontFormats::WOFF2,
-            _ => FontFormats::NONE,
-        };
         if let Some(format) = &self.format {
-            return Some(named(format));
+            return Some(format_named(format));
         }
         // A `data:` URL has a MIME type, and another URL has a path with an extension.
         if let Some(rest) = self.url.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &self.url[5..]) {
