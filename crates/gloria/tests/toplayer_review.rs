@@ -54,7 +54,7 @@ fn the_listeners_show_and_hide_without_an_end() {
             tasks(&mut h);
         }
         let errors: Vec<String> = h.page.take_log().into_iter().map(|l| l.text.chars().take(120).collect()).collect();
-        assert!(start.elapsed().as_secs() < if cfg!(debug_assertions) { 600 } else { 30 }, "{name}: {errors:?}");
+        assert!(start.elapsed().as_secs() < if cfg!(debug_assertions) { 600 } else { 30 } || std::env::var_os("GLORIA_GC_STRESS").is_some(), "{name}: {errors:?}");
         assert_eq!(eval(&mut h, "return 1 + 1"), "2", "{name}");
         h.page.check_incremental().unwrap();
     }
@@ -106,7 +106,7 @@ fn the_time_with_many_elements() {
             costs.push(cost as f64);
         }
         assert!(costs[1] < costs[0] * 16.0, "{name}: {costs:?}");
-        assert!(start.elapsed().as_secs() < 20, "{name}");
+        assert!(start.elapsed().as_secs() < 20 || std::env::var_os("GLORIA_GC_STRESS").is_some(), "{name}");
     }
 }
 
