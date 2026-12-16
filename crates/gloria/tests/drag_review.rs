@@ -224,3 +224,18 @@ fn a_frozen_list_does_not_stop_the_end() {
     assert_eq!(eval(&mut h, "return take() + '|' + dt.getData('text') + dt.items.length + dt.types.length + (dt.items[0]?.type ?? '')"), "dragover dragover drop|00");
     assert_eq!(h.page.take_log().iter().filter(|l| l.text.contains("Uncaught")).count(), 0);
 }
+
+/// A drop replaces the files of a file control. The list that a script read before does not keep the old bytes.
+#[test]
+fn a_drop_gives_the_old_files_back() {
+    let mut h = page(&format!("{ZONES}<input type=file id=i>"));
+    h.page.set_blob_limit(1 << 20);
+    let r = h.rect("i");
+    let file = |name: &str, size: usize| DragContent { data: Vec::new(), files: vec![PickedFile { name: name.into(), bytes: vec![1; size], ..Default::default() }] };
+    assert_eq!(h.page.drop_content(r.x + 5.0, r.y + 5.0, file("a", 700 << 10)), DropEffect::Copy);
+    assert_eq!(eval(&mut h, "return $('i').files[0].name"), "a");
+    assert_eq!(h.page.drop_content(r.x + 5.0, r.y + 5.0, file("b", 1)), DropEffect::Copy);
+    h.page.gc();
+    assert_eq!(eval(&mut h, "try { return new Blob([new Uint8Array(700 << 10)]).size } catch (e) { return e.name }"), (700 << 10).to_string());
+    assert_eq!(eval(&mut h, "return $('i').files[0].name"), "b");
+}
