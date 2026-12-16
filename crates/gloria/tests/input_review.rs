@@ -262,7 +262,9 @@ fn a_popstate_listener_that_navigates_does_not_stop_the_page() {
     ] {
         let code = format!("<script>var n = 0, bad = 0; for (const k of ['popstate', 'hashchange']) addEventListener(k, (e) => {{ if (!e.isTrusted) bad++; if (n++ < 2000) {{ {act}; }} }}); location.hash = 'a';</script>");
         let mut h = open(&format!("<iframe src={A}/v></iframe>{code}"), &[(&format!("{A}/v"), &code)]);
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // With `GLORIA_GC_STRESS=1`, each of the 2000 events collects the full heap.
+        let limit = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 1200 } else { 20 };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(limit);
         for _ in 0..20 {
             settle(&mut h);
             assert!(std::time::Instant::now() < end, "{act}");
