@@ -8,6 +8,7 @@
 use super::path::numbers;
 use super::stroke::{Cap, Join};
 use super::{Shared, Tf, Tree};
+use crate::style::FilterFn;
 use crate::css::properties::{Decl, PValue, Prop, Sv};
 use crate::css::values::{CssColor, Ctx};
 use crate::geom::Color;
@@ -273,6 +274,7 @@ pub struct Spec {
     pub clip_path: Option<Rc<str>>,
     /// The id of the `mask` element.
     pub mask: Option<Rc<str>>,
+    pub filter: Option<Shared<FilterFn<f32>>>,
 }
 
 /// The names of the presentation attributes that the engine reads.
@@ -311,6 +313,7 @@ pub const PRESENTATION: &[&str] = &[
     "stop-opacity",
     "clip-path",
     "mask",
+    "filter",
     "overflow",
     "marker-start",
     "marker-mid",
@@ -567,9 +570,19 @@ impl Spec {
             "overflow" => self.overflow = Some(matches!(lower.as_str(), "visible" | "auto")),
             "clip-path" => self.clip_path = reference(value).or(self.clip_path.take()),
             "mask" => self.mask = reference(value).or(self.mask.take()),
+            "filter" => self.filter = parse_filter(value).or(self.filter.take()),
             _ => {}
         }
     }
+}
+
+/// The value of `filter` in an SVG file. A relative length has the font size of 16 pixels.
+fn parse_filter(text: &str) -> Option<Shared<FilterFn<f32>>> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let list = parser.parse_entirely(|p| crate::css::properties::parse_filters(p).map_err(|_| p.new_custom_error::<(), ()>(()))).ok()?;
+    let ctx = crate::css::values::Ctx::new(16.0, 16.0, 0.0, 0.0);
+    crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx)
 }
 
 /// True if the text is a valid value of the presentation property with this name.

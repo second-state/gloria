@@ -88,7 +88,7 @@ impl Op {
     }
 
     /// True for a blend mode: an operator that is not a Porter-Duff operator.
-    fn blends(self) -> bool {
+    pub(crate) fn blends(self) -> bool {
         self as u8 >= Op::Multiply as u8
     }
 }

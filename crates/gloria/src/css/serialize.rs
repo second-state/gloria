@@ -1184,6 +1184,7 @@ impl Computed<'_> {
         };
         let form = match &shape.form {
             Form::Box => String::new(),
+            Form::Url(url) => format!("url({})", quoted(url)),
             Form::Inset(edges, radii) => {
                 let text = |v: [LP; 4]| {
                     let v = v.map(lp);

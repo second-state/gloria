@@ -103,5 +103,15 @@
   <svg id="order" width="48" height="48"><circle cx="24" cy="24" r="16" fill="#1e9632" stroke="#c82828" stroke-width="12" paint-order="stroke"/></svg>
 </div>
 
+<!-- Row 8: filters in a drawing, and a filter, a mask, and a clip path of a drawing for a box of HTML. -->
+<div class="row">
+  <svg id="filter" width="48" height="48"><filter id="f" color-interpolation-filters="sRGB"><feOffset dx="8" dy="8" in="SourceAlpha"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><rect x="8" y="8" width="24" height="24" fill="#1e64c8" filter="url(#f)"/></svg>
+  <svg id="noise" width="48" height="48"><filter id="n" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency=".05" numOctaves="2"/><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 1"/></filter><rect width="48" height="48" filter="url(#n)"/></svg>
+  <svg width="0" height="0"><mask id="bm"><rect width="48" height="48" fill="white"/><circle cx="24" cy="24" r="12"/></mask><clipPath id="bc"><path d="M0 0H48L0 48z"/></clipPath></svg>
+  <div id="box-filter" style="background:#1e64c8;width:24px;height:24px;margin:8px 16px 16px 8px;filter:url(#f)"></div>
+  <div id="box-mask" style="background:#1e64c8;width:48px;height:48px;mask:url(#bm)"></div>
+  <div id="box-clip" style="background:#1e64c8;width:48px;height:48px;clip-path:url(#bc)"></div>
+</div>
+
 </body>
 </html>

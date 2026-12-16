@@ -4,14 +4,16 @@
 //! the counters of `Renderer` limit the work: a document cannot make the renderer run without an end.
 
 use super::path::{self, Seg, Sub};
-use super::raster::{add_polygon, Edge, Gradient, GradientKind, Layer, Mask, Paint, Spread};
+use super::filter::{Space, SvgFilter};
+use super::raster::{add_polygon, Edge, Gradient, GradientKind, Layer, Mask, Paint, Spread, Texture};
 use super::stroke::{stroke, Cap, Join, StrokeStyle};
 use super::style::{parse_len, parse_transform, Len, PaintSpec, Part, Spec};
 use super::text::TextState;
 use super::{parse_view_box, Document, Env, Fonts, Node, Shared, Tf};
-use crate::geom::Color;
+use crate::geom::{Color, Point};
 use crate::host::TextHost;
-use crate::paint::Image;
+use crate::paint::{Filter, Image};
+use crate::style::FilterFn;
 use std::rc::Rc;
 
 /// The largest number of elements that one drawing visits. An element that `use` shows counts each time.
@@ -30,6 +32,8 @@ const MAX_LAYER_PIXELS: usize = 8 * super::MAX_PIXELS;
 /// The largest number of layers at one time.
 const MAX_LAYERS: usize = 64;
 const MAX_STOPS: usize = 256;
+/// The index of the HTML element that uses a `filter`, a `mask`, or a `clipPath` element. It is not in the tree.
+const USER: u32 = u32::MAX;
 /// The largest number of `href` steps from a gradient to the gradient that has its stops.
 pub(super) const MAX_HREF: usize = 8;
 
@@ -38,7 +42,7 @@ pub(super) const MAX_HREF: usize = 8;
 pub(super) struct State {
     fill: PaintSpec,
     stroke: PaintSpec,
-    color: Color,
+    pub(super) color: Color,
     fill_opacity: f32,
     stroke_opacity: f32,
     stroke_width: Len,
@@ -155,6 +159,8 @@ pub(super) struct Renderer<'a> {
     pub(super) files: usize,
     /// The inherited properties at the root, before the properties of the root element.
     pub(super) base: State,
+    /// The box of the HTML element `USER`.
+    user: Option<[f32; 4]>,
 }
 
 /// The lines of a shape that the renderer fills and strokes.
@@ -168,14 +174,9 @@ struct Lines {
     fixed_stroke: bool,
 }
 
-pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
-    let (w, h) = (px_width.clamp(1, super::MAX_SIDE) as usize, px_height.clamp(1, super::MAX_SIDE) as usize);
-    let empty = |w: usize, h: usize| Image { width: w as u32, height: h as u32, rgba: vec![0; w * h * 4] };
-    if w * h > super::MAX_PIXELS || !(width > 0.0 && height > 0.0) {
-        return empty(1, 1);
-    }
-    let tf = Tf::scale(w as f32 / width, h as f32 / height);
-    let mut r = Renderer {
+/// A renderer for an image of `w` by `h` pixels. `tf` moves CSS pixels to the pixels of the image.
+fn renderer<'a>(doc: &'a Document, env: Env<'a>, (w, h): (usize, usize), outer: Viewport, tf: Tf) -> Renderer<'a> {
+    Renderer {
         doc,
         fonts: env.fonts,
         images: env.images,
@@ -183,7 +184,7 @@ pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_w
         layers: vec![Layer::new(w, h)],
         size: (w, h),
         held: w * h,
-        outer: Viewport { w: width, h: height },
+        outer,
         scale: tf,
         visits: MAX_VISITS,
         points: MAX_POINTS,
@@ -192,13 +193,51 @@ pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_w
         open: Vec::new(),
         files: 0,
         base: State::initial(doc),
-    };
+        user: None,
+    }
+}
+
+pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
+    let (w, h) = (px_width.clamp(1, super::MAX_SIDE) as usize, px_height.clamp(1, super::MAX_SIDE) as usize);
+    let empty = |w: usize, h: usize| Image { width: w as u32, height: h as u32, rgba: vec![0; w * h * 4] };
+    if w * h > super::MAX_PIXELS || !(width > 0.0 && height > 0.0) {
+        return empty(1, 1);
+    }
+    let tf = Tf::scale(w as f32 / width, h as f32 / height);
+    let mut r = renderer(doc, env, (w, h), Viewport { w: width, h: height }, tf);
     let state = r.base.clone();
     r.node(0, tf, &state, r.outer, None, true);
     match r.layers.pop() {
         Some(layer) => Image { width: w as u32, height: h as u32, rgba: layer.into_rgba() },
         None => empty(w, h),
     }
+}
+
+/// `Document::filter`.
+pub(super) fn filter<'a>(doc: &'a Document, env: Env<'a>, w: f32, h: f32) -> Option<SvgFilter> {
+    let mut r = renderer(doc, env, (1, 1), Viewport { w, h }, Tf::IDENTITY);
+    r.user = Some([0.0, 0.0, w, h]);
+    let state = r.base.clone();
+    r.graph(0, USER, &state, r.outer, (1.0, 1.0))
+}
+
+/// `Document::cover`.
+pub(super) fn cover<'a>(doc: &'a Document, env: Env<'a>, [bw, bh]: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> Image {
+    let (pw, ph) = (w as usize, h as usize);
+    let tf = Tf::scale(w as f32 / part[2], h as f32 / part[3]).then(&Tf::translate(-part[0], -part[1]));
+    let mut r = renderer(doc, env, (pw, ph), Viewport { w: bw, h: bh }, tf);
+    r.user = Some([0.0, 0.0, bw, bh]);
+    let state = r.base.clone();
+    let vp = r.outer;
+    let mask = match &*doc.tree.nodes[0].name {
+        "clipPath" => r.clip_mask(0, USER, tf, &state, vp),
+        _ => r.mask_mask(0, USER, tf, &state, vp, alpha),
+    };
+    let mut rgba = vec![0; pw * ph * 4];
+    if let Some(mask) = mask {
+        rgba.as_chunks_mut::<4>().0.iter_mut().zip(&mask.a).for_each(|(p, a)| *p = [255, 255, 255, *a]);
+    }
+    Image { width: w, height: h, rgba }
 }
 
 /// The transform of a view box into a rectangle (x, y, width, height), and the size of the viewport for the
@@ -236,7 +275,7 @@ fn parse_aspect(text: Option<&str>) -> (Option<(f32, f32)>, bool) {
     }
 }
 
-impl Renderer<'_> {
+impl<'a> Renderer<'a> {
     /// The text interface of the host, with the web fonts of the page only for the text of an `svg` element.
     pub(super) fn host(&mut self) -> &mut dyn TextHost {
         let file = self.doc.image;
@@ -360,8 +399,12 @@ impl Renderer<'_> {
         }
         let clip = n.spec.clip_path.as_deref().and_then(|c| self.target(c, "clipPath"));
         let mask = n.spec.mask.as_deref().and_then(|m| self.target(m, "mask"));
+        let filters = n.spec.filter.as_ref().filter(|f| !f.is_empty());
         if opacity >= 1.0 && clip.is_none() && mask.is_none() {
-            self.content(id, tf, &st, vp, size, root);
+            match filters {
+                Some(filters) => self.filtered(id, tf, &st, vp, size, root, filters),
+                None => self.content(id, tf, &st, vp, size, root),
+            }
             return;
         }
         // A group: the element goes to its own layer, and the layer goes to the layer below with the opacity,
@@ -374,14 +417,110 @@ impl Renderer<'_> {
             }
         }
         if let Some(mask) = mask {
-            match (self.mask_mask(mask, id, tf, &st, vp), &mut shape) {
+            match (self.mask_mask(mask, id, tf, &st, vp, None), &mut shape) {
                 (Some(m), Some(s)) => s.intersect(&m),
                 (Some(m), None) => shape = Some(m),
                 (None, _) => return,
             }
         }
-        let Some(top) = self.layered(|r| r.content(id, tf, &st, vp, size, root)) else { return };
+        let draw = |r: &mut Self| match filters {
+            Some(filters) => r.filtered(id, tf, &st, vp, size, root, filters),
+            None => r.content(id, tf, &st, vp, size, root),
+        };
+        let Some(top) = self.layered(draw) else { return };
         self.put(&top, opacity.min(1.0), shape.as_ref());
+    }
+
+    /// Draws an element with its filters. The element goes into a buffer with the axes of its user space, the filters
+    /// apply to the buffer, and the buffer goes to the layer.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn filtered(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport, size: Option<UseSize>, root: bool, filters: &[FilterFn<f32>]) {
+        let flat = tf.b.abs() < 1e-4 && tf.c.abs() < 1e-4 && tf.a > 0.0 && tf.d > 0.0;
+        let (mut sx, mut sy) = if flat { (tf.a, tf.d) } else { (tf.a.hypot(tf.b), tf.c.hypot(tf.d)) };
+        let Some(back) = tf.invert().filter(|_| sx > 0.0 && sy > 0.0 && sx.is_finite() && sy.is_finite()) else { return };
+        let mut missing = false;
+        let list = crate::style::paint_filters(filters, st.color, &mut |url| {
+            let target = url.strip_prefix('#').and_then(|id| self.target(id, "filter"));
+            missing |= target.is_none();
+            let filter = match target {
+                Some(target) if self.enter(target) => {
+                    let filter = self.graph(target, id, st, vp, (sx, sy));
+                    self.open.pop();
+                    filter
+                }
+                _ => None,
+            };
+            Some(Filter::Svg { filter: Rc::new(filter.unwrap_or_else(SvgFilter::nothing)), origin: Point::default(), zoom: 1.0 })
+        });
+        // A list that names an element that is not there has no effect.
+        let Some(list) = list.filter(|_| !missing) else { return self.content(id, tf, st, vp, size, root) };
+        // The part of the user space that can show, with the reach of the filters around it.
+        let (bw, bh) = (self.size.0 as f32, self.size.1 as f32);
+        let Some([vx, vy, vw, vh]) = box_of([(0.0, 0.0), (bw, 0.0), (0.0, bh), (bw, bh)].map(|(x, y)| back.apply(x, y)).into_iter()) else { return };
+        let mut reach = Some(0.0);
+        for f in &list {
+            let own = match f {
+                Filter::Svg { filter, .. } => filter.reach(),
+                f => Some(crate::filter::reach(std::slice::from_ref(f), [sx, 0.0, 0.0, sy]) / sx.min(sy)),
+            };
+            reach = reach.zip(own).map(|(a, b)| a + b);
+        }
+        let r = reach.unwrap_or(0.0);
+        let mut area = [vx - r, vy - r, vx + vw + r, vy + vh + r];
+        if let Some(Filter::Svg { filter, .. }) = list.first() {
+            let [x, y, w, h] = filter.region();
+            let region = [x, y, x + w, y + h];
+            let cut = |f: fn(f32, f32) -> f32, g: fn(f32, f32) -> f32| [f(area[0], region[0]), f(area[1], region[1]), g(area[2], region[2]), g(area[3], region[3])];
+            area = match reach {
+                // Only the filter region shows.
+                Some(_) if list.len() == 1 => cut(f32::max, f32::min),
+                None if list.len() == 1 => region,
+                None => cut(f32::min, f32::max),
+                Some(_) => area,
+            };
+        }
+        let [x0, y0, x1, y1] = area;
+        if !(x1 > x0 && y1 > y0 && (x1 - x0).is_finite() && (y1 - y0).is_finite()) {
+            return;
+        }
+        // A buffer that is too large has fewer pixels.
+        let k = (crate::filter::MAX_PIXELS as f32 * 0.98 / ((x1 - x0) * sx * ((y1 - y0) * sy))).sqrt();
+        let k = k.min(super::MAX_SIDE as f32 / ((x1 - x0) * sx).max((y1 - y0) * sy)).min(1.0);
+        let flat = flat && k >= 1.0;
+        (sx, sy) = (sx * k, sy * k);
+        // The buffer of an element without a turn has the pixels of the layer.
+        let (left, top) = if flat { ((x0 * sx + tf.e).floor(), (y0 * sy + tf.f).floor()) } else { (0.0, 0.0) };
+        let space = if flat { Space { sx, sy, ox: tf.e - left, oy: tf.f - top } } else { Space { sx, sy, ox: -x0 * sx, oy: -y0 * sy } };
+        let (w, h) = ((x1 * sx + space.ox).ceil().max(1.0) as usize, (y1 * sy + space.oy).ceil().max(1.0) as usize);
+        let inner = Tf { a: sx, b: 0.0, c: 0.0, d: sy, e: space.ox, f: space.oy };
+        let Some(layer) = self.off_screen(w, h, |r| r.content(id, inner, st, vp, size, root)) else { return };
+        let mut px = layer.px;
+        for f in &list {
+            let room = MAX_LAYER_PIXELS.saturating_sub(self.held);
+            let cost = crate::filter::cost(std::slice::from_ref(f), w * h) / 4;
+            if let Filter::Svg { filter, .. } = f {
+                match filter.run(px, w, h, space, &mut self.work, room) {
+                    Some(out) => px = out,
+                    None => return,
+                }
+            } else if cost < self.work && 8 * w * h <= room {
+                self.work -= cost;
+                crate::filter::apply(std::slice::from_ref(f), &mut px, w, h, true, [sx, 0.0, 0.0, sy, space.ox, space.oy], crate::filter::Edge::Transparent);
+            } else {
+                self.work = 0;
+                return;
+            }
+        }
+        let Some(below) = self.layers.last_mut() else { return };
+        if flat {
+            below.place(&px, w, h, left as i64, top as i64, &mut self.work);
+            return;
+        }
+        let Some(texture) = inner.invert().and_then(|user| Texture::new(px, w, h, tf.then(&user), false)) else { return };
+        let mut edges = Vec::new();
+        add_polygon(&mut edges, &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], &tf);
+        below.fill(&mut edges, false, &Paint::Texture(Box::new(texture)), 1.0, &mut self.work);
     }
 
     fn content(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport, size: Option<UseSize>, root: bool) {
@@ -790,8 +929,8 @@ impl Renderer<'_> {
     }
 
     /// The mask of a `mask` element for the element `user`: the luminance or the alpha of its content in the region
-    /// of the mask.
-    fn mask_mask(&mut self, mask: u32, user: u32, tf: Tf, st: &State, vp: Viewport) -> Option<Mask> {
+    /// of the mask. `alpha` is `mask-mode`, if it is not `match-source`.
+    fn mask_mask(&mut self, mask: u32, user: u32, tf: Tf, st: &State, vp: Viewport, alpha: Option<bool>) -> Option<Mask> {
         let doc = self.doc;
         let n = &doc.tree.nodes[mask as usize];
         let inner = State { color: st.color, ..self.inherited(mask) };
@@ -809,7 +948,7 @@ impl Renderer<'_> {
         });
         self.open.pop();
         self.work = self.work.saturating_sub((self.size.0 * self.size.1) as u64 / 16);
-        Some(Mask::of_layer(&layer?, n.spec.alpha_mask == Some(true)))
+        Some(Mask::of_layer(&layer?, alpha.unwrap_or(n.spec.alpha_mask == Some(true))))
     }
 
     /// The region of a `mask` or a `filter` element for the element `user` (x, y, width, height), from the
@@ -838,6 +977,9 @@ impl Renderer<'_> {
     }
 
     fn bounds_within(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport, size: Option<UseSize>) -> Option<[f32; 4]> {
+        if id == USER {
+            return self.user;
+        }
         if crate::guard::stack_low() || self.visits == 0 {
             return None;
         }

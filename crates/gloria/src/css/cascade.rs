@@ -2438,8 +2438,7 @@ fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
         } else if matches!(name, "font-size" | "letter-spacing" | "word-spacing") && value.trim_ascii().parse::<f32>().is_ok_and(f32::is_finite) {
             // A length of an attribute needs no unit.
             out.extend(parse_declaration(name, &format!("{}px", value.trim_ascii()), false).unwrap_or_default());
-        } else if PRESENTATION.contains(&name) && !matches!(name, "clip-path" | "mask") {
-            // The SVG renderer reads `clip-path` and `mask` from the attributes.
+        } else if PRESENTATION.contains(&name) {
             out.extend(parse_declaration(name, value, false).unwrap_or_default());
         }
     }

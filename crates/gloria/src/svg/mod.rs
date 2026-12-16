@@ -7,6 +7,7 @@
 //! An SVG document is input that the engine does not trust. The limits are constants of this module and of
 //! `xml`. A document never loads a file, and a script in it never runs.
 
+mod filter;
 pub mod inline;
 mod marker;
 pub mod path;
@@ -24,6 +25,7 @@ use crate::host::TextHost;
 use crate::paint::{Image, ImageId};
 use std::collections::HashMap;
 use std::rc::Rc;
+pub use filter::SvgFilter;
 pub use style::{Len, PaintSpec, Spec};
 
 /// The largest size of an SVG file in bytes.
@@ -204,6 +206,17 @@ pub(crate) struct Env<'a> {
     pub languages: &'a str,
 }
 
+impl Env<'_> {
+    /// The same surroundings for a shorter time.
+    fn reborrow(&mut self) -> Env<'_> {
+        let fonts = match &mut self.fonts {
+            Fonts::Host(host) => Fonts::Host(&mut **host),
+            Fonts::Page(page) => Fonts::Page(page),
+        };
+        Env { fonts, images: self.images, languages: self.languages }
+    }
+}
+
 /// The elements of a document. The first node is the root. A node has the indexes of its children, so the tree
 /// has no recursive structure.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -363,6 +376,18 @@ impl Document {
     /// `render` with the fonts, the images, and the languages of a page.
     pub(crate) fn draw<'a>(&'a self, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
         render::render(self, env, width, height, px_width, px_height)
+    }
+
+    /// The filter of a document whose root is a `filter` element, for a box with this width and height at the origin.
+    /// `None`: the box does not show.
+    pub(crate) fn filter<'a>(&'a self, env: Env<'a>, [width, height]: [f32; 2]) -> Option<SvgFilter> {
+        render::filter(self, env, width, height)
+    }
+
+    /// The coverage of a document whose root is a `mask` or a `clipPath` element, as the alpha of an image of
+    /// `w` by `h` pixels. `size` is the size of the box at the origin, and `part` is the rectangle of the image.
+    pub(crate) fn cover<'a>(&'a self, env: Env<'a>, size: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> Image {
+        render::cover(self, env, size, part, alpha, w, h)
     }
 
     /// True if the document has text. The fonts of the page are then a part of its drawing.

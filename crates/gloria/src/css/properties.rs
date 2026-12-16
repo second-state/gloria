@@ -3568,12 +3568,11 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
         Decl::Longhand(p, _) if FONT_ABILITIES.iter().any(|(list, _)| list.contains(p)) => {
             HOST_FONTS.with(|h| FONT_ABILITIES.iter().all(|(list, ability)| !list.contains(p) || h.get().0.contains(*ability)))
         }
-        // The paint does not draw an SVG filter.
-        Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(_))),
+        // Only an element of the document is a filter, a clip path, or a mask element.
+        Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(u) if !u.starts_with('#'))),
+        Decl::Longhand(P::ClipPath, PValue::Value(Sv::Shape(Some(shape)))) => !matches!(&shape.form, crate::shape::Form::Url(u) if !u.starts_with('#')),
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
-        // A mask that names an element of the document has no effect.
-        Decl::Longhand(P::MaskImage, PValue::Value(Sv::List(layers))) => !layers.iter().any(|l| matches!(l, Sv::Image(BgImage::Url(u)) if u.starts_with('#'))),
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
                 // The layout of each value of `text-wrap-style` is the layout of `auto`.

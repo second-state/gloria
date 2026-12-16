@@ -627,7 +627,7 @@ impl Context {
         if lines == 0 {
             self.warn(Warn::Work);
         }
-        crate::filter::apply(&filters, &mut buffer, bw, bh, false, [1.0, 0.0, 0.0, 1.0], crate::filter::Edge::Transparent);
+        crate::filter::apply(&filters, &mut buffer, bw, bh, false, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], crate::filter::Edge::Transparent);
         let image = ImageSource {
             px: &buffer,
             w: bw,

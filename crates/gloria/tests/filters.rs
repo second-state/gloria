@@ -70,8 +70,8 @@ fn the_values_parse_to_computed_values() {
     assert_eq!(computed(&mut h, "f", "filter"), "drop-shadow(rgb(255, 0, 0) 0px 0px 0px) hue-rotate(0deg) blur(0px)");
     // `CSS.supports` is true only for the values that the paint draws.
     assert_eq!(
-        eval(&mut h, "[CSS.supports('filter', 'blur(1px) invert(1)'), CSS.supports('backdrop-filter', 'blur(1px)'), CSS.supports('mix-blend-mode', 'luminosity'), CSS.supports('isolation', 'isolate'), CSS.supports('filter', 'url(#f)'), CSS.supports('filter', 'blur(1px) url(#f)')].join()"),
-        "true,true,true,true,false,false"
+        eval(&mut h, "[CSS.supports('filter', 'blur(1px) invert(1)'), CSS.supports('backdrop-filter', 'blur(1px)'), CSS.supports('mix-blend-mode', 'luminosity'), CSS.supports('isolation', 'isolate'), CSS.supports('filter', 'url(#f)'), CSS.supports('filter', 'blur(1px) url(f.svg#f)')].join()"),
+        "true,true,true,true,true,false"
     );
 }
 
@@ -141,7 +141,7 @@ fn a_filter_is_the_containing_block_of_fixed_and_absolute_boxes() {
 #[test]
 fn the_display_list_has_one_effect_group() {
     let h = page("<div style='color:#00ff00;opacity:0.5;filter:grayscale(1) drop-shadow(2px 3px 4px) blur(1px) url(#x)'></div>");
-    // A list with `url()` shows the box without the filter: the box needs only its opacity.
+    // A list with an element that is not there shows the box without the filter: the box needs only its opacity.
     assert_eq!(effects(&h), vec![]);
     assert!(h.page.display_list().items.iter().any(|i| matches!(i, DisplayItem::PushOpacity { opacity: 0.5, .. })));
     let h = page("<div style='color:#00ff00;opacity:0.5;clip-path:inset(1px);filter:grayscale(1) drop-shadow(2px 3px 4px) hue-rotate(90deg)'></div>");

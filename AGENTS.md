@@ -720,7 +720,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the
   opacity; a stacking context that has a box with a blend mode is a group too (it isolates the blend mode).
   `crates/gloria/src/filter.rs` has the pixel operations in sRGB; the canvas and the reference backend use them.
-  `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
+  `url(#id)` is an SVG `filter` element (`paint::Filter::Svg`, `svg/filter.rs`). A box with a filter is the containing block of
   its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
   and `crates/gloria-ref/pages/filters.html`.
 - The rule objects of the CSSOM are done (`css/rule_text.rs`, `js/globals.js`; `docs/browser-design.md`, section 5, "The
@@ -812,7 +812,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   of the host only (`PageText::plain`). Patterns, markers, and `image` are in `svg/server.rs` and `svg/marker.rs`; a
   file has pictures only from `data:` URLs (`Document::read_pictures`), and an `svg` element has the loaded images of
   the page. A new reference by id goes through `Renderer::enter`, a new buffer through `Renderer::new_layer`, and a
-  new loop over pixels takes its work from `Renderer::work`. `filter` and animations are not drawn. An SVG image
+  new loop over pixels takes its work from `Renderer::work`. The `filter` element is in `svg/filter.rs`: a new
+  primitive needs a variant of `Op` with its cost and, if it reads other pixels, its reach. `mask`, `clip-path`, and
+  `filter` of an HTML box that name an element go through `Store::cover` and `Store::filter`. Animations are not drawn. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
   `stack_probe.rs` has the cases `svg-*`. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
 - Canvas: `HTMLCanvasElement` and `CanvasRenderingContext2D` are done (`crates/gloria/src/canvas/`, `js/canvas.rs`,

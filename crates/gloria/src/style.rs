@@ -1244,8 +1244,7 @@ pub enum FilterFn<L> {
     Sepia(f32),
     /// The offsets, the blur, and the color (`currentColor` if the value has no color).
     DropShadow(L, L, L, CssColor),
-    /// A reference to an SVG `filter` element. The paint does not draw it: a list with `url()` shows the box without
-    /// the filter.
+    /// A reference to an SVG `filter` element.
     Url(Rc<str>),
 }
 
@@ -1273,10 +1272,10 @@ impl FromSv for Rc<[FilterFn<f32>]> {
     }
 }
 
-/// The filter functions of a computed list for the display list, with the colors resolved. `None` if the list
-/// has a `url()`: the paint does not draw an SVG filter, so the box shows without the filter. The list has at
-/// most `filter::MAX_FILTERS` functions.
-pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate::paint::Filter>> {
+/// The filter functions of a computed list for the display list, with the colors resolved. `svg` gives the filter of
+/// a `url()`. `None` if it gives `None`: the box shows without the filter. The list has at most
+/// `filter::MAX_FILTERS` functions.
+pub fn paint_filters(list: &[FilterFn<f32>], current: Color, svg: &mut dyn FnMut(&str) -> Option<crate::paint::Filter>) -> Option<Vec<crate::paint::Filter>> {
     use crate::paint::Filter;
     list.iter()
         .take(crate::filter::MAX_FILTERS)
@@ -1296,7 +1295,7 @@ pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate
                 FilterFn::DropShadow(x, y, b, c) => {
                     Filter::DropShadow { offset: crate::geom::Point::new(*x, *y), std_dev: b / 2.0, color: c.resolve(current) }
                 }
-                FilterFn::Url(_) => return None,
+                FilterFn::Url(url) => return svg(url),
             })
         })
         .collect()

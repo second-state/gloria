@@ -2742,6 +2742,8 @@ impl Core {
             background: &|_| None,
             image_size: &|_| None,
             svg: &|_, _, _| None,
+            filter: &|_, _, _| None,
+            cover: &|_, _| None,
             canvas: &|_| None,
             outline: &|_, _| None,
             ink: &|_, _| Rc::from([]),
@@ -4865,11 +4867,19 @@ impl Page {
                 let host = RefCell::new(core.hosts.text.as_mut());
                 let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
                 let ink = |item: &DisplayItem, band: (f32, f32)| crate::paint::decoration::gaps(&core.ink, &outline, item, band);
+                let filter = |id: &str, size: [f32; 2], zoom: f32| {
+                    let mut host = host.borrow_mut();
+                    let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(&mut **host), images, languages: &core.settings.accept_language };
+                    svgs.borrow_mut().filter(&self.dom, id, size, zoom, ratio, &around, env)
+                };
+                let cover = |id: &str, name: &str| svgs.borrow_mut().cover(&self.dom, id, name);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
                     image_size: &image_size,
                     svg: &svg,
+                    filter: &filter,
+                    cover: &cover,
                     canvas: &canvas,
                     outline: &outline,
                     ink: &ink,

@@ -282,10 +282,10 @@ impl Texture {
         if w == 0 || h == 0 || px.len() != w * h * 4 {
             return None;
         }
-        while !repeat {
+        loop {
             let (kx, ky) = (to_pixels.a.hypot(to_pixels.b), to_pixels.c.hypot(to_pixels.d));
             let (nw, nh) = (if kx <= 0.5 { w.div_ceil(2) } else { w }, if ky <= 0.5 { h.div_ceil(2) } else { h });
-            if (nw, nh) == (w, h) {
+            if repeat || (nw, nh) == (w, h) {
                 break;
             }
             let (sx, sy) = (if nw < w { 2 } else { 1 }, if nh < h { 2 } else { 1 });
@@ -453,6 +453,27 @@ impl Layer {
             }
         }
         self.dirty.add(d.x0, d.y0, d.x1, d.y1);
+    }
+
+    /// Draws a buffer of `w` by `h` pixels with premultiplied alpha on top of this layer, with its corner at a pixel.
+    pub fn place(&mut self, px: &[u8], w: usize, h: usize, x: i64, y: i64, work: &mut u64) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = (x.saturating_add(w as i64).min(self.w as i64), y.saturating_add(h as i64).min(self.h as i64));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        *work = work.saturating_sub(((x1 - x0) * (y1 - y0)) as u64 / 4);
+        let n = (x1 - x0) as usize * 4;
+        for row in y0..y1 {
+            let from = &px[((row - y) as usize * w + (x0 - x) as usize) * 4..][..n];
+            let to = &mut self.px[(row as usize * self.w + x0 as usize) * 4..][..n];
+            for (p, s) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+                if s[3] > 0 {
+                    blend(p, &s.map(|v| v as f32 / 255.0), 1.0);
+                }
+            }
+        }
+        self.dirty.add(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
     }
 
     /// The pixels as RGBA without premultiplied alpha.

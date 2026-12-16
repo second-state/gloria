@@ -322,11 +322,11 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     let all = images(&h);
     let (rect, b) = all.iter().find(|(rect, _)| (rect.x - r.x - 5.0).abs() < 0.01).expect("the tile of the mask");
     assert_eq!((rect.width, rect.height, px(b, 5, 5)), (10.0, 10.0, [255, 0, 0, 128]));
-    // A mask image that failed: the box shows nothing. The other masks are groups (`tests/masks.rs`), and a mask that
-    // names an element has no effect.
+    // A mask image that failed: the box shows nothing. The other masks are groups (`tests/masks.rs`). A mask that names an
+    // element that is not there hides the box.
     let rects: Vec<Rect> = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Rect { rect, .. } = i { Some(*rect) } else { None }).collect();
     let has = |id: &str| rects.iter().any(|rect| (rect.x - h.rect(id).x).abs() < 0.01 && rect.width == 20.0);
-    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, true, true, true, false]);
+    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, true, true, false, false]);
     // The mask from the GIF file has the pixels of the file, which are transparent.
     assert_eq!(all.len(), 3);
     let dot = drawing(&h, "d");
@@ -335,7 +335,7 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     eval(&mut h, "document.getElementById('a').style.color = 'red'; return 0;");
     assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
     let supports = "return [CSS.supports('mask-image', 'url(a.svg)'), CSS.supports('-webkit-mask', 'url(a.svg) no-repeat 50% / contain'), CSS.supports('mask', 'red'), CSS.supports('mask-image', 'url(#a)')];";
-    assert_eq!(eval(&mut h, supports), "[true,true,false,false]");
+    assert_eq!(eval(&mut h, supports), "[true,true,false,true]");
     h.page.check_incremental().expect("the incremental update");
 }
 
@@ -519,4 +519,144 @@ fn patterns_and_markers_have_the_styles_of_the_document() {
     assert_eq!(rows(&h, "b")[0], "..BB....");
     assert_eq!(eval(&mut h, "const s = getComputedStyle(document.querySelector('.m')); return [s.markerEnd, s.markerStart, s.paintOrder, s.vectorEffect, s.maskType, s.floodColor];"), "[\"url(\\\"#m\\\")\",\"none\",\"normal\",\"none\",\"luminance\",\"rgb(0, 0, 0)\"]");
     assert_eq!(eval(&mut h, "const e = document.querySelector('.m'); e.style.marker = 'url(#x)'; const a = [e.style.markerMid, e.style.marker]; e.style.markerMid = 'none'; return a.concat(e.style.marker, CSS.supports('paint-order', 'stroke fill'), CSS.supports('paint-order', 'stroke stroke'));"), "[\"url(\\\"#x\\\")\",\"url(\\\"#x\\\")\",\"\",true,false]");
+}
+
+/// The groups of the display list that have a filter, or a mask.
+fn groups(h: &Harness) -> Vec<(Rect, &[gloria::paint::Filter], Option<&gloria::paint::GroupMask>)> {
+    h.page
+        .display_list()
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::PushEffect { bounds, filters, mask, .. } => Some((*bounds, &filters[..], mask.as_deref())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Applies the filters of the only group to a picture of the page with the box of `a` in red.
+fn filtered(h: &Harness) -> Image {
+    let (w, h_) = (60, 60);
+    let [(_, filters, _)] = groups(h)[..] else { panic!("one group: {:?}", h.page.display_list().items) };
+    let r = h.rect("a");
+    let mut rgba = vec![0; w * h_ * 4];
+    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % w) as f32, (i / w) as f32);
+        if x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
+            *p = RED;
+        }
+    }
+    assert!(gloria::filter::apply(filters, &mut rgba, w, h_, true, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], gloria::filter::Edge::Transparent));
+    Image { width: w as u32, height: h_ as u32, rgba }
+}
+
+#[test]
+fn a_filter_element_changes_an_html_box() {
+    let html = |zoom: &str| {
+        format!(
+            "<style>body{{margin:0}} svg{{display:none}} #a{{position:absolute;left:10px;top:20px;width:20px;height:10px;filter:url(#f);{zoom}}} .c{{flood-color:blue}}</style>
+            <svg><defs><filter id=f x=0 y=0 width=2 height=1 color-interpolation-filters=sRGB><feFlood class=c x=0 y=0 width=5 height=5 result=b /><feOffset id=o in=SourceGraphic dx=10 /><feMerge><feMergeNode /><feMergeNode in=b /></feMerge></filter></defs></svg><div id=a></div>"
+        )
+    };
+    let mut h = load(&html(""), &[]);
+    let image = filtered(&h);
+    // The origin of the user space is the corner of the border box.
+    assert_eq!((px(&image, 12, 22), px(&image, 12, 27), px(&image, 22, 27), px(&image, 38, 27), px(&image, 41, 27)), (BLUE, NONE, RED, RED, NONE));
+    // A change of the element changes the page.
+    eval(&mut h, "document.getElementById('o').setAttribute('dx', '0')");
+    assert_eq!(px(&filtered(&h), 12, 27), RED);
+    eval(&mut h, "document.querySelector('.c').style.floodColor = 'lime'");
+    assert_eq!(px(&filtered(&h), 12, 22), [0, 255, 0, 255]);
+    h.page.check_incremental().expect("the incremental update");
+    // Without the element the box shows without the filter. An empty element hides the box.
+    eval(&mut h, "document.getElementById('f').replaceChildren()");
+    assert!(filtered(&h).rgba.iter().all(|b| *b == 0));
+    eval(&mut h, "document.getElementById('f').remove()");
+    assert!(groups(&h).is_empty());
+    let image = filtered(&load(&html("zoom:2"), &[]));
+    let r = load(&html("zoom:2"), &[]).rect("a");
+    let at = |x: f32, y: f32| px(&image, (r.x + x) as u32, (r.y + y) as u32);
+    assert_eq!((at(8.0, 8.0), at(11.0, 8.0), at(21.0, 8.0)), (BLUE, NONE, RED));
+}
+
+#[test]
+fn a_mask_element_and_a_clip_path_element_cut_an_html_box() {
+    let page = |style: &str| {
+        load(
+            &format!(
+                "<style>body{{margin:0}} svg{{display:none}} #a{{position:absolute;left:10px;top:20px;width:20px;height:10px;background:red;{style}}}</style>
+                <svg><mask id=m><rect width=10 height=10 fill=white /><rect id=r x=10 width=10 height=5 fill=red /></mask>
+                <mask id=b maskContentUnits=objectBoundingBox><rect width=.5 height=1 fill=white /></mask>
+                <clipPath id=c><rect width=5 height=10 /></clipPath><clipPath id=e clipPathUnits=objectBoundingBox><rect width=.5 height=1 /></clipPath></svg><div id=a></div>"
+            ),
+            &[],
+        )
+    };
+    let alpha = |h: &Harness, layer: usize, points: &[(f32, f32)]| -> Vec<u8> {
+        let groups = groups(h);
+        let [(_, _, Some(mask))] = groups[..] else { panic!("one mask: {groups:?}") };
+        let [DisplayItem::Image { rect, image, .. }] = &mask.layers[layer].items[..] else { panic!("one picture") };
+        let image = h.page.image(*image).expect("the picture of the mask");
+        let r = h.rect("a");
+        points.iter().map(|(x, y)| px(image, (r.x + x - rect.x) as u32, (r.y + y - rect.y) as u32)[3]).collect()
+    };
+    let points = [(2.0, 2.0), (8.0, 8.0), (12.0, 2.0), (12.0, 8.0)];
+    let mut h = page("mask:url(#m)");
+    assert_eq!(alpha(&h, 0, &points), [255, 255, 54, 0]);
+    eval(&mut h, "document.getElementById('r').setAttribute('fill', 'white')");
+    assert_eq!(alpha(&h, 0, &points), [255, 255, 255, 0]);
+    h.page.check_incremental().expect("the incremental update");
+    assert_eq!(alpha(&page("mask:url(#m) alpha"), 0, &points), [255, 255, 255, 0]);
+    assert_eq!(alpha(&page("mask:url(#b)"), 0, &points), [255, 255, 0, 0]);
+    assert_eq!(alpha(&page("clip-path:url(#c)"), 0, &points), [255, 0, 0, 0]);
+    assert_eq!(alpha(&page("clip-path:url(#e)"), 0, &points), [255, 255, 0, 0]);
+    // The clip path is one more layer of the mask.
+    let h = page("mask:url(#m);clip-path:url(#c)");
+    assert_eq!((alpha(&h, 0, &points), alpha(&h, 1, &points)), (vec![255, 255, 54, 0], vec![255, 0, 0, 0]));
+    // A reference to an element of another kind: a clip path has no effect, and a mask hides the box.
+    let red = |h: &Harness| h.page.display_list().items.iter().any(|i| matches!(i, DisplayItem::Rect { color, .. } if color.r == 255));
+    for (style, shows) in [("clip-path:url(#none)", true), ("clip-path:url(#m)", true), ("mask:url(#c)", false), ("mask:url(#none)", false)] {
+        let h = page(style);
+        assert_eq!((red(&h), groups(&h).iter().filter(|g| g.2.is_some()).count()), (shows, 0), "{style}");
+    }
+    let mut h = page("clip-path:url(#c)");
+    assert_eq!(eval(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.clipPath, CSS.supports('clip-path', 'url(#c)'), CSS.supports('clip-path', 'url(c.svg#c)')]"), r##"["url(\"#c\")",true,false]"##);
+}
+
+#[test]
+fn the_styles_of_css_filter_and_cut_the_elements_of_a_drawing() {
+    let h = load(
+        "<style>.f{filter:url(#f)} .g{filter:invert(1)} .c{clip-path:url(#c)} .m{mask:url(#m)}</style>
+        <svg id=a width=40 height=10><filter id=f color-interpolation-filters=sRGB><feFlood flood-color=blue /></filter><clipPath id=c><rect width=40 height=5 /></clipPath><mask id=m><rect width=40 height=5 fill=white /></mask>
+        <rect class=f width=10 height=10 /><rect class=g x=10 width=10 height=10 fill=aqua /><g class=c><rect x=20 width=10 height=10 fill=red /></g><rect class=m x=30 width=10 height=10 fill=red /></svg>",
+        &[],
+    );
+    let image = drawing(&h, "a");
+    assert_eq!([(5, 8), (15, 8), (25, 2), (25, 8), (35, 2), (35, 8)].map(|(x, y)| px(image, x, y)), [BLUE, RED, RED, NONE, RED, NONE]);
+    // The box of the `svg` element has the effects of that element: they apply one time.
+    let h = load("<svg id=a width=40 height=10 filter='url(#f)' mask='url(#m)'><filter id=f><feFlood flood-color=blue flood-opacity=.5 /></filter><mask id=m><rect width=40 height=5 fill=gray /></mask><rect width=40 height=10 fill=red /></svg>", &[]);
+    assert_eq!(px(drawing(&h, "a"), 5, 8), RED);
+    assert_eq!(groups(&h).len(), 1);
+}
+
+#[test]
+fn filters_and_masks_of_many_boxes_have_a_limit() {
+    let costly = "<feTurbulence baseFrequency=.1 numOctaves=9 />".repeat(20);
+    let boxes = "<p></p>".repeat(300);
+    let h = load(&format!("<style>p{{width:300px;height:200px;margin:0;filter:url(#f)}}</style><svg><filter id=f>{costly}</filter></svg>{boxes}"), &[]);
+    let filters = groups(&h).iter().filter(|g| !g.1.is_empty()).count();
+    assert!((1..50).contains(&filters), "{filters}");
+    // A mask that uses itself, and one with a filter that uses the mask, end.
+    let h = load(
+        "<style>#a{width:20px;height:20px;background:red;mask:url(#m);clip-path:url(#c);filter:url(#f)}</style>
+        <svg><filter id=f filter='url(#f)' mask='url(#m)'><feOffset/></filter><mask id=m mask='url(#m)' filter='url(#f)'><rect width=20 height=20 fill=white mask='url(#m)' filter='url(#f)' /></mask>
+        <clipPath id=c clip-path='url(#c)'><rect width=20 height=20 clip-path='url(#c)' /></clipPath></svg><div id=a></div>",
+        &[],
+    );
+    assert_eq!(groups(&h).len(), 1);
+    // A very large box: the picture of the mask is inside the limits for an image.
+    let h = load("<svg><mask id=m><rect width=99999 height=99999 fill=white /></mask></svg><div style='width:99999px;height:99999px;background:red;mask:url(#m)'></div>", &[]);
+    assert!(images(&h).len() <= 1);
+    let total: usize = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::PushEffect { mask: Some(m), .. } = i { Some(m) } else { None }).flat_map(|m| &m.layers).flat_map(|l| &l.items).filter_map(|i| if let DisplayItem::Image { image, .. } = i { h.page.image(*image) } else { None }).map(|i| i.rgba.len()).sum();
+    assert!(total <= 4 * gloria::svg::MAX_PIXELS, "{total}");
 }

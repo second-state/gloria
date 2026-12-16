@@ -414,6 +414,13 @@ fn svg_page() {
         assert_eq!((at("image", 24.0, 24.0), at("image", 24.0, 12.0), at("image", 2.0, 2.0)), (white, blue, white));
         assert_ne!(at("image", 42.0, 6.0), white);
         assert_eq!((at("order", 24.0, 10.0), at("order", 24.0, 4.0)), (green, red));
+        // Row 8. The shadow of the square is black, and it shows 8 pixels from the square.
+        let black = (0, 0, 0);
+        assert_eq!((at("filter", 10.0, 10.0), at("filter", 33.0, 33.0), at("filter", 33.0, 10.0)), (blue, black, white));
+        assert_eq!((at("box-filter", 4.0, 4.0), at("box-filter", 25.0, 25.0), at("box-filter", 25.0, 4.0)), (blue, black, white));
+        assert_ne!(at("noise", 10.0, 10.0), at("noise", 30.0, 30.0));
+        assert_eq!((at("box-mask", 4.0, 4.0), at("box-mask", 24.0, 24.0)), (blue, white));
+        assert_eq!((at("box-clip", 10.0, 10.0), at("box-clip", 40.0, 40.0)), (blue, white));
         // The parts that the engine does not draw show nothing.
         let r = rect("nothing");
         for y in 0..(48.0 * ratio) as u32 {

@@ -1,7 +1,7 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
 use super::text_clip::Contours;
-use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
+use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
@@ -16,6 +16,9 @@ use std::rc::Rc;
 
 pub(crate) mod parts;
 
+/// A function from the id, the size of the box, and the zoom to a filter.
+type FindFilter<'a> = dyn Fn(&str, [f32; 2], f32) -> Option<Rc<crate::svg::SvgFilter>> + 'a;
+
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
     pub dom: &'a Dom,
@@ -26,6 +29,10 @@ pub struct PaintInput<'a> {
     /// The drawing of an SVG document for a box of this width and height in CSS pixels: the image and its size
     /// in pixels. The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
     pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> crate::svg::inline::Drawing,
+    /// The SVG `filter` element with an id, for a box with this size and zoom. `None`: there is no such element.
+    pub filter: &'a FindFilter<'a>,
+    /// The SVG element with this id and this name (`mask` or `clipPath`).
+    pub cover: &'a dyn Fn(&str, &str) -> Option<NodeId>,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
@@ -437,8 +444,11 @@ fn item_bytes(item: &DisplayItem) -> usize {
             DisplayItem::Gradient { gradient, .. } => std::mem::size_of_val(gradient.stops.as_slice()),
             DisplayItem::PushClipPolygon { points, .. } => std::mem::size_of_val(points.as_slice()),
             DisplayItem::PushEffect { filters, backdrop, .. } => {
-                std::mem::size_of_val(filters.as_slice())
-                    + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + std::mem::size_of_val(b.filters.as_slice()))
+                let bytes = |list: &[Filter]| {
+                    let own = |f: &Filter| if let Filter::Svg { filter, .. } = f { filter.bytes() } else { 0 };
+                    std::mem::size_of_val(list) + list.iter().map(own).sum::<usize>()
+                };
+                bytes(filters) + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + bytes(&b.filters))
             }
             _ => 0,
         }
@@ -487,10 +497,14 @@ fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
 /// A stacking context is an isolated group (Compositing and Blending 1, section 3.2): a box with a blend mode
 /// blends only with the items of its stacking context. The builder makes a group for a stacking context only if
 /// a box of its `entries` has a blend mode; for the others the group changes no pixel.
-fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry], mask: Option<Box<super::GroupMask>>) -> Option<DisplayItem> {
-    // A list with `url()` shows the box without the filter.
-    let filters = paint_filters(&style.filter, style.color).unwrap_or_default();
-    let backdrop = paint_filters(&style.backdrop_filter, style.color)
+fn effect_of(input: &PaintInput, style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry], mask: Option<Box<super::GroupMask>>) -> Option<DisplayItem> {
+    // A list that names an element that is not there shows the box without the filter.
+    let mut svg = |url: &str| {
+        let filter = (input.filter)(url.strip_prefix('#')?, [rect.width, rect.height], style.used_zoom())?;
+        Some(Filter::Svg { filter, origin: Point::new(rect.x, rect.y), zoom: style.used_zoom() })
+    };
+    let filters = paint_filters(&style.filter, style.color, &mut svg).unwrap_or_default();
+    let backdrop = paint_filters(&style.backdrop_filter, style.color, &mut svg)
         .filter(|f| !f.is_empty())
         .map(|filters| Box::new(super::Backdrop { rect, radii: border_radii(style, &rect), filters }));
     let blend = style.mix_blend_mode;
@@ -544,7 +558,7 @@ fn layer_origin(b: &BoxFrag, rect: Rect, kind: BgBox) -> Rect {
 fn tints(f: &Fragment, style: &ComputedStyle) -> bool {
     let border = [style.border_top_style, style.border_right_style, style.border_bottom_style, style.border_left_style];
     style.mask_image.0.len() == 1
-        && style.mask_image.0[0].url().is_some()
+        && style.mask_image.0[0].url().is_some_and(|u| !u.starts_with('#'))
         && *style.mask_mode.get(0) != MaskMode::Luminance
         && *style.mask_origin.get(0) == BgBox::BorderBox
         && *style.mask_clip.get(0) == BgBox::BorderBox
@@ -1025,12 +1039,19 @@ impl<'a> Builder<'a> {
         }
         let effect = if group && self.hit.is_none() && !split_planes {
             let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
-            let mask = if style.has_mask() && !tints(f, style) { self.group_mask(b, rect, bounds) } else { None };
-            if mask.as_ref().is_some_and(|m| m.layers.iter().all(|l| l.items.is_empty())) {
+            let mut mask = if style.has_mask() && !tints(f, style) { self.group_mask(b, rect, bounds) } else { None };
+            if let Some(crate::shape::Form::Url(url)) = style.clip_path.as_ref().map(|c| &c.form) {
+                // A `clipPath` element: its coverage is one more layer of the mask.
+                if let Some(items) = self.cover(url, "clipPath", None, rect, bounds, style.used_zoom()) {
+                    let layer = super::MaskLayer { items, luminance: false, composite: MaskComposite::Intersect };
+                    mask.get_or_insert_with(|| Box::new(super::GroupMask { layers: Vec::new() })).layers.push(layer);
+                }
+            }
+            if mask.as_ref().is_some_and(|m| m.layers.iter().all(|l| l.items.is_empty()) || m.layers.last().is_some_and(|l| l.items.is_empty() && l.composite == MaskComposite::Intersect)) {
                 // The mask covers nothing: the box and its descendants do not show.
                 return;
             }
-            effect_of(style, rect, bounds, &entries, mask)
+            effect_of(self.input, style, rect, bounds, &entries, mask)
         } else {
             None
         };
@@ -1039,7 +1060,7 @@ impl<'a> Builder<'a> {
         if let Some(clip) = rect_clip {
             self.push_clip(clip, Radii::default());
         }
-        let clip_path = style.clip_path.as_ref().filter(|_| group);
+        let clip_path = style.clip_path.as_ref().filter(|c| group && !matches!(c.form, crate::shape::Form::Url(_)));
         if let Some(shape) = clip_path {
             self.push_clip_path(shape, b, rect);
         }
@@ -1832,13 +1853,26 @@ impl<'a> Builder<'a> {
         self.seen = 0;
         let mut layers = Vec::new();
         for (i, image) in style.mask_image.0.iter().enumerate().rev() {
-            // A layer without an image is not there. A mask that names an element of the document is not
-            // implemented: the box shows without it.
-            if matches!(image, BgImage::None) || matches!(image, BgImage::Url(u) if u.starts_with('#')) {
+            // A layer without an image is not there.
+            if matches!(image, BgImage::None) {
                 continue;
             }
             if self.full() {
                 break;
+            }
+            let composite = *style.mask_composite.get(i);
+            if let BgImage::Url(url) = image {
+                if url.starts_with('#') {
+                    // A `mask` element: its own attributes give its place. The page makes the coverage.
+                    let alpha = match style.mask_mode.get(i) {
+                        MaskMode::MatchSource => None,
+                        mode => Some(*mode == MaskMode::Alpha),
+                    };
+                    // A layer that names no `mask` element is transparent.
+                    let items = self.cover(url, "mask", alpha, rect, bounds, style.used_zoom()).unwrap_or_default();
+                    layers.push(super::MaskLayer { items, luminance: false, composite });
+                    continue;
+                }
             }
             let (clip, clip_radii) = match style.mask_clip.get(i) {
                 BgBox::NoClip => (bounds, Radii::ZERO),
@@ -1854,12 +1888,26 @@ impl<'a> Builder<'a> {
             layers.push(super::MaskLayer {
                 items: std::mem::take(&mut self.items),
                 luminance: *style.mask_mode.get(i) == MaskMode::Luminance,
-                composite: *style.mask_composite.get(i),
+                composite,
             });
         }
         self.items = outer;
         self.seen = self.items.len();
         (!layers.is_empty()).then(|| Box::new(super::GroupMask { layers }))
+    }
+
+    /// The items of the coverage that a `mask` or a `clipPath` element gives a box, for the area `bounds`. `None`: the
+    /// document has no such element, and the box shows without it.
+    fn cover(&self, url: &str, name: &str, alpha: Option<bool>, rect: Rect, bounds: Rect, zoom: f32) -> Option<Vec<DisplayItem>> {
+        use crate::svg::inline::{Cover, Source};
+        let element = (self.input.cover)(url.strip_prefix('#')?, name)?;
+        let part = [bounds.x - rect.x, bounds.y - rect.y, bounds.width, bounds.height].map(|v| v / zoom);
+        let cover = Cover::new(element, alpha, [rect.width / zoom, rect.height / zoom], part);
+        let drawing = if bounds.is_empty() { None } else { (self.input.svg)(Source::Cover(cover), bounds.width, bounds.height).flatten() };
+        Some(drawing.map_or_else(Vec::new, |(image, w, h)| {
+            let source = Rect::new(0.0, 0.0, w as f32, h as f32);
+            vec![DisplayItem::Image { rect: bounds, image, source, radii: Radii::ZERO, sampling: super::Sampling::Smooth }]
+        }))
     }
 
     /// Paints a layer in the shape of the text. Without the shape, the text itself shows in the color `one`.

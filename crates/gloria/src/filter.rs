@@ -14,6 +14,7 @@
 //! of the Gaussian function (docs/browser-design.md, section 6, "Filters and blend modes").
 
 use crate::paint::Filter;
+use crate::svg::Tf;
 
 /// The largest number of functions of a list that the builder of the display list and the canvas use. The
 /// functions after this number are dropped.
@@ -32,6 +33,8 @@ pub const CONVERT_WORK: u64 = 16;
 pub const COLOR_WORK: u64 = 12;
 /// One blur: three box blurs in two directions on four channels.
 pub const BLUR_WORK: u64 = 96;
+/// The result of `reach` for a list with an SVG filter.
+pub const EVERYWHERE: f32 = 1e6;
 /// One drop shadow: the blur of the alpha and the composite.
 pub const SHADOW_WORK: u64 = 32;
 
@@ -46,7 +49,7 @@ pub enum Edge {
 
 /// The color matrix of a color function: 4 rows (R, G, B, A) of 5 values. The last value of a row is added.
 /// The matrix applies to color values from 0 to 1 without premultiplied alpha, and the result is clamped to
-/// 0 to 1. `None` for `Blur` and `DropShadow`.
+/// 0 to 1. `None` for `Blur`, `DropShadow`, and `Svg`.
 pub fn color_matrix(f: &Filter) -> Option<[f32; 20]> {
     let rgb = |m: [f32; 9], offset: f32| {
         [
@@ -58,7 +61,7 @@ pub fn color_matrix(f: &Filter) -> Option<[f32; 20]> {
     };
     let diagonal = |k: f32| [k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, k];
     Some(match *f {
-        Filter::Blur(_) | Filter::DropShadow { .. } => return None,
+        Filter::Blur(_) | Filter::DropShadow { .. } | Filter::Svg { .. } => return None,
         // `feComponentTransfer` with `type="linear"`: slope `a` and intercept 0.
         Filter::Brightness(a) => rgb(diagonal(a), 0.0),
         // Slope `a` and intercept `0.5 - 0.5 a`.
@@ -134,7 +137,8 @@ fn device_offset(offset: crate::geom::Point, linear: [f32; 4]) -> (i64, i64) {
 
 /// The distance in device pixels from a pixel of the input to the farthest pixel of the output that it changes.
 /// A caller makes the image this much larger than its content, so that a blur or a shadow does not stop at the
-/// edge of the image.
+/// edge of the image. An SVG filter can change each pixel of the surface: the result is then at least
+/// `EVERYWHERE`, and the image is the full surface.
 pub fn reach(filters: &[Filter], linear: [f32; 4]) -> f32 {
     filters
         .iter()
@@ -145,6 +149,7 @@ pub fn reach(filters: &[Filter], linear: [f32; 4]) -> f32 {
                 let (x, y) = device_offset(offset, linear);
                 3.0 * device_std_dev(std_dev, linear) + x.abs().max(y.abs()) as f32
             }
+            Filter::Svg { .. } => EVERYWHERE,
             _ => 0.0,
         })
         .sum::<f32>()
@@ -159,6 +164,7 @@ pub fn cost(filters: &[Filter], pixels: usize) -> u64 {
         .map(|f| match f {
             Filter::Blur(_) => BLUR_WORK,
             Filter::DropShadow { .. } => SHADOW_WORK,
+            Filter::Svg { filter, .. } => filter.work(),
             _ => COLOR_WORK,
         })
         .sum();
@@ -166,12 +172,13 @@ pub fn cost(filters: &[Filter], pixels: usize) -> u64 {
 }
 
 /// Applies the filter functions to an image, in order. `rgba` has `width * height` pixels with 8 bits for each
-/// channel, with premultiplied alpha if `premultiplied` is true. `linear` maps the CSS pixels of the lengths of
-/// the functions to device pixels (`[a, b, c, d]` of a matrix; `[1, 0, 0, 1]` if the image has CSS pixels).
+/// channel, with premultiplied alpha if `premultiplied` is true. `matrix` is `[a, b, c, d, e, f]` of `matrix()` of CSS:
+/// it maps the coordinates of the `PushEffect` item to the pixels of the image. Only an SVG filter reads `e` and `f`.
 /// Only the first `MAX_FILTERS` functions apply.
 ///
 /// Returns false and changes nothing if the image has more than `MAX_PIXELS` pixels or fewer bytes than its size.
-pub fn apply(filters: &[Filter], rgba: &mut [u8], width: usize, height: usize, premultiplied: bool, linear: [f32; 4], edge: Edge) -> bool {
+pub fn apply(filters: &[Filter], rgba: &mut [u8], width: usize, height: usize, premultiplied: bool, matrix: [f32; 6], edge: Edge) -> bool {
+    let linear = [matrix[0], matrix[1], matrix[2], matrix[3]];
     let count = width.saturating_mul(height);
     if count > MAX_PIXELS || rgba.len() < count.saturating_mul(4) {
         return false;
@@ -200,6 +207,13 @@ pub fn apply(filters: &[Filter], rgba: &mut [u8], width: usize, height: usize, p
                 let a = a.clamp(0.0, 1.0);
                 buf.iter_mut().for_each(|p| *p = p.map(|v| v * a));
             }
+            Filter::Svg { ref filter, origin, zoom } => {
+                let [a, b, c, d, e, f] = matrix;
+                let user = Tf { a, b, c, d, e, f }.then(&Tf { a: zoom, d: zoom, e: origin.x, f: origin.y, ..Tf::IDENTITY });
+                let mut px: Vec<u8> = buf.iter().flat_map(|p| p.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect();
+                filter.apply(&mut px, width, height, user);
+                buf.iter_mut().zip(px.as_chunks::<4>().0).for_each(|(p, q)| *p = q.map(|v| v as f32 / 255.0));
+            }
             ref other => {
                 let Some(m) = color_matrix(other) else { continue };
                 buf.iter_mut().for_each(|p| *p = matrix_pixel(&m, *p));
@@ -217,7 +231,7 @@ pub fn apply(filters: &[Filter], rgba: &mut [u8], width: usize, height: usize, p
 }
 
 /// Applies a color matrix to one pixel with premultiplied alpha.
-fn matrix_pixel(m: &[f32; 20], p: [f32; 4]) -> [f32; 4] {
+pub(crate) fn matrix_pixel(m: &[f32; 20], p: [f32; 4]) -> [f32; 4] {
     let a = p[3];
     let c = if a > 0.0 { [p[0] / a, p[1] / a, p[2] / a, a] } else { [0.0, 0.0, 0.0, 0.0] };
     let row = |r: usize| (m[r * 5] * c[0] + m[r * 5 + 1] * c[1] + m[r * 5 + 2] * c[2] + m[r * 5 + 3] * c[3] + m[r * 5 + 4]).clamp(0.0, 1.0);
@@ -350,6 +364,19 @@ fn blur_values<T: Copy + Default + std::ops::AddAssign + std::ops::SubAssign>(
     edge: Edge,
     weigh: impl Fn(T, f32) -> T + Copy,
 ) {
+    blur_lines(values, (h, w, 1, w), sigma, edge, weigh);
+    blur_lines(values, (w, h, w, 1), sigma, edge, weigh);
+}
+
+/// The blur in one direction: the number of lines, the length of a line, the distance of two values of a line, and
+/// the distance of two lines.
+fn blur_lines<T: Copy + Default + std::ops::AddAssign + std::ops::SubAssign>(
+    values: &mut [T],
+    (lines, length, step, stride): (usize, usize, usize, usize),
+    sigma: f32,
+    edge: Edge,
+    weigh: impl Fn(T, f32) -> T + Copy,
+) {
     if sigma < 0.05 {
         return;
     }
@@ -358,8 +385,7 @@ fn blur_values<T: Copy + Default + std::ops::AddAssign + std::ops::SubAssign>(
         let mut kernel: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
         let total: f32 = kernel.iter().sum();
         kernel.iter_mut().for_each(|k| *k /= total);
-        kernel_lines(values, h, w, 1, w, &kernel, edge, weigh);
-        kernel_lines(values, w, h, w, 1, &kernel, edge, weigh);
+        kernel_lines(values, lines, length, step, stride, &kernel, edge, weigh);
         return;
     }
     for size in box_sizes(sigma) {
@@ -367,8 +393,19 @@ fn blur_values<T: Copy + Default + std::ops::AddAssign + std::ops::SubAssign>(
             continue;
         }
         let k = 1.0 / size as f32;
-        box_lines(values, h, w, 1, w, size / 2, edge, |v| weigh(v, k));
-        box_lines(values, w, h, w, 1, size / 2, edge, |v| weigh(v, k));
+        box_lines(values, lines, length, step, stride, size / 2, edge, |v| weigh(v, k));
+    }
+}
+
+/// A Gaussian blur of pixels with 8 bits and premultiplied alpha, with a standard deviation for each axis.
+pub(crate) fn blur_pixels(px: &mut [u8], w: usize, h: usize, x: f32, y: f32) {
+    let deviation = |v: f32| if v.is_finite() { v.clamp(0.0, MAX_STD_DEV) } else { 0.0 };
+    let mut values: Vec<Px> = px.as_chunks::<4>().0.iter().map(|p| Px(p.map(f32::from))).collect();
+    let weigh = |p: Px, k: f32| Px(p.0.map(|v| v * k));
+    blur_lines(&mut values, (h, w, 1, w), deviation(x), Edge::Transparent, weigh);
+    blur_lines(&mut values, (w, h, w, 1), deviation(y), Edge::Transparent, weigh);
+    for (out, p) in px.as_chunks_mut::<4>().0.iter_mut().zip(&values) {
+        *out = p.0.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
     }
 }
 
@@ -413,7 +450,7 @@ mod tests {
     use super::*;
     use crate::geom::{Color, Point};
 
-    const ID: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const ID: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
     fn one(f: Filter, p: [u8; 4]) -> [u8; 4] {
         let mut px = p.to_vec();
@@ -550,7 +587,7 @@ mod tests {
         let mut px = vec![0u8; w * h * 4];
         px[(w + 1) * 4..(w + 1) * 4 + 4].copy_from_slice(&[0, 255, 0, 255]);
         let shadow = Filter::DropShadow { offset: Point::new(3.0, 1.0), std_dev: 0.0, color: Color::rgb(255, 0, 0) };
-        assert!(apply(&[shadow], &mut px, w, h, false, ID, Edge::Transparent));
+        assert!(apply(&[shadow.clone()], &mut px, w, h, false, ID, Edge::Transparent));
         assert_eq!(px[(w + 1) * 4..(w + 1) * 4 + 4], [0, 255, 0, 255]);
         assert_eq!(px[(2 * w + 4) * 4..(2 * w + 4) * 4 + 4], [255, 0, 0, 255]);
         assert_eq!(px[(2 * w + 5) * 4 + 3], 0);
@@ -563,9 +600,10 @@ mod tests {
         let mut px = vec![1u8; 4];
         assert!(!apply(&[Filter::Invert(1.0)], &mut px, MAX_PIXELS + 1, 1, false, ID, Edge::Transparent));
         assert_eq!(px, [1, 1, 1, 1]);
-        assert_eq!(device_std_dev(1e9, ID), MAX_STD_DEV);
-        assert_eq!(device_std_dev(f32::NAN, ID), 0.0);
-        assert_eq!(device_offset(Point::new(1e9, -1e9), ID), (4096, -4096));
+        const LINEAR: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+        assert_eq!(device_std_dev(1e9, LINEAR), MAX_STD_DEV);
+        assert_eq!(device_std_dev(f32::NAN, LINEAR), 0.0);
+        assert_eq!(device_offset(Point::new(1e9, -1e9), LINEAR), (4096, -4096));
         let many = vec![Filter::Blur(1.0); 100];
         assert_eq!(cost(&many, 10), 10 * (CONVERT_WORK + MAX_FILTERS as u64 * BLUR_WORK));
     }

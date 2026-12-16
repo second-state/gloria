@@ -296,8 +296,8 @@ fn elements_that_are_not_implemented_show_nothing() {
          <script>throw 1</script><animate attributeName='x'/><x:rect xmlns:x='urn:x' width='8' height='8'/><unknown><rect width='8' height='8'/></unknown>",
     );
     assert!(image.rgba.iter().all(|b| *b == 0));
-    // An element with a filter shows without the filter. `switch` shows its first child that the engine draws.
-    let image = draw8("<filter id='f'/><rect width='4' height='4' fill='red' filter='url(#f)'/><switch><foreignObject/><rect x='4' width='4' height='4' fill='blue'/><rect width='8' height='8'/></switch>");
+    // `switch` shows its first child that the engine draws.
+    let image = draw8("<rect width='4' height='4' fill='red'/><switch><foreignObject/><rect x='4' width='4' height='4' fill='blue'/><rect width='8' height='8'/></switch>");
     assert_eq!((px(&image, 1, 1), px(&image, 5, 1), px(&image, 5, 5)), (RED, BLUE, NONE));
     // A link is a group.
     assert_eq!(px(&draw8("<a href='https://example.org/'><rect width='8' height='8' fill='red'/></a>"), 4, 4), RED);
@@ -652,4 +652,158 @@ fn servers_that_are_not_trusted() {
             break;
         }
     }
+}
+
+/// Draws an element with a filter in a picture of 8 by 8 pixels. The colors of the filter are sRGB.
+fn filtered(filter: &str, content: &str) -> Image {
+    draw8(&format!("<filter id='f' x='0' y='0' width='8' height='8' filterUnits='userSpaceOnUse' color-interpolation-filters='sRGB'>{filter}</filter><g filter='url(#f)'>{content}</g>"))
+}
+
+const SQUARE: &str = "<rect x='2' y='2' width='4' height='4' fill='red'/>";
+const FLOOD: &str = "<feFlood flood-color='blue' result='b'/>";
+
+#[test]
+fn filters_that_move_and_join_pictures() {
+    for (filter, want) in [
+        ("<feOffset dx='2' dy='-1'/>", ["........", "....RRRR", "....RRRR", "....RRRR", "....RRRR", "........", "........", "........"]),
+        ("<feFlood x='1' y='1' width='2' height='3' flood-color='blue'/>", ["........", ".BB.....", ".BB.....", ".BB.....", "........", "........", "........", "........"]),
+        (
+            "<feOffset in='SourceGraphic' dx='-2' dy='-2' result='a'/><feFlood flood-color='blue' width='3' height='3'/><feMerge><feMergeNode in='a'/><feMergeNode/></feMerge>",
+            ["BBBR....", "BBBR....", "BBBR....", "RRRR....", "........", "........", "........", "........"],
+        ),
+        ("<feMorphology operator='dilate' radius='1'/>", ["........", ".RRRRRR.", ".RRRRRR.", ".RRRRRR.", ".RRRRRR.", ".RRRRRR.", ".RRRRRR.", "........"]),
+        ("<feMorphology operator='erode' radius='1 0'/>", ["........", "........", "...RR...", "...RR...", "...RR...", "...RR...", "........", "........"]),
+        // The tile is the subregion of the input. The other pixels of the input do not show.
+        (
+            "<feFlood x='1' y='1' width='1' height='1' flood-color='blue'/><feOffset x='0' y='0' width='4' height='3'/><feTile/>",
+            ["........", ".B...B..", "........", "........", ".B...B..", "........", "........", ".B...B.."],
+        ),
+        ("<feConvolveMatrix order='3' kernelMatrix='0 0 0 0 0 1 0 0 0'/>", ["........", "........", "...RRRR.", "...RRRR.", "...RRRR.", "...RRRR.", "........", "........"]),
+        // A map without a change of the place, and one that moves the picture by a half of the scale: the two
+        // channels are the alpha of the flood.
+        ("<feDisplacementMap in2='SourceGraphic' scale='0'/>", ["........", "........", "..RRRR..", "..RRRR..", "..RRRR..", "..RRRR..", "........", "........"]),
+        (
+            "<feFlood flood-color='blue' result='b'/><feDisplacementMap in='SourceGraphic' in2='b' scale='4'/>",
+            ["RRRR....", "RRRR....", "RRRR....", "RRRR....", "........", "........", "........", "........"],
+        ),
+    ] {
+        assert_eq!(picture(&filtered(filter, SQUARE)), want, "{filter}");
+    }
+}
+
+#[test]
+fn filters_that_change_colors() {
+    let at = |filter: &str, x: u32| px(&filtered(filter, SQUARE), x, 4);
+    for (filter, inside, outside) in [
+        (format!("{FLOOD}<feComposite in='SourceGraphic' in2='b' operator='in'/>"), RED, NONE),
+        (format!("{FLOOD}<feComposite in='b' in2='SourceGraphic' operator='out'/>"), NONE, BLUE),
+        (format!("{FLOOD}<feComposite in='b' in2='SourceGraphic' operator='xor'/>"), NONE, BLUE),
+        (format!("{FLOOD}<feComposite in='b' in2='SourceGraphic' operator='atop'/>"), BLUE, NONE),
+        (format!("{FLOOD}<feComposite in='SourceGraphic' in2='b' operator='arithmetic' k2='1' k3='1'/>"), [255, 0, 255, 255], BLUE),
+        (format!("{FLOOD}<feBlend in='SourceGraphic' in2='b' mode='screen'/>"), [255, 0, 255, 255], BLUE),
+        (format!("{FLOOD}<feBlend in='SourceGraphic' in2='b' mode='multiply'/>"), [0, 0, 0, 255], BLUE),
+        ("<feColorMatrix values='0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 1 0'/>".into(), BLUE, NONE),
+        ("<feColorMatrix type='saturate' values='1'/>".into(), RED, NONE),
+        // A matrix with the wrong number of values is the identity.
+        ("<feColorMatrix values='1 2 3'/>".into(), RED, NONE),
+        ("<feColorMatrix in='SourceGraphic' type='luminanceToAlpha'/>".into(), [0, 0, 0, 54], NONE),
+        ("<feComponentTransfer><feFuncR type='table' tableValues='1 0'/><feFuncB type='linear' intercept='1'/></feComponentTransfer>".into(), BLUE, NONE),
+        ("<feComponentTransfer><feFuncA type='discrete' tableValues='1 0'/></feComponentTransfer>".into(), NONE, [0, 0, 0, 255]),
+        ("<feFlood flood-color='blue' flood-opacity='.2'/>".into(), [0, 0, 255, 51], [0, 0, 255, 51]),
+        ("<feDropShadow dx='-2' dy='0' stdDeviation='0' flood-color='blue'/>".into(), RED, BLUE),
+        ("<feGaussianBlur stdDeviation='0'/>".into(), RED, NONE),
+        ("<feOffset in='SourceAlpha'/>".into(), [0, 0, 0, 255], NONE),
+        ("<feDiffuseLighting surfaceScale='0' lighting-color='blue'><feDistantLight azimuth='0' elevation='90'/></feDiffuseLighting>".into(), BLUE, BLUE),
+        // An input that is not there is the result before it.
+        ("<feFlood flood-color='blue'/><feOffset in='none'/>".into(), BLUE, BLUE),
+        // Without a light there is no picture. An element that is not a primitive does nothing.
+        ("<feDiffuseLighting/>".into(), NONE, NONE),
+        ("<feOffset/><rect/><desc/>".into(), RED, NONE),
+    ] {
+        assert_eq!((at(&filter, 4), at(&filter, 1)), (inside, outside), "{filter}");
+    }
+}
+
+#[test]
+fn a_filter_applies_before_the_clip_and_the_opacity() {
+    let f = "<filter id='f' color-interpolation-filters='sRGB' x='0' y='0' width='8' height='8' filterUnits='userSpaceOnUse'><feFlood flood-color='blue'/></filter><clipPath id='c'><rect width='4' height='8'/></clipPath>";
+    let image = draw8(&format!("{f}<rect width='8' height='8' filter='url(#f)' clip-path='url(#c)' opacity='.5'/>"));
+    assert_eq!((px(&image, 1, 1), px(&image, 5, 1)), ([0, 0, 255, 128], NONE));
+    // The colors of a filter are linear colors at the start.
+    let image = draw8("<filter id='f'><feComponentTransfer><feFuncR type='linear' slope='.5'/></feComponentTransfer></filter><rect width='8' height='8' fill='red' filter='url(#f)'/>");
+    assert_eq!(px(&image, 4, 4), [188, 0, 0, 255]);
+    // The default filter region is the bounding box with a tenth of its size at each side.
+    let image = draw("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><filter id='f'><feFlood flood-color='red'/></filter><rect x='5' y='5' width='10' height='10' filter='url(#f)'/></svg>", 20, 20);
+    assert_eq!((px(&image, 3, 10), px(&image, 4, 10), px(&image, 15, 10), px(&image, 16, 10)), (NONE, RED, RED, NONE));
+    // The functions of CSS, and a list. A name that is not there takes the full list away.
+    let at = |filter: &str| {
+        let image = draw8(&format!("<filter id='b' color-interpolation-filters='sRGB'><feOffset dx='2'/></filter><g filter='{filter}'><rect x='2' width='4' height='8' fill='red'/></g>"));
+        [px(&image, 1, 4), px(&image, 3, 4), px(&image, 7, 4)]
+    };
+    assert_eq!(at("invert(1)"), [NONE, [0, 255, 255, 255], NONE]);
+    assert_eq!(at("drop-shadow(2px 0 0 blue)"), [NONE, RED, BLUE]);
+    assert_eq!(at("url(#b) invert(1)")[1], NONE);
+    assert_eq!(at("url(#b) url(#none)"), [NONE, RED, NONE]);
+    assert_eq!(at("nothing(1)"), [NONE, RED, NONE]);
+    // A filter without a primitive, and one without an area: the element does not show.
+    for filter in ["<filter id='f'/>", "<filter id='f' width='0'><feOffset/></filter>", "<filter id='f'><feOffset width='0' /></filter>"] {
+        let image = draw8(&format!("{filter}<rect width='8' height='8' filter='url(#f)'/>"));
+        assert_eq!(image.rgba.iter().filter(|b| **b != 0).count(), 0, "{filter}");
+    }
+    // A line has no bounding box with an area: a filter region in its parts gives no picture.
+    assert!(draw8("<filter id='f'><feOffset/></filter><path d='M0 4H8' stroke='red' stroke-width='4' filter='url(#f)'/>").rgba.iter().all(|b| *b == 0));
+}
+
+#[test]
+fn a_filter_with_a_turn_and_a_picture() {
+    // The filter region turns with the element, and the offset is in its user space.
+    let image = draw8("<filter id='f' color-interpolation-filters='sRGB' x='-1' y='-1' width='3' height='3'><feOffset dx='2'/></filter><rect x='2' y='-6' width='2' height='4' fill='red' filter='url(#f)' transform='rotate(90)'/>");
+    assert_eq!((px(&image, 4, 2), px(&image, 4, 5), px(&image, 4, 7)), (NONE, RED, NONE));
+    let data = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%274%27 height=%274%27%3E%3Crect width=%274%27 height=%274%27 fill=%27blue%27/%3E%3C/svg%3E";
+    let image = filtered(&format!("<feImage href=\"{data}\" x='4' y='4' width='4' height='4'/>"), SQUARE);
+    assert_eq!((px(&image, 3, 3), px(&image, 5, 5)), (NONE, BLUE));
+    // A file starts no request, and an element of the document is not a picture.
+    for href in ["https://example.org/a.png", "#k"] {
+        let image = filtered(&format!("<feImage href='{href}'/>"), &format!("<g id='k'>{SQUARE}</g>"));
+        assert!(image.rgba.iter().all(|b| *b == 0), "{href}");
+    }
+}
+
+#[test]
+fn filters_that_are_not_trusted() {
+    let nonzero = |image: &Image| image.rgba.iter().any(|b| *b != 0);
+    // The filter of an element in the filter does nothing: a filter draws no element.
+    let image = draw8("<filter id='f' filter='url(#f)'><feOffset filter='url(#f)'/><g filter='url(#f)'/></filter><rect width='8' height='8' fill='red' filter='url(#f)'/>");
+    assert_eq!(px(&image, 4, 4), RED);
+    // The largest number of primitives.
+    let image = filtered(&"<feOffset dx='1'/>".repeat(5000), SQUARE);
+    assert!(!nonzero(&image));
+    // Numbers that are not usual.
+    for v in ["1e38", "-1e38", "1e-38", "1e999", "nan", "-5", "0", ""] {
+        for filter in [
+            format!("<feGaussianBlur stdDeviation='{v}'/>"),
+            format!("<feOffset dx='{v}' dy='{v}'/>"),
+            format!("<feMorphology operator='dilate' radius='{v}'/>"),
+            format!("<feTurbulence baseFrequency='{v}' seed='{v}' numOctaves='{v}' stitchTiles='stitch'/>"),
+            format!("<feDisplacementMap in2='SourceGraphic' scale='{v}' xChannelSelector='R'/>"),
+            format!("<feConvolveMatrix order='{v}' kernelMatrix='1 1 1 1 1 1 1 1 1' divisor='{v}' bias='{v}' targetX='{v}'/>"),
+            format!("<feSpecularLighting surfaceScale='{v}' specularExponent='{v}'><feSpotLight x='{v}' z='{v}' specularExponent='{v}' limitingConeAngle='{v}'/></feSpecularLighting>"),
+            format!("<feComposite operator='arithmetic' in2='SourceGraphic' k1='{v}' k2='{v}' k4='{v}'/>"),
+            format!("<feComponentTransfer><feFuncR type='gamma' amplitude='{v}' exponent='{v}' offset='{v}'/></feComponentTransfer>"),
+            format!("<feFlood x='{v}' width='{v}' flood-opacity='{v}'/><feTile/>"),
+            format!("<feDropShadow dx='{v}' stdDeviation='{v}'/>"),
+        ] {
+            filtered(&filter, SQUARE);
+            draw8(&format!("<filter id='f' x='{v}' y='{v}' width='{v}' height='{v}' filterUnits='userSpaceOnUse' primitiveUnits='objectBoundingBox'>{filter}</filter><g filter='url(#f)' transform='scale({v}) rotate(3)'>{SQUARE}</g><g filter='url(#f)'>{SQUARE}</g>"));
+        }
+    }
+    // The work of one drawing has a limit. These filters need more: the drawing stops.
+    let start = std::time::Instant::now();
+    let costly = format!("<filter id='f' x='0' y='0' width='1' height='1'>{}</filter>", "<feTurbulence baseFrequency='.1' numOctaves='9'/>".repeat(64));
+    let many = "<rect width='2000' height='2000' filter='url(#f)'/>".repeat(1000);
+    draw(&format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2000 2000'>{costly}{many}</svg>"), 2000, 2000);
+    // The buffers of filters in filters have a limit too.
+    let nested = format!("{}<rect width='2000' height='2000'/>{}", "<g filter='url(#f)'>".repeat(60), "</g>".repeat(60));
+    draw(&format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2000 2000'><filter id='f'>{}</filter>{nested}</svg>", "<feMerge result='a'><feMergeNode/><feMergeNode in='a'/></feMerge>".repeat(30)), 2000, 2000);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }

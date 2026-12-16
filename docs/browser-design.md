@@ -2622,6 +2622,7 @@ interfaces did not change: the host draws an `Image` item.
 | `text.rs` | The layout of `text`, `tspan`, and `textPath`. |
 | `server.rs` | Patterns, the `image` element, and the conditions (`systemLanguage`). |
 | `marker.rs` | The vertices of a path and the markers on them. |
+| `filter.rs` | The `filter` element: `Renderer::graph` reads it into an `SvgFilter`, and `SvgFilter::run` applies it. |
 | `inline.rs` | The `svg` element of an HTML document, and the store of the drawings of a page. |
 
 **The two sources.** One renderer draws the two:
@@ -2653,8 +2654,9 @@ interfaces did not change: the host draws an `Image` item.
    `vector-effect`, `mask-type`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
    `lighting-color`. A computed style keeps the text of their values. The font properties,
    `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
-   is a number of pixels in their attributes. `clip-path` and `mask` of an element in an `svg` element come only from the attributes.
-   A reference (`use`, a paint, a clip path, a mask, a marker) can name an element of another `svg` element of the same
+   is a number of pixels in their attributes. `clip-path`, `mask`, and `filter` are the properties of CSS. Of `clip-path` and
+   `mask`, only the form `url(#id)` has an effect on an element in an `svg` element.
+   A reference (`use`, a paint, a clip path, a mask, a marker, a filter) can name an element of another `svg` element of the same
    document, also one with `display: none`. The elements in an element with `display: none` have no style in the
    tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`), and it keeps
    them for one version of the tree and of the rules, for at most 20 000 elements.
@@ -2673,7 +2675,7 @@ round corners, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `use` with `d
 and its properties, `opacity` of a group, `display`, `visibility`, `linearGradient` and `radialGradient`
 (`gradientUnits`, `gradientTransform`, `spreadMethod`, and `href` to another gradient), `clipPath`
 (`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance or the alpha of its content in
-its region), `pattern`, `marker`, `paint-order`, `vector-effect: non-scaling-stroke`, the CSS colors, and lengths
+its region), `pattern`, `marker`, `filter`, `paint-order`, `vector-effect: non-scaling-stroke`, the CSS colors, and lengths
 with units and percentages.
 
 - **`pattern`.** The renderer draws one tile into its own buffer with the resolution of the drawing, and the buffer
@@ -2688,6 +2690,16 @@ with units and percentages.
   image source of a canvas with the origin-clean flag of its file. An SVG file as the picture is drawn at the size
   that the page shows, with its own ids and with the fonts of the host. An SVG file without a `viewBox` keeps its
   ratio; Chrome stretches it for `slice`. Not done: `image-rendering`.
+- **`filter`.** All primitives of Filter Effects 1 are done: `feBlend`, `feColorMatrix`, `feComponentTransfer`,
+  `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDropShadow`, `feFlood`,
+  `feGaussianBlur`, `feImage` (a picture, not an element), `feMerge`, `feMorphology`, `feOffset`,
+  `feSpecularLighting`, `feTile`, and `feTurbulence`, with `filterUnits`, `primitiveUnits`, the subregions, the named
+  results, and `color-interpolation-filters` (linear colors at the start). The element goes into a buffer with the
+  resolution of the drawing. An element with a turn gets a straight buffer, and the result turns. A filter without a
+  primitive or without an area hides the element, and a reference to an element that is not there has no effect. The
+  edge of a filter region is at whole pixels; Chrome makes a soft edge. Not done: `BackgroundImage`, `FillPaint`,
+  `StrokePaint` (the input is then the result before it), `edgeMode` of `feGaussianBlur` (as in Chrome), and
+  `kernelUnitLength`.
 - **Conditions.** `systemLanguage` reads the languages of the page (`NavSettings::accept_language`). An element with
   `requiredExtensions` does not show. `switch` shows its first child that the engine can draw and whose conditions
   are true: it skips a `foreignObject`.
@@ -2709,8 +2721,6 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
 - `foreignObject`.
-- The `filter` element, and the `filter` property on an element in an `svg` element: the element shows without the
-  filter. The `filter` property of the `svg` element itself applies (section 6, "Filters and blend modes").
 - Animations (SMIL elements, and CSS animations and transitions of the SVG properties: a property takes its
   final value at once).
 - The CSS `transform` property on an element in an `svg` element. Only the `transform` attribute applies.
@@ -2738,7 +2748,11 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 | The pictures of a file, and their pixels with the ones of the files in it | 64 and 64 MiB of pixels | The other pictures do not show. |
 | SVG files in SVG files | 4 | A deeper file does not show. The counters of a drawing count for all files in it. |
 | The tile of a pattern | 2048 pixels on a side | A larger tile is drawn with fewer pixels. |
-| Open references (`use`, clip path, mask, pattern, marker) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
+| The primitives of a filter, the inputs of `feMerge` | 64 and 64 | The rest has no effect. |
+| The values of a kernel and of a transfer table, the octaves of `feTurbulence` | 1024, 1024, 9 | `feConvolveMatrix` gives no picture; the other values are ignored. |
+| The pixels of a buffer of a filter, and of all its buffers | 8 388 608 and 64 MiB of pixels | A larger buffer has fewer pixels; above the sum, the element does not show. |
+| The steps of a filter | They count as steps of the rasterizer, with a cost for each primitive (`SvgFilter::cost`). | The element does not show. |
+| Open references (`use`, clip path, mask, pattern, marker, filter) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
 | Layers at one time (groups with opacity, a clip path, or a mask, and the tiles of patterns) | 64, with 64 MiB of pixels | A deeper group does not show. |
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
 | The rules of the style sheets of a file, the numbers of a dash list, the functions of a transform | 1024, 64, 256 | |
@@ -2746,7 +2760,9 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 The recursive functions (`render::node`, the clip path, and the bounds) call
 `guard::stack_low()`. The XML reader and the copy of an `svg` element have no recursion. `scripts/stack-probe.sh` has the cases `svg-*`.
 
-**The elements `mask` of SVG.** A mask of CSS is in section 6, "Masks and shapes".
+**The elements for HTML boxes.** `filter: url(#f)`, `mask: url(#m)`, and `clip-path: url(#c)` of a box name elements of
+the document. The user space is the border box of the box: its corner is the origin, the percentages are parts of its
+size, and `zoom` scales it. "Masks and shapes" and "Filters and blend modes" have the rules.
 
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
@@ -2771,8 +2787,17 @@ and `exclude`: a mask has only one channel, so the results are the same. The box
   (for an SVG file: a drawing at the size of the tile), and the box shows it as its background.
 - A layer has at most 4096 tiles, and the items of the mask count for the layout limit of the document.
 
-A mask that names an element (`url(#id)`) has no effect: the box shows without that layer, and `CSS.supports` is
-false. `mask-clip: text`, the other operators of `-webkit-mask-composite`, and `mask-border` do not parse.
+**A `mask` element** (`mask: url(#m)`) is a layer with one image: the store makes the coverage of the box and of what
+overflows it (`svg::inline::Source::Cover`), and the host draws it as each other layer. The attributes of the element
+give the place and the region, so `mask-position`, `mask-size`, and the other properties of the place have no effect,
+as in Chrome. `mask-mode` selects the luminance or the alpha; `match-source` reads `mask-type`. A name without a
+`mask` element is a transparent layer, as in Chrome.
+
+**A `clipPath` element** (`clip-path: url(#c)`) is one more layer of the mask, with the operator `intersect`. A name
+without a `clipPath` element has no effect. `url()` with a reference box does not parse. `CSS.supports` is true for a
+name of the document (`#id`) and false for another file. A hit test does not read this clip path.
+
+`mask-clip: text`, the other operators of `-webkit-mask-composite`, and `mask-border` do not parse.
 
 **Basic shapes.** `crates/gloria/src/shape.rs` has the shapes of `clip-path` and `shape-outside`: `inset()`,
 `rect()`, `xywh()`, `circle()`, `ellipse()`, `polygon()`, `path()`, `shape()`, and the reference boxes. `css/shape.rs`
@@ -2852,8 +2877,13 @@ to 1, gives the amounts as numbers and `hue-rotate` in degrees, and resolves `cu
 `mix-blend-mode` has the 16 blend modes of Compositing and Blending 1. `plus-lighter` does not parse.
 
 **`url()`.** The parser accepts a reference to an SVG `filter` element, so that the other declarations of a fallback
-stay. The engine draws no SVG filter: a list with `url()` shows the box without the filter, and `CSS.supports` is
-false for it. The value is not `none`, so the box is still a stacking context and a containing block (section 6,
+stay. `paint_filters` gives a name of the document to the store (`svg::inline::Store::filter`), and the result is the
+function `paint::Filter::Svg` with the graph of the filter, the origin of its user space, and the zoom. The graph holds
+no node: a host applies it with `filter::apply`, and it draws the group without the filter if it does not know it. A
+list that names an element that is not there has no effect. `CSS.supports` is false for a name in another file. The
+filters of one paint have a limit for their work (`MAX_FILTER_WORK`, 1 600 000 000 steps): the next boxes show
+without their filters. A filter can read each pixel of the group, so the layer must be the full one: `filter::reach`
+gives at least `filter::EVERYWHERE` for it. `ctx.filter` of a canvas ignores `url()`. The value is not `none`, so the box is still a stacking context and a containing block (section 6,
 "Positioned layout"; Filter Effects 1, section 6).
 
 **Stacking contexts.** `filter` and `backdrop-filter` other than `none`, `mix-blend-mode` other than `normal`, and
@@ -2866,7 +2896,8 @@ without effects gets a group only if one of its boxes has a blend mode: a stacki
 (Compositing and Blending 1, section 3.2), so the blend mode blends only with the items of the stacking context. The
 blur of `drop-shadow()` is a standard deviation of one half of its length, as for `box-shadow`.
 
-**The pixel operations.** `filter::apply` changes an RGBA image with a list of functions. The canvas uses it, and
+**The pixel operations.** `filter::apply` changes an RGBA image with a list of functions and with the matrix from the
+coordinates of the items to the pixels of the image. The canvas uses it, and
 the reference backend uses it for the groups. A host can use it, or it can map the functions to the filters of its
 graphics library (`filter::color_matrix` gives the matrix of each color function). The functions operate in sRGB
 (the specification says that `color-interpolation-filters` does not apply to them). Each function clamps its result,
@@ -2897,7 +2928,7 @@ a canvas are in the table of "Canvas", "The work of a draw".
 
 **Not implemented.**
 
-- `url()` (SVG filter elements), and `color-interpolation-filters`.
+- `url()` with a name in another file.
 - `plus-lighter`, `background-blend-mode`, and `mask-border`.
 - The reference backend: `clip-path` and `mask` do not end a backdrop, and a group that only isolates a blend
   mode ends it (the specification does not end it there). The filter of a group sees only the pixels

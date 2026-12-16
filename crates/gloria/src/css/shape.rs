@@ -14,6 +14,9 @@ pub(super) fn parse(input: &mut Parser, outside: bool) -> PR<ShapeValue<Len>> {
     if ident_in(input, |s| s == "none").is_ok() {
         return Ok(None);
     }
+    if let Some(url) = (!outside).then(|| input.try_parse(|i| i.expect_url().map(|u| u.as_ref().to_string())).ok()).flatten() {
+        return Ok(Some(Rc::new(Shape { form: Form::Url(url.into()), area: ShapeBox::Border })));
+    }
     let area = |i: &mut Parser| -> PR<ShapeBox> {
         let word = ident_in(i, |s| matches!(s, "margin-box" | "border-box" | "padding-box" | "content-box") || (!outside && matches!(s, "fill-box" | "stroke-box" | "view-box")))?;
         // The boxes of SVG have a box of CSS for an element of HTML (CSS Masking 1, section 7.5).

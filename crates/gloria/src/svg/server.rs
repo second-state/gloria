@@ -10,7 +10,7 @@ const MAX_TILE_SIDE: f32 = 2048.0;
 /// The largest number of documents of SVG files around a document.
 const MAX_FILES: usize = 4;
 
-impl Renderer<'_> {
+impl<'a> Renderer<'a> {
     /// Opens a reference. `false`: the reference is open already, or too many references are open.
     pub(super) fn enter(&mut self, id: u32) -> bool {
         if crate::guard::stack_low() || self.open.contains(&id) || self.open.len() >= MAX_REFERENCES {
@@ -108,8 +108,14 @@ impl Renderer<'_> {
     pub(super) fn image(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport) {
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
-        let Some(([x, y, w, h], _)) = self.image_box(n, st, vp).filter(|_| st.visible) else { return };
-        let Some(picture) = n.source().and_then(|s| doc.pictures.get(s)) else { return };
+        let Some((area, _)) = self.image_box(n, st, vp).filter(|_| st.visible) else { return };
+        if let Some(picture) = n.source().and_then(|s| doc.pictures.get(s)) {
+            self.picture(picture, tf, area, n.attr("preserveAspectRatio"));
+        }
+    }
+
+    /// Draws a picture into a rectangle of the coordinates of `tf`.
+    pub(super) fn picture(&mut self, picture: &'a Picture, tf: Tf, [x, y, w, h]: [f32; 4], aspect: Option<&str>) {
         if !(w > 0.0 && h > 0.0) {
             return;
         }
@@ -117,7 +123,7 @@ impl Renderer<'_> {
         if let Picture::Drawing(file) = picture {
             // An SVG file without a size fills the rectangle: its own `viewBox` gives the place.
             let (place, size) = match file.intrinsic() {
-                (Some(_), Some(_), _) => fit(Some([0.0, 0.0, nw, nh]), n.attr("preserveAspectRatio"), [x, y, w, h]),
+                (Some(_), Some(_), _) => fit(Some([0.0, 0.0, nw, nh]), aspect, [x, y, w, h]),
                 _ => (Tf::translate(x, y), Viewport { w, h }),
             };
             if self.files >= MAX_FILES || crate::guard::stack_low() {
@@ -141,13 +147,8 @@ impl Renderer<'_> {
         if self.work == 0 {
             return;
         }
-        let (place, _) = fit(Some([0.0, 0.0, pw as f32, ph as f32]), n.attr("preserveAspectRatio"), [x, y, w, h]);
-        let mut own = px.to_vec();
-        for p in own.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] != 255) {
-            let a = p[3] as u32;
-            *p = [((p[0] as u32 * a + 127) / 255) as u8, ((p[1] as u32 * a + 127) / 255) as u8, ((p[2] as u32 * a + 127) / 255) as u8, p[3]];
-        }
-        let Some(texture) = Texture::new(own, pw, ph, tf.then(&place), false) else { return };
+        let (place, _) = fit(Some([0.0, 0.0, pw as f32, ph as f32]), aspect, [x, y, w, h]);
+        let Some(texture) = Texture::new(premultiplied(px), pw, ph, tf.then(&place), false) else { return };
         // The part of the picture that is in the rectangle of the element.
         let ((x0, y0), (x1, y1)) = (place.apply(0.0, 0.0), place.apply(pw as f32, ph as f32));
         let (x0, y0, x1, y1) = (x0.max(x), y0.max(y), x1.min(x + w), y1.min(y + h));
@@ -174,4 +175,14 @@ impl Renderer<'_> {
                 words(tags).iter().any(|t| !t.is_empty() && mine.iter().any(|m| same(m, t)))
             })
     }
+}
+
+/// A copy of RGBA pixels with premultiplied alpha.
+pub(super) fn premultiplied(px: &[u8]) -> Vec<u8> {
+    let mut own = px.to_vec();
+    for p in own.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] != 255) {
+        let a = p[3] as u32;
+        *p = [((p[0] as u32 * a + 127) / 255) as u8, ((p[1] as u32 * a + 127) / 255) as u8, ((p[2] as u32 * a + 127) / 255) as u8, p[3]];
+    }
+    own
 }
