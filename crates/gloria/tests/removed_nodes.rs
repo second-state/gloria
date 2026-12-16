@@ -66,6 +66,9 @@ const CASES: &[Case] = &[
     Case { name: "an observer", html: "<p id=x>a</p>", act: |h| { js(h, "new ResizeObserver(() => {}).observe(x); new IntersectionObserver(() => {}).observe(x); new MutationObserver(() => {}).observe(x, { attributes: true }); x.title = 'a'"); }, node: "x" },
     Case { name: "the base", html: "<base id=x href=/sub/><a href=b>b</a>", act: nothing, node: "x" },
     Case { name: "the manifest and the icon", html: "<link id=x rel=icon href=/i.png><link rel=manifest href=/m>", act: |h| { h.page.page_info(); }, node: "x" },
+    Case { name: "a sheet in a shadow tree", html: "<div id=x></div><div id=b></div>", act: |h| { js(h, "for (const e of [x, b]) e.attachShadow({ mode: 'open' }).innerHTML = `<style>p { color: red } :host { left: 0 }</style><p>${e.id}</p>`"); }, node: "x" },
+    Case { name: "a frame with shadow trees that goes on", html: "<iframe id=x srcdoc='<div id=b></div>'></iframe>", act: |h| { js(h, "{ const w = x.contentWindow; const r = w.document.getElementById('b').attachShadow({ mode: 'open' }); r.innerHTML = '<style>p { color: red }</style><p>a</p>'; w.getComputedStyle(r.lastChild).color; x.srcdoc = '<p>b</p>'; }"); }, node: "none" },
+    Case { name: "an adopted sheet", html: "<div id=x></div>", act: |h| { js(h, "{ const s = new CSSStyleSheet(); s.replaceSync('p { color: red }'); const r = x.attachShadow({ mode: 'open' }); r.innerHTML = '<p>a</p>'; r.adoptedStyleSheets = [s]; }"); }, node: "x" },
     Case { name: "an access by a selector", html: "<p id=x class=k>a</p>", act: |h| { js(h, "document.getElementsByClassName('k').length; document.querySelectorAll('.k').length; document.evaluate('//p', document, null, 7).snapshotLength"); }, node: "x" },
 ];
 
@@ -137,6 +140,29 @@ fn the_page_goes_on_after_a_removal_and_a_collection() {
             if std::panic::catch_unwind(|| run(case, policy, pumps, how)).is_err() {
                 failed.push(format!("{}: policy {policy}, {pumps} pumps, {how}", case.name));
             }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A new document has a new heap: an identity of the old heap names another object there, or nothing.
+#[test]
+fn a_large_document_goes_to_a_small_one() {
+    let mut failed = Vec::new();
+    for case in CASES {
+        let result = std::panic::catch_unwind(|| {
+            let mut h = page_of(case, false);
+            h.settle();
+            // The nodes of the case are at the end of the heap.
+            js(&mut h, &format!("window.many = []; for (let i = 0; i < 100000; i++) many.push({{}}); {{ const e = document.getElementById('{}'); if (e) {{ const at = e.parentNode; const copy = e.cloneNode(true); e.remove(); at.prepend(copy); }} }} 0", case.node));
+            h.settle();
+            (case.act)(&mut h);
+            h.page.pump();
+            h.page.load_html("<!doctype html><p>b</p>", &format!("{SITE}/b"));
+            go_on(&mut h);
+        });
+        if result.is_err() {
+            failed.push(case.name);
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

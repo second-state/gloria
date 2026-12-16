@@ -2591,8 +2591,8 @@ impl Core {
                 Rc::new(features)
             });
         }
-        // A shadow root that the GC collected has no host.
-        changed.into_iter().filter(|r| dom.is_shadow_root_node(*r)).filter_map(|r| dom.shadow_host(r)).collect()
+        // The GC can have collected a shadow root that has no sheet now.
+        changed.into_iter().filter(|r| crate::dom::is_live(dom, *r) && dom.is_shadow_root_node(*r)).filter_map(|r| dom.shadow_host(r)).collect()
     }
 
     /// The numbers that media queries read.
@@ -4601,6 +4601,16 @@ impl Page {
         core.slots.clear();
         core.free_slots.clear();
         core.doc_sheets.clear();
+        // The new document has a new heap: no table can keep a node of the old one.
+        core.scope_rules = Default::default();
+        core.containers = Default::default();
+        core.hidden_styles = Default::default();
+        core.anchors = Default::default();
+        core.new_anchors = None;
+        core.scroll_areas.clear();
+        core.text_ranges.clear();
+        core.constructing.clear();
+        core.copied_link.take();
         core.pictures.clear();
         core.svgs.borrow_mut().clear();
         core.image_urls = ImageUrls::default();
