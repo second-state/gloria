@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The members of forms, controls, collections, and documents</title>
+<body><body text="#010203" bgcolor="red"><form id=f name=ff><input type=radio name=g value=1><input type=radio name=g value=2 checked><input id=t name=t value=hello><input type=image name=im><textarea id=ta name=ta>line1
+line2</textarea><select id=s name=s><option value=a>A<option value=b selected id=ob>B<option value=c name=oc>C</select><fieldset id=fs><button id=b name=b>x</button></fieldset></form>
+<a name=anch>x</a><a href=#x id=lnk>y</a><embed id=em><img id=im1 width=10 height=10 style="position:absolute;left:5.5px;top:100px"><table id=tb><caption>c</caption><thead id=th></thead><tbody id=tbo></tbody><tfoot id=tf></tfoot></table><p id=p part="a b">para <b>bold</b> text</p>
+<svg id=sv></svg>
+<script src="values.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const E = (f) => { try { return f(); } catch (e) { return e.name + ' ' + (e instanceof DOMException); } };
+t('form.g', () => [f.g + '', f.g.length, f.g.value, f.g === f.g, f.elements.g === f.elements.g, f.elements.g instanceof NodeList]);
+t('radio set', () => { f.g.value = '1'; return [f.g.value, f.g[0].checked, f.g[1].checked]; });
+t('radio set none', () => { f.g.value = 'zz'; return f.g.value; });
+t('namedItem', () => [f.elements.namedItem('g') + '', f.elements.namedItem('t') === $('t'), f.elements.namedItem('none'), f.elements.namedItem('')]);
+t('same', () => [f.elements === f.elements, s.options === s.options, document.forms === document.forms, document.images === document.images, document.links === document.links, document.scripts === document.scripts, document.anchors === document.anchors, document.embeds === document.plugins, s.selectedOptions === s.selectedOptions, document.children === document.children, tb.rows === tb.rows, tb.tBodies === tb.tBodies, document.styleSheets === document.styleSheets, $('t').validity === $('t').validity, $('t').labels === $('t').labels]);
+t('classes', () => [f.elements, s.options, s.selectedOptions, $('t').validity, $('t').labels, fs.elements, document.anchors, document.applets, p.getClientRects(), document.styleSheets, document, document.getElementsByName('g'), document.images, tb.rows].map((o) => Object.prototype.toString.call(o)));
+t('form idx', () => [f[0] === f.elements[0], f.length, f[99], 0 in f, 'g' in f, Object.keys(f).join(), 'ta' in f]);
+t('form im', () => [f.im === document.querySelector('[name=im]'), f.im1]);
+t('sel dir', () => [$('t').selectionDirection, ta.selectionDirection, $('t').selectionStart, $('t').selectionEnd]);
+t('sel range', () => { const i = $('t'); const r = []; for (const d of ['forward', 'backward', 'none', 'x', undefined]) { i.setSelectionRange(1, 3, d); r.push(i.selectionDirection, i.selectionStart, i.selectionEnd); } return r; });
+t('sel dir set', () => { const i = $('t'); i.setSelectionRange(1, 3); i.selectionDirection = 'backward'; return [i.selectionDirection, i.selectionStart, i.selectionEnd]; });
+t('sel wrong type', () => { const i = document.createElement('input'); i.type = 'number'; return [E(() => i.selectionStart), E(() => i.selectionDirection), E(() => { i.selectionStart = 1; }), E(() => i.setSelectionRange(0, 1)), E(() => i.setRangeText('x')), E(() => i.select())]; });
+t('sel checkbox', () => { const i = document.createElement('input'); i.type = 'checkbox'; return [E(() => i.selectionStart), E(() => i.selectionEnd), E(() => i.setSelectionRange(0, 1))]; });
+t('sel start null', () => { const i = document.createElement('input'); i.value = 'abcdef'; i.setSelectionRange(2, 4); i.selectionStart = 5; const a = [i.selectionStart, i.selectionEnd]; i.selectionEnd = 1; return [a, i.selectionStart, i.selectionEnd]; });
+t('setRangeText', () => { const i = document.createElement('input'); const r = []; const go = (...a) => { i.value = 'abcdef'; i.setSelectionRange(2, 4); const e = E(() => i.setRangeText(...a)); r.push([e, i.value, i.selectionStart, i.selectionEnd, i.selectionDirection].join()); }; go('X'); go('XYZ', 1, 3); go('XYZ', 1, 3, 'select'); go('XYZ', 1, 3, 'start'); go('XYZ', 1, 3, 'end'); go('XYZ', 1, 3, 'preserve'); go('X', 4, 1); go('X', 0, 99); go('X', 0, 1, 'bad'); go('XY', 0, 1); go('', 0, 6); go('XY', 5, 6); go('X', 1); return r; });
+t('ta setRangeText', () => { ta.setRangeText('Z', 0, 1); const v = ta.value; return [v, ta.defaultValue]; });
+t('value sets sel', () => { const i = document.createElement('input'); i.value = 'abcdef'; return [i.selectionStart, i.selectionEnd, i.selectionDirection]; });
+t('select named', () => [s.namedItem('ob') === ob, s.namedItem('oc') && s.namedItem('oc').value, s.options.namedItem('ob') === ob, s.options.ob === ob, s.item(1) === ob, s[1] === ob, s.item(9)]);
+t('select sel', () => [s.selectedOptions.length, s.selectedOptions[0] === ob, s.selectedOptions.item(0) === ob]);
+t('select len big', () => { const s = document.createElement('select'); s.length = 100001; return s.length; });
+t('select add', () => { const s = document.createElement('select'); return [E(() => s.add(document.createElement('div'))), E(() => s.add(new Option('a'), new Option('b'))), s.length]; });
+t('table', () => { const c = document.createElement('caption'); tb.caption = c; const r = [tb.firstChild === c, tb.rows.length]; const h = document.createElement('thead'); tb.tHead = h; r.push(tb.children[1] === h, tb.tHead === h); r.push(E(() => { tb.tHead = document.createElement('tfoot'); }), E(() => { tb.caption = document.createElement('p'); })); tb.tFoot = null; r.push(tb.tFoot, tb.innerHTML); const f = document.createElement('tfoot'); tb.tFoot = f; r.push(tb.lastChild === f); tb.tHead = null; tb.caption = null; r.push(tb.innerHTML); return r; });
+t('doc colors', () => { const r = [document.bgColor, document.fgColor, document.linkColor, document.vlinkColor, document.alinkColor]; document.bgColor = 'blue'; r.push(document.body.getAttribute('bgcolor')); document.alinkColor = 'x'; r.push(document.body.getAttribute('alink'), document.body.aLink); document.fgColor = null; r.push(document.body.getAttribute('text')); return r; });
+t('doc misc', () => [document.dir, document.anchors.length, document.applets.length, document.embeds.length, document.plugins.length, document.clear(), document.captureEvents(), document.releaseEvents(), document.webkitHidden, document.webkitVisibilityState, document.rootElement, document.xmlVersion, document.xmlEncoding, document.xmlStandalone]);
+t('doc dir', () => { document.dir = 'RTL'; const r = [document.dir, document.documentElement.getAttribute('dir')]; document.documentElement.removeAttribute('dir'); return r; });
+t('lastModified', () => /^\d\d\/\d\d\/\d{4} \d\d:\d\d:\d\d$/.test(document.lastModified));
+t('doc ctor', () => { const d = new Document(); return [d + '', d instanceof XMLDocument, d instanceof HTMLDocument, d.contentType, d.childNodes.length, d.URL, d.origin, d.location, d.defaultView, d.createElement('DIV').tagName, d.documentElement, d.body, d.compatMode, d.characterSet, d.readyState]; });
+t('htmldoc', () => [document instanceof HTMLDocument, document.constructor.name, Object.getPrototypeOf(HTMLDocument).name, E(() => new HTMLDocument()), document.implementation.createHTMLDocument('x') + '', document.implementation.createDocument(null, null) + '', new DOMParser().parseFromString('<a/>', 'text/xml') + '', new DOMParser().parseFromString('<a/>', 'text/html') + '', document.cloneNode() + '']);
+t('tagNS', () => [document.getElementsByTagNameNS('*', 'b').length, document.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'B').length, document.getElementsByTagNameNS(null, 'b').length, document.getElementsByTagNameNS('http://www.w3.org/2000/svg', '*').length, p.getElementsByTagNameNS('*', '*').length, document.getElementsByTagNameNS('', 'svg').length, document.getElementsByTagNameNS('*', 'b') + '']);
+t('part', () => { const r = [p.part + '', p.part.length, p.part.contains('a'), p.part === p.part]; p.part = 'q w'; r.push(p.getAttribute('part')); p.classList = 'k l'; r.push(p.className); return r; });
+t('img xy', () => [im1.x, im1.y, document.createElement('img').x]);
+t('outerText', () => { const d = document.createElement('div'); d.innerHTML = 'a<b>x</b>c'; d.querySelector('b').outerText = '1\n2'; const r = [d.innerHTML, d.childNodes.length]; r.push(E(() => { d.outerText = 'x'; })); return r; });
+t('sel base', () => { const g = getSelection(); g.setBaseAndExtent(p.firstChild, 1, p.lastChild, 2); const r = [g.baseNode === p.firstChild, g.baseOffset, g.extentNode === p.lastChild, g.extentOffset]; const c = g.getComposedRanges(); r.push(c.length, c[0] + '', c[0].startOffset, c[0].endOffset); g.removeAllRanges(); r.push(g.getComposedRanges().length, g.baseNode); return r; });
+t('unscopables', () => ['Element', 'Document', 'DocumentFragment', 'CharacterData', 'DocumentType'].map((n) => { const u = window[n].prototype[Symbol.unscopables]; return Object.keys(u).join() + ':' + Object.getPrototypeOf(u); }));
+t('inline unscopables', () => { window.remove = () => 'mine'; const d = document.createElement('div'); d.setAttribute('onclick', 'window.res = remove() + (typeof append)'); window.append = 1; d.click(); const r = window.res; delete window.remove; delete window.append; return r; });
+t('rects', () => { const r = p.getClientRects(); return [r + '', r.length, r.item(0) + '', r.item(9), r[0] + '', typeof r.map, [...r].length]; });
+end();
+</script>

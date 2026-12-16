@@ -26,7 +26,7 @@
     const w = read('w', 1), x = read('x', 0), y = read('y', 0), z = read('z', 0);
     return [x, y, z, w];
   };
-  let setPoint, pointPart, applyMatrix;
+  let setPoint, pointPart, pointParts, applyMatrix;
   class DOMPointReadOnly {
     #p;
     constructor(x = 0, y = 0, z = 0, w = 1) { this.#p = [num(x), num(y), num(z), num(w)]; }
@@ -37,7 +37,7 @@
     matrixTransform(matrix = undefined) { const m = DOMMatrixReadOnly.fromMatrix(matrix); return applyMatrix(m, this.#p.slice()); }
     toJSON() { const p = this.#p; return { x: p[0], y: p[1], z: p[2], w: p[3] }; }
     static fromPoint(p = undefined) { const [x, y, z, w] = pointInit(p); return new DOMPointReadOnly(x, y, z, w); }
-    static { setPoint = (o, i, v) => { o.#p[i] = num(v); }; pointPart = (o, i) => o.#p[i]; }
+    static { setPoint = (o, i, v) => { o.#p[i] = num(v); }; pointPart = (o, i) => o.#p[i]; pointParts = (o) => (#p in o ? o.#p : null); }
   }
   class DOMPoint extends DOMPointReadOnly {
     get x() { return super.x; }
@@ -54,6 +54,8 @@
   tag(DOMPoint, 'DOMPoint');
   expose('DOMPointReadOnly', DOMPointReadOnly);
   expose('DOMPoint', DOMPoint);
+  S.cloned(DOMPoint, pointParts, (...p) => new DOMPoint(...p));
+  S.cloned(DOMPointReadOnly, pointParts, (...p) => new DOMPointReadOnly(...p));
 
   // ---- DOMMatrix ----
 
@@ -364,12 +366,16 @@
   expose('DOMMatrixReadOnly', DOMMatrixReadOnly);
   expose('DOMMatrix', DOMMatrix);
   if (S.dom) expose('WebKitCSSMatrix', DOMMatrix);
+  const matrixParts = (o) => { if (!isMatrix(o)) return null; const [m, flat] = state(o); return [...m, flat]; };
+  S.cloned(DOMMatrix, matrixParts, (...v) => make(DOMMatrix, v, v.pop()));
+  S.cloned(DOMMatrixReadOnly, matrixParts, (...v) => make(DOMMatrixReadOnly, v, v.pop()));
   // For `svg.js`: the six numbers of a `DOMMatrix2DInit` of a script, and a matrix of six numbers.
   S.matrix2d = init2d;
   S.matrixFrom = (v) => make(DOMMatrix, from2d(v), true);
 
   // ---- DOMQuad (Geometry Interfaces, section 5) ----
 
+  let quadPoints;
   class DOMQuad {
     #p;
     constructor(p1 = undefined, p2 = undefined, p3 = undefined, p4 = undefined) { this.#p = [p1, p2, p3, p4].map((p) => new DOMPoint(...pointInit(p))); }
@@ -388,10 +394,12 @@
       return S.rectList([left, top, right - left, bottom - top])[0];
     }
     toJSON() { const [p1, p2, p3, p4] = this.#p; return { p1, p2, p3, p4 }; }
+    static { quadPoints = (o) => (#p in o ? o.#p.map(pointParts) : null); }
   }
-  const quadOf = (...p) => new DOMQuad(...p.map(([x, y]) => ({ __proto__: null, x, y })));
+  const quadOf = (...p) => new DOMQuad(...p.map(([x, y, z, w]) => ({ __proto__: null, x, y, z, w })));
   tag(DOMQuad, 'DOMQuad');
   expose('DOMQuad', DOMQuad);
+  S.cloned(DOMQuad, quadPoints, quadOf);
 
   // ---- ImageData ----
 
@@ -447,6 +455,7 @@
   }
   tag(ImageData, 'ImageData');
   expose('ImageData', ImageData);
+  S.cloned(ImageData, imageParts, (data, width) => new ImageData(data, width));
 
   // ---- TextMetrics ----
 

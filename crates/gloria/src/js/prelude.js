@@ -190,8 +190,10 @@
     Object.defineProperty(C, name, { value, enumerable: true });
     Object.defineProperty(C.prototype, name, { value, enumerable: true });
   };
+  let messageOf;
   class DOMException extends Error {
     #name; #message;
+    static { messageOf = (e) => e.#message; }
     constructor(message = '', name = 'Error') {
       super();
       // The stack of the engine has the message of the error object, so the object gets it for a moment.
@@ -210,8 +212,10 @@
     'DATA_CLONE_ERR'].forEach((name, i) => constant(DOMException, name, i + 1));
   expose('DOMException', DOMException);
   // Web IDL, 4.3.2: the numbers are null if the thing that failed does not say them.
+  let quotaParts;
   class QuotaExceededError extends DOMException {
     #quota = null; #requested = null;
+    static { quotaParts = (v) => (#quota in v ? [messageOf(v), v.#quota, v.#requested] : null); }
     constructor(message = '', options = undefined) {
       super(message, 'QuotaExceededError');
       const read = (name) => {
@@ -587,6 +591,22 @@
   const noClone = (what) => fail('DataCloneError', `${what} cannot be cloned`);
   // `ready`, if it is there, gets the transfer list, the root, and the records before the transfer. It throws if
   // the message cannot go, and then each object stays with its owner.
+  // The small serializable interfaces: the class, a function that gives the values of an object or `null` for another
+  // object, and a function that makes an object from the values. A subclass comes before its parent.
+  const clones = [];
+  const cloned = (C, parts, make) => { clones.push({ C, name: C.name, parts, make }); };
+  // The record of an object of these interfaces, or null.
+  const cloneParts = (v) => {
+    const proto = Reflect.getPrototypeOf(v);
+    if (proto === Object.prototype || proto === Array.prototype || proto === null) return null;
+    for (const { C, name, parts } of clones) {
+      const list = v instanceof C ? parts(v) : null;
+      if (list !== null) return [name, list];
+    }
+    return null;
+  };
+  cloned(QuotaExceededError, quotaParts,
+    (message, quota, requested) => new QuotaExceededError(message, { __proto__: null, quota: quota ?? undefined, requested: requested ?? undefined }));
   const serialize = (value, text, transfer, ready) => {
     const list = transfer === undefined || transfer === null ? [] : [...transfer];
     const moving = new Set();
@@ -653,6 +673,11 @@
       const files = blobs.files(v);
       if (files !== null) {
         r.push('FileList', files.map(enc));
+        return [id];
+      }
+      const parts = cloneParts(v);
+      if (parts !== null) {
+        r.push('Interface', parts[0], parts[1].map(enc));
         return [id];
       }
       const tag = Object.prototype.toString.call(v).slice(8, -1);
@@ -754,6 +779,11 @@
           if (r[4] !== null) Object.defineProperty(out, 'cause', { value: dec(r[4][0]), writable: true, enumerable: false, configurable: true });
           return out;
         case 'DOMException': return (made[id] = new DOMException(r[1], r[2]));
+        case 'Interface':
+          for (const { name, make } of clones) {
+            if (name === r[1] && Array.isArray(r[2])) return (made[id] = make(...r[2].map(dec)));
+          }
+          break;
         case 'Blob': case 'File': {
           const file = r[0] === 'File';
           if (typeof r[3] !== 'string' || (file && (typeof r[4] !== 'string' || typeof r[5] !== 'number'))) break;
@@ -837,13 +867,13 @@
   mix(win, { get navigator() { return navigator; } });
 
   // The values that the other parts of the bindings use.
-  const S = hooks.shared = { needs, fromRust, tag, listClass, onNavigator, theNavigator, navigator, performance, constant, dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, soon, abortSignal, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
+  const S = hooks.shared = { needs, fromRust, tag, listClass, onNavigator, theNavigator, navigator, performance, constant, dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, cloned, describe, secret, expose, mix, fail, DOMException, report, setTimer, soon, abortSignal, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
     handlers, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem, trimAscii, trimHttp };
 
   // ---- Rectangles (Geometry Interfaces, section 4) ----
 
-  let setRect;
+  let setRect, rectParts;
   const makeRect = (C, r) => {
     const height = num(member(r, 'height') ?? 0), width = num(member(r, 'width') ?? 0), x = num(member(r, 'x') ?? 0), y = num(member(r, 'y') ?? 0);
     return new C(x, y, width, height);
@@ -865,7 +895,7 @@
       // The members of `DOMRectInit`, in the order of Web IDL.
       return makeRect(DOMRectReadOnly, r);
     }
-    static { setRect = (o, i, v) => { o.#r[i] = num(v); }; }
+    static { setRect = (o, i, v) => { o.#r[i] = num(v); }; rectParts = (o) => (#r in o ? o.#r : null); }
   }
   class DOMRect extends DOMRectReadOnly {
     get x() { return super.x; }
@@ -882,6 +912,8 @@
   tag(DOMRect, 'DOMRect');
   expose('DOMRectReadOnly', DOMRectReadOnly);
   expose('DOMRect', DOMRect);
+  cloned(DOMRect, rectParts, (...r) => new DOMRect(...r));
+  cloned(DOMRectReadOnly, rectParts, (...r) => new DOMRectReadOnly(...r));
   // The rectangles of a list of `$.rects` or of `$.textRects`: four numbers for each one.
   S.rectList = (list) => {
     const out = [];
