@@ -884,10 +884,8 @@ impl Vm {
         } else {
             self.realm.function_proto
         };
-        let f = self.heap.alloc_object(
-            Value::obj(fp),
-            ObjectKind::Closure(Closure { proto: p, upvalues, home, fields: Value::UNDEFINED }),
-        );
+        let props = if is_gen || is_ctor { 3 } else { 2 };
+        let f = self.heap.alloc_function(Value::obj(fp), ObjectKind::Closure(Closure { proto: p, upvalues, home, fields: Value::UNDEFINED }), props);
         self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
         let n = self.heap.atom_value(name);
         self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
@@ -1336,7 +1334,7 @@ impl Vm {
         let Some(s) = x.as_str() else { return Ok(x) };
         let src = self.heap.str_data(s).clone();
         let f = &self.frames[fi];
-        let site = f.proto.eval_sites[idx as usize].clone();
+        let site = f.proto.rare.as_ref().expect("the function has the call site").eval_sites[idx as usize].clone();
         let mut cells = Vec::with_capacity(site.captures.len());
         for d in &site.captures {
             let c = if d.from_local { self.stack[f.base + d.index as usize].as_cell() } else { Some(f.upvalues[d.index as usize]) };
@@ -2167,8 +2165,8 @@ impl Vm {
                     Instr::LoadInt { dst, v } => reg!(dst) = Value::int(v),
                     Instr::LoadNum { dst, idx } => reg!(dst) = Value::num(proto.nums[idx as usize]),
                     Instr::LoadStr { dst, atom } => reg!(dst) = self.heap.atom_value(atom),
-                    Instr::LoadBigInt { dst, idx } => reg!(dst) = self.heap.alloc_bigint(proto.bigints[idx as usize].clone()),
-                    Instr::NewRegExp { dst, idx } => reg!(dst) = crate::builtins::regexp::from_literal(self, &proto.regexps[idx as usize]),
+                    Instr::LoadBigInt { dst, idx } => reg!(dst) = self.heap.alloc_bigint(proto.rare.as_ref().unwrap().bigints[idx as usize].clone()),
+                    Instr::NewRegExp { dst, idx } => reg!(dst) = crate::builtins::regexp::from_literal(self, &proto.rare.as_ref().unwrap().regexps[idx as usize]),
                     Instr::LoadUndef { dst } => reg!(dst) = Value::UNDEFINED,
                     Instr::LoadNull { dst } => reg!(dst) = Value::NULL,
                     Instr::LoadBool { dst, v } => reg!(dst) = Value::bool(v),
@@ -3031,9 +3029,9 @@ impl Vm {
                     Instr::ImportCall { dst, spec, has_options, phase } => {
                         let s = reg!(spec);
                         let o = if has_options { Some(reg!(spec + 1)) } else { None };
-                        reg!(dst) = tri!(crate::module::import_call(self, &proto.referrer, s, o, phase));
+                        reg!(dst) = tri!(crate::module::import_call(self, &proto.origin.referrer, s, o, phase));
                     }
-                    Instr::ImportMeta { dst } => reg!(dst) = tri!(crate::module::import_meta(self, &proto.referrer)),
+                    Instr::ImportMeta { dst } => reg!(dst) = tri!(crate::module::import_meta(self, &proto.origin.referrer)),
 
                     Instr::PushHandler { target, dst } => self.handlers.push(Handler { frame: fi, pc: target, dst }),
                     Instr::PopHandler => {
@@ -3043,7 +3041,7 @@ impl Vm {
                     Instr::Closure { dst, idx } => {
                         let p = proto.protos[idx as usize].clone();
                         let mut ups = Vec::with_capacity(p.upvals.len());
-                        for d in &p.upvals {
+                        for d in p.upvals.iter() {
                             ups.push(if d.from_local {
                                 reg!(d.index).as_cell().expect("variable needed by the closure is not in a box")
                             } else {

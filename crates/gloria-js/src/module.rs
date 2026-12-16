@@ -1252,7 +1252,7 @@ fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 /// The caller compiles the code of an `eval` or a `Function` call, then puts the old value back.
 /// Thus an `import()` in that code has the same referrer as the code that made it.
 pub fn enter_active_referrer(vm: &mut Vm) -> Rc<str> {
-    let active = vm.frames.last().map_or_else(|| vm.heap.referrer.clone(), |f| f.proto.referrer.clone());
+    let active = vm.frames.last().map_or_else(|| vm.heap.referrer.clone(), |f| f.proto.origin.referrer.clone());
     std::mem::replace(&mut vm.heap.referrer, active)
 }
 

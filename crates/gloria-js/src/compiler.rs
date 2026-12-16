@@ -231,7 +231,6 @@ struct Fs {
 pub struct Compiler<'h> {
     heap: &'h mut Heap,
     funcs: Vec<Fs>,
-    source: SourceText,
     /// The call site, when the program is the code of a direct `eval`.
     eval_site: Option<Rc<EvalSite>>,
     /// The number of dynamic scopes that are open now. When it is 0, each name has a static location.
@@ -244,8 +243,8 @@ pub struct Compiler<'h> {
 
 /// Compile a program into one function. With `is_eval`, the top-level `let` and `const` are local.
 pub fn compile_program(heap: &mut Heap, program: &Program, source: SourceText, is_eval: bool) -> R<Rc<FunctionProto>> {
-    let origin = heap.new_origin();
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin, argc_read: false };
+    let origin = heap.new_origin(source);
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false };
     complete(c.program(program, is_eval))
 }
 
@@ -274,16 +273,16 @@ pub struct CompiledModule {
 
 /// Compile a module. `heap.referrer` must hold the name of the module.
 pub fn compile_module(heap: &mut Heap, module: &Module, source: SourceText) -> R<CompiledModule> {
-    let origin = heap.new_origin();
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin, argc_read: false };
+    let origin = heap.new_origin(source);
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false };
     complete(c.module(module))
 }
 
 /// Compile the code of a direct `eval` against the scope chain of its call site.
 pub fn compile_eval(heap: &mut Heap, program: &Program, source: SourceText, site: &Rc<EvalSite>) -> R<Rc<FunctionProto>> {
     let dyn_depth = site.chain.iter().filter(|i| matches!(i, ChainItem::Dyn(..))).count() as u32;
-    let origin = heap.new_origin();
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false };
+    let origin = heap.new_origin(source);
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false };
     complete(c.program(program, true))
 }
 
@@ -1397,38 +1396,31 @@ impl<'h> Compiler<'h> {
     #[allow(clippy::too_many_arguments)]
     fn finish(&mut self, fs: Fs, name: Option<&str>, nparams: u16, length: u16, kind: FunctionKind, span: (u32, u32), plain: bool) -> FunctionProto {
         let name = self.atom(name.unwrap_or(""));
-        let mut code = fs.code;
+        let mut code = fs.code.into_boxed_slice();
         let caches = crate::ic::new_caches(self.assign_caches(&mut code));
         let positions = crate::bytecode::encode_positions(&fs.positions);
+        let rare = RareConstants { bigints: fs.bigints, regexps: fs.regexps, eval_sites: fs.eval_sites };
+        let rare_bytes = rare.bytes();
         let bytes = std::mem::size_of::<FunctionProto>()
-            + code.capacity() * std::mem::size_of::<Instr>()
-            + caches.len() * std::mem::size_of::<crate::ic::IcEntry>()
-            + fs.nums.capacity() * 8
-            + fs.bigints.iter().map(|b| 32 + b.len() * 4).sum::<usize>()
-            + fs.regexps.iter().map(|r| std::mem::size_of_val(r) + r.bytes()).sum::<usize>()
-            + fs.protos.capacity() * 8
-            + fs.upvals.capacity() * std::mem::size_of::<UpvalDesc>()
-            + fs.eval_sites.capacity() * 64
+            + std::mem::size_of_val(&code[..])
+            + std::mem::size_of_val(&caches[..])
+            + fs.nums.len() * 8
+            + rare_bytes
+            + fs.protos.len() * 8
+            + fs.upvals.len() * std::mem::size_of::<UpvalDesc>()
             + positions.len();
         // A script can compile code without end (`eval`, `Function`). The count has the code while it lives.
         self.heap.charge(bytes);
-        self.origin.source_bytes.get_or_init(|| {
-            let bytes = if let SourceText::Heap(s) = &self.source { s.len() } else { 0 };
-            self.heap.charge(bytes);
-            self.heap.count_code(bytes)
-        });
+        self.origin.count(bytes);
         FunctionProto {
             bytes,
-            _counted: self.heap.count_code(bytes),
-            referrer: self.heap.referrer.clone(),
             trusted: self.heap.compile_trusted,
             code,
             caches,
-            nums: fs.nums,
-            bigints: fs.bigints,
-            regexps: fs.regexps,
-            protos: fs.protos,
-            upvals: fs.upvals,
+            nums: fs.nums.into(),
+            rare: (rare_bytes != 0).then(|| Box::new(rare)),
+            protos: fs.protos.into(),
+            upvals: fs.upvals.into(),
             nregs: fs.max_reg.max(nparams) + 1,
             nparams,
             length,
@@ -1442,11 +1434,9 @@ impl<'h> Compiler<'h> {
             is_derived: kind == FunctionKind::DerivedConstructor,
             needs_args: fs.needs_args,
             argc_reg: fs.argc_reg,
-            source: self.source.clone(),
             span,
             ntemplates: fs.ntemplates,
             id: NEXT_PROTO_ID.fetch_add(1, Ordering::Relaxed),
-            eval_sites: fs.eval_sites,
             positions,
             origin: self.origin.clone(),
         }

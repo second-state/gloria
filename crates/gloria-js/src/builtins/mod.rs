@@ -117,18 +117,25 @@ pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
 
 impl Vm {
     pub fn make_native(&mut self, name: &str, length: u32, func: NativeFn, ctor: bool) -> ObjId {
-        let f = self.heap.alloc_object(Value::obj(self.realm.function_proto), ObjectKind::Native { func, ctor });
+        let f = self.heap.alloc_function(Value::obj(self.realm.function_proto), ObjectKind::Native { func, ctor }, if ctor { 3 } else { 2 });
         self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
-        let n = self.heap.str_from(name);
+        let n = self.heap.name_value(name);
         self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
         f
+    }
+    /// `make_native` for the getters and the setters of an interface: each realm makes them again, so their names
+    /// are interned names. `name` is a name of the engine or of the host, not a name of a script.
+    pub(crate) fn make_installed(&mut self, name: &str, length: u32, func: NativeFn) -> ObjId {
+        self.heap.atom(name);
+        self.make_native(name, length, func, false)
     }
     pub fn key(&mut self, name: &str) -> PropKey {
         self.heap.key_from_str(name)
     }
     pub fn method(&mut self, obj: ObjId, name: &str, length: u32, func: NativeFn) -> Value {
-        let f = Value::obj(self.make_native(name, length, func, false));
+        // The function uses the string of the interned name.
         let k = self.key(name);
+        let f = Value::obj(self.make_native(name, length, func, false));
         self.heap.add_prop(obj, k, WC, f, Value::UNDEFINED);
         f
     }
@@ -138,7 +145,7 @@ impl Vm {
         f
     }
     pub fn getter(&mut self, obj: ObjId, name: &str, func: NativeFn) {
-        let f = Value::obj(self.make_native(&format!("get {name}"), 0, func, false));
+        let f = Value::obj(self.make_installed(&format!("get {name}"), 0, func));
         let k = self.key(name);
         self.heap.add_prop(obj, k, CONFIGURABLE | ACCESSOR, f, Value::UNDEFINED);
     }
@@ -148,6 +155,7 @@ impl Vm {
     }
     /// Create a constructor, link it to its prototype, and attach it to the global object.
     pub fn make_ctor(&mut self, name: &str, length: u32, func: NativeFn, proto: ObjId) -> ObjId {
+        self.heap.atom(name);
         let c = self.make_native(name, length, func, true);
         self.heap.add_prop(c, PropKey::Atom(self.names.prototype), 0, Value::obj(proto), Value::UNDEFINED);
         self.heap.add_prop(proto, PropKey::Atom(self.names.constructor), WC, Value::obj(c), Value::UNDEFINED);
@@ -970,10 +978,10 @@ fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResu
     let Some(o) = this.as_obj() else { return vm.type_err("Function.prototype.toString requires that 'this' be a Function") };
     match &vm.heap.obj(o).kind {
         // A built-in function that is written in JavaScript must look like a native function.
-        ObjectKind::Closure(c) if *c.proto.source == *array::FROM_ASYNC => Ok(vm.str("function fromAsync() { [native code] }")),
+        ObjectKind::Closure(c) if *c.proto.origin.source == *array::FROM_ASYNC => Ok(vm.str("function fromAsync() { [native code] }")),
         ObjectKind::Closure(c) if !c.proto.trusted => {
             let (a, b) = c.proto.span;
-            let s = c.proto.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
+            let s = c.proto.origin.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
             Ok(vm.str(&s))
         }
         // A function of trusted code is a function of the host: it has no source text for a script.

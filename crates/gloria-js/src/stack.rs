@@ -53,7 +53,7 @@ impl Vm {
     pub(crate) fn syntax_error_at(&mut self, message: &str, source: &str, pos: u32, site: Option<(Rc<str>, u32, u32)>) -> Value {
         let e = self.make_error(crate::interp::ErrorType::Syntax, message);
         if let Some((file, line, column)) = site {
-            let (line, column) = Origin::new(line, column, false).line_col(source, pos);
+            let (line, column) = Origin::new(source.into(), "".into(), (line, column, false), Default::default()).line_col(pos);
             self.set_error_site(e, file, line, column);
         }
         e
@@ -61,12 +61,12 @@ impl Vm {
 
     fn frame_pos(&self, f: &TraceFrame) -> (String, u32, u32) {
         let (line, column) = f.proto.line_col(f.pc.saturating_sub(1));
-        (f.proto.referrer.to_string(), line, column)
+        (f.proto.origin.referrer.to_string(), line, column)
     }
 
     /// A call in a script that has a name and that is not the text of an `eval`.
     fn in_script(&self, f: &TraceFrame) -> bool {
-        !f.proto.origin.is_eval && !f.proto.referrer.is_empty()
+        !f.proto.origin.is_eval && !f.proto.origin.referrer.is_empty()
     }
 
     /// The lines of the calls, each with four spaces and `at` before it, in the format of V8.

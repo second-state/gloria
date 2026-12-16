@@ -472,8 +472,8 @@ pub(crate) type Accessor = (&'static str, NativeFn, Option<NativeFn>);
 /// Defines methods and attributes on the prototype of an interface. They are enumerable, as WebIDL says.
 pub(crate) fn define(vm: &mut Vm, proto: ObjId, methods: &[Method], accessors: &[Accessor]) {
     for (name, length, func) in methods {
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
         let key = vm.key(name);
+        let f = Value::obj(vm.make_native(name, *length, *func, false));
         vm.heap.add_prop(proto, key, WEC, f, Value::UNDEFINED);
     }
     for (name, get, set) in accessors {

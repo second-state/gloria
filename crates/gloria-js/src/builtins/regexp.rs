@@ -949,8 +949,8 @@ pub fn install(vm: &mut Vm) {
     ];
     for (names, get, has_setter) in getters {
         for name in names {
-            let g = Value::obj(vm.make_native(&format!("get {name}"), 0, get, false));
-            let s = if has_setter { Value::obj(vm.make_native(&format!("set {name}"), 1, legacy_set_input, false)) } else { Value::UNDEFINED };
+            let g = Value::obj(vm.make_installed(&format!("get {name}"), 0, get));
+            let s = if has_setter { Value::obj(vm.make_installed(&format!("set {name}"), 1, legacy_set_input)) } else { Value::UNDEFINED };
             let k = vm.key(name);
             vm.heap.add_prop(ctor, k, CONFIGURABLE | ACCESSOR, g, s);
         }

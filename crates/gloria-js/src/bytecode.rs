@@ -296,10 +296,11 @@ impl Drop for FunctionProto {
     /// Free the inner functions with a list of work, not with recursion. The nesting of functions has only the
     /// limit of the parser, and a collection can free a function when the stack is almost full.
     fn drop(&mut self) {
-        let mut work = std::mem::take(&mut self.protos);
+        self.origin.uncount(self.bytes);
+        let mut work = std::mem::take(&mut self.protos).into_vec();
         while let Some(p) = work.pop() {
             if let Ok(mut p) = Rc::try_unwrap(p) {
-                work.append(&mut p.protos);
+                work.extend(std::mem::take(&mut p.protos));
             }
         }
     }
@@ -323,6 +324,16 @@ impl std::ops::Deref for SourceText {
     }
 }
 
+impl SourceText {
+    /// The bytes of the text in the heap.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match self {
+            SourceText::Heap(s) => s.len(),
+            SourceText::Static(_) => 0,
+        }
+    }
+}
+
 impl From<&str> for SourceText {
     fn from(s: &str) -> SourceText {
         SourceText::Heap(Rc::from(s))
@@ -333,16 +344,14 @@ impl From<&str> for SourceText {
 /// nothing in it belongs to one realm.
 #[derive(Debug)]
 pub struct FunctionProto {
-    pub code: Vec<Instr>,
+    pub code: Box<[Instr]>,
     /// The inline cache cells of the instructions. See `ic.rs`. The interpreter changes them while the function runs.
     pub caches: Box<[std::cell::Cell<crate::ic::IcEntry>]>,
-    pub nums: Vec<f64>,
-    /// The values of the BigInt literals.
-    pub bigints: Vec<Rc<crate::bigint::BigInt>>,
-    /// The regular expression literals. The parser compiled each pattern one time.
-    pub regexps: Vec<crate::builtins::regexp::RegExpData>,
-    pub protos: Vec<Rc<FunctionProto>>,
-    pub upvals: Vec<UpvalDesc>,
+    pub nums: Box<[f64]>,
+    /// The constants that few functions have.
+    pub rare: Option<Box<RareConstants>>,
+    pub protos: Box<[Rc<FunctionProto>]>,
+    pub upvals: Box<[UpvalDesc]>,
     pub nregs: u16,
     pub nparams: u16,
     /// The value of the `length` property.
@@ -365,63 +374,65 @@ pub struct FunctionProto {
     /// The call puts the count of the actual arguments into this register. The function reads `arguments.length`
     /// and uses `arguments` for nothing else, so it has no arguments object (`scope::arguments_only_length`).
     pub argc_reg: Option<Reg>,
-    /// Source text. `toString` uses it.
-    pub source: SourceText,
+    /// The place of the function in the source text (`Origin::source`).
     pub span: (u32, u32),
     /// The number of cache slots for template objects.
     pub ntemplates: u32,
     /// The number of this function in the whole process. The cache of template objects uses it as the key.
     pub id: u32,
-    /// The direct `eval` call sites of this function. `DirectEval` refers to them.
-    pub eval_sites: Vec<Rc<crate::compiler::EvalSite>>,
-    /// The name of the script or module that contains this function.
-    /// Code that `eval` or `Function` compiles while this function runs gets the same name.
-    pub referrer: Rc<str>,
-    /// The position table: for an instruction, the position in `source` of the code that made it.
+    /// The position table: for an instruction, the position in the source text of the code that made it.
     /// It is a list of pairs: the difference of the instruction index, and the difference of the position.
     /// Each number is a variable-length integer. Only an error report reads the table.
     pub positions: Box<[u8]>,
-    /// Where `source` is in its file. All functions of one compilation share it.
+    /// The source text and its file. All functions of one compilation share it.
     pub origin: Rc<Origin>,
-    /// The bytes that this function holds, without `source` and without the functions in `protos`.
+    /// The bytes that this function holds, without the source text and without the functions in `protos`.
+    /// The heap counts them while this function lives (`Origin::count`).
     pub bytes: usize,
-    /// The heap counts `bytes` while this function lives.
-    pub(crate) _counted: CodeBytes,
 }
 
-/// Bytes of code in the count of a heap (`Heap::code_bytes`). The count has them from `new` to the drop of
-/// this value. The mark phase does not read the code of each closure for the count: that read was one cache
-/// miss for each closure.
-#[derive(Debug)]
-pub struct CodeBytes {
-    counter: Rc<std::cell::Cell<usize>>,
-    /// The counter of the guest account, if a guest realm compiled the code (`Heap::count_code`).
-    guest: Option<Rc<std::cell::Cell<usize>>>,
-    bytes: usize,
-}
-
-impl CodeBytes {
-    pub(crate) fn new(counter: &Rc<std::cell::Cell<usize>>, guest: Option<&Rc<std::cell::Cell<usize>>>, bytes: usize) -> CodeBytes {
-        counter.set(counter.get() + bytes);
-        if let Some(g) = guest {
-            g.set(g.get() + bytes);
-        }
-        CodeBytes { counter: counter.clone(), guest: guest.cloned(), bytes }
-    }
-}
-
-impl Drop for CodeBytes {
-    fn drop(&mut self) {
-        self.counter.set(self.counter.get() - self.bytes);
-        if let Some(g) = &self.guest {
-            g.set(g.get() - self.bytes);
-        }
-    }
-}
-
-/// Where the source text of one compilation is in its file.
+/// The constants of `FunctionProto::rare`.
 #[derive(Debug, Default)]
+pub struct RareConstants {
+    /// The values of the BigInt literals.
+    pub bigints: Vec<Rc<crate::bigint::BigInt>>,
+    /// The regular expression literals. The parser compiled each pattern one time.
+    pub regexps: Vec<crate::builtins::regexp::RegExpData>,
+    /// The direct `eval` call sites of this function. `DirectEval` refers to them.
+    pub eval_sites: Vec<Rc<crate::compiler::EvalSite>>,
+}
+
+impl RareConstants {
+    /// The bytes of the constants. 0 if there is no constant.
+    pub(crate) fn bytes(&self) -> usize {
+        if self.bigints.is_empty() && self.regexps.is_empty() && self.eval_sites.is_empty() {
+            return 0;
+        }
+        std::mem::size_of::<RareConstants>()
+            + self.bigints.iter().map(|b| 32 + b.len() * 4).sum::<usize>()
+            + self.regexps.iter().map(|r| std::mem::size_of_val(r) + r.bytes()).sum::<usize>()
+            + self.eval_sites.len() * 64
+    }
+}
+
+/// The counters of the bytes of code of a heap (`Heap::code_bytes`). The count has the bytes of a function from
+/// the compilation to the drop of the function. The mark phase does not read the code of each closure for the
+/// count: that read was one cache miss for each closure.
+#[derive(Debug, Default)]
+pub struct CodeCounters {
+    pub(crate) all: Rc<std::cell::Cell<usize>>,
+    /// The counter of the guest account, if a guest realm compiled the code.
+    pub(crate) guest: Option<Rc<std::cell::Cell<usize>>>,
+}
+
+/// The source text of one compilation, and where it is in its file.
+#[derive(Debug)]
 pub struct Origin {
+    /// Source text. `toString` uses it.
+    pub source: SourceText,
+    /// The name of the script or module of the source text.
+    /// Code that `eval` or `Function` compiles while a function of the text runs gets the same name.
+    pub referrer: Rc<str>,
     /// The number of lines in the file before the first line of the source text. An inline script of an
     /// HTML document has the line of its element here.
     pub line: u32,
@@ -435,8 +446,15 @@ pub struct Origin {
     /// needs it: a file that a tool made small has one line of many thousand characters, and a page can read
     /// the stack of an error many times.
     units: std::cell::OnceCell<Box<[u32]>>,
-    /// The heap counts the bytes of the source text one time, while a function of the compilation lives.
-    pub(crate) source_bytes: std::cell::OnceCell<CodeBytes>,
+    /// The heap counts the bytes of the functions, and the bytes of the source text one time while a function
+    /// of the compilation lives.
+    counters: CodeCounters,
+}
+
+impl Drop for Origin {
+    fn drop(&mut self) {
+        self.uncount(self.source.heap_bytes());
+    }
 }
 
 /// The number of bytes of the source text for one item of `Origin::units`.
@@ -449,12 +467,29 @@ fn utf16_units(bytes: &[u8]) -> u32 {
 }
 
 impl Origin {
-    pub fn new(line: u32, column: u32, is_eval: bool) -> Origin {
-        Origin { line, column, is_eval, line_starts: Default::default(), units: Default::default(), source_bytes: Default::default() }
+    /// `at`: the lines and the UTF-16 code units before the text, and whether it is the text of an `eval`.
+    pub fn new(source: SourceText, referrer: Rc<str>, at: (u32, u32, bool), counters: CodeCounters) -> Origin {
+        let o = Origin { source, referrer, line: at.0, column: at.1, is_eval: at.2, line_starts: Default::default(), units: Default::default(), counters };
+        o.count(o.source.heap_bytes());
+        o
     }
 
-    /// The line and the column of the byte `offset` of `source`. Both start at 1. The column counts UTF-16 code units.
-    pub fn line_col(&self, source: &str, offset: u32) -> (u32, u32) {
+    /// Adds the bytes of code to the count of the heap.
+    pub(crate) fn count(&self, bytes: usize) {
+        for c in [Some(&self.counters.all), self.counters.guest.as_ref()].into_iter().flatten() {
+            c.set(c.get() + bytes);
+        }
+    }
+
+    fn uncount(&self, bytes: usize) {
+        for c in [Some(&self.counters.all), self.counters.guest.as_ref()].into_iter().flatten() {
+            c.set(c.get() - bytes);
+        }
+    }
+
+    /// The line and the column of the byte `offset` of the text. Both start at 1. The column counts UTF-16 code units.
+    pub fn line_col(&self, offset: u32) -> (u32, u32) {
+        let source: &str = &self.source;
         let starts = self.line_starts.get_or_init(|| {
             let mut v = vec![0u32];
             let b = source.as_bytes();
@@ -550,14 +585,14 @@ pub fn lookup_position(table: &[u8], pc: u32) -> Option<u32> {
 }
 
 impl FunctionProto {
-    /// The position in `source` of the code of the instruction `pc`.
+    /// The position in the source text of the code of the instruction `pc`.
     pub fn position(&self, pc: u32) -> u32 {
         lookup_position(&self.positions, pc).unwrap_or(self.span.0)
     }
 
     /// The line and the column of the instruction `pc`. Both start at 1.
     pub fn line_col(&self, pc: u32) -> (u32, u32) {
-        self.origin.line_col(&self.source, self.position(pc))
+        self.origin.line_col(self.position(pc))
     }
 }
 
@@ -586,15 +621,15 @@ mod tests {
         // A line of more than one block, with characters of 1, 2, 3, and 4 bytes.
         let line: String = "aé中𝒳".repeat(200);
         let source = format!("first\n{line}\nlast");
-        let origin = Origin::new(0, 0, false);
+        let origin = Origin::new(source.as_str().into(), "".into(), (0, 0, false), Default::default());
         for (at, c) in line.char_indices() {
             let want = line[..at].encode_utf16().count() as u32 + 1;
-            assert_eq!(origin.line_col(&source, (6 + at) as u32), (2, want), "{c} at {at}");
+            assert_eq!(origin.line_col((6 + at) as u32), (2, want), "{c} at {at}");
         }
-        assert_eq!(origin.line_col(&source, source.len() as u32), (3, 5));
-        assert_eq!(origin.line_col(&source, 0), (1, 1));
+        assert_eq!(origin.line_col(source.len() as u32), (3, 5));
+        assert_eq!(origin.line_col(0), (1, 1));
         // An offset in a character gives the column of the character.
-        assert_eq!(origin.line_col(&source, 8), origin.line_col(&source, 7));
+        assert_eq!(origin.line_col(8), origin.line_col(7));
     }
 
     #[test]
@@ -605,16 +640,16 @@ mod tests {
 
     #[test]
     fn a_line_and_a_column_start_at_1() {
-        let o = Origin::new(0, 0, false);
         let src = "a\nbc\r\n\u{10000}d\u{2028}e";
-        assert_eq!(o.line_col(src, 0), (1, 1));
-        assert_eq!(o.line_col(src, 3), (2, 2));
-        assert_eq!(o.line_col(src, 10), (3, 3));
-        assert_eq!(o.line_col(src, 14), (4, 1));
+        let o = Origin::new(src.into(), "".into(), (0, 0, false), Default::default());
+        assert_eq!(o.line_col(0), (1, 1));
+        assert_eq!(o.line_col(3), (2, 2));
+        assert_eq!(o.line_col(10), (3, 3));
+        assert_eq!(o.line_col(14), (4, 1));
         // An inline script: the element is on line 8, and the text starts after 20 code units.
-        let o = Origin::new(7, 20, false);
-        assert_eq!(o.line_col(src, 1), (8, 22));
-        assert_eq!(o.line_col(src, 2), (9, 1));
+        let o = Origin::new(src.into(), "".into(), (7, 20, false), Default::default());
+        assert_eq!(o.line_col(1), (8, 22));
+        assert_eq!(o.line_col(2), (9, 1));
     }
 
     #[test]

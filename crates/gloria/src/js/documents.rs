@@ -212,8 +212,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("textRects", 3, text_rects),
     ];
     for (name, length, func) in list {
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
         let key = vm.key(name);
+        let f = Value::obj(vm.make_native(name, *length, *func, false));
         vm.heap.add_prop(internal, key, WEC, f, Value::UNDEFINED);
     }
 }

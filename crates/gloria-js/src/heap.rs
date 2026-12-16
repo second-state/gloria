@@ -712,6 +712,48 @@ pub struct Dict {
     pub order: Vec<PropKey>,
 }
 
+/// The shapes that a shape gets with one more property. Most shapes have one: it needs no table.
+#[derive(Default)]
+enum Transitions {
+    #[default]
+    None,
+    One((PropKey, u8), ShapeId),
+    Many(Box<FastMap<(PropKey, u8), ShapeId>>),
+}
+
+impl Transitions {
+    fn get(&self, k: (PropKey, u8)) -> Option<ShapeId> {
+        match self {
+            Transitions::One(key, id) if *key == k => Some(*id),
+            Transitions::Many(m) => m.get(&k).copied(),
+            _ => None,
+        }
+    }
+
+    fn insert(&mut self, k: (PropKey, u8), id: ShapeId) {
+        match self {
+            Transitions::None => *self = Transitions::One(k, id),
+            Transitions::One(key, old) => *self = Transitions::Many(Box::new([(*key, *old), (k, id)].into_iter().collect())),
+            Transitions::Many(m) => {
+                m.insert(k, id);
+            }
+        }
+    }
+
+    fn remove(&mut self, k: (PropKey, u8)) {
+        match self {
+            Transitions::One(key, _) if *key == k => *self = Transitions::None,
+            Transitions::Many(m) => {
+                m.remove(&k);
+                if m.is_empty() {
+                    *self = Transitions::None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub struct Shape {
     pub parent: Option<ShapeId>,
     pub proto: Value,
@@ -723,9 +765,9 @@ pub struct Shape {
     pub slot_count: u32,
     /// The number of properties.
     pub len: u32,
-    transitions: FastMap<(PropKey, u8), ShapeId>,
-    /// The lookup table that is built when there are more than 8 properties.
-    table: Option<FastMap<PropKey, (u32, u8)>>,
+    transitions: Transitions,
+    /// The lookup table of the properties (see `TABLE_STEP`).
+    table: Option<Box<FastMap<PropKey, (u32, u8)>>>,
     pub dict: Option<Box<Dict>>,
     /// An inline cache holds this dictionary shape. A property that is removed or changed starts a new epoch.
     pub(crate) ic_cached: bool,
@@ -736,14 +778,14 @@ pub struct Shape {
 impl Shape {
     /// The value in the place of a shape that a collection freed.
     fn free() -> Shape {
-        Shape { parent: None, proto: Value::NULL, key: PropKey::Index(0), flags: 0, slot: 0, slot_count: 0, len: 0, transitions: FastMap::default(), table: None, dict: None, ic_cached: false, has_index: false }
+        Shape { parent: None, proto: Value::NULL, key: PropKey::Index(0), flags: 0, slot: 0, slot_count: 0, len: 0, transitions: Transitions::None, table: None, dict: None, ic_cached: false, has_index: false }
     }
 }
 
-/// The bytes of a shape in the count: the shape, an estimate for its entry in the transitions of its parent,
-/// and its lookup table. The dictionary of a dictionary shape counts for its object.
+/// The bytes of a shape in the count: the shape, and its lookup table. The entry in the table of the transitions
+/// of its parent is in the count of the shape if the parent had a transition before (`SHAPE_ENTRY`). The dictionary of a dictionary shape counts for its object.
 fn shape_bytes(s: &Shape) -> usize {
-    std::mem::size_of::<Shape>() + 2 * TABLE_ENTRY + s.table.as_ref().map_or(0, |t| t.capacity() * TABLE_ENTRY)
+    std::mem::size_of::<Shape>() + s.table.as_ref().map_or(0, |t| t.capacity() * TABLE_ENTRY)
 }
 
 /// The bytes of the name of a script in the count: the text, the counters of the `Rc`, and the entry of
@@ -752,7 +794,11 @@ fn name_bytes(n: &str) -> usize {
     n.len() + 16 + 24
 }
 
-const TABLE_MIN: u32 = 8;
+/// Each shape whose number of properties is a multiple of this number has a lookup table. A lookup in another shape
+/// reads its last properties one by one, then the table of the nearest parent that has one. A table in each shape
+/// needed eight times the memory: the prototype objects of a realm have many properties, and each step of their
+/// construction is a shape.
+const TABLE_STEP: u32 = 8;
 pub(crate) const DICT_MIN: u32 = 64;
 /// The smallest length of a rope. A shorter result of a concatenation is a copy.
 const ROPE_MIN: usize = 24;
@@ -766,6 +812,10 @@ pub const IC_ERA: u32 = 1 << 31;
 const SHAPE_GUEST: u8 = 1;
 /// A bit of `Heap::shape_info`: the id of the shape is in `Heap::free_shapes`.
 const SHAPE_FREE: u8 = 2;
+/// A bit of `Heap::shape_info`: the shape is not the first transition of its parent, and the count has
+/// `ENTRY_BYTES` for its entry in the table (`Transitions::Many`).
+const SHAPE_ENTRY: u8 = 4;
+const ENTRY_BYTES: usize = 2 * TABLE_ENTRY;
 
 /// The guest account of a heap. Each realm is a realm of the host account or of the guest account
 /// (`Heap::set_realm_guest`), and the realms of the guest account together hold at most `part` bytes.
@@ -814,7 +864,7 @@ pub struct Heap {
     free_dicts: Vec<ShapeId>,
     /// The ids of the shapes that a full collection freed (`sweep_shapes`). `push_shape` uses them again.
     free_shapes: Vec<ShapeId>,
-    /// For each shape: the bits `SHAPE_GUEST` and `SHAPE_FREE`.
+    /// For each shape: the bits `SHAPE_GUEST`, `SHAPE_FREE`, and `SHAPE_ENTRY`.
     shape_info: Vec<u8>,
     /// The names of the scripts (`Heap::script_name`), with `true` if the guest account made the name.
     script_names: HashMap<Rc<str>, bool>,
@@ -855,7 +905,7 @@ pub struct Heap {
     /// The accounts of the heap (docs/js-engine-design.md, section 2b, "The guest part").
     guest: Guest,
     /// The bytes of the code that lives: the functions that the compiler made, and the source text of each
-    /// compilation (`bytecode::CodeBytes`).
+    /// compilation (`bytecode::CodeCounters`).
     pub(crate) code_bytes: Rc<Cell<usize>>,
     /// With a heap limit: the value of `bytes` at which a collection is due (`tune`). `usize::MAX` without.
     soft: Cell<usize>,
@@ -1214,11 +1264,6 @@ impl Heap {
         }
     }
 
-    /// A counter for `bytes` bytes of code that the current realm compiled (`bytecode::CodeBytes`).
-    pub(crate) fn count_code(&self, bytes: usize) -> crate::bytecode::CodeBytes {
-        crate::bytecode::CodeBytes::new(&self.code_bytes, self.guest.current.then_some(&self.guest.code), bytes)
-    }
-
     /// The bytes that the heap holds now (see `bytes`).
     #[inline]
     pub fn bytes(&self) -> usize {
@@ -1387,6 +1432,8 @@ impl Heap {
             kept: FastMap::default(),
             char_strs: Vec::new(),
         };
+        // The name of many functions.
+        heap.atom("");
         for c in 0..128 {
             let a = heap.atom_u16(&[c]);
             heap.char_strs.push(heap.atom_value(a));
@@ -1488,9 +1535,12 @@ impl Heap {
         self.atoms.insert(data, a);
         a
     }
-    /// The origin of the source text that the compiler compiles now (see `origin`).
-    pub fn new_origin(&self) -> Rc<crate::bytecode::Origin> {
-        Rc::new(crate::bytecode::Origin::new(self.origin.0, self.origin.1, self.origin.2))
+    /// The origin of the source text that the compiler compiles now (see `referrer` and `origin`). The text and
+    /// the functions count for the account that is current.
+    pub fn new_origin(&self, source: crate::bytecode::SourceText) -> Rc<crate::bytecode::Origin> {
+        self.charge(source.heap_bytes());
+        let counters = crate::bytecode::CodeCounters { all: self.code_bytes.clone(), guest: self.guest.current.then(|| self.guest.code.clone()) };
+        Rc::new(crate::bytecode::Origin::new(source, self.referrer.clone(), self.origin, counters))
     }
     pub fn atom(&mut self, s: &str) -> Atom {
         let mut buf = [0u16; ASCII_BUF];
@@ -1499,6 +1549,15 @@ impl Heap {
         }
         let v: Vec<u16> = s.encode_utf16().collect();
         self.atom_u16(&v)
+    }
+    /// The string `s`: the string of the interned name if there is one, else a new string. The functions of each
+    /// realm have the same names. A script can select the name of a function, so this does not intern it.
+    pub(crate) fn name_value(&mut self, s: &str) -> Value {
+        let mut buf = [0u16; ASCII_BUF];
+        match ascii_units(s, &mut buf).and_then(|units| self.atoms.get(units)) {
+            Some(a) => self.atom_value(*a),
+            None => self.str_from(s),
+        }
     }
     /// The string value for a property name. It stays alive and is not collected.
     #[inline]
@@ -1600,7 +1659,7 @@ impl Heap {
             slot: 0,
             slot_count: 0,
             len: 0,
-            transitions: FastMap::default(),
+            transitions: Transitions::None,
             table: None,
             dict: None,
             ic_cached: false,
@@ -1675,7 +1734,7 @@ impl Heap {
             }
             let id = ShapeId(i as u32);
             let s = std::mem::replace(&mut self.shapes[i], Shape::free());
-            let bytes = shape_bytes(&s);
+            let bytes = shape_bytes(&s) + if self.shape_info[i] & SHAPE_ENTRY != 0 { ENTRY_BYTES } else { 0 };
             self.fixed_bytes -= bytes;
             if self.shape_info[i] & SHAPE_GUEST != 0 {
                 self.guest.fixed -= bytes;
@@ -1688,7 +1747,7 @@ impl Heap {
             freed = true;
             match s.parent {
                 Some(p) if seen[p.0 as usize] => {
-                    self.shapes[p.0 as usize].transitions.remove(&(s.key, s.flags));
+                    self.shapes[p.0 as usize].transitions.remove((s.key, s.flags));
                 }
                 Some(_) => {}
                 None => {
@@ -1753,31 +1812,27 @@ impl Heap {
     }
 
     pub(crate) fn shape_add(&mut self, id: ShapeId, key: PropKey, flags: u8) -> ShapeId {
-        if let Some(n) = self.shape(id).transitions.get(&(key, flags)) {
-            return *n;
+        if let Some(n) = self.shape(id).transitions.get((key, flags)) {
+            return n;
         }
         let parent = self.shape(id);
         let slot = parent.slot_count;
         let len = parent.len + 1;
         let width = if flags & ACCESSOR != 0 { 2 } else { 1 };
-        let table = if len >= TABLE_MIN {
-            let mut t = match &parent.table {
-                Some(t) => t.clone(),
-                None => {
-                    let mut t = FastMap::default();
-                    let mut s = parent;
-                    while s.len > 0 {
-                        t.insert(s.key, (s.slot, s.flags));
-                        s = self.shape(s.parent.unwrap());
-                    }
-                    t
-                }
-            };
+        let table = len.is_multiple_of(TABLE_STEP).then(|| {
+            let mut t = FastMap::with_capacity_and_hasher(len as usize, Default::default());
             t.insert(key, (slot, flags));
-            Some(t)
-        } else {
-            None
-        };
+            let mut s = parent;
+            while s.len > 0 {
+                if let Some(old) = &s.table {
+                    t.extend(old.iter());
+                    break;
+                }
+                t.insert(s.key, (s.slot, s.flags));
+                s = self.shape(s.parent.unwrap());
+            }
+            Box::new(t)
+        });
         let proto = parent.proto;
         let has_index = parent.has_index || matches!(key, PropKey::Index(_));
         let new = self.push_shape(Shape {
@@ -1788,12 +1843,16 @@ impl Heap {
             slot,
             slot_count: slot + width,
             len,
-            transitions: FastMap::default(),
+            transitions: Transitions::None,
             table,
             dict: None,
             ic_cached: false,
             has_index,
         });
+        if !matches!(self.shape(id).transitions, Transitions::None) {
+            self.charge_fixed(ENTRY_BYTES);
+            self.shape_info[new.0 as usize] |= SHAPE_ENTRY;
+        }
         self.shapes[id.0 as usize].transitions.insert((key, flags), new);
         new
     }
@@ -1823,7 +1882,7 @@ impl Heap {
             slot: 0,
             slot_count,
             len,
-            transitions: FastMap::default(),
+            transitions: Transitions::None,
             table: None,
             dict: Some(Box::new(Dict { table, order })),
             ic_cached: false,
@@ -1851,6 +1910,16 @@ impl Heap {
         };
         self.count(2, Arena::<Object>::SLOT, payload);
         ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, marks: 0, kind, private: Vec::new() }))
+    }
+    /// A new function object with space for `props` property values. A function has few properties at its start,
+    /// and a block that grows has space for four.
+    pub(crate) fn alloc_function(&mut self, proto: Value, kind: ObjectKind, props: usize) -> ObjId {
+        let f = self.alloc_object(proto, kind);
+        let slots = &mut self.obj_mut(f).slots;
+        slots.reserve_exact(props);
+        let bytes = slots.capacity() * 8;
+        self.charge(bytes);
+        f
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
@@ -1949,7 +2018,7 @@ impl Heap {
         let copy_sid = match dict {
             Some(dict) => {
                 self.charge(dict.bytes());
-                let copy = Shape { parent: None, proto, key: PropKey::Index(0), flags: 0, slot: 0, slot_count, len, transitions: FastMap::default(), table: None, dict: Some(dict), ic_cached: false, has_index };
+                let copy = Shape { parent: None, proto, key: PropKey::Index(0), flags: 0, slot: 0, slot_count, len, transitions: Transitions::None, table: None, dict: Some(dict), ic_cached: false, has_index };
                 match self.free_dicts.pop() {
                     Some(id) => {
                         self.shapes[id.0 as usize] = copy;
@@ -2452,7 +2521,7 @@ impl Heap {
 
     /// The bytes of the heap by part (`Vm::heap_parts`). `held` is the code that no function object needs to hold.
     pub(crate) fn parts(&self, held: &[Rc<crate::bytecode::FunctionProto>]) -> HeapParts {
-        use crate::bytecode::{FunctionProto, Instr};
+        use crate::bytecode::FunctionProto;
         use std::mem::size_of;
         let mut p = HeapParts { total: self.bytes.get(), ..HeapParts::default() };
         let mut work: Vec<Rc<FunctionProto>> = held.to_vec();
@@ -2475,9 +2544,9 @@ impl Heap {
                 continue;
             }
             if sources.insert(Rc::as_ptr(&f.origin)) {
-                p.source += if let crate::bytecode::SourceText::Heap(s) = &f.source { s.len() } else { 0 };
+                p.source += f.origin.source.heap_bytes();
             }
-            let (code, caches) = (f.code.capacity() * size_of::<Instr>(), f.caches.len() * size_of::<crate::ic::IcEntry>());
+            let (code, caches) = (std::mem::size_of_val(&f.code[..]), f.caches.len() * size_of::<crate::ic::IcEntry>());
             p.code += code;
             p.caches += caches;
             p.positions += f.positions.len();
@@ -2488,7 +2557,7 @@ impl Heap {
         }
         for (s, info) in self.shapes.iter().zip(&self.shape_info) {
             if info & SHAPE_FREE == 0 {
-                p.shapes += shape_bytes(s);
+                p.shapes += shape_bytes(s) + if info & SHAPE_ENTRY != 0 { ENTRY_BYTES } else { 0 };
             }
         }
         for i in 0..self.strings.len as u32 {
