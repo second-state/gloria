@@ -115,17 +115,13 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
         let before = input.state();
         let color_start = match input.next_including_whitespace_and_comments() {
             Ok(Token::Hash(_) | Token::IDHash(_)) => true,
+            Ok(Token::Function(name)) if ["color-mix", "light-dark", "contrast-color"].iter().any(|n| name.eq_ignore_ascii_case(n)) => true,
             Ok(Token::Function(name)) => ["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color"].iter().any(|n| name.eq_ignore_ascii_case(n)),
             _ => false,
         };
         input.reset(&before);
         if color_start {
-            let text = match input.try_parse(parse_color) {
-                Ok(CssColor::Rgba(c)) => Some(super::color::legacy_text(c)),
-                Ok(CssColor::Abs(c)) => Some(c.text()),
-                _ => None,
-            };
-            if let Some(text) = text {
+            if let Ok(text) = input.try_parse(|i| super::color::color_words(i, 0)) {
                 if space {
                     out.push(' ');
                 }
@@ -201,7 +197,11 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
                 // The arguments of `repeat()` are tracks. The others have the unit of the function.
                 let zero = if lower == "repeat" { rules.zero } else { zero_of(&lower) };
                 let mut inner = String::new();
-                write_block(input, Rules { zero, ..rules }, &mut inner);
+                if lower == "calc-size" {
+                    inner = size_function(input).unwrap_or_default();
+                } else {
+                    write_block(input, Rules { zero, ..rules }, &mut inner);
+                }
                 out.push_str(&function_text(&lower, inner));
             }
             Token::ParenthesisBlock => {
@@ -221,6 +221,21 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
             }
         }
     }
+}
+
+/// The arguments of `calc-size()`.
+fn size_function(input: &mut Parser) -> Result<String, ()> {
+    let arguments = |i: &mut Parser| -> Result<String, ()> {
+        let mut basis = String::new();
+        let rules = Rules { zero: Zero::Px, names: false };
+        let _: Result<(), cssparser::ParseError<()>> = i.parse_until_before(cssparser::Delimiter::Comma, |i| {
+            write_tokens(i, rules, &mut basis);
+            Ok(())
+        });
+        i.expect_comma().map_err(|_| ())?;
+        Ok(format!("{basis}, {}", super::math::size_text(i)?))
+    };
+    input.parse_nested_block(|i| arguments(i).map_err(|()| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
 }
 
 fn write_block(input: &mut Parser, rules: Rules, out: &mut String) {
@@ -308,7 +323,7 @@ fn gradient_words(name: &str, inner: &str) -> String {
     let place = |at: Option<usize>| at.map(|i| position_words(&others[i + 1..].join(" "))).filter(|p| p != "center center" && p != "50% 50%");
     let is_config = space.is_some()
         || match name {
-            "linear-gradient" => others.first() == Some(&"to") || super::values::angle_of_text(first).is_some() || *first == "0",
+            "linear-gradient" => others.first() == Some(&"to") || super::values::angle_of_text(first).is_some() || *first == "0px",
             "radial-gradient" => {
                 let shape = |w: &&str| matches!(*w, "circle" | "ellipse" | "at" | "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner");
                 others.first().is_some_and(shape) || others.first().is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '.') || w.split_once('(').is_some_and(|(n, _)| super::math::is_math(n)))
@@ -322,7 +337,7 @@ fn gradient_words(name: &str, inner: &str) -> String {
                 ["to", a @ ("top" | "bottom"), b] => config.push(format!("to {b} {a}")),
                 [angle] if angle != "to" => match super::values::angle_of_text(angle) {
                     Some(180.0) => {}
-                    _ => config.push(if angle == "0" { "0deg".to_string() } else { angle.to_string() }),
+                    _ => config.push(if angle == "0px" { "0deg".to_string() } else { angle.to_string() }),
                 },
                 _ => config.push(others.join(" ")),
             },
@@ -412,6 +427,9 @@ fn components(text: &str) -> Vec<&str> {
 
 /// The text of one specified value (or of one item of a list) from its text in the source.
 fn specified(syn: Syn, value: &Sv, source: &str) -> String {
+    if matches!(syn, Syn::TouchAction) && source.trim_ascii().eq_ignore_ascii_case("manipulation") {
+        return "manipulation".to_string();
+    }
     // A value with one form only: its text does not depend on the source.
     if let Some(text) = plain_text(value) {
         return text;
@@ -462,6 +480,7 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
                 _ => parts.join(" "),
             }
         }
+        Syn::Rotate if text == "none" => text,
         Syn::Rotate => {
             let parts = components(&text);
             let angle = parts.iter().find(|p| super::values::angle_of_text(p).is_some() || p.contains('(')).copied().unwrap_or("");
@@ -619,6 +638,7 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Families(list) => families_text(list),
         Sv::TouchAction(bits) => TouchAction(*bits).words(),
+        Sv::Oblique(angle) if *angle == 0.0 => "normal".to_string(),
         Sv::Quotes(pairs) => quotes_text(pairs),
         Sv::Anchor(value) => value.text(),
         Sv::Align(a) if a.kind == AlignKind::Start => a.text(),
@@ -787,17 +807,20 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             let initial = match name {
                 "outline" => "none",
                 "column-rule" => "medium",
+                _ if name.contains("-inline-") || name.contains("-block-") => "none",
                 _ => "",
             };
             match current {
                 Some(_) if name == "column-rule" && style == "none" => format!("{width} {color}"),
                 Some(_) => format!("{width} {style} {color}"),
-                None => join(&[(width, "medium"), (style, "none"), (color, "currentcolor")], initial),
+                // `border: none` has no text: the longhands have it.
+                None => Some(join(&[(width, "medium"), (style, "none"), (color, "currentcolor")], initial)).filter(|t| !t.is_empty())?,
             }
         }
         "marker" => return v.iter().all(|m| *m == v[0]).then(|| v[0].to_string()),
         "background" | "mask" => return Some(layers(v, name == "mask", current.is_some())),
         "border-image" if current.is_some() && v[0] == "none" || v.iter().zip(BORDER_IMAGE_INITIAL).all(|(v, i)| *v == i.1) => "none".to_string(),
+        "border-image" if current.is_none() && v[1..].iter().zip(&BORDER_IMAGE_INITIAL[1..]).all(|(v, i)| *v == i.1) => v[0].to_string(),
         "border-image" => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
         "font" => {
             let (style, weight, size, line_height, family, caps) = (v[0], v[1], v[2], v[3], v[4], v[6]);
@@ -1254,14 +1277,17 @@ fn quotes_text(pairs: &[(String, String)]) -> String {
     pairs.iter().map(|(a, b)| format!("{} {}", quoted(a), quoted(b))).collect::<Vec<_>>().join(" ")
 }
 
-fn content_list_text(list: &[ContentItem], url: &dyn Fn(&str) -> String) -> String {
+pub(crate) fn content_list_text(list: &[ContentItem], url: &dyn Fn(&str) -> String) -> String {
     // `decimal` is the style of a counter without a style.
     let style = |s: &CounterStyle| match style_text(s) {
         s if s == "decimal" => String::new(),
         s => format!(", {s}"),
     };
+    let mut alt = false;
     list.iter()
         .map(|item| match item {
+            ContentItem::Alt(s) if std::mem::replace(&mut alt, true) => quoted(s),
+            ContentItem::Alt(s) => format!("/ {}", quoted(s)),
             ContentItem::Text(s) => quoted(s),
             ContentItem::Attr(name, fallback) if fallback.is_empty() => format!("attr({})", ident(name)),
             ContentItem::Attr(name, fallback) => format!("attr({}, {})", ident(name), quoted(fallback)),
@@ -1398,7 +1424,56 @@ impl Computed<'_> {
         }
     }
 
+    /// The old syntax of a gradient. It names the start side, and its angle grows counter-clockwise from the right.
+    fn webkit_gradient(&self, g: &Gradient) -> String {
+        let mut parts = Vec::new();
+        let name = match &g.kind {
+            GradientKind::Linear(GradientAngle::Degrees(180.0)) => {
+                parts.push("top".to_string());
+                "linear-gradient"
+            }
+            GradientKind::Linear(GradientAngle::Degrees(a)) => {
+                parts.push(format!("{}deg", number(90.0 - a)));
+                "linear-gradient"
+            }
+            GradientKind::Linear(GradientAngle::Corner(x, y)) => {
+                let x = if *x < 0.0 { "right" } else if *x > 0.0 { "left" } else { "" };
+                let y = if *y < 0.0 { "bottom" } else if *y > 0.0 { "top" } else { "" };
+                parts.push([x, y].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+                "linear-gradient"
+            }
+            GradientKind::Radial { ellipse, size, at } => {
+                if *at != [Len::Pct(0.5), Len::Pct(0.5)] || *size != RadialSize::FarthestCorner || !ellipse {
+                    parts.push(self.at(at));
+                }
+                match size {
+                    RadialSize::Ellipse(x, y) => parts.push(format!("{} {}", self.len(x), self.len(y))),
+                    RadialSize::FarthestCorner if *ellipse => {}
+                    size => {
+                        let size = if *size == RadialSize::FarthestCorner { "cover".to_string() } else { kw(size) };
+                        parts.push(format!("{} {size}", if *ellipse { "ellipse" } else { "circle" }));
+                    }
+                }
+                "radial-gradient"
+            }
+            GradientKind::Conic { .. } => "conic-gradient",
+        };
+        parts.extend(self.stops(g));
+        format!("-webkit-{}{name}({})", if g.repeating { "repeating-" } else { "" }, parts.join(", "))
+    }
+
+    fn stops<'b>(&'b self, g: &'b Gradient) -> impl Iterator<Item = String> + 'b {
+        g.stops.iter().map(|stop| match stop {
+            GradientStop::Color(c, None) => (self.color)(c),
+            GradientStop::Color(c, Some(l)) => format!("{} {}", (self.color)(c), self.len(l)),
+            GradientStop::Hint(l) => self.len(l),
+        })
+    }
+
     fn gradient(&self, g: &Gradient) -> String {
+        if g.webkit {
+            return self.webkit_gradient(g);
+        }
         let mut parts = Vec::new();
         let center = |at: &[Len; 2]| *at == [Len::Pct(0.5), Len::Pct(0.5)];
         let name = match &g.kind {
@@ -1452,11 +1527,17 @@ impl Computed<'_> {
                 "conic-gradient"
             }
         };
-        parts.extend(g.stops.iter().map(|stop| match stop {
-            GradientStop::Color(c, None) => (self.color)(c),
-            GradientStop::Color(c, Some(l)) => format!("{} {}", (self.color)(c), self.len(l)),
-            GradientStop::Hint(l) => self.len(l),
-        }));
+        if let Some(method) = g.method.filter(|m| *m != super::color::Interpolation::SRGB) {
+            let has_config = match &g.kind {
+                GradientKind::Linear(a) => !matches!(a, GradientAngle::Degrees(180.0)) && *a != GradientAngle::Corner(0.0, 1.0),
+                _ => !parts.is_empty(),
+            };
+            match parts.first_mut().filter(|_| has_config) {
+                Some(config) => *config = format!("{config} {}", method.text()),
+                None => parts.push(method.text()),
+            }
+        }
+        parts.extend(self.stops(g));
         format!("{}{name}({})", if g.repeating { "repeating-" } else { "" }, parts.join(", "))
     }
 

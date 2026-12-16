@@ -141,7 +141,7 @@ impl TextEmphasisStyle {
     /// The shape that the style shows in a writing mode.
     pub fn used_shape(shape: Option<EmphasisShape>, writing_mode: WritingMode) -> EmphasisShape {
         let vertical = matches!(writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr);
-        shape.unwrap_or(if vertical { EmphasisShape::Sesame } else { EmphasisShape::Circle })
+        shape.unwrap_or(if vertical { EmphasisShape::Sesame } else { EmphasisShape::Dot })
     }
 }
 
@@ -733,7 +733,9 @@ impl FromSv for Size {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Size> {
         match sv {
             Sv::Kw(s) => match s.as_str() {
-                "auto" | "none" | "content" => Some(Size::Auto),
+                "auto" | "none" => Some(Size::Auto),
+                // The content gives the base size of a flex item, not its `width`.
+                "content" => Some(Size::MaxContent),
                 "min-content" | "-webkit-min-content" => Some(Size::MinContent),
                 "max-content" | "-webkit-max-content" => Some(Size::MaxContent),
                 "fit-content"
@@ -963,6 +965,10 @@ pub struct Gradient {
     pub kind: GradientKind,
     pub stops: Vec<GradientStop>,
     pub repeating: bool,
+    /// The interpolation that the gradient names. Without one it is sRGB, or Oklab if a color has not an old form.
+    pub method: Option<crate::css::color::Interpolation>,
+    /// The old syntax: `-webkit-linear-gradient()` and `-webkit-radial-gradient()`.
+    pub webkit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1566,6 +1572,8 @@ pub enum ContentItem {
     NoCloseQuote,
     /// `url()`: an image.
     Image(String),
+    /// A text for speech, after the `/`. The page does not show it.
+    Alt(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3044,6 +3052,28 @@ impl ComputedStyle {
     pub fn scrolls(&self) -> bool {
         let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
         scrolls(self.overflow_x) || scrolls(self.overflow_y)
+    }
+
+    /// Gives a border, an outline, and a column rule a width of whole device pixels, and at least one (CSS Backgrounds 3,
+    /// section 4.3, "snap a length as a border width").
+    pub(crate) fn snap_lines(&mut self, ratio: f32) {
+        let snap = |w: f32| {
+            let pixels = w * ratio;
+            if pixels <= 0.0 || pixels.fract() == 0.0 { w } else { pixels.floor().max(1.0) / ratio }
+        };
+        for width in [&mut self.border_top_width, &mut self.border_right_width, &mut self.border_bottom_width, &mut self.border_left_width] {
+            *width = snap(*width);
+        }
+        // A write to a group copies it.
+        if snap(self.outline_width) != self.outline_width {
+            self.outline_width = snap(self.outline_width);
+        }
+        if self.outline_offset.fract() != 0.0 {
+            self.outline_offset = self.outline_offset.trunc();
+        }
+        if snap(self.column_rule_width) != self.column_rule_width {
+            self.column_rule_width = snap(self.column_rule_width);
+        }
     }
 
     /// `overflow: visible` is `auto` if the other axis scrolls (CSS Overflow 3, section 3.1).

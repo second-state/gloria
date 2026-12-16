@@ -1,5 +1,6 @@
 //! The properties: the table of longhands, the parsers of their values, and the expansion of shorthands.
 
+use super::color::Interpolation;
 use super::grid;
 use super::values::*;
 use super::vars::VarText;
@@ -1396,6 +1397,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "x-large",
                 "xx-large",
                 "xxx-large",
+                "-webkit-xxx-large",
                 "smaller",
                 "larger",
             ],
@@ -1423,10 +1425,8 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::Cursor => {
             // The images come first, each with the point that the user points with. A keyword is at the end.
             let mut list = Vec::new();
-            while let Ok(image) = input.try_parse(parse_image) {
-                if !matches!(image, BgImage::Url(_) | BgImage::Set(_)) {
-                    return Err(());
-                }
+            let image = |i: &mut Parser| parse_image(i).and_then(|image| if matches!(image, BgImage::Url(_) | BgImage::Set(_)) { Ok(image) } else { Err(()) });
+            while let Ok(image) = input.try_parse(image) {
                 list.push(Sv::Image(image));
                 if input.try_parse(parse_number).is_ok() {
                     parse_number(input)?;
@@ -2021,14 +2021,11 @@ fn parse_content(input: &mut Parser) -> PR<Vec<ContentItem>> {
     if items.is_empty() {
         return Err(());
     }
-    // The text for speech after `/` is read and dropped.
+    // The text for speech.
     if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-        let mut any = false;
-        while input.try_parse(|i| i.expect_string_cloned()).is_ok() {
-            any = true;
-        }
-        if !any {
-            return Err(());
+        items.push(ContentItem::Alt(input.expect_string_cloned().map_err(|_| ())?.to_string()));
+        while let Ok(text) = input.try_parse(|i| i.expect_string_cloned()) {
+            items.push(ContentItem::Alt(text.to_string()));
         }
     }
     Ok(items)
@@ -2143,25 +2140,28 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
             .parse_nested_block(|i| parse_image_set(i).map_err(|_| i.new_custom_error::<(), ()>(())))
             .map_err(|_| ());
     }
-    let (base, repeating) = match name.strip_prefix("repeating-") {
-        Some(rest) => (rest, true),
-        None => (name.as_str(), false),
-    };
-    type Parts = (GradientKind, Vec<GradientStop>);
-    let parse: fn(&mut Parser) -> PR<Parts> = match base {
-        "linear-gradient" => |i| Ok((parse_linear_direction(i, false)?, parse_stops(i, false)?)),
-        "-webkit-linear-gradient" if !repeating => |i| Ok((parse_linear_direction(i, true)?, parse_stops(i, false)?)),
-        "radial-gradient" => |i| Ok((parse_radial_shape(i)?, parse_stops(i, false)?)),
-        "conic-gradient" => |i| Ok((parse_conic_shape(i)?, parse_stops(i, true)?)),
+    let (webkit, name) = name.strip_prefix("-webkit-").map_or((false, name.as_str()), |rest| (true, rest));
+    let (repeating, base) = name.strip_prefix("repeating-").map_or((false, name), |rest| (true, rest));
+    let parse: fn(&mut Parser, &mut Option<Interpolation>) -> PR<GradientKind> = match (base, webkit) {
+        ("linear-gradient", false) => |i, m| parse_linear_direction(i, m, false),
+        ("linear-gradient", true) => |i, m| parse_linear_direction(i, m, true),
+        ("radial-gradient", false) => parse_radial_shape,
+        ("radial-gradient", true) => |i, _| parse_webkit_radial(i),
+        ("conic-gradient", false) => parse_conic_shape,
         _ => return Err(()),
     };
+    let conic = base == "conic-gradient";
     input
         .parse_nested_block(|i| {
-            let r = parse(i).and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
+            let mut method = None;
+            let r = parse(i, &mut method).and_then(|kind| {
+                let stops = parse_stops(i, conic, webkit)?;
+                i.expect_exhausted().map(|_| Gradient { kind, stops, repeating, method, webkit }).map_err(|_| ())
+            });
             r.map_err(|_| i.new_custom_error::<(), ()>(()))
         })
         .map_err(|_| ())
-        .map(|(kind, stops)| BgImage::Gradient(Rc::new(Gradient { kind, stops, repeating })))
+        .map(|g| BgImage::Gradient(Rc::new(g)))
 }
 
 /// Parses the options of `image-set()`. An option is an image or a string, with a resolution and a type.
@@ -2211,7 +2211,8 @@ fn parse_resolution(input: &mut Parser) -> PR<f32> {
 }
 
 /// Parses the shape, the size, and the center of a radial gradient, with the comma after them.
-fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
+fn parse_radial_shape(input: &mut Parser, method: &mut Option<Interpolation>) -> PR<GradientKind> {
+    *method = input.try_parse(Interpolation::parse).ok();
     let mut ellipse: Option<bool> = None;
     let mut extent: Option<RadialSize> = None;
     let mut lengths: Vec<Len> = Vec::new();
@@ -2246,7 +2247,10 @@ fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
         i.expect_ident_matching("at").map_err(|_| ())?;
         parse_position(i, 4)
     });
-    let any = ellipse.is_some() || extent.is_some() || !lengths.is_empty() || at.is_ok();
+    if method.is_none() {
+        *method = input.try_parse(Interpolation::parse).ok();
+    }
+    let any = ellipse.is_some() || extent.is_some() || !lengths.is_empty() || at.is_ok() || method.is_some();
     let size = match (lengths.len(), ellipse) {
         // One length is the radius of a circle. A percentage has no base there.
         (1, Some(true)) => return Err(()),
@@ -2267,17 +2271,63 @@ fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
     Ok(GradientKind::Radial { ellipse, size, at: [x, y] })
 }
 
+/// Parses the old syntax of a radial gradient, with the commas: `[<position>,]? [<shape> || <size>,]?`.
+fn parse_webkit_radial(input: &mut Parser) -> PR<GradientKind> {
+    let at = input.try_parse(|i| {
+        let at = parse_position(i, 2)?;
+        i.expect_comma().map(|_| at).map_err(|_| ())
+    });
+    let shape = input.try_parse(|i| -> PR<(bool, RadialSize)> {
+        if let Ok(x) = i.try_parse(|i| parse_len_nonneg(i, true)) {
+            let y = parse_len_nonneg(i, true)?;
+            i.expect_comma().map_err(|_| ())?;
+            return Ok((true, RadialSize::Ellipse(x, y)));
+        }
+        let (mut ellipse, mut size) = (None, None);
+        while let Ok(word) = ident_in(i, |_| true) {
+            match word.as_str() {
+                "circle" | "ellipse" if ellipse.is_none() => ellipse = Some(word == "ellipse"),
+                "closest-side" | "contain" if size.is_none() => size = Some(RadialSize::ClosestSide),
+                "farthest-side" if size.is_none() => size = Some(RadialSize::FarthestSide),
+                "closest-corner" if size.is_none() => size = Some(RadialSize::ClosestCorner),
+                "farthest-corner" | "cover" if size.is_none() => size = Some(RadialSize::FarthestCorner),
+                _ => return Err(()),
+            }
+        }
+        if ellipse.is_none() && size.is_none() {
+            return Err(());
+        }
+        i.expect_comma().map_err(|_| ())?;
+        Ok((ellipse.unwrap_or(true), size.unwrap_or(RadialSize::FarthestCorner)))
+    });
+    let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
+    let (ellipse, size) = shape.unwrap_or((true, RadialSize::FarthestCorner));
+    Ok(GradientKind::Radial { ellipse, size, at: [x, y] })
+}
+
+/// Parses an angle. A zero of a gradient has no unit.
+fn angle_or_zero(input: &mut Parser) -> PR<f32> {
+    input.try_parse(parse_angle).or_else(|()| match input.next() {
+        Ok(cssparser::Token::Number { value: 0.0, .. }) => Ok(0.0),
+        _ => Err(()),
+    })
+}
+
 /// Parses the start angle and the center of a conic gradient, with the comma after them.
-fn parse_conic_shape(input: &mut Parser) -> PR<GradientKind> {
+fn parse_conic_shape(input: &mut Parser, method: &mut Option<Interpolation>) -> PR<GradientKind> {
+    *method = input.try_parse(Interpolation::parse).ok();
     let from = input.try_parse(|i| {
         i.expect_ident_matching("from").map_err(|_| ())?;
-        parse_angle(i)
+        angle_or_zero(i)
     });
     let at = input.try_parse(|i| {
         i.expect_ident_matching("at").map_err(|_| ())?;
         parse_position(i, 4)
     });
-    if from.is_ok() || at.is_ok() {
+    if method.is_none() {
+        *method = input.try_parse(Interpolation::parse).ok();
+    }
+    if from.is_ok() || at.is_ok() || method.is_some() {
         input.expect_comma().map_err(|_| ())?;
     }
     let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
@@ -2286,7 +2336,7 @@ fn parse_conic_shape(input: &mut Parser) -> PR<GradientKind> {
 
 /// Parses the list of the stops of a gradient: colors with zero, one, or two positions, and color hints.
 /// The position of a stop of a conic gradient is an angle or a percentage; the result is a part of one turn.
-fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
+fn parse_stops(input: &mut Parser, conic: bool, webkit: bool) -> PR<Vec<GradientStop>> {
     let position = |i: &mut Parser| -> PR<Len> {
         if !conic {
             return parse_len(i, true, false);
@@ -2294,7 +2344,7 @@ fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
         if let Ok(p) = i.try_parse(parse_percentage) {
             return Ok(Len::Pct(p));
         }
-        parse_angle(i).map(|degrees| Len::Pct(degrees / 360.0))
+        angle_or_zero(i).map(|degrees| Len::Pct(degrees / 360.0))
     };
     let mut stops = Vec::new();
     let mut colors = 0;
@@ -2322,17 +2372,19 @@ fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
             break;
         }
     }
-    if colors < 2 || !matches!(stops.last(), Some(GradientStop::Color(..))) {
+    if colors < if webkit { 2 } else { 1 } || !matches!(stops.last(), Some(GradientStop::Color(..))) {
         return Err(());
     }
     Ok(stops)
 }
 
 /// Parses the direction of a linear gradient, with the comma after it.
-fn parse_linear_direction(input: &mut Parser, legacy: bool) -> PR<GradientKind> {
+fn parse_linear_direction(input: &mut Parser, method: &mut Option<Interpolation>, legacy: bool) -> PR<GradientKind> {
+    let interpolation = |i: &mut Parser| if legacy { None } else { i.try_parse(Interpolation::parse).ok() };
+    *method = interpolation(input);
     let mut angle = GradientAngle::Degrees(180.0);
     let direction = input.try_parse(|i| -> PR<GradientAngle> {
-        if let Ok(a) = i.try_parse(parse_angle) {
+        if let Ok(a) = i.try_parse(angle_or_zero) {
             // In the old syntax, 0deg is right and the angle grows counter-clockwise.
             let a = if legacy { 90.0 - a } else { a };
             return Ok(GradientAngle::Degrees(a));
@@ -2361,8 +2413,11 @@ fn parse_linear_direction(input: &mut Parser, legacy: bool) -> PR<GradientKind> 
         }
         Ok(GradientAngle::Corner(x, y))
     });
-    if let Ok(d) = direction {
-        angle = d;
+    if method.is_none() {
+        *method = interpolation(input);
+    }
+    if direction.is_ok() || method.is_some() {
+        angle = direction.unwrap_or(angle);
         input.expect_comma().map_err(|_| ())?;
     }
     Ok(GradientKind::Linear(angle))
@@ -3054,6 +3109,11 @@ fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
                     found = true;
                     continue;
                 }
+                if item[DURATION].is_none() && ident_in(input, |s| s == "auto").is_ok() {
+                    item[DURATION] = Some(Sv::Num(AUTO_DURATION));
+                    found = true;
+                    continue;
+                }
             }
             for (at, prop) in ANIMATION.iter().enumerate() {
                 if at == DURATION || at == DELAY || item[at].is_some() {
@@ -3462,13 +3522,16 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 }
                 break;
             }
-            let size = parse_longhand(Syn::FontSize, input, false)?;
+            const SYSTEM: [&str; 6] = ["caption", "icon", "menu", "message-box", "small-caption", "status-bar"];
+            let none_before = style.is_none() && weight.is_none() && caps.is_none() && width.is_none();
+            let system = none_before && ident_in(input, |s| SYSTEM.contains(&s)).is_ok();
+            let size = if system { kwv("medium") } else { parse_longhand(Syn::FontSize, input, false)? };
             let line_height = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
                 parse_longhand(Syn::LineHeight, input, false)?
             } else {
                 kwv("normal")
             };
-            let family = parse_longhand(Syn::Families, input, false)?;
+            let family = if system { Sv::Families(vec!["system-ui".to_string()]) } else { parse_longhand(Syn::Families, input, false)? };
             out.push((P::FontStyle, style.unwrap_or(kwv("normal"))));
             out.push((P::FontWeight, weight.unwrap_or(kwv("normal"))));
             out.push((P::FontSize, size));

@@ -761,16 +761,12 @@ fn size(s: &Size) -> String {
         Size::Auto => "auto".to_string(),
         Size::FitContentFn(lp) => format!("fit-content({})", lp_text(lp)),
         Size::Calc(c) => {
-            let mut text = format!("calc-size({}, size", size(&c.keyword()));
-            if c.scale != 1.0 {
-                text.push_str(&format!(" * {}", c.scale));
-            }
-            for (v, unit) in [(c.add.percent * 100.0, "%"), (c.add.px, "px")] {
-                if v != 0.0 {
-                    text.push_str(&format!(" {} {}{unit}", if v < 0.0 { '-' } else { '+' }, v.abs()));
-                }
-            }
-            text + ")"
+            let number = crate::css::serialize::number;
+            let scaled = if c.scale == 1.0 { "size".to_string() } else { format!("{} * size", number(c.scale)) };
+            let parts = [(c.add.percent * 100.0, "%"), (c.add.px, "px")].into_iter().filter(|p| p.0 != 0.0);
+            let mut sum: Vec<String> = parts.map(|(v, unit)| number(v) + unit).collect();
+            sum.push(if sum.is_empty() || c.scale == 1.0 { scaled } else { format!("({scaled})") });
+            format!("calc-size({}, {})", size(&c.keyword()), sum.join(" + "))
         }
         other => kebab(&format!("{other:?}")),
     }
@@ -998,6 +994,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
     let size_of = |el: NodeId| vm.layout_rect(el).map(|r| (r.width / zoom, r.height / zoom));
     let pair = |r: &[crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(&r[0]) } else { format!("{} {}", lp_text(&r[0]), lp_text(&r[1])) };
     Some(match name {
+        "content" => content_text(vm, of, s),
         "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
         "display" if s.legacy_box => if s.display == crate::style::Display::Flex { "-webkit-box" } else { "-webkit-inline-box" }.to_string(),
         "display" => return kw(&s.display),
@@ -1232,6 +1229,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
             format!("rect({})", edges.map(edge).join(", "))
         }),
         "object-position" => format!("{} {}", lp_text(&s.object_position[0]), lp_text(&s.object_position[1])),
+        "border-spacing" if s.border_spacing[0] == s.border_spacing[1] => px(s.border_spacing[0]),
         "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
         _ if name.starts_with("--") => s.custom.get(name)?.to_string(),
         _ => return other_text(vm, s, CssProp::from_name(name)?),
@@ -1264,10 +1262,42 @@ fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
     let mut ctx = crate::css::values::Ctx::new(s.font_size, rem, vw, vh);
     ctx.dark = s.inherited.dark;
     let url = |url: &str| match core {
-        Some(c) if !url.starts_with('#') => crate::navigate::resolve(&c.base_url, url),
-        _ => url.to_string(),
+        Some(c) => resolved_url(c, url),
+        None => url.to_string(),
     };
     crate::css::serialize::Computed { style: s, ctx, color: &|c| color(c, s), url: &url }.text(prop)
+}
+
+/// The computed value of `content`: the attributes have their values, and strings without a space between them are one.
+fn content_text(vm: &Vm, of: Owner, s: &ComputedStyle) -> String {
+    use crate::style::{Content, ContentItem as Item};
+    let items = match &s.content {
+        Content::None if !matches!(of, Owner::Element(_)) => return "none".to_string(),
+        Content::None | Content::Normal => return "normal".to_string(),
+        Content::Items(items) => items,
+    };
+    let node = match of {
+        Owner::Element(el) | Owner::Pseudo(el, _) => Some(el),
+        Owner::None => None,
+    };
+    let mut list: Vec<Item> = Vec::new();
+    for item in items.iter() {
+        let item = match item {
+            Item::Attr(name, fallback) => Item::Text(node.and_then(|n| vm.attr(n, name)).unwrap_or(fallback).to_string()),
+            item => item.clone(),
+        };
+        match (list.last_mut(), item) {
+            (Some(Item::Text(text)), Item::Text(more)) => text.push_str(&more),
+            (_, item) => list.push(item),
+        }
+    }
+    let core = dom::state(vm).page.as_deref();
+    crate::css::serialize::content_list_text(&list, &|url| core.map_or(url.to_string(), |c| resolved_url(c, url)))
+}
+
+/// The text of a URL in a computed value. An empty URL and a fragment stay.
+fn resolved_url(core: &crate::page::Core, url: &str) -> String {
+    if url.is_empty() || url.starts_with('#') { url.to_string() } else { crate::navigate::resolve(&core.base_url, url) }
 }
 
 /// The names of the longhands of a computed style, in lexicographical order (CSSOM, `getComputedStyle`). The

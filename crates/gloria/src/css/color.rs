@@ -21,6 +21,7 @@ pub enum Space {
     Srgb,
     SrgbLinear,
     DisplayP3,
+    DisplayP3Linear,
     A98Rgb,
     ProphotoRgb,
     Rec2020,
@@ -306,7 +307,7 @@ impl Space {
     }
 
     fn is_rgb(self) -> bool {
-        matches!(self, Space::Srgb | Space::SrgbLinear | Space::DisplayP3 | Space::A98Rgb | Space::ProphotoRgb | Space::Rec2020)
+        matches!(self, Space::Srgb | Space::SrgbLinear | Space::DisplayP3 | Space::DisplayP3Linear | Space::A98Rgb | Space::ProphotoRgb | Space::Rec2020)
     }
 
     /// The name in `color()` and in `color-mix()`.
@@ -315,6 +316,7 @@ impl Space {
             Space::Srgb => "srgb",
             Space::SrgbLinear => "srgb-linear",
             Space::DisplayP3 => "display-p3",
+            Space::DisplayP3Linear => "display-p3-linear",
             Space::A98Rgb => "a98-rgb",
             Space::ProphotoRgb => "prophoto-rgb",
             Space::Rec2020 => "rec2020",
@@ -334,6 +336,7 @@ impl Space {
             "srgb" => Space::Srgb,
             "srgb-linear" => Space::SrgbLinear,
             "display-p3" => Space::DisplayP3,
+            "display-p3-linear" => Space::DisplayP3Linear,
             "a98-rgb" => Space::A98Rgb,
             "prophoto-rgb" => Space::ProphotoRgb,
             "rec2020" => Space::Rec2020,
@@ -356,6 +359,7 @@ fn to_xyz(space: Space, c: [f64; 3]) -> [f64; 3] {
         Space::Srgb => mul(&LIN_SRGB_TO_XYZ, c.map(srgb_to_linear)),
         Space::SrgbLinear => mul(&LIN_SRGB_TO_XYZ, c),
         Space::DisplayP3 => mul(&LIN_P3_TO_XYZ, c.map(srgb_to_linear)),
+        Space::DisplayP3Linear => mul(&LIN_P3_TO_XYZ, c),
         Space::A98Rgb => mul(&LIN_A98_TO_XYZ, c.map(|v| power(v, 563.0 / 256.0))),
         Space::ProphotoRgb => mul(&D50_TO_D65, mul(&LIN_PROPHOTO_TO_XYZ, c.map(prophoto_to_linear))),
         Space::Rec2020 => mul(&LIN_2020_TO_XYZ, c.map(|v| power(v, 2.4))),
@@ -371,6 +375,7 @@ fn from_xyz(space: Space, xyz: [f64; 3]) -> [f64; 3] {
         Space::Srgb => mul(&XYZ_TO_LIN_SRGB, xyz).map(linear_to_srgb),
         Space::SrgbLinear => mul(&XYZ_TO_LIN_SRGB, xyz),
         Space::DisplayP3 => mul(&XYZ_TO_LIN_P3, xyz).map(linear_to_srgb),
+        Space::DisplayP3Linear => mul(&XYZ_TO_LIN_P3, xyz),
         Space::A98Rgb => mul(&XYZ_TO_LIN_A98, xyz).map(|v| power(v, 256.0 / 563.0)),
         Space::ProphotoRgb => mul(&XYZ_TO_LIN_PROPHOTO, mul(&D65_TO_D50, xyz)).map(linear_to_prophoto),
         Space::Rec2020 => mul(&XYZ_TO_LIN_2020, xyz).map(|v| power(v, 1.0 / 2.4)),
@@ -478,7 +483,8 @@ impl AbsColor {
     /// The color for the display list: sRGB with 8 bits for each channel.
     pub fn to_color(&self) -> Color {
         let rgb = gamut_map(self);
-        let byte = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        // `f32` gives a half (178.5) the exact value.
+        let byte = |v: f64| (v as f32 * 255.0).round().clamp(0.0, 255.0) as u8;
         Color::rgba(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), byte(self.alpha as f64))
     }
 
@@ -495,17 +501,20 @@ impl AbsColor {
         let body = format!("{} {} {}{alpha}", comp(0), comp(1), comp(2));
         match self.space {
             Space::Lab | Space::Lch | Space::Oklab | Space::Oklch => format!("{}({body})", self.space.name()),
-            // `Hsl` and `Hwb` are not stored.
+            // Only a color with `none` has these spaces.
+            Space::Hsl | Space::Hwb => {
+                let comp = |i: usize| if self.is_none(i) { "none".to_string() } else { format!("{}%", number(self.c[i] as f64)) };
+                let hue = if self.is_none(0) { "none".to_string() } else { number(self.c[0] as f64) };
+                format!("{}({hue} {} {}{alpha})", self.space.name(), comp(1), comp(2))
+            }
             space => format!("color({} {body})", space.name()),
         }
     }
 }
 
-/// A number with at most five digits after the point.
+/// A number of a color with six digits. A conversion gives a number near zero for a zero.
 fn number(v: f64) -> String {
-    let r = (v * 1.0e5).round() / 1.0e5;
-    // No negative zero.
-    format!("{}", if r == 0.0 { 0.0 } else { r })
+    super::serialize::number64(if v.abs() < 5.0e-6 { 0.0 } else { v })
 }
 
 /// An alpha of 8 bits as a number: two digits after the point if they give the same 8 bits, else three (CSS Color 4,
@@ -748,6 +757,61 @@ pub struct Relative {
     alpha: Option<Comp>,
 }
 
+/// The color space and the hue method of `color-mix()` and of a gradient.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Interpolation {
+    space: Space,
+    hue: HueMethod,
+}
+
+impl Interpolation {
+    pub const SRGB: Interpolation = Interpolation { space: Space::Srgb, hue: HueMethod::Shorter };
+    pub const OKLAB: Interpolation = Interpolation { space: Space::Oklab, hue: HueMethod::Shorter };
+
+    /// Parses `in <space> [<hue method> hue]?`.
+    pub fn parse(input: &mut Parser) -> PR<Interpolation> {
+        input.expect_ident_matching("in").map_err(|_| ())?;
+        let name = input.expect_ident().map_err(|_| ())?.to_ascii_lowercase();
+        let space = Space::from_name(&name, false).ok_or(())?;
+        let method = |i: &mut Parser| -> PR<HueMethod> {
+            let hue = match i.expect_ident().map_err(|_| ())?.to_ascii_lowercase().as_str() {
+                "shorter" => HueMethod::Shorter,
+                "longer" => HueMethod::Longer,
+                "increasing" => HueMethod::Increasing,
+                "decreasing" => HueMethod::Decreasing,
+                _ => return Err(()),
+            };
+            i.expect_ident_matching("hue").map(|()| hue).map_err(|_| ())
+        };
+        let hue = input.try_parse(method).ok();
+        if hue.is_some() && space.hue_index().is_none() {
+            return Err(());
+        }
+        Ok(Interpolation { space, hue: hue.unwrap_or(HueMethod::Shorter) })
+    }
+
+    pub fn text(self) -> String {
+        let hue = match self.hue {
+            HueMethod::Shorter => "",
+            HueMethod::Longer => " longer hue",
+            HueMethod::Increasing => " increasing hue",
+            HueMethod::Decreasing => " decreasing hue",
+        };
+        format!("in {}{hue}", self.space.name())
+    }
+
+    /// True if the colors between two equal colors are not that color.
+    pub fn goes_around(self) -> bool {
+        self.hue == HueMethod::Longer
+    }
+
+    /// The color between `a` (0) and `b` (1).
+    pub fn mix(self, a: AbsColor, b: AbsColor, t: f64) -> AbsColor {
+        let colors = [Node::Current, Node::Current];
+        Mix { space: self.space, hue: self.hue, colors, weights: [1.0 - t, t], alpha_factor: 1.0 }.eval(a, b)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HueMethod {
     Shorter,
@@ -782,6 +846,8 @@ pub enum Node {
     Abs { color: AbsColor, legacy: bool },
     Relative(Box<Relative>),
     Mix(Box<Mix>),
+    /// `contrast-color()`: white or black.
+    Contrast(Box<Node>),
 }
 
 impl Node {
@@ -795,6 +861,7 @@ impl Node {
             Node::LightDark(pair) => pair[0].eval(current),
             Node::Relative(r) => r.eval(r.origin.eval(current)),
             Node::Mix(m) => m.eval(m.colors[0].eval(current), m.colors[1].eval(current)),
+            Node::Contrast(node) => contrast(node.eval(current)).into(),
         }
     }
 
@@ -805,6 +872,7 @@ impl Node {
             Node::Current | Node::Abs { .. } => false,
             Node::Relative(r) => r.origin.has_scheme(),
             Node::Mix(m) => m.colors.iter().any(Node::has_scheme),
+            Node::Contrast(node) => node.has_scheme(),
         }
     }
 
@@ -816,6 +884,7 @@ impl Node {
             Node::Current | Node::Abs { .. } => self.clone(),
             Node::Relative(r) => Relative { origin: r.origin.in_scheme(dark), func: r.func, comps: r.comps.clone(), alpha: r.alpha.clone() }.into(),
             Node::Mix(m) => Mix { colors: [m.colors[0].in_scheme(dark), m.colors[1].in_scheme(dark)], ..(**m).clone() }.into(),
+            Node::Contrast(node) => contrast_node(node.in_scheme(dark)),
         }
     }
 
@@ -843,6 +912,16 @@ impl From<Mix> for Node {
         let black: AbsColor = Color::BLACK.into();
         Node::Abs { color: mix.eval(mix.colors[0].eval(black), mix.colors[1].eval(black)), legacy: false }
     }
+}
+
+/// White or black: the one with more contrast to the color (CSS Color 5, section 6).
+fn contrast(color: AbsColor) -> Color {
+    let luminance = to_xyz(Space::Srgb, gamut_map(&color))[1];
+    if 1.05 / (luminance + 0.05) > (luminance + 0.05) / 0.05 { Color::WHITE } else { Color::BLACK }
+}
+
+fn contrast_node(node: Node) -> Node {
+    if node.constant() { legacy(contrast(node.eval(Color::BLACK.into()))) } else { Node::Contrast(Box::new(node)) }
 }
 
 impl Relative {
@@ -1001,6 +1080,25 @@ impl CssColor {
         matches!(self, CssColor::Expr(node) if node.has_scheme())
     }
 
+    /// The color with its color space.
+    pub fn absolute(&self, current: Color) -> AbsColor {
+        match self {
+            CssColor::Current => current.into(),
+            CssColor::Rgba(c) => (*c).into(),
+            CssColor::Abs(c) => *c,
+            CssColor::Expr(node) => node.eval(current.into()),
+        }
+    }
+
+    /// True for a color of the old forms: a gradient of such colors interpolates in sRGB.
+    pub fn is_legacy(&self) -> bool {
+        match self {
+            CssColor::Current | CssColor::Rgba(_) => true,
+            CssColor::Abs(_) => false,
+            CssColor::Expr(node) => matches!(**node, Node::System(..) | Node::LightDark(_) | Node::Contrast(_)),
+        }
+    }
+
     /// The serialization of the used value: the form of `getComputedStyle`. `current` is the value of
     /// `currentColor`, and `current_text` is its serialization.
     pub fn used_text(&self, current: AbsColor, current_text: &str) -> String {
@@ -1008,6 +1106,7 @@ impl CssColor {
             CssColor::Current => current_text.to_string(),
             CssColor::Rgba(c) => legacy_text(*c),
             CssColor::Abs(c) => c.text(),
+            CssColor::Expr(node) if self.is_legacy() => legacy_text(node.eval(current).to_color()),
             CssColor::Expr(node) => node.eval(current).text(),
         }
     }
@@ -1077,17 +1176,16 @@ pub(crate) const DARK_CANVAS: Color = Color::rgb(0x12, 0x12, 0x12);
 fn system_color(name: &str) -> PR<Node> {
     let gray = |v: u8| Color::rgb(v, v, v);
     let (light, dark) = match name {
-        "canvas" | "window" => (Color::WHITE, DARK_CANVAS),
+        "canvas" | "window" | "activecaption" | "appworkspace" | "background" | "inactivecaption" | "infobackground" | "menu" | "scrollbar" => (Color::WHITE, DARK_CANVAS),
         "field" => (Color::WHITE, gray(0x3b)),
-        "buttonhighlight" => (Color::WHITE, gray(0x6b)),
-        "canvastext" | "fieldtext" | "buttontext" | "windowtext" | "text" => (Color::BLACK, Color::WHITE),
+        "canvastext" | "captiontext" | "infotext" | "menutext" | "fieldtext" | "buttontext" | "windowtext" | "text" => (Color::BLACK, Color::WHITE),
         "marktext" => (Color::BLACK, Color::BLACK),
-        "buttonface" | "threedface" => (gray(240), gray(0x6b)),
-        "buttonborder" | "buttonshadow" => (gray(118), gray(0x85)),
-        "graytext" => (gray(118), gray(0x80)),
-        "linktext" => (Color::rgb(0, 0, 238), Color::rgb(158, 158, 255)),
+        "buttonface" | "threedface" | "buttonhighlight" | "buttonshadow" => (gray(240), gray(0x6b)),
+        "buttonborder" | "activeborder" | "inactiveborder" | "threeddarkshadow" | "threedhighlight" | "threedlightshadow" | "threedshadow" | "windowframe" => (gray(118), gray(0x85)),
+        "graytext" | "inactivecaptiontext" => (gray(118), gray(0x80)),
+        "linktext" | "-webkit-link" => (Color::rgb(0, 0, 238), Color::rgb(158, 158, 255)),
         "visitedtext" => (Color::rgb(85, 26, 139), Color::rgb(208, 173, 240)),
-        "activetext" => (Color::rgb(255, 0, 0), Color::rgb(255, 0, 0)),
+        "activetext" | "-webkit-activelink" => (Color::rgb(255, 0, 0), Color::rgb(255, 0, 0)),
         "highlight" | "selecteditem" | "accentcolor" => (Color::rgb(0, 120, 215), Color::rgb(0, 120, 215)),
         "highlighttext" | "selecteditemtext" | "accentcolortext" => (Color::WHITE, Color::WHITE),
         "mark" => (Color::rgb(255, 255, 0), Color::rgb(255, 255, 0)),
@@ -1127,6 +1225,7 @@ fn parse_function(name: &str, input: &mut Parser, depth: usize) -> PR<Node> {
             input.expect_comma().map_err(|_| ())?;
             return Ok(Node::LightDark(Box::new([light, parse_node(input, depth)?])));
         }
+        "contrast-color" => return parse_node(input, depth).map(contrast_node),
         _ => return Err(()),
     };
     let origin = match input.try_parse(|i| i.expect_ident_matching("from")) {
@@ -1207,9 +1306,10 @@ fn parse_function(name: &str, input: &mut Parser, depth: usize) -> PR<Node> {
     let alpha = alpha.map_or(1.0, |a| value(&a, ALPHA));
     let space = func.space();
     Ok(match func {
-        Func::Rgb => Node::Abs { color: AbsColor::new(Space::Srgb, c.map(|v| v / 255.0), alpha, none), legacy: true },
+        Func::Rgb => Node::Abs { color: AbsColor::new(Space::Srgb, c.map(|v| v / 255.0), alpha, none), legacy: none == 0 },
+        Func::Hsl | Func::Hwb if none != 0 => Node::Abs { color: AbsColor::new(space, c, alpha, none), legacy: false },
         Func::Hsl | Func::Hwb => {
-            Node::Abs { color: AbsColor::new(Space::Srgb, convert(c, space, Space::Srgb), alpha, none & (1 << ALPHA)), legacy: true }
+            Node::Abs { color: AbsColor::new(Space::Srgb, convert(c, space, Space::Srgb), alpha, 0), legacy: true }
         }
         _ => Node::Abs { color: AbsColor::new(space, c, alpha, none), legacy: false },
     })
@@ -1350,26 +1450,29 @@ fn parse_product(input: &mut Parser, func: Func, relative: bool, depth: usize, o
     }
 }
 
-/// Parses the arguments of `color-mix()`: `in <space> [<hue method> hue]?, <color> <percentage>?, <color> <percentage>?`.
+/// Parses `color-mix()`: `in <space> [<hue method> hue]?, <color> <percentage>?, <color> <percentage>?`.
 /// The interpolation method is optional: without it, the space is Oklab (CSS Color 5, section 3).
 fn parse_mix(input: &mut Parser, depth: usize) -> PR<Node> {
-    let (mut space, mut hue) = (Space::Oklab, HueMethod::Shorter);
-    if input.try_parse(|i| i.expect_ident_matching("in")).is_ok() {
-        let name = input.expect_ident().map_err(|_| ())?.to_ascii_lowercase();
-        space = Space::from_name(&name, false).ok_or(())?;
-        if let Ok(method) = input.try_parse(|i| i.expect_ident().map(|s| s.to_ascii_lowercase())) {
-            hue = match method.as_str() {
-                "shorter" => HueMethod::Shorter,
-                "longer" => HueMethod::Longer,
-                "increasing" => HueMethod::Increasing,
-                "decreasing" => HueMethod::Decreasing,
-                _ => return Err(()),
-            };
-            if space.hue_index().is_none() {
-                return Err(());
-            }
-            input.expect_ident_matching("hue").map_err(|_| ())?;
-        }
+    let (Interpolation { space, hue }, [(a, pa), (b, pb)]) = mix_arguments(input, |i| parse_node(i, depth))?;
+    let (pa, pb) = match (pa, pb) {
+        (None, None) => (0.5, 0.5),
+        (Some(a), None) => (a, 1.0 - a),
+        (None, Some(b)) => (1.0 - b, b),
+        (Some(a), Some(b)) => (a, b),
+    };
+    let sum = pa + pb;
+    let weights = if sum > 0.0 { [pa / sum, pb / sum] } else { [0.5, 0.5] };
+    Ok(Mix { space, hue, colors: [a, b], weights, alpha_factor: sum.min(1.0) }.into())
+}
+
+/// The arguments of `color-mix()`: the interpolation, and the two colors with their percentages.
+fn mix_arguments<T>(input: &mut Parser, color: impl Fn(&mut Parser) -> PR<T>) -> PR<(Interpolation, [(T, Option<f64>); 2])> {
+    let mut method = Interpolation::OKLAB;
+    let start = input.state();
+    let has_method = input.expect_ident_matching("in").is_ok();
+    input.reset(&start);
+    if has_method {
+        method = Interpolation::parse(input)?;
         input.expect_comma().map_err(|_| ())?;
     }
     let percentage = |i: &mut Parser| -> Option<f64> {
@@ -1379,32 +1482,169 @@ fn parse_mix(input: &mut Parser, depth: usize) -> PR<Node> {
         })
         .ok()
     };
-    let item = |i: &mut Parser| -> PR<(Node, Option<f64>)> {
+    let item = |i: &mut Parser| -> PR<(T, Option<f64>)> {
         let before = percentage(i);
-        let node = parse_node(i, depth)?;
-        let p = match before {
-            Some(p) => Some(p),
-            None => percentage(i),
-        };
-        if p.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
-            return Err(());
-        }
-        Ok((node, p))
+        let value = color(i)?;
+        let p = before.or_else(|| percentage(i));
+        if p.is_some_and(|p| !(0.0..=1.0).contains(&p)) { Err(()) } else { Ok((value, p)) }
     };
-    let (a, pa) = item(input)?;
+    let a = item(input)?;
     input.expect_comma().map_err(|_| ())?;
-    let (b, pb) = item(input)?;
-    let (pa, pb) = match (pa, pb) {
-        (None, None) => (0.5, 0.5),
-        (Some(a), None) => (a, 1.0 - a),
-        (None, Some(b)) => (1.0 - b, b),
-        (Some(a), Some(b)) => (a, b),
-    };
-    let sum = pa + pb;
-    if sum <= 0.0 {
+    Ok((method, [a, item(input)?]))
+}
+
+// ---- The specified text ----
+
+/// The functions whose specified text keeps its arguments, also if the value is known.
+pub(super) fn keeps_text(name: &str, input: &mut Parser) -> bool {
+    match name {
+        "color-mix" | "light-dark" | "contrast-color" => true,
+        "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" => {
+            let mut relative = false;
+            let _: Result<(), cssparser::ParseError<()>> = input.parse_nested_block(|i| {
+                relative = i.expect_ident_matching("from").is_ok();
+                Ok(())
+            });
+            relative
+        }
+        _ => false,
+    }
+}
+
+/// The specified text of a color that is valid.
+pub(super) fn color_words(input: &mut Parser, depth: usize) -> PR<String> {
+    if depth > MAX_NESTING || crate::guard::stack_low() {
         return Err(());
     }
-    Ok(Mix { space, hue, colors: [a, b], weights: [pa / sum, pb / sum], alpha_factor: sum.min(1.0) }.into())
+    let start = input.state();
+    match input.next().map_err(|_| ())?.clone() {
+        Token::Ident(name) => Ok(name.to_ascii_lowercase()),
+        Token::Function(name) => {
+            let name = name.to_ascii_lowercase();
+            let kept = keeps_text(&name, input);
+            input.reset(&start);
+            if !kept {
+                return parse_color(input).map(|c| c.used_text(Color::BLACK.into(), "currentcolor"));
+            }
+            input.next().map_err(|_| ())?;
+            let inner = input.parse_nested_block(|i| function_words(&name, i, depth + 1).map_err(|()| i.new_custom_error::<(), ()>(())));
+            inner.map(|inner| format!("{name}({inner})")).map_err(|_| ())
+        }
+        _ => {
+            input.reset(&start);
+            parse_color(input).map(|c| c.used_text(Color::BLACK.into(), "currentcolor"))
+        }
+    }
+}
+
+fn function_words(name: &str, input: &mut Parser, depth: usize) -> PR<String> {
+    let color = |i: &mut Parser| color_words(i, depth);
+    let func = match name {
+        "contrast-color" => return color(input),
+        "light-dark" => {
+            let light = color(input)?;
+            input.expect_comma().map_err(|_| ())?;
+            return Ok(format!("{light}, {}", color(input)?));
+        }
+        "color-mix" => {
+            let (method, [(a, pa), (b, pb)]) = mix_arguments(input, color)?;
+            let (pa, pb) = match (pa, pb) {
+                (Some(a), None) => (Some(a), Some(1.0 - a)),
+                (None, Some(b)) => (Some(1.0 - b), Some(b)),
+                pair => pair,
+            };
+            let show = pa != Some(0.5) || pb != Some(0.5);
+            let part = |p: Option<f64>| p.filter(|_| show).map_or(String::new(), |p| format!(" {}%", number(p * 100.0)));
+            let method = if method == Interpolation::OKLAB { String::new() } else { format!("{}, ", method.text()) };
+            return Ok(format!("{method}{a}{}, {b}{}", part(pa), part(pb)));
+        }
+        "rgb" | "rgba" => Func::Rgb,
+        "hsl" | "hsla" => Func::Hsl,
+        "hwb" => Func::Hwb,
+        "lab" => Func::Lab,
+        "lch" => Func::Lch,
+        "oklab" => Func::Oklab,
+        "oklch" => Func::Oklch,
+        _ => Func::Color(Space::Srgb),
+    };
+    input.expect_ident_matching("from").map_err(|_| ())?;
+    let mut out = format!("from {}", color(input)?);
+    let func = match func {
+        Func::Color(_) => {
+            let space = Space::from_name(&input.expect_ident().map_err(|_| ())?.to_ascii_lowercase(), true).ok_or(())?;
+            out = format!("{out} {}", space.name());
+            Func::Color(space)
+        }
+        func => func,
+    };
+    for i in 0..4 {
+        if i == ALPHA {
+            if input.is_exhausted() {
+                break;
+            }
+            input.expect_delim('/').map_err(|_| ())?;
+            out.push_str(" /");
+        }
+        let text = match parse_component(input, func, true, depth)?.0 {
+            Comp::None => "none".to_string(),
+            Comp::Ops(ops) => ops_text(&ops, func)?,
+        };
+        out.push(' ');
+        out.push_str(&text);
+    }
+    Ok(out)
+}
+
+/// The text of a component expression: the constants are calculated, and they are before the channels.
+fn ops_text(ops: &[Op], func: Func) -> PR<String> {
+    /// A constant, or a text with its rank: 0 for a value, 1 for a product, and 2 for a sum.
+    enum Part {
+        Const(f64, Unit),
+        Text(String, u8),
+    }
+    let constant = |v: f64, unit: Unit| match unit {
+        Unit::Number => number(v),
+        Unit::Percent => format!("{}%", number(v * 100.0)),
+        Unit::Degrees => format!("{}deg", number(v)),
+    };
+    let show = |part: Part, most: u8| match part {
+        Part::Const(v, unit) => constant(v, unit),
+        Part::Text(text, rank) if rank > most => format!("({text})"),
+        Part::Text(text, _) => text,
+    };
+    let mut stack: Vec<Part> = Vec::new();
+    for op in ops {
+        match *op {
+            Op::Push(v, unit) => stack.push(Part::Const(v, unit)),
+            Op::Channel(i) => stack.push(Part::Text(func.channels().get(i as usize).unwrap_or(&"alpha").to_string(), 0)),
+            Op::Call(fun, n) => {
+                let args = stack.split_off(stack.len().checked_sub(n as usize).ok_or(())?);
+                let args: Vec<String> = args.into_iter().map(|a| show(a, 2)).collect();
+                stack.push(Part::Text(math::call_text(fun, &args), 0));
+            }
+            _ => {
+                let (b, a) = (stack.pop().ok_or(())?, stack.pop().ok_or(())?);
+                stack.push(match (op, a, b) {
+                    (_, Part::Const(a, ua), Part::Const(b, ub)) => {
+                        let (v, unit) = run(&[Op::Push(a, ua), Op::Push(b, ub), *op], &[0.0; 4])?;
+                        Part::Const(v, unit)
+                    }
+                    (Op::Add, a, b @ Part::Const(..)) => Part::Text(format!("{} + {}", show(b, 2), show(a, 2)), 2),
+                    (Op::Sub, a, Part::Const(b, unit)) => Part::Text(format!("{} + {}", constant(-b, unit), show(a, 2)), 2),
+                    (Op::Add, a, b) => Part::Text(format!("{} + {}", show(a, 2), show(b, 2)), 2),
+                    (Op::Sub, a, b) => Part::Text(format!("{} - {}", show(a, 2), show(b, 1)), 2),
+                    (Op::Mul, a, b @ Part::Const(..)) => Part::Text(format!("{} * {}", show(b, 1), show(a, 1)), 1),
+                    (Op::Div, a, Part::Const(b, Unit::Number)) => Part::Text(format!("{} * {}", number(1.0 / b), show(a, 1)), 1),
+                    (Op::Mul, a, b) => Part::Text(format!("{} * {}", show(a, 1), show(b, 1)), 1),
+                    (_, a, b) => Part::Text(format!("{} / {}", show(a, 1), show(b, 0)), 1),
+                });
+            }
+        }
+    }
+    Ok(match stack.pop().ok_or(())? {
+        Part::Text(text, rank) if rank > 0 => format!("calc({text})"),
+        part => show(part, 0),
+    })
 }
 
 #[cfg(test)]

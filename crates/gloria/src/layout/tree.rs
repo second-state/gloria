@@ -922,6 +922,7 @@ impl Builder<'_> {
         for item in items {
             let text = match item {
                 ContentItem::Text(t) => t.clone(),
+                ContentItem::Alt(_) => continue,
                 ContentItem::Attr(name, fallback) => self.dom.attr(node, name).unwrap_or(fallback).to_string(),
                 ContentItem::Counter(name, ty) => counter_text(&find, ty, counters.value(name)),
                 ContentItem::Counters(name, separator, ty) => match counters.map.get(name).filter(|s| !s.is_empty()) {

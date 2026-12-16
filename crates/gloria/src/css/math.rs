@@ -271,7 +271,7 @@ static DEG: Unit = unit("deg", Base::Deg, 1.0);
 static SECOND: Unit = unit("s", Base::Second, 1.0);
 
 /// The units of the dimensions. The engine does not measure characters in the cascade: `ch` is 0.5em, and `ic` is 1em.
-static UNITS: [Unit; 48] = [
+static UNITS: [Unit; 54] = [
     unit("px", Base::Px, 1.0),
     unit("em", Base::Em, 1.0),
     unit("rem", Base::Rem, 1.0),
@@ -321,6 +321,12 @@ static UNITS: [Unit; 48] = [
     unit("cqb", Base::Cq(Cq::Block), 1.0),
     unit("cqmin", Base::Cq(Cq::Min), 1.0),
     unit("cqmax", Base::Cq(Cq::Max), 1.0),
+    unit("svmin", Base::Vmin, 1.0),
+    unit("lvmin", Base::Vmin, 1.0),
+    unit("dvmin", Base::Vmin, 1.0),
+    unit("svmax", Base::Vmax, 1.0),
+    unit("lvmax", Base::Vmax, 1.0),
+    unit("dvmax", Base::Vmax, 1.0),
 ];
 static MILLISECOND: Unit = unit("ms", Base::Second, 0.001);
 
@@ -1102,11 +1108,7 @@ impl Node {
             Node::Negate(a) => format!("-1 * {}", a.inner()),
             Node::Invert(a) => format!("1 / {}", a.inner()),
             Node::Call(fun, args) => {
-                let start = match fun {
-                    Fun::Step(step) => step.text().to_string(),
-                    fun => FUNCTIONS.iter().find(|f| f.1 == *fun).map_or("", |f| f.0).to_string() + "(",
-                };
-                start + &args.iter().map(Node::text).collect::<Vec<_>>().join(", ") + ")"
+                call_text(*fun, &args.iter().map(Node::text).collect::<Vec<_>>())
             }
             Node::Sum(items) | Node::Product(items) => {
                 let mut out = String::new();
@@ -1416,6 +1418,20 @@ pub fn text(input: &mut Parser) -> Option<String> {
         })
         .ok()
         .map(|(node, _)| function_text(&node.simplify()))
+}
+
+/// The text of a math function.
+pub(super) fn call_text(fun: Fun, args: &[String]) -> String {
+    let start = match fun {
+        Fun::Step(step) => step.text().to_string(),
+        fun => FUNCTIONS.iter().find(|f| f.1 == fun).map_or("", |f| f.0).to_string() + "(",
+    };
+    start + &args.join(", ") + ")"
+}
+
+/// The text of the calculation of `calc-size()` up to the end of the input.
+pub(super) fn size_text(input: &mut Parser) -> PR<String> {
+    Ok(Calc::parse_size(input)?.node.simplify().text())
 }
 
 /// The text of a calculation with its function.

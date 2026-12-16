@@ -1,5 +1,6 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
+use crate::css::color::Interpolation;
 use super::text_clip::Contours;
 use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
@@ -2736,6 +2737,9 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
             GradientStop::Hint(p) => (None, Some(part(p))),
         })
         .collect();
+    // The display list has sRGB gradients. In another color space, some stops between two stops give the colors.
+    let colors: Vec<&CssColor> = g.stops.iter().filter_map(|s| if let GradientStop::Color(c, _) = s { Some(c) } else { None }).collect();
+    let method = g.method.unwrap_or(if colors.iter().all(|c| c.is_legacy()) { Interpolation::SRGB } else { Interpolation::OKLAB });
     let n = items.len();
     if items[0].1.is_none() {
         items[0].1 = Some(0.0);
@@ -2795,5 +2799,41 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
             }
         }
     }
+    if let [only] = stops[..] {
+        stops.push(only);
+    }
+    if method != Interpolation::SRGB && colors.len() > 1 {
+        stops = interpolated_stops(g, &items, &colors, method, style.color);
+    }
     super::Gradient { shape, stops, repeating: g.repeating }
+}
+
+/// The stops of a gradient in a color space that is not sRGB. `items` has the place of each item of the gradient.
+fn interpolated_stops(g: &Gradient, items: &[(Option<Color>, Option<f32>)], colors: &[&CssColor], method: Interpolation, current: Color) -> Vec<(f32, Color)> {
+    const PARTS: usize = 16;
+    let mut out = Vec::new();
+    let mut next = 0;
+    let mut last: Option<(f32, usize)> = None;
+    let mut hint = None;
+    for (stop, item) in g.stops.iter().zip(items) {
+        let place = item.1.unwrap_or(0.0);
+        if matches!(stop, GradientStop::Hint(_)) {
+            hint = Some(place);
+            continue;
+        }
+        if let Some((from, k)) = last {
+            let (a, b) = (colors[k].absolute(current), colors[next].absolute(current));
+            let span = place - from;
+            let middle = hint.take().map_or(0.5, |h| if span > 0.0 { ((h - from) / span).clamp(0.001, 0.999) } else { 0.5 });
+            let exponent = 0.5f32.ln() / middle.ln();
+            for i in 1..if span > 0.0 && a != b || method.goes_around() { PARTS } else { 1 } {
+                let t = i as f32 / PARTS as f32;
+                out.push((from + span * t, method.mix(a, b, f64::from(t.powf(exponent))).to_color()));
+            }
+        }
+        out.push((place, colors[next].resolve(current)));
+        last = Some((place, next));
+        next += 1;
+    }
+    out
 }

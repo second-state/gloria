@@ -512,7 +512,8 @@ pub type Template = (TrackList<Len>, TrackList<Len>, GridAreas);
 
 /// Parses the value of `grid-template`.
 pub fn parse_template(input: &mut Parser) -> PR<Template> {
-    if keyword(input, "none") {
+    let alone = input.try_parse(|i| if keyword(i, "none") { i.expect_exhausted().map_err(|_| ()) } else { Err(()) });
+    if alone.is_ok() {
         return Ok((Vec::new(), Vec::new(), GridAreas::default()));
     }
     // The form `<rows> / <columns>`.

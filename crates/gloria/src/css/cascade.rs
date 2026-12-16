@@ -1411,6 +1411,7 @@ impl<'a> Cx<'a> {
         self.note_declared(dom, node, &mut style, &parent);
         self.recycle(decls);
         style.note_parent(&parent);
+        style.fix_overflow();
         crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
         known.insert(node, Rc::new(style));
         true
@@ -2296,6 +2297,7 @@ impl<'a> Cx<'a> {
                 style.inherited = parent.inherited.clone();
             }
         }
+        style.snap_lines(self.rules.device.device_pixel_ratio);
         // A decoration has the lengths of the box that made it, with the zoom of that box.
         style.decorate(propagates);
         style
@@ -2999,12 +3001,13 @@ fn font_size(sv: &Sv, parent: f32, ctx: &Ctx) -> f32 {
             "large" => 18.0,
             "x-large" => 24.0,
             "xx-large" => 32.0,
-            "xxx-large" => 48.0,
+            "xxx-large" | "-webkit-xxx-large" => 48.0,
             "smaller" => parent / 1.2,
             "larger" => parent * 1.2,
             _ => parent,
         },
-        Sv::Len(l) => l.to_px(ctx, parent).max(0.0),
+        // Chrome has this limit too.
+        Sv::Len(l) => l.to_px(ctx, parent).clamp(0.0, 10_000.0),
         _ => parent,
     }
 }
