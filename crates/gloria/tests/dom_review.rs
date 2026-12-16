@@ -240,11 +240,13 @@ fn a_control_that_changes_its_type_opens_no_other_picker() {
 /// after that: the collector must not free it before the submission ends.
 #[test]
 fn the_collector_does_not_free_a_form_during_its_submission() {
+    // Each safepoint collects with GLORIA_GC_STRESS: little garbage is sufficient.
+    let garbage = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 100 } else { 1_000_000 };
     for (event, attr) in [("formdata", ""), ("submit", ""), ("invalid", "required")] {
         let mut h = harness(&format!("<!doctype html>{PLAIN}<form id=f action=/n><input name=a {attr}></form><form id=g action=/g><input name=x></form>"));
         js(&mut h, &format!("globalThis.log = []; globalThis.n = 0; globalThis.weak = new WeakRef(f);
             f.addEventListener('{event}', () => {{ f.remove(); g.requestSubmit(); }}, true);
-            g.onsubmit = (e) => {{ e.preventDefault(); log.push(weak.deref() ? 'there' : 'gone'); for (let i = 0; i < 1e6; i++) ({{ a: [i] }}); if (n++ < 3) g.requestSubmit(); }}; 0"));
+            g.onsubmit = (e) => {{ e.preventDefault(); log.push(weak.deref() ? 'there' : 'gone'); for (let i = 0; i < {garbage}; i++) ({{ a: [i] }}); if (n++ < 3) g.requestSubmit(); }}; 0"));
         let form = h.id("f");
         h.page.submit_form(form, None);
         assert_eq!(js(&mut h, "log.join()"), "there,there,there,there", "{event}");
