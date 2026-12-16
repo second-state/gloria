@@ -297,3 +297,13 @@ fn a_close_watcher() {
     h.key("Escape");
     assert_eq!(eval(&mut h, "return log"), "[]");
 }
+
+/// Anchor positioning is not implemented. A page that asks must get the answer "false": then it uses its script.
+#[test]
+fn anchor_positioning_is_not_supported() {
+    let mut h = harness("<!doctype html><style>p{top:1px} @supports (anchor-name: --a) { p{top:2px} }</style><p id=p popover>x</p>");
+    assert_eq!(
+        eval(&mut h, "return [['anchor-name', '--a'], ['position-anchor', '--a'], ['position-area', 'bottom'], ['position-try-fallbacks', 'flip-block'], ['position-try', 'flip-block'], ['top', 'anchor(bottom)'], ['top', 'calc(anchor(bottom) + 1px)'], ['width', 'anchor-size(width)']].some(([p, v]) => CSS.supports(p, v)) + getComputedStyle(document.getElementById('p')).top"),
+        "\"false1px\""
+    );
+}

@@ -6011,6 +6011,11 @@ press on its button does not. A dialog with `closedby=any` closes in the same wa
 `close`, `request-close`, and for a name that starts with `--` (only the event). A button of a form with a command and
 without a `type` does nothing, as in Chrome.
 
+Not implemented: CSS Anchor Positioning (`anchor-name`, `position-anchor`, `anchor()`, `anchor-size()`, `position-area`,
+`position-try-fallbacks`). `CSS.supports` is false for each of them, so a page uses its script. A part of it is worse than
+nothing: a popover is in the top layer and its anchor scrolls with the document, so the place of the popover must follow
+the scroll offset without a layout, and the fallbacks are selected again when the space changes.
+
 Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
 the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
 parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
