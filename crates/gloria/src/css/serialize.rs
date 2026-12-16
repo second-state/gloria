@@ -305,6 +305,7 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Areas(areas) => areas_text(areas),
         Sv::CounterStyle(style) => style_text(style),
         Sv::Counters(list) => counters_text(list),
+        Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Quotes(pairs) => quotes_text(pairs),
         Sv::Tracks(list) if list.is_empty() => "none".to_string(),
@@ -331,8 +332,8 @@ fn initial_text(prop: Prop, value: &Sv) -> String {
     }
 }
 
-/// A length that the parser made from a keyword. A length of the source has its own text.
-fn len_text(l: &Len) -> String {
+/// The text of a specified length.
+pub(super) fn len_text(l: &Len) -> String {
     let unit = |v: f32, unit: &str| format!("{}{unit}", number(v));
     match l {
         Len::Px(v) => unit(*v, "px"),
@@ -344,6 +345,7 @@ fn len_text(l: &Len) -> String {
         Len::Vh(v) => unit(*v, "vh"),
         Len::Vmin(v) => unit(*v, "vmin"),
         Len::Vmax(v) => unit(*v, "vmax"),
+        Len::Cq(c, v) => unit(*v, c.name()),
         Len::Pct(v) => percent(*v),
         Len::Calc(_) => String::new(),
     }
@@ -546,6 +548,8 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
                 join(&[(position, "outside"), (image, "none"), (ty, "disc")], "disc")
             }
         }
+        "container" if v[1] == "normal" => v[0].to_string(),
+        "container" => format!("{} / {}", v[0], v[1]),
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
         "text-decoration" => join(&[(v[0], "none"), (v[1], current.unwrap_or("currentcolor"))], "none"),
         "text-emphasis" if current.is_some() => v.join(" "),
@@ -799,6 +803,11 @@ fn areas_text(areas: &GridAreas) -> String {
         }
     }
     cells.iter().map(|row| quoted(&row.join(" "))).collect::<Vec<_>>().join(" ")
+}
+
+fn names_text(list: &[std::rc::Rc<str>]) -> String {
+    let names: Vec<String> = list.iter().map(|n| ident(n)).collect();
+    if names.is_empty() { "none".to_string() } else { names.join(" ") }
 }
 
 fn counters_text(list: &[(String, i32)]) -> String {
@@ -1125,6 +1134,8 @@ impl Computed<'_> {
             P::CounterReset => counters_text(&s.counter_reset),
             P::CounterIncrement => counters_text(&s.counter_increment),
             P::CounterSet => counters_text(&s.counter_set),
+            P::ContainerType => kw(&s.container_type),
+            P::ContainerName => names_text(&s.container_name),
             P::ObjectFit => kw(&s.object_fit),
             P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.ratio) {
                 (_, None) => "auto".to_string(),

@@ -40,6 +40,8 @@ pub enum Sv {
     AutoFlow(GridAutoFlow),
     Content(Vec<ContentItem>),
     Counters(Vec<(String, i32)>),
+    /// `container-name`. An empty list is `none`.
+    Names(Vec<Rc<str>>),
     Quotes(Vec<(String, String)>),
     /// `aspect-ratio`: the `auto` keyword and the ratio.
     Ratio(bool, Option<f32>),
@@ -229,6 +231,8 @@ pub enum Syn {
     ListType,
     /// A list of counters. The number is the value of a counter without a number.
     Counters(i32),
+    /// `container-name`: `none`, or the names of a container.
+    ContainerNames,
     Quotes,
     Ratio,
     /// A list with commas of items of a transition or animation property.
@@ -441,6 +445,8 @@ properties! {
     CounterReset, "counter-reset", counter_reset, false, Syn::Counters(0);
     CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
     CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
+    ContainerType, "container-type", container_type, false, kw!(ContainerType);
+    ContainerName, "container-name", container_name, false, Syn::ContainerNames;
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ObjectPosition, "object-position", object_position, false, Syn::Position2;
@@ -649,6 +655,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "text-wrap" => vec![P::TextWrapMode, P::TextWrapStyle],
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
+        "container" => vec![P::ContainerName, P::ContainerType],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
@@ -660,11 +667,11 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
 }
 
 /// The shorthands, in lexicographical order. `shorthand` gives the longhands of each.
-pub const SHORTHANDS: [&str; 56] = [
+pub const SHORTHANDS: [&str; 57] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
-    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "flex", "flex-flow", "font", "gap",
+    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "container", "flex", "flex-flow", "font", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "padding", "padding-block", "padding-inline",
     "place-content", "place-items", "place-self", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
@@ -1145,6 +1152,16 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 return Err(());
             }
             Ok(Sv::Counters(list))
+        }
+        Syn::ContainerNames => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Names(Vec::new()));
+            }
+            let mut list: Vec<Rc<str>> = Vec::new();
+            while let Ok(name) = input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|s| if super::container::is_name(s) { Ok(Rc::from(&**s)) } else { Err(()) })) {
+                list.push(name);
+            }
+            if list.is_empty() { Err(()) } else { Ok(Sv::Names(list)) }
         }
         Syn::Quotes => kw(input, &["auto", "none"]).or_else(|_| {
             let mut pairs = Vec::new();
@@ -2474,6 +2491,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "transition" => parse_transition(input, out),
         "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "container" => {
+            // `<'container-name'> [ / <'container-type'> ]?`.
+            let names = parse_longhand(Syn::ContainerNames, input, quirk)?;
+            let ty = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(kw!(ContainerType), input, quirk)? } else { Sv::Kw("normal".to_string()) };
+            out.push((P::ContainerName, names));
+            out.push((P::ContainerType, ty));
+            Ok(())
+        }
         "columns" => {
             // `<'column-width'> || <'column-count'>`. `auto` is a value of each of the two.
             let (mut width, mut count, mut autos) = (None, None, 0);

@@ -866,6 +866,7 @@ frame_core! {
     registered: Vec<Rc<crate::css::registered::Registration>> = Vec::new(),
     registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
+    containers: crate::css::container::Containers = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
     timers: std::collections::BTreeMap<u32, Timer> = Default::default(),
@@ -1221,6 +1222,8 @@ pub(crate) struct Core {
     pub(crate) registered_charges: Vec<crate::budget::Charge>,
     /// The rule sets of the shadow trees (`Core::scope_rule_sets`).
     scope_rules: Scopes,
+    /// The sizes of the containers of the container queries, and the elements that read them.
+    pub(crate) containers: crate::css::container::Containers,
     quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
@@ -2281,6 +2284,7 @@ impl Core {
     /// element gets its style in one more pass.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         self.update_pass(dom);
+        self.animator.end_update();
         for _ in 0..2 {
             let moved = self.animator.take_stale();
             if moved.is_empty() {
@@ -2290,6 +2294,7 @@ impl Core {
                 crate::dom::request_restyle(dom, n);
             }
             self.update_pass(dom);
+            self.animator.end_update();
         }
     }
 
@@ -2344,6 +2349,7 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
+        self.animator.begin_update();
         if self.style_dirty {
             self.style_dirty = false;
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
@@ -2351,7 +2357,7 @@ impl Core {
             self.drop_layout();
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
-            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
+            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator), &mut self.containers);
             crate::policy::report_styles(dom, self);
             if self.styles_refused(dom, foreign) {
                 return;
@@ -2360,47 +2366,39 @@ impl Core {
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.script_clock(), self.time_origin);
-            crate::layout::meter::begin(self.style_room(dom, foreign));
-            let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
-            crate::policy::report_styles(dom, self);
-            if self.styles_refused(dom, foreign) {
+            if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
             }
-            styled = changed.iter().map(|c| c.node).collect();
-            // Layout runs only if a new style can give a different box tree or a different fragment tree.
-            let mut room = crate::layout::TRANSFORM_WALK;
-            let pairs: Option<Vec<Vec<_>>> = changed
-                .into_iter()
-                .map(|mut c| match (c.old, c.new) {
-                    (Some(old), Some(new))
-                        if !c.pseudo
-                            && old.same_layout(&new)
-                            && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
-                    {
-                        c.pseudo_paint.push((old, new));
-                        Some(c.pseudo_paint)
-                    }
-                    _ => None,
-                })
-                .collect();
-            let pairs = pairs.map(|lists| lists.concat());
-            match pairs {
-                Some(pairs) => self.patch_styles(&pairs),
-                None => self.layout_dirty = true,
+        }
+        self.load_style_images(dom, &styled);
+        let mut laid_out = self.layout_pass(dom, &rules, foreign);
+        // The sizes of the containers after the layout: the elements that read another size get new styles
+        // (`css::container`). The limit ends a document whose containers nest deeper, or whose sizes do not settle.
+        for _ in 0..crate::css::container::MAX_PASSES {
+            let Some(f) = self.fragment.as_ref().filter(|_| !self.containers.is_current()) else { break };
+            let roots: Vec<(NodeId, bool)> = self.containers.update(dom, f).into_iter().map(|n| (n, false)).collect();
+            if roots.is_empty() {
+                break;
             }
-        }
-        // The background images of the new computed styles.
-        let mut wanted = Vec::new();
-        for n in styled {
-            // Also the images of list markers and of generated content.
-            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
-            for style in dom.style(n).into_iter().chain(pseudos) {
-                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            self.animator.repeat_update();
+            let mut styled = Vec::new();
+            if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
+                return;
             }
+            self.load_style_images(dom, &styled);
+            laid_out |= self.layout_pass(dom, &rules, foreign);
         }
-        for target in wanted {
-            self.load_image(&target);
+        if laid_out && !self.layout_refused {
+            self.measure_content();
+            self.limit_scrolls(dom);
+            self.scroll_to(self.scroll.x, self.scroll.y);
+            self.paint_dirty = true;
         }
+    }
+
+    /// Makes the fragment tree for the styles of now. Returns false if it is current.
+    fn layout_pass(&mut self, dom: &mut Dom, rules: &RuleSet, foreign: bool) -> bool {
+        let laid_out = self.layout_dirty;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
         for _ in 0..3 {
             if !self.layout_dirty {
@@ -2410,7 +2408,7 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             crate::layout::meter::begin(self.layout_held.room(foreign));
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules: &rules, scopes: &self.scope_rules };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
             let direction = crate::direction::principal(dom);
@@ -2424,6 +2422,7 @@ impl Core {
                 break;
             }
             self.layout_refused = false;
+            self.containers.layout_changed();
             self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes, foreign));
             self.derived = derived.unwrap_or_default();
             self.fragment = fragment;
@@ -2432,12 +2431,58 @@ impl Core {
                 crate::layout::store_rects(dom, f);
                 self.has_sticky = crate::layout::sticky::any(f);
             }
-            self.measure_content();
-            self.limit_scrolls(dom);
-            self.scroll_to(self.scroll.x, self.scroll.y);
-            self.paint_dirty = true;
             self.load_used_fonts();
         }
+        laid_out
+    }
+
+    /// Loads the images of the new computed styles of the elements: the background images, and the images of list markers
+    /// and of generated content.
+    fn load_style_images(&mut self, dom: &Dom, styled: &[NodeId]) {
+        let mut wanted = Vec::new();
+        for &n in styled {
+            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+            for style in dom.style(n).into_iter().chain(pseudos) {
+                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            }
+        }
+        for target in wanted {
+            self.load_image(&target);
+        }
+    }
+
+    /// Computes the styles of a part of the document (`RuleSet::restyle`), and puts the elements whose style changed on
+    /// `styled`. Layout runs after it only if it can give another result. Returns false if the page refused the styles.
+    fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
+        crate::layout::meter::begin(self.style_room(dom, foreign));
+        let changed = rules.restyle(dom, &self.scope_rules, roots, Some(&mut self.animator), &mut self.containers);
+        crate::policy::report_styles(dom, self);
+        if self.styles_refused(dom, foreign) {
+            return false;
+        }
+        styled.extend(changed.iter().map(|c| c.node));
+        // Layout runs only if a new style can give a different box tree or a different fragment tree.
+        let mut room = crate::layout::TRANSFORM_WALK;
+        let pairs: Option<Vec<Vec<_>>> = changed
+            .into_iter()
+            .map(|mut c| match (c.old, c.new) {
+                (Some(old), Some(new))
+                    if !c.pseudo
+                        && old.same_layout(&new)
+                        && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
+                {
+                    c.pseudo_paint.push((old, new));
+                    Some(c.pseudo_paint)
+                }
+                _ => None,
+            })
+            .collect();
+        let pairs = pairs.map(|lists| lists.concat());
+        match pairs {
+            Some(pairs) => self.patch_styles(&pairs),
+            None => self.layout_dirty = true,
+        }
+        true
     }
 
     /// The bytes that a pass of the cascade can make. The nodes own their computed styles, and a node is in
@@ -2934,6 +2979,7 @@ impl Page {
             registered: Vec::new(),
             registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
+            containers: Default::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
@@ -4863,6 +4909,7 @@ impl Page {
         let dirty = self.c.dirty;
         let incremental = snapshot(self);
         self.c.style_dirty = true;
+        self.c.containers = Default::default();
         self.update();
         self.c.dirty = dirty;
         let full = snapshot(self);

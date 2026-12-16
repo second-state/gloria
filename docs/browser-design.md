@@ -396,7 +396,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
   `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), `@property` (the section
-  "Registered custom properties"), and `@starting-style` (the section "Transitions and animations"). Other at-rules are skipped.
+  "Registered custom properties"), `@container` (the section "Container queries"), and `@starting-style` (the section
+  "Transitions and animations"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -634,6 +635,7 @@ roots of the new pass:
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
 | The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
 | An effect changes an inherited property | The descendants of the element |
+| The layout gives a container another size | The elements that read the size ("Container queries") |
 
 The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
 `:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
@@ -669,7 +671,7 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 
 - A length is absolute (`px`) after the cascade. `math::UNITS` has the table of the units. `ex` and `ch` are 0.5 em,
   `cap` is 0.7 em, and `ic` is 1 em; `rex`, `rch`, `rcap`, and `ric` are the same parts of the font size of the root
-  element. `lh` is the line height of the element, and `rlh` is the one of the root element; for `line-height: normal`
+  element. The units of a container are in the section "Container queries". `lh` is the line height of the element, and `rlh` is the one of the root element; for `line-height: normal`
   they are 1.2 times the font size. The cascade does not ask the Text interface. In `font-size` and `line-height`,
   `em` and `lh` read the parent.
 - A value that can hold a percentage is `LP { px, percent, lo, hi }`. `calc()` with lengths and percentages reduces to
@@ -912,8 +914,51 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 - `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
 - `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 
-Later rounds: 3D transforms,
-`@container`, `::first-line`.
+Later rounds: 3D transforms, `::first-line`.
+
+### Container queries
+
+`css/container.rs` has the container queries of CSS Conditional 5: `container-type` (`normal`, `inline-size`, `size`),
+`container-name`, `container`, `@container` with size features and `style()`, and the units `cqw`, `cqh`, `cqi`, `cqb`,
+`cqmin`, and `cqmax`. The tests are `crates/gloria/tests/container_queries.rs`; the expected values come from Chrome.
+
+- **The condition.** The size features are `width`, `height`, `inline-size`, `block-size`, `aspect-ratio`, and
+  `orientation`, with `min-`, `max-`, and the range syntax. A length can be a math function; `em` is the font size of
+  the container. `style(--x: 1)` compares the tokens of the two values, or the computed values of a registered property;
+  `style(--x)` and a range (`style(--x > 5)`) are there too. An unknown part makes the query false, also with `not`.
+- **The container.** It is the nearest ancestor in the flat tree that has the name and each axis that the query reads.
+  An element is not its own container, but it is the container of its pseudo-elements. A box of a table, an inline box,
+  and an element without a box are no containers for a size query. Each element with a style is one for `style()`.
+  `Cx::levels` has the containers around the element in work, and each level keeps the answers of its queries.
+- **The units.** A unit reads the nearest container that has its axis. `cqi` and `cqb` follow the writing mode of the
+  element. Without a container, the base is the small viewport.
+- **The loop.** A query needs the layout, and the layout needs the styles. `Core::update_pass` computes the styles with
+  the sizes of the last layout (`Containers::sizes`; a size that is not known makes the query false), and then the
+  layout. `Containers::update` reads the new sizes from the fragment tree, in steps of 1/64 px. Only the elements that
+  read a size that changed (`Containers::readers`) get new styles, and layout runs again only if a new style can change
+  it (`ComputedStyle::same_layout`).
+- **The end of the loop.** Size containment keeps the content of a container from its size, so each pass makes at least
+  one more nested level final. An update has at most 16 passes after the first one (`MAX_PASSES`). The next update
+  continues with containers that nest deeper: until then, their content has the styles for the sizes of the pass before.
+  Thus one update costs at most 17 layouts of the document, and no work is exponential in the depth. A document without
+  a reader of a size has one pass, and one without a container does no work for the containers.
+- **Transitions.** The passes of one update are one style change event. `Animator::begin_update` keeps the style before
+  the update of each element that gets a style more than one time: a transition starts from that style, and a transition
+  or an animation that only a pass in the middle wanted gives no event.
+- **Size containment.** The box of a container has a copy without content (`LayoutBox::empty`). The intrinsic widths are
+  the ones of the copy, and for `size` also the automatic height (`LayoutCx::contained_height`). A grid keeps its fixed
+  tracks, and `aspect-ratio` gives the height. A form control keeps its size.
+- **Style containment.** A change of a counter or of the depth of the quotation marks in a container has no effect after
+  it (`Counters::enter_children`, `leave_children`).
+- **The formatting context.** A container has an independent formatting context: it contains its floats, and the
+  margins of its content do not collapse through it. It does not break between columns. As in Chrome, it has no layout
+  containment: it is not the containing block of its `absolute` and `fixed` boxes (the standard removed this).
+- **The CSSOM.** `CSSContainerRule` has `containerName`, `containerQuery`, and `conditionText`; for a list of conditions
+  the first two are empty. A `@keyframes` rule and an `@property` rule in `@container` have effect without the condition.
+
+Not implemented: `scroll-state()` and `container-type: scroll-state` (the query is false, and the value does not parse);
+`style()` with a property that is not a custom property (false, as in Chrome); `CSSContainerRule.conditions`; size
+containment of a replaced element (an `img` with `container-type: size` keeps its size).
 
 ### Registered custom properties
 
@@ -5961,7 +6006,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText` (only as the class of `CSSContainerRule`), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |

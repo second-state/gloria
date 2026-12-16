@@ -708,6 +708,27 @@
     get start() { return this.#bounds[0]; }
     get end() { return this.#bounds[1]; }
   }
+  // A grouping rule with a condition (CSS Conditional 3, section 7.2). Only `@container` has a class of its own.
+  class CSSConditionRule extends CSSGroupingRule {
+    #condition;
+    constructor(key, text, sheet, parent, condition) {
+      super(key, text, sheet, parent);
+      this.#condition = condition;
+    }
+    get conditionText() { return this.#condition; }
+  }
+  // `@container` (CSS Conditional 5, section 8). `parts` has the condition, the name, and the query. The last two are
+  // empty for a list of conditions.
+  class CSSContainerRule extends CSSConditionRule {
+    #name; #query;
+    constructor(key, text, sheet, parent, parts) {
+      super(key, text, sheet, parent, key === secret ? parts[0] : '');
+      this.#name = parts[1];
+      this.#query = parts[2];
+    }
+    get containerName() { return this.#name; }
+    get containerQuery() { return this.#query; }
+  }
   // True if the rule is in an `@scope` rule: its selectors are scoped selectors.
   const isScoped = (r) => {
     for (let p = ruleParent(r); p !== null; p = ruleParent(p)) if (/^@scope\b/i.test(ruleText(p))) return true;
@@ -797,6 +818,10 @@
     if (name === 'scope') {
       const bounds = $.scopeRule(text);
       if (bounds !== null) return new CSSScopeRule(secret, text, sheet, parent, bounds);
+    }
+    if (name === 'container') {
+      const parts = $.containerRule(text);
+      if (parts !== null) return new CSSContainerRule(secret, text, sheet, parent, parts);
     }
     if (name === 'counter-style') {
       // The rule has the text of its valid descriptors. A text that is not such a rule is a rule without a class.
@@ -1002,7 +1027,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSGroupingRule, CSSScopeRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

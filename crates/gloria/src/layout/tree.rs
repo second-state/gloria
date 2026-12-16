@@ -149,6 +149,9 @@ pub struct LayoutBox {
     pub cjk: bool,
     /// The place of the box in the order-modified document order (see `number`).
     pub order: u32,
+    /// For a container of container queries: the same box without content. The size containment of the container gives
+    /// it the sizes of this box (`modes` makes it).
+    pub empty: Option<Box<LayoutBox>>,
 }
 
 impl Drop for LayoutBox {
@@ -164,7 +167,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0 };
+        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0, empty: None };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -316,6 +319,7 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
     let mut work: Vec<(&mut LayoutBox, Mode, Option<Mode>)> = vec![(root, principal, Some(principal))];
     while let Some((b, outer, forced)) = work.pop() {
         let style = b.style.clone();
+        let contained = crate::css::container::contains(&style);
         let container = matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table | BoxKind::Cell | BoxKind::Caption);
         let own = match forced {
             Some(mode) => mode,
@@ -369,6 +373,11 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             b.children.push(inner);
             &mut b.children[0]
         };
+        if contained && b.node.is_some() && matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) {
+            let mut empty = LayoutBox::new(b.style.clone(), b.node, b.kind.clone());
+            empty.control = b.control.clone();
+            b.empty = Some(Box::new(empty));
+        }
         for c in &mut b.children {
             work.push((c, own, None));
         }
@@ -512,9 +521,13 @@ fn kind_for(display: Display) -> BoxKind {
 #[derive(Default)]
 struct Counters {
     /// The counters of each name, from the outermost one: the value, and the depth of the element that made it.
-    map: HashMap<String, Vec<(i32, usize)>>,
+    /// `true` for the copy of a counter that a container of container queries made: its style containment keeps a change
+    /// in the container from the counter outside.
+    map: HashMap<String, Vec<(i32, usize, bool)>>,
     /// The number of ancestors of the element that the walk is at.
     depth: usize,
+    /// The depth of the children of the innermost container around the element.
+    contained: usize,
     quotes: usize,
 }
 
@@ -524,17 +537,20 @@ impl Counters {
         let depth = self.depth;
         let stack = self.map.entry(name.to_string()).or_default();
         match stack.last_mut() {
-            Some(top) if top.1 == depth => top.0 = value,
-            _ => stack.push((value, depth)),
+            Some(top) if top.1 == depth && !top.2 => top.0 = value,
+            _ => stack.push((value, depth, false)),
         }
     }
 
     /// The innermost counter with a name. A name without a counter gets one with the value 0.
     fn top(&mut self, name: &str) -> &mut i32 {
         let depth = self.depth;
+        let contained = self.contained;
         let stack = self.map.entry(name.to_string()).or_default();
-        if stack.is_empty() {
-            stack.push((0, depth));
+        match stack.last() {
+            None => stack.push((0, depth, false)),
+            Some((value, at, _)) if *at < contained => stack.push((*value, contained, true)),
+            _ => {}
         }
         let last = stack.len() - 1;
         &mut stack[last].0
@@ -566,8 +582,18 @@ impl Counters {
         }
     }
 
+    /// Starts the children of an element. `contains`: the element has style containment. Gives the value for
+    /// `leave_children`.
+    fn enter_children(&mut self, contains: bool) -> Option<(usize, usize)> {
+        self.depth += 1;
+        contains.then(|| (std::mem::replace(&mut self.contained, self.depth), self.quotes))
+    }
+
     /// Ends the scope of the counters that the children of an element made.
-    fn leave_children(&mut self) {
+    fn leave_children(&mut self, outside: Option<(usize, usize)>) {
+        if let Some((contained, quotes)) = outside {
+            (self.contained, self.quotes) = (contained, quotes);
+        }
         let depth = self.depth;
         for stack in self.map.values_mut() {
             while stack.last().is_some_and(|c| c.1 >= depth) {
@@ -648,7 +674,11 @@ impl Builder<'_> {
                 ContentItem::Attr(name, fallback) => self.dom.attr(node, name).unwrap_or(fallback).to_string(),
                 ContentItem::Counter(name, ty) => counter_text(&find, ty, counters.value(name)),
                 ContentItem::Counters(name, separator, ty) => match counters.map.get(name).filter(|s| !s.is_empty()) {
-                    Some(stack) => stack.iter().map(|c| counter_text(&find, ty, c.0)).collect::<Vec<_>>().join(separator),
+                    Some(stack) => {
+                        // The copy of a counter is in the place of the counter.
+                        let shown = stack.iter().enumerate().filter(|(i, _)| stack.get(i + 1).is_none_or(|next| !next.2));
+                        shown.map(|(_, c)| counter_text(&find, ty, c.0)).collect::<Vec<_>>().join(separator)
+                    }
                     None => counter_text(&find, ty, 0),
                 },
                 ContentItem::OpenQuote | ContentItem::NoOpenQuote => {
@@ -1117,7 +1147,7 @@ impl Builder<'_> {
     fn children(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Vec<LayoutBox> {
         let dom = self.dom;
         let mut out = Vec::new();
-        self.counters.borrow_mut().depth += 1;
+        let outside = self.counters.borrow_mut().enter_children(style.container_type != ContainerType::Normal);
         self.pseudo_box(node, Pseudo::Before, &mut out);
         // The children in the flat tree: the shadow tree of a host, and the assigned nodes of a slot.
         // A `details` element shows its summary first, and its other content only if it is open.
@@ -1142,7 +1172,7 @@ impl Builder<'_> {
             }
         }
         self.pseudo_box(node, Pseudo::After, &mut out);
-        self.counters.borrow_mut().leave_children();
+        self.counters.borrow_mut().leave_children(outside);
         out
     }
 

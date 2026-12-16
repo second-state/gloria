@@ -1,5 +1,6 @@
 //! Style sheets: rules, at-rules, and media queries.
 
+use super::container::ContainerRule;
 use super::counter::{CounterStyleRule, Source};
 use super::registered::{PropertyRule, Registration};
 use super::font_face::FontFaceRule;
@@ -50,7 +51,7 @@ enum Feature {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Cmp {
+pub(super) enum Cmp {
     Min,
     Max,
     Eq,
@@ -59,7 +60,7 @@ enum Cmp {
 }
 
 impl Cmp {
-    fn eval(self, actual: f32, wanted: f32) -> bool {
+    pub(super) fn eval(self, actual: f32, wanted: f32) -> bool {
         match self {
             Cmp::Min => actual >= wanted,
             Cmp::Max => actual <= wanted,
@@ -68,7 +69,7 @@ impl Cmp {
             Cmp::Gt => actual > wanted,
         }
     }
-    fn flip(self) -> Cmp {
+    pub(super) fn flip(self) -> Cmp {
         match self {
             Cmp::Min => Cmp::Max,
             Cmp::Max => Cmp::Min,
@@ -363,7 +364,7 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
     make(&name, cmp, v)
 }
 
-fn parse_cmp(input: &mut Parser) -> Result<Cmp, ()> {
+pub(super) fn parse_cmp(input: &mut Parser) -> Result<Cmp, ()> {
     let first = match input.next().map_err(|_| ())? {
         Token::Delim(c) => *c,
         _ => return Err(()),
@@ -391,6 +392,8 @@ pub struct StyleRule {
     pub starting: bool,
     /// The innermost `@scope` rule around this rule.
     pub scope: Option<Rc<Scope>>,
+    /// The innermost `@container` rule around this rule.
+    pub container: Option<Rc<ContainerRule>>,
 }
 
 /// An `@scope` rule (CSS Cascade 6, section 2.5). Its rules apply to the elements from a scoping root down to its
@@ -691,6 +694,8 @@ enum AtPrelude {
     Supports(bool),
     /// `@scope` with the selectors of the scoping roots and of the limits.
     Scope(Option<SelectorList<Impl>>, Option<SelectorList<Impl>>),
+    /// `@container` with its conditions.
+    Container(Vec<super::container::Query>),
     /// `@starting-style`.
     StartingStyle,
     /// `@counter-style` with the name of the style.
@@ -722,6 +727,8 @@ struct RuleParser<'a> {
     source: super::counter::Source,
     /// The `@scope` rule of the rules that the parser reads now.
     scope: Option<Rc<Scope>>,
+    /// The `@container` rule of the rules that the parser reads now.
+    container: Option<Rc<ContainerRule>>,
     /// The declarations that are in an `@scope` rule without a style rule, until the next rule.
     bare: Vec<Declaration>,
     /// The formats of the font files that the page reads, for `font-format()`.
@@ -811,6 +818,7 @@ impl RuleParser<'_> {
             layer: self.layer_index,
             starting,
             scope: self.scope.clone(),
+            container: self.container.clone(),
         });
     }
 
@@ -980,6 +988,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 input.expect_exhausted()?;
                 AtPrelude::Scope(start, end)
             }
+            "container" => AtPrelude::Container(super::container::parse_prelude(input).ok_or_else(|| input.new_custom_error(()))?),
             "starting-style" => {
                 input.expect_exhausted()?;
                 AtPrelude::StartingStyle
@@ -1061,6 +1070,12 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 self.scope = Some(Rc::new(Scope { start, end, outer: outer.clone() }));
                 self.nested(input);
                 self.scope = outer;
+            }
+            AtPrelude::Container(queries) => {
+                let outer = self.container.take();
+                self.container = Some(Rc::new(ContainerRule { queries, outer: outer.clone() }));
+                self.nested(input);
+                self.container = outer;
             }
             AtPrelude::StartingStyle => {
                 let outer = std::mem::replace(&mut self.starting, true);
@@ -1341,6 +1356,7 @@ fn parse_sheet(css: &str, quirk: bool, source: Source, fonts: FontFormats) -> St
         starting: false,
         source,
         scope: None,
+        container: None,
         bare: Vec::new(),
         fonts,
     };

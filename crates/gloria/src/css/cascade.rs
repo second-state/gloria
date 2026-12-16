@@ -1,5 +1,6 @@
 //! The cascade: from the style sheets and the DOM tree to one `ComputedStyle` for each element.
 
+use super::container::{ContainerRule, Containers, Query};
 use super::custom::{Customs, Effects};
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
@@ -39,6 +40,8 @@ struct Rule {
     starting: bool,
     /// The `@scope` rule around the rule, and the owner of the sheet (`Sheets`).
     scope: Option<(Rc<Scope>, Option<NodeId>)>,
+    /// The `@container` rule around the rule.
+    container: Option<Rc<ContainerRule>>,
 }
 
 /// Style sheets in cascade order. The node is the scoping root of the `@scope` rules without a start in the sheet
@@ -364,7 +367,7 @@ impl Stylist {
 
     /// Computes the style of each element of the document and puts it into the style slot.
     pub fn style_document(&self, dom: &mut Dom) {
-        self.rule_set().style_document(dom, &Scopes::default(), None);
+        self.rule_set().style_document(dom, &Scopes::default(), None, &mut Containers::default());
     }
 }
 
@@ -434,6 +437,9 @@ pub(crate) struct RuleSet {
     has_pseudo: [bool; Pseudo::COUNT],
     /// True if a rule is in an `@starting-style` rule.
     has_starting: bool,
+    /// True if a rule is in an `@container` rule, and true if one of these has `style()`.
+    has_container: bool,
+    has_style_query: bool,
     /// The `@keyframes` rules whose media queries match, with the place of their layer. The rule of the last
     /// layer wins, and in one layer the last rule wins.
     keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
@@ -490,6 +496,8 @@ impl RuleSet {
             part_rules: Vec::new(),
             has_pseudo: [false; Pseudo::COUNT],
             has_starting: false,
+            has_container: false,
+            has_style_query: false,
             keyframes: HashMap::new(),
             counter_styles: HashMap::new(),
             font_faces: Vec::new(),
@@ -593,8 +601,15 @@ impl RuleSet {
                         declarations: rule.declarations.clone(),
                         starting: rule.starting,
                         scope: rule.scope.clone().map(|s| (s, *owner)),
+                        container: rule.container.clone(),
                     });
                     set.has_starting |= rule.starting;
+                    set.has_container |= rule.container.is_some();
+                    let mut around = rule.container.as_deref();
+                    while let Some(c) = around {
+                        set.has_style_query |= c.queries.iter().any(Query::reads_style);
+                        around = c.outer.as_deref();
+                    }
                 }
             }
             for k in &sheet.keyframes {
@@ -745,20 +760,25 @@ impl RuleSet {
         keep
     }
 
-    fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, animator: Option<&'a mut Animator>, partial: Option<Partial>) -> Cx<'a> {
+    fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, animator: Option<&'a mut Animator>, containers: &'a mut Containers, partial: Option<Partial>) -> Cx<'a> {
         let mut has_pseudo = self.has_pseudo;
         let mut has_starting = self.has_starting;
+        let mut levels = Levels { on: self.has_container || !containers.is_empty(), styles: self.has_style_query, stack: Vec::new() };
         for set in scopes.sets.values() {
             for (to, from) in has_pseudo.iter_mut().zip(set.has_pseudo) {
                 *to |= from;
             }
             has_starting |= set.has_starting;
+            levels.on |= set.has_container;
+            levels.styles |= set.has_style_query;
         }
         let mut initial = ComputedStyle::initial();
         if !self.registry.is_empty() {
             initial.custom = self.registry.initial.clone();
         }
         Cx {
+            containers,
+            levels,
             has_starting,
             starting: false,
             animator,
@@ -782,11 +802,12 @@ impl RuleSet {
     /// Computes the style of each element, as `Stylist::style_document` does. For an element with a transition or
     /// an animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
     /// into the style slot, and the children inherit from it.
-    pub(crate) fn style_document(&self, dom: &mut Dom, scopes: &Scopes, mut animator: Option<&mut Animator>) {
+    pub(crate) fn style_document(&self, dom: &mut Dom, scopes: &Scopes, mut animator: Option<&mut Animator>, containers: &mut Containers) {
+        containers.begin_full();
         if let Some(a) = animator.as_deref_mut() {
             a.begin_pass();
         }
-        let mut cx = self.context(dom, scopes, animator, None);
+        let mut cx = self.context(dom, scopes, animator, containers, None);
         let Some(root) = dom.root_element() else {
             return;
         };
@@ -801,7 +822,14 @@ impl RuleSet {
     /// For a root with `true`, the function computes the style of the root and of all its descendants. For a root
     /// with `false`, it computes the style of the root, and the styles of the children of each element whose style
     /// changed. Returns the elements whose style changed.
-    pub(crate) fn restyle(&self, dom: &mut Dom, scopes: &Scopes, roots: &[(NodeId, bool)], mut animator: Option<&mut Animator>) -> Vec<Restyled> {
+    pub(crate) fn restyle(
+        &self,
+        dom: &mut Dom,
+        scopes: &Scopes,
+        roots: &[(NodeId, bool)],
+        mut animator: Option<&mut Animator>,
+        containers: &mut Containers,
+    ) -> Vec<Restyled> {
         let Some(root) = dom.root_element() else {
             return Vec::new();
         };
@@ -816,7 +844,7 @@ impl RuleSet {
         let depth = |n: NodeId| std::iter::successors(dom.flat_parent(n), |p| dom.flat_parent(*p)).count();
         let mut order: Vec<(usize, NodeId)> = map.keys().map(|n| (depth(*n), *n)).collect();
         order.sort_unstable();
-        let mut cx = self.context(dom, scopes, animator, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
+        let mut cx = self.context(dom, scopes, animator, containers, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
         (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| (s.font_size, line_height(s)));
         let initial = Rc::new(cx.initial.clone());
         for (_, node) in order {
@@ -846,6 +874,7 @@ impl RuleSet {
                 None => continue,
             };
             cx.matcher.set_ancestors(dom, node);
+            cx.set_levels(dom, node);
             match parent {
                 Some((display, style)) => cx.style_element(dom, node, &style, Some(display), false),
                 None if node == root => cx.style_element(dom, node, &initial, None, false),
@@ -867,7 +896,37 @@ struct Candidates {
     pseudos: u32,
 }
 
+/// An ancestor of an element in the flat tree, for the container queries of the element and for the units of its
+/// containers.
+struct Level {
+    node: NodeId,
+    style: Rc<ComputedStyle>,
+    /// The width and the height of the containers for the children of the element.
+    cq: (f32, f32),
+    /// True if the element or one of its ancestors has a `container-type`.
+    sized: bool,
+    /// The answers of the queries for the children of the element: the answer, and true if it reads a size. All
+    /// children have one answer, so deep containers do not multiply the work.
+    answers: HashMap<*const Query, (bool, bool)>,
+}
+
+/// The estimate of the bytes of one answer in `Level::answers`: a list of many rules in deep containers has many.
+const ANSWER: usize = 32;
+
+/// The ancestors of the element that the pass computes now, from the root element. For a pseudo-element, the element is
+/// the last one.
+struct Levels {
+    /// False while no rule has a container query and no element is a container: the list is empty then, and the
+    /// cascade does no work for it.
+    on: bool,
+    /// True if a rule has a `style()` query.
+    styles: bool,
+    stack: Vec<Level>,
+}
+
 struct Cx<'a> {
+    containers: &'a mut Containers,
+    levels: Levels,
     /// The transitions and the animations of the document, if the caller has them.
     animator: Option<&'a mut Animator>,
     /// The rule sets of the shadow trees.
@@ -978,6 +1037,19 @@ impl ScopeRoots {
     }
 }
 
+impl Levels {
+    /// True if the change of the style of an element can change the styles of descendants whose parent has no change.
+    fn changed(&self, old: &ComputedStyle, new: &ComputedStyle) -> bool {
+        use super::container::contains;
+        if old.container_type != new.container_type || old.container_name != new.container_name {
+            return true;
+        }
+        let container = new.container_type != ContainerType::Normal || !new.container_name.is_empty();
+        (container && (old.font_size != new.font_size || old.line_height != new.line_height || old.writing_mode != new.writing_mode || contains(old) != contains(new)))
+            || (self.styles && old.custom != new.custom)
+    }
+}
+
 impl<'a> Cx<'a> {
     fn style_element(
         &mut self,
@@ -992,6 +1064,14 @@ impl<'a> Cx<'a> {
         if crate::layout::meter::over() {
             return;
         }
+        let depth = self.levels.stack.len();
+        self.style_tree(dom, node, parent, parent_display, all);
+        for level in self.levels.stack.drain(depth..) {
+            crate::layout::meter::sub(level.answers.len() * ANSWER);
+        }
+    }
+
+    fn style_tree(&mut self, dom: &mut Dom, node: NodeId, parent: &Rc<ComputedStyle>, parent_display: Option<Display>, all: bool) {
         let Some((style, all)) = self.style_self(dom, node, parent, parent_display, all) else {
             return;
         };
@@ -1037,6 +1117,11 @@ impl<'a> Cx<'a> {
             all |= p.roots.get(&node) == Some(&true);
             p.done.insert(node);
         }
+        if self.levels.on {
+            super::container::take_read();
+            (self.ctx.cqw, self.ctx.cqh) = self.levels.stack.last().map_or((self.ctx.vw, self.ctx.vh), |l| l.cq);
+        }
+        let sized = self.levels.stack.last().is_some_and(|l| l.sized);
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, parent, is_root);
         if is_root {
@@ -1049,13 +1134,17 @@ impl<'a> Cx<'a> {
             self.scope = self.shadow.then(|| (dom.containing_shadow_root(node), dom.shadow_root(node)));
             let slot = dom.style(node);
             let who = Who::element(node);
-            let had_box = slot.is_some_and(|s| s.display != Display::None);
+            if sized {
+                animator.note_before(who, slot);
+            }
+            let again = animator.before_update(who).map(|s| s.is_some());
+            let had_box = again.unwrap_or_else(|| slot.is_some_and(|s| s.display != Display::None));
             if style.display == Display::None && !((had_box || animator.has(who)) && animator.keeps_box(who, &style)) {
                 // An element without a box has no effects.
                 animator.drop_effects(node);
             } else if style.has_effects() || animator.has(who) {
                 // An element that had no style, or no box, starts its transitions from its starting style.
-                let starting = (self.has_starting && !had_box && style.has_transitions() && !animator.has_base(who)).then(|| {
+                let starting = (self.has_starting && !had_box && style.has_transitions() && (again.is_some() || !animator.has_base(who))).then(|| {
                     self.starting = true;
                     let decls = self.collect(dom, node, None);
                     self.starting = false;
@@ -1095,6 +1184,16 @@ impl<'a> Cx<'a> {
             if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size || o.line_height != style.line_height) {
                 all = true;
             }
+        }
+        // A new container for the descendants, or another value for their queries and for their units.
+        if style.container_type != ContainerType::Normal || !style.container_name.is_empty() {
+            self.levels.on = true;
+        }
+        if self.levels.on {
+            if changed {
+                all |= old.as_ref().is_some_and(|o| self.levels.changed(o, &style));
+            }
+            self.push_level(node, &style);
         }
         let mut pseudo_changed = false;
         let mut pseudo_paint = Vec::new();
@@ -1156,6 +1255,9 @@ impl<'a> Cx<'a> {
             // A pseudo-element without a box has no effects. A pseudo-element has no starting style.
             let who = Who { node, part: Part::of(pseudo) };
             if let Some(animator) = self.animator.take_if(|_| who.part != Part::Other) {
+                if sized && slot.is_some() {
+                    animator.note_before(who, dom.pseudo_style(node, pseudo));
+                }
                 slot = match slot {
                     Some(ps) if ps.has_effects() || animator.has(who) => {
                         let ps = Rc::try_unwrap(ps).unwrap_or_else(|shared| (*shared).clone());
@@ -1192,6 +1294,9 @@ impl<'a> Cx<'a> {
                 }
                 dom.set_pseudo_style(node, pseudo, slot);
             }
+        }
+        if self.levels.on {
+            self.containers.note(node, style.container_type != ContainerType::Normal, super::container::take_read());
         }
         if let Some(p) = &mut self.partial {
             if changed || pseudo_changed || !pseudo_paint.is_empty() {
@@ -1242,6 +1347,9 @@ impl<'a> Cx<'a> {
             if let Some(a) = self.animator.as_deref_mut() {
                 a.drop_effects(d);
             }
+            if self.levels.on {
+                self.containers.note(d, false, false);
+            }
             let old = dom.style(d).cloned();
             dom.set_style(d, None);
             if let Some(p) = &mut self.partial {
@@ -1281,6 +1389,9 @@ impl<'a> Cx<'a> {
                     None => continue,
                 },
             };
+            if rule.container.as_deref().is_some_and(|c| !self.container_matches(c)) {
+                continue;
+            }
             for d in rule.declarations.iter() {
                 let key = match (rule.origin, d.important) {
                     (Origin::UserAgent, false) => (UA, 0, 0, rule.layer, rule.specificity, 0, rule.order),
@@ -1290,6 +1401,106 @@ impl<'a> Cx<'a> {
                 };
                 matched.push((key, Found::Sheet(d)));
             }
+        }
+    }
+
+    /// True if an `@container` rule and the ones around it match for the element that the pass computes now.
+    #[inline(never)]
+    fn container_matches(&mut self, rule: &ContainerRule) -> bool {
+        let mut at = Some(rule);
+        while let Some(r) = at {
+            // Each condition that the cascade reads can be the one that another size changes.
+            if !r.queries.iter().any(|q| self.query_matches(q)) {
+                return false;
+            }
+            at = r.outer.as_deref();
+        }
+        true
+    }
+
+    fn query_matches(&mut self, q: &Query) -> bool {
+        let key: *const Query = q;
+        let stack = &self.levels.stack;
+        // The nearest ancestor that is a container for the query, or that has the answer.
+        let mut found = (false, false);
+        let mut from = 0;
+        for (i, level) in stack.iter().enumerate().rev() {
+            if let Some(answer) = level.answers.get(&key) {
+                (found, from) = (*answer, i + 1);
+                break;
+            }
+            let named = q.name.as_ref().is_none_or(|n| level.style.container_name.contains(n));
+            if named && q.needs.accepts(&level.style) {
+                let around = i.checked_sub(1).map(|i| &stack[i]);
+                let mut ctx = self.ctx;
+                let font = level.style.font_size;
+                (ctx.em, ctx.lh) = (font, line_height(&level.style));
+                (ctx.cqw, ctx.cqh) = around.map_or((ctx.vw, ctx.vh), |l| l.cq);
+                ctx.vertical = crate::writing::Mode::of(level.style.writing_mode).is_vertical();
+                let before = super::container::take_read();
+                let subject = super::container::Subject {
+                    size: self.containers.size(level.node),
+                    style: &level.style,
+                    parent: around.map(|l| &*l.style),
+                    ctx,
+                    registry: &self.rules.registry,
+                };
+                let hit = q.matches(&subject);
+                found = (hit, super::container::take_read() || q.needs.any());
+                if before {
+                    super::container::note_read();
+                }
+                from = i;
+                break;
+            }
+        }
+        if found.1 {
+            super::container::note_read();
+        }
+        for level in &mut self.levels.stack[from..] {
+            if level.answers.insert(key, found).is_none() {
+                crate::layout::meter::add(ANSWER);
+            }
+        }
+        found.0
+    }
+
+    /// Puts an element with its style on the list of the ancestors.
+    fn push_level(&mut self, node: NodeId, style: &Rc<ComputedStyle>) {
+        let (mut cq, around) = self.levels.stack.last().map_or(((self.ctx.vw, self.ctx.vh), false), |l| (l.cq, l.sized));
+        if let Some(size) = (style.container_type != ContainerType::Normal).then(|| self.containers.size(node)).flatten() {
+            let vertical = crate::writing::Mode::of(style.writing_mode).is_vertical();
+            let both = style.container_type == ContainerType::Size;
+            if both || !vertical {
+                cq.0 = size.width;
+            }
+            if both || vertical {
+                cq.1 = size.height;
+            }
+        }
+        (self.ctx.cqw, self.ctx.cqh) = cq;
+        let sized = around || style.container_type != ContainerType::Normal;
+        self.levels.stack.push(Level { node, style: style.clone(), cq, sized, answers: HashMap::new() });
+    }
+
+    /// Makes the list of the ancestors for a root of a partial pass.
+    fn set_levels(&mut self, dom: &Dom, node: NodeId) {
+        if !self.levels.on {
+            return;
+        }
+        let parent = dom.flat_parent_element(node);
+        if parent.is_some() && self.levels.stack.last().map(|l| l.node) == parent {
+            return;
+        }
+        self.levels.stack.clear();
+        let mut path: Vec<(NodeId, Rc<ComputedStyle>)> = Vec::new();
+        let mut at = parent;
+        while let Some(n) = at {
+            path.extend(dom.style(n).map(|s| (n, s.clone())));
+            at = dom.flat_parent_element(n);
+        }
+        for (n, style) in path.into_iter().rev() {
+            self.push_level(n, &style);
         }
     }
 
@@ -1642,6 +1853,7 @@ impl<'a> Cx<'a> {
         // `em` need the font size, and the flow-relative longhands need the direction and the writing mode.
         let mut ctx = self.ctx;
         (ctx.em, ctx.lh) = (parent.font_size, line_height(parent));
+        ctx.vertical = crate::writing::Mode::of(style.writing_mode).is_vertical();
         if is_root {
             ctx.rem = self.initial.font_size;
             ctx.rlh = ctx.rem * NORMAL_LINE_HEIGHT;
@@ -1665,6 +1877,7 @@ impl<'a> Cx<'a> {
         }
         // The flow-relative longhands, for the writing mode and the direction of the element.
         let mode = crate::writing::Mode::of(style.writing_mode);
+        ctx.vertical = mode.is_vertical();
         if style.direction == crate::style::Direction::Rtl || mode.is_vertical() {
             for l in longhands.iter_mut().filter(|l| l.logical) {
                 l.prop = l.prop.physical(mode, style.direction);

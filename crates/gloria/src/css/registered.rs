@@ -378,6 +378,24 @@ fn color(c: Color) -> Item {
 }
 
 impl Value {
+    /// The number of a value that is one length, number, percentage, angle, time, or resolution, and the name of its type.
+    pub(super) fn magnitude(&self) -> Option<(&'static str, f32)> {
+        match self.items.as_slice() {
+            [Item::Length(l)] if !l.has_percent() => Some(("px", l.px)),
+            [Item::Num(v, unit)] => {
+                let unit = match unit {
+                    Unit::None => "",
+                    Unit::Percent => "%",
+                    Unit::Deg => "deg",
+                    Unit::Second => "s",
+                    Unit::Dppx => "dppx",
+                };
+                Some((unit, *v))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn text(&self) -> String {
         if self.items.is_empty() {
             return "none".to_string();

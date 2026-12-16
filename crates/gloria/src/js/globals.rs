@@ -109,6 +109,15 @@ fn scope_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::obj(vm.new_array(values)))
 }
 
+/// `$.containerRule(text)`: the condition, the name, and the query of an `@container` rule. The result is `null` if the
+/// text is not such a rule.
+fn container_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(texts) = crate::css::container::rule_texts(&text) else { return Ok(Value::NULL) };
+    let values = texts.iter().map(|t| vm.str(t)).collect();
+    Ok(Value::obj(vm.new_array(values)))
+}
+
 /// `$.propertyRule(text)`: `[cssText, name, syntax, inherits, initialValue]` of an `@property` rule, or `null` if the
 /// text is not such a rule. The initial value is `null` if the rule has none.
 fn property_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -281,7 +290,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 2, selector_valid), ("scopeRule", 1, scope_rule), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 2, selector_valid), ("scopeRule", 1, scope_rule), ("containerRule", 1, container_rule), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

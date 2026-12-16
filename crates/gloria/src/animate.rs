@@ -1378,6 +1378,22 @@ pub(crate) struct Animator {
     /// The targets of the animations that a cascade pass changed for the element that names them, when the target
     /// is another element: a script moved the effect. The page gives these elements new styles after the pass.
     stale: Vec<NodeId>,
+    update: Update,
+}
+
+/// What the animator keeps while the page makes the styles and the layout current one time. If the size of a container
+/// changes in the layout, the page computes some styles again (`css::container`). The styles of the passes before are
+/// not a change of the style: a transition starts from the style before the update.
+#[derive(Default)]
+struct Update {
+    /// The styles before the update, for the elements in a container that the passes of the update computed. `None`:
+    /// the element had no box.
+    before: HashMap<Who, Option<Rc<ComputedStyle>>>,
+    /// The pass of now is not the first one of the update.
+    again: bool,
+    /// The number of the last animation and the number of the events before the update.
+    animations: AnimId,
+    events: usize,
 }
 
 /// The duration, the delay, the timing function, and the behavior (true: `allow-discrete`) of the transition of a
@@ -1404,12 +1420,12 @@ fn can_transition(a: &Value, b: &Value, discrete: bool) -> bool {
 
 /// True for a property that can have a transition. The properties of the effects have none.
 fn transitionable(p: Prop) -> bool {
-    !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
+    !p.name().starts_with("animation-") && !p.name().starts_with("transition-") && !matches!(p, Prop::ContainerType | Prop::ContainerName)
 }
 
 /// `display` and the properties of the effects are not animated.
 fn animated(p: Prop) -> bool {
-    !matches!(p, Prop::Display | Prop::Position | Prop::Float) && !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
+    !matches!(p, Prop::Display | Prop::Position | Prop::Float | Prop::ContainerType | Prop::ContainerName) && !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
 }
 
 /// The properties that the declarations of the keyframes of a script name.
@@ -1627,6 +1643,41 @@ impl Animator {
         read
     }
 
+    /// The page starts an update of the styles and of the layout.
+    pub(crate) fn begin_update(&mut self) {
+        self.update = Update { animations: self.next_id, events: self.events.len(), ..Update::default() };
+    }
+
+    /// The next passes compute styles again, for the sizes of the containers after the layout.
+    pub(crate) fn repeat_update(&mut self) {
+        self.update.again = true;
+    }
+
+    pub(crate) fn end_update(&mut self) {
+        self.update = Update::default();
+    }
+
+    /// Records the style of an element in a container before the first pass of the update that computes it.
+    pub(crate) fn note_before(&mut self, node: Who, slot: Option<&Rc<ComputedStyle>>) {
+        if self.update.before.contains_key(&node) {
+            return;
+        }
+        let before = self.elements.get(&node).map(|el| el.base.clone()).or_else(|| slot.filter(|s| s.display != Display::None).cloned());
+        if before.is_some() {
+            crate::layout::meter::add(crate::layout::meter::STYLE);
+        }
+        self.update.before.insert(node, before);
+    }
+
+    /// The style before the update, if a pass of this update computed the style of the element before: `None` in the
+    /// result means that the element had no box.
+    pub(crate) fn before_update(&self, node: Who) -> Option<Option<&Rc<ComputedStyle>>> {
+        if !self.update.again {
+            return None;
+        }
+        self.update.before.get(&node).map(Option::as_ref)
+    }
+
     pub(crate) fn begin_pass(&mut self) {
         self.pass += 1;
     }
@@ -1717,8 +1768,19 @@ impl Animator {
 
     /// The cascade stops an animation that it controls: the animation is canceled. With `silent`, no event of
     /// CSS tells it.
-    fn release(&mut self, id: AnimId, t: f64, silent: bool) {
+    fn release(&mut self, id: AnimId, t: f64, mut silent: bool) {
         self.moved(id);
+        // An animation that a pass of this update made, and that the next pass does not have, did not exist.
+        if self.update.again && id > self.update.animations {
+            if let Some(Owner::Css { node, name, .. }) = self.anims.get(&id).map(|a| &a.owner) {
+                let (node, name) = (*node, name.to_string());
+                self.drop_events(node, &name);
+            } else if let Some(Owner::Transition { node, prop, .. }) = self.anims.get(&id).map(|a| &a.owner) {
+                let (node, name) = (*node, prop.text().to_string());
+                self.drop_events(node, &name);
+            }
+            silent = true;
+        }
         self.cancel(id, t, false);
         if silent {
             if let Some(a) = self.anims.get_mut(&id) {
@@ -1731,6 +1793,13 @@ impl Animator {
         if self.anims.get(&id).is_some_and(|a| !a.watched()) {
             self.delete(id);
         }
+    }
+
+    /// Drops the events of this update for one animation of an element.
+    fn drop_events(&mut self, node: Who, name: &str) {
+        let mut tail = self.events.split_off(self.update.events.min(self.events.len()));
+        tail.retain(|e| e.node != node.node || e.part != node.part || e.name != name);
+        self.events.append(&mut tail);
     }
 
     /// "Cancel an animation". Returns true if the animation was not idle.
@@ -2096,9 +2165,10 @@ impl Animator {
         let base = Rc::new(style);
         // The style before the change: the base style of the last pass. An element without effects has it in its slot.
         // An element that had no box starts a transition only from its starting style.
-        let before = match self.elements.get(&node) {
-            Some(el) => Some(el.base.clone()),
-            None => slot.filter(|s| s.display != Display::None).cloned().or_else(|| starting.map(Rc::new)),
+        let before = match (self.before_update(node), self.elements.get(&node)) {
+            (Some(before), _) => before.cloned().or_else(|| starting.map(Rc::new)),
+            (None, Some(el)) => Some(el.base.clone()),
+            (None, None) => slot.filter(|s| s.display != Display::None).cloned().or_else(|| starting.map(Rc::new)),
         };
         // An element without a box has no animations of `animation-name`. It has a box only while a transition
         // of `display` runs.

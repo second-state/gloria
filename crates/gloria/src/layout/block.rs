@@ -66,6 +66,7 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
         || s.is_out_of_flow()
         || s.is_multicol()
         || s.column_span == ColumnSpan::All
+        || b.empty.is_some()
 }
 
 impl<'a> LayoutCx<'a> {

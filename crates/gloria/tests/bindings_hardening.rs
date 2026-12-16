@@ -948,6 +948,10 @@ try {
   scopeSheet.replaceSync('@property --own-number { syntax: "<number>"; inherits: true; initial-value: 1 }');
   const propertyRule = own(scopeSheet.cssRules[0]);
   say('own property rule ' + [propertyRule.name, propertyRule.syntax, propertyRule.inherits, propertyRule.initialValue, propertyRule.cssText].join());
+  scopeSheet.replaceSync('@container own (width > 1px) { b { color: red } }');
+  const containerRule = own(scopeSheet.cssRules[0]);
+  say('own container rule ' + [containerRule.conditionText, containerRule.containerName, containerRule.containerQuery, containerRule.insertRule('i { top: 0 }', 1), containerRule.cssRules.length].join());
+  containerRule.deleteRule(0);
   const csh = own(new CSSStyleSheet());
   csh.replaceSync('@layer l { @counter-style cs { system: cyclic; symbols: a b; suffix: ")" } }');
   const cr = own(own(csh.cssRules[0]).cssRules[0]);

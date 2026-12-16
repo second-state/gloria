@@ -8,7 +8,7 @@
 //! A computed length is `LP`. It can hold a linear function of the percentage base, one lower and one upper limit, or
 //! one step. A math function that gives another function of the base has no value here: the parser refuses it.
 
-use super::values::{Ctx, Len, LP, PR};
+use super::values::{Cq, Ctx, Len, LP, PR};
 use cssparser::{Parser, Token};
 
 /// The step of `round()`, `mod()`, and `rem()`.
@@ -232,6 +232,8 @@ enum Base {
     Vh,
     Vmin,
     Vmax,
+    /// A part of the size of a container.
+    Cq(Cq),
     Deg,
     Second,
 }
@@ -270,7 +272,7 @@ static SECOND: Unit = unit("s", Base::Second, 1.0);
 
 /// The units of the dimensions. The engine does not read the metrics of a font in the cascade: `ex` and `ch` are 0.5em,
 /// `cap` is 0.7em, and `ic` is 1em.
-static UNITS: [Unit; 42] = [
+static UNITS: [Unit; 48] = [
     unit("px", Base::Px, 1.0),
     unit("em", Base::Em, 1.0),
     unit("rem", Base::Rem, 1.0),
@@ -313,6 +315,13 @@ static UNITS: [Unit; 42] = [
     unit("rad", Base::Deg, 180.0 / std::f64::consts::PI),
     unit("turn", Base::Deg, 360.0),
     unit("s", Base::Second, 1.0),
+    // `Calc::from_end` finds these six by the order of `Cq`.
+    unit("cqw", Base::Cq(Cq::Width), 1.0),
+    unit("cqh", Base::Cq(Cq::Height), 1.0),
+    unit("cqi", Base::Cq(Cq::Inline), 1.0),
+    unit("cqb", Base::Cq(Cq::Block), 1.0),
+    unit("cqmin", Base::Cq(Cq::Min), 1.0),
+    unit("cqmax", Base::Cq(Cq::Max), 1.0),
 ];
 static MILLISECOND: Unit = unit("ms", Base::Second, 0.001);
 
@@ -334,6 +343,7 @@ pub fn dimension(value: f32, name: &str) -> Option<Len> {
         Base::Vh => Len::Vh(v),
         Base::Vmin => Len::Vmin(v),
         Base::Vmax => Len::Vmax(v),
+        Base::Cq(c) => Len::Cq(c, v),
         _ => return None,
     })
 }
@@ -660,6 +670,7 @@ impl Node {
                         Base::Vh => ctx.vh / 100.0,
                         Base::Vmin => ctx.vw.min(ctx.vh) / 100.0,
                         Base::Vmax => ctx.vw.max(ctx.vh) / 100.0,
+                        Base::Cq(c) => c.one(ctx),
                         _ => return Some(Val::plain(*v)),
                     };
                     Val::plain(v * unit.factor * f64::from(one))
@@ -933,7 +944,7 @@ impl Calc {
         let kind = Kind::of(ty).filter(|k| kinds.contains(k)).ok_or(())?;
         if node.has_percent() {
             // The form of a value does not depend on the element, if no unit is zero.
-            node.value(&Ctx { em: 16.0, rem: 17.0, lh: 18.0, rlh: 19.0, vw: 1700.0, vh: 1300.0 }, 0.0).ok_or(())?;
+            node.value(&Ctx { em: 16.0, rem: 17.0, lh: 18.0, rlh: 19.0, vw: 1700.0, vh: 1300.0, cqw: 1100.0, cqh: 900.0, vertical: false }, 0.0).ok_or(())?;
         }
         Ok((Calc { node, non_negative: false }, kind))
     }
@@ -960,6 +971,7 @@ impl Calc {
             Len::Vh(v) => Node::Leaf(f64::from(v), &UNITS[21]),
             Len::Vmin(v) => Node::Leaf(f64::from(v), &UNITS[29]),
             Len::Vmax(v) => Node::Leaf(f64::from(v), &UNITS[30]),
+            Len::Cq(c, v) => Node::Leaf(f64::from(v), &UNITS[42 + c as usize]),
             Len::Pct(v) => Node::Leaf(f64::from(v), &PERCENT),
             Len::Calc(c) => c.node,
         };

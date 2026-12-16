@@ -114,6 +114,48 @@ pub struct Ctx {
     pub rlh: f32,
     pub vw: f32,
     pub vh: f32,
+    /// The width and the height of the containers of the element, for the units `cqw` and the others: the size of the
+    /// viewport if the element has no container.
+    pub cqw: f32,
+    pub cqh: f32,
+    /// The writing mode of the element is vertical: `cqi` is a part of the height.
+    pub vertical: bool,
+}
+
+/// A unit of the size of a container (CSS Conditional 5, section 5.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cq {
+    Width,
+    Height,
+    Inline,
+    Block,
+    Min,
+    Max,
+}
+
+impl Cq {
+    /// The length of one unit. The cascade then knows that the element reads the size of its containers.
+    pub fn one(self, ctx: &Ctx) -> f32 {
+        super::container::note_read();
+        let size = match (self, ctx.vertical) {
+            (Cq::Width, _) | (Cq::Inline, false) | (Cq::Block, true) => ctx.cqw,
+            (Cq::Height, _) | (Cq::Inline, true) | (Cq::Block, false) => ctx.cqh,
+            (Cq::Min, _) => ctx.cqw.min(ctx.cqh),
+            (Cq::Max, _) => ctx.cqw.max(ctx.cqh),
+        };
+        size / 100.0
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Cq::Width => "cqw",
+            Cq::Height => "cqh",
+            Cq::Inline => "cqi",
+            Cq::Block => "cqb",
+            Cq::Min => "cqmin",
+            Cq::Max => "cqmax",
+        }
+    }
 }
 
 /// The line height `normal` as a part of the font size, for the units `lh` and `rlh`. The cascade does not know the
@@ -123,7 +165,7 @@ pub const NORMAL_LINE_HEIGHT: f32 = 1.2;
 impl Ctx {
     /// The numbers without an element: the line height is `normal`.
     pub const fn new(em: f32, rem: f32, vw: f32, vh: f32) -> Ctx {
-        Ctx { em, rem, lh: em * NORMAL_LINE_HEIGHT, rlh: rem * NORMAL_LINE_HEIGHT, vw, vh }
+        Ctx { em, rem, lh: em * NORMAL_LINE_HEIGHT, rlh: rem * NORMAL_LINE_HEIGHT, vw, vh, cqw: vw, cqh: vh, vertical: false }
     }
 }
 
@@ -139,6 +181,7 @@ pub enum Len {
     Vh(f32),
     Vmin(f32),
     Vmax(f32),
+    Cq(Cq, f32),
     /// A fraction: 50% is 0.5.
     Pct(f32),
     Calc(Box<Calc>),
@@ -203,6 +246,7 @@ impl Len {
             Len::Vh(v) => LP::px(v * ctx.vh / 100.0),
             Len::Vmin(v) => LP::px(v * ctx.vw.min(ctx.vh) / 100.0),
             Len::Vmax(v) => LP::px(v * ctx.vw.max(ctx.vh) / 100.0),
+            Len::Cq(c, v) => LP::px(v * c.one(ctx)),
             Len::Pct(v) => LP::percent(*v),
             Len::Calc(c) => c.length(ctx, 0.0),
         }
@@ -253,6 +297,7 @@ pub fn parse_len_nonneg(input: &mut Parser, percent: bool) -> PR<Len> {
         | Len::Vh(v)
         | Len::Vmin(v)
         | Len::Vmax(v)
+        | Len::Cq(_, v)
         | Len::Pct(v)
             if v < 0.0 =>
         {
