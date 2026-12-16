@@ -149,7 +149,7 @@
 
   // ---- Event handlers (`onclick`) ----
 
-  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
+  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
     'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
@@ -659,7 +659,16 @@
   const inputTypes = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number',
     'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
-  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', inert: 'bool', autofocus: 'bool', accessKey: 'str', draggable: 'bool', translate: 'str' });
+  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', inert: 'bool', autofocus: 'bool', accessKey: 'str', translate: 'str' });
+  // Without the attribute, an image with a source and a link with a URL are draggable.
+  mix(P('HTMLElement'), {
+    get draggable() {
+      const v = asciiLower($.attr(this, 'draggable') ?? '');
+      if (v === 'true' || v === 'false') return v === 'true';
+      return ($.isHtml(this, 'a') && $.attr(this, 'href') !== null) || ($.isHtml(this, 'img') && $.attr(this, 'src') !== null);
+    },
+    set draggable(v) { $.setAttr(this, 'draggable', v ? 'true' : 'false'); },
+  });
   const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
   reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
   reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });

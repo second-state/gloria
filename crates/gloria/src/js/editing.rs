@@ -595,10 +595,10 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
         Edit::Command { data, .. } => data.clone(),
         _ => None,
     };
-    // The events of a paste and of a replacement have the content in `dataTransfer`, and `data` is null
+    // The events of a paste, of a drop, and of a replacement have the content in `dataTransfer`, and `data` is null
     // (Input Events, section 5.1.3).
     let transfer = match &edit {
-        _ if !matches!(input_type, "insertFromPaste" | "insertReplacementText") => None,
+        _ if !matches!(input_type, "insertFromPaste" | "insertFromDrop" | "insertReplacementText") => None,
         Edit::Text(text) => Some((text.clone(), String::new())),
         Edit::Html { html, text, .. } => Some((text.clone(), html.clone())),
         _ => None,

@@ -15,6 +15,7 @@ pub(crate) mod documents;
 pub(crate) mod editing;
 pub(crate) mod crypto;
 pub mod digest;
+pub(crate) mod drag;
 pub(crate) mod events;
 pub(crate) mod fonts;
 pub(crate) mod frames;
@@ -49,7 +50,7 @@ pub(crate) const BYTES_PER_STEP: u64 = 64;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
 const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 

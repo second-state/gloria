@@ -201,6 +201,21 @@ impl DomEvent {
         self
     }
 
+    /// The init dictionary of the event for the bindings.
+    pub(crate) fn init(&self, vm: &mut Vm) -> gloria_js::ObjId {
+        let init = js::events::event_init(vm);
+        for (name, field) in &self.fields {
+            let v = match field {
+                EventField::Bool(b) => Value::bool(*b),
+                EventField::Number(n) => Value::num(*n),
+                EventField::Text(s) => vm.str(s),
+                EventField::Node(n) => js::nv(*n),
+            };
+            vm.data(init, name, v, WEC);
+        }
+        init
+    }
+
     /// A mouse event or a pointer event at a point of the viewport. It bubbles and it is cancelable.
     pub fn pointer(interface: &'static str, kind: &str, x: f32, y: f32, button: PointerButton, pressed: bool) -> DomEvent {
         let number = match button {
@@ -2820,6 +2835,8 @@ pub struct Page {
     pub(crate) sides: HashMap<u32, (InputState, NavState)>,
     /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
     pub(crate) file_requests: Vec<(NodeId, u64)>,
+    /// The drag and drop operation that runs now (`crate::input::drag`).
+    pub(crate) dnd: Option<crate::input::drag::Operation>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
     pub(crate) frame_loaded: Vec<u32>,
     /// The frames that the page must unload because their navigation went to a document that they must not show:
@@ -3025,6 +3042,7 @@ impl Page {
             frame: 0,
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
+            dnd: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),
@@ -3144,6 +3162,7 @@ impl Page {
         let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
+        held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
         held
     }
@@ -3497,16 +3516,7 @@ impl Page {
         }
         self.task(move |vm| {
             let target = target.map_or(Value::obj(vm.realm.global), NodeId::value);
-            let init = js::events::event_init(vm);
-            for (name, field) in &event.fields {
-                let v = match field {
-                    EventField::Bool(b) => Value::bool(*b),
-                    EventField::Number(n) => Value::num(*n),
-                    EventField::Text(s) => vm.str(s),
-                    EventField::Node(n) => js::nv(*n),
-                };
-                vm.data(init, name, v, WEC);
-            }
+            let init = event.init(vm);
             js::events::fire_with(vm, target, event.interface, &event.kind, init, true)
         })
         .unwrap_or(true)
@@ -3562,7 +3572,7 @@ impl Page {
         Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone() }
     }
 
-    fn run_later(&mut self) {
+    pub(crate) fn run_later(&mut self) {
         if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
             for Later { frame, request, kind, asker, own } in std::mem::take(&mut self.later) {
                 // The frame can have a new document since the request: an earlier navigation of this list, or a
@@ -4098,6 +4108,7 @@ impl Page {
     pub fn pump(&mut self) -> Pump {
         debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
         self.run_later();
+        self.drag_tick();
         self.sync_all_frames();
         // A script of one frame can ask for work in each other frame.
         self.each_frame(false, |page| page.frame_work());
@@ -4188,7 +4199,7 @@ impl Page {
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
         let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
-        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer()].into_iter().flatten().reduce(f64::min);
+        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -5084,7 +5095,10 @@ impl Page {
     pub fn handle_event(&mut self, event: InputEvent) {
         self.run_later();
         self.busy += 1;
-        self.route_event(event);
+        // The events of the mouse and of the keys belong to the drag and drop operation while it runs.
+        if !self.drag_event(&event) {
+            self.route_event(event);
+        }
         self.busy -= 1;
         self.run_later();
     }
@@ -5100,7 +5114,9 @@ impl Page {
                 self.fire_mouse(hit, "move", Point::new(x, y), PointerButton::Primary, pressed);
                 self.update_layout();
                 // ==== default action ====
-                self.pointer_move_default(x, y);
+                if !self.start_drag(Point::new(x, y)) {
+                    self.pointer_move_default(x, y);
+                }
             }
             InputEvent::PointerLeave => {
                 self.mouse_moves_over(None, 0.0, 0.0);

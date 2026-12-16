@@ -904,6 +904,35 @@ ignores the event: the control then stays empty.
 
 The scripts of the page can read the bytes after this call. Thus give only files that the user selected.
 
+### 4.7 Drag and drop
+
+A drag inside of the page needs nothing from the host: the page makes it from the pointer events (section 4.1). Send each
+`PointerMove` while the button is down, and `PointerCancel` if the window loses the pointer. While a drag runs, `pump` asks
+for a call each 350 ms.
+
+A drag from outside of the page, for example a file of the desktop, uses three functions:
+
+```rust
+impl Page {
+    pub fn drag_over(&mut self, x: f32, y: f32, content: &DragContent) -> DropEffect;
+    pub fn drag_leave(&mut self);
+    pub fn drop_content(&mut self, x: f32, y: f32, content: DragContent) -> DropEffect;
+}
+
+pub struct DragContent { pub data: Vec<(String, String)>, pub files: Vec<PickedFile> }
+pub enum DropEffect { None, Copy, Link, Move }
+```
+
+1. Call `drag_over` for each move of the drag over the page. `data` has the formats (`text/plain`, `text/html`,
+   `text/uri-list`), and `files` has one item for each file with its MIME type. The strings, the names, and the bytes can be
+   empty: no script reads them before the drop. Show the result with the pointer: with `None`, the place takes no drop.
+2. When the drag leaves the page, or the user cancels it, call `drag_leave`.
+3. When the user drops, read the files and call `drop_content` with all data. The rules for `PickedFile` are in section 4.6.
+   With the result `None`, the page did not take the data. The page never navigates to a dropped file or URL.
+
+Do not send pointer events for such a drag. A host without drag and drop does not call these functions. The page does not
+tell the host about a drag that goes out of the page.
+
 ## 5. Scrolling
 
 ```rust
@@ -1332,6 +1361,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `take_dirty` | Expected to change: it will give a smaller region. |
 | `InputEvent`, `Key`, `Modifiers` | Expected to stay. New variants can come. |
 | `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
+| `drag_over`, `drag_leave`, `drop_content`, `DragContent`, `DropEffect` | New. An event for a drag that leaves the page can come. |
 | `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |

@@ -20,7 +20,7 @@ fn eval(h: &mut Harness, code: &str) -> String {
 const FUNCTIONS: &str = "
     Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent CompositionEvent PointerEvent WheelEvent
     MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent SecurityPolicyViolationEvent
-    TransitionEvent AnimationEvent ClipboardEvent DataTransfer
+    TransitionEvent AnimationEvent ClipboardEvent DragEvent DataTransfer DataTransferItem DataTransferItemList
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
     document.body.setPointerCapture document.body.releasePointerCapture document.body.hasPointerCapture
     document.body.animate document.body.getAnimations document.getAnimations Animation.prototype.commitStyles KeyframeEffect.prototype.setKeyframes

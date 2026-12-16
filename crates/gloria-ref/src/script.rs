@@ -3,7 +3,10 @@
 //! The steps have `;` or a line break between them:
 //!
 //! - `click X,Y`, `dblclick X,Y`, `down X,Y`, `up X,Y`, `move X,Y`: the primary button of the pointer.
-//! - `drag X,Y X,Y`: a press at the first place, a move, and a release at the second place.
+//! - `drag X,Y X,Y`: a press at the first place, a move, and a release at the second place. It selects text, or it
+//!   drags the selection, a link, an image, or a draggable element.
+//! - `dropfile X,Y PATH...`, `droptext X,Y TEXT`: a drop of local files or of text from outside of the page
+//!   (`Page::drop_content`).
 //! - `tap X,Y`: a finger touches the screen and leaves it at one place.
 //! - `swipe X,Y X,Y`: a finger moves from the first place to the second place in five steps.
 //! - `touch ID start|move|end|cancel X,Y`: one event of a finger, for more than one finger.
@@ -21,7 +24,7 @@
 use std::path::Path;
 
 use gloria::host::ManualClock;
-use gloria::input::{parse_key, PickedFile, PickerKind};
+use gloria::input::{parse_key, DragContent, DropEffect, PickedFile, PickerKind};
 use gloria::navigate::PageEvent;
 use gloria::page::{InputEvent, Page, PointerButton, TouchPhase};
 
@@ -167,6 +170,19 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 let taken = if files.is_empty() { page.cancel_picker(node) } else { page.set_picked_files(node, files) };
                 if !taken {
                     return Err(format!("`{step}`: the control does not take the files"));
+                }
+            }
+            "dropfile" | "droptext" => {
+                let (x, y) = point(words.next(), step)?;
+                let mut content = DragContent::default();
+                if name == "dropfile" {
+                    content.files = words.map(read_file).collect::<Result<_, _>>()?;
+                } else {
+                    let text = rest.split_once(char::is_whitespace).map_or("", |(_, t)| t.trim_start());
+                    content.data.push(("text/plain".to_string(), text.to_string()));
+                }
+                if page.drop_content(x, y, content) == DropEffect::None {
+                    return Err(format!("`{step}`: the place takes no drop"));
                 }
             }
             "wheel" => {

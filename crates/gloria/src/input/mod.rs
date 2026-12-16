@@ -11,6 +11,7 @@
 //! - `select`: the selection of the document by the user, and its paint.
 //! - `picker`: the date fields, and the request for a picker of the host.
 //! - `pointer`: the capture of a pointer, and the events of the borders of the elements.
+//! - `drag`: drag and drop.
 //! - `touch`: the fingers of a touch screen: their events, the tap, and the scroll of a drag.
 //! - `slider`: the slider of a range control and the swatch of a color control.
 //! - `controls`: the activation of check boxes, buttons, `select`, and `details`, and the overlay of the page.
@@ -19,6 +20,7 @@ pub mod edit;
 pub mod text;
 
 mod controls;
+pub(crate) mod drag;
 pub(crate) mod editing;
 pub(crate) mod focus;
 pub(crate) mod gauge;
@@ -30,7 +32,9 @@ pub(crate) mod select;
 mod slider;
 pub(crate) mod touch;
 
+pub use drag::{DragContent, DropEffect};
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
+pub(crate) use picker::host_files;
 pub use picker::{PickedFile, PickerKind};
 
 use crate::dom::{DomTree, Dom, NodeId};
@@ -138,6 +142,8 @@ pub(crate) struct InputState {
     /// The next layout scrolls the page so that the element with the focus shows.
     pub reveal_focus: bool,
     pub drag: Option<Drag>,
+    /// The press that can start a drag and drop operation.
+    pub press: Option<drag::Press>,
     /// The selection that the pointer drags in the document.
     pub doc_drag: Option<select::DocDrag>,
     /// The modifier keys that are down for the pointer events (`Page::set_modifiers`).
@@ -178,6 +184,7 @@ impl InputState {
             reveal_caret: false,
             reveal_focus: false,
             drag: None,
+            press: None,
             doc_drag: None,
             modifiers: Modifiers::default(),
             selection_seen: 0,
@@ -202,6 +209,7 @@ impl InputState {
         out.extend(self.rich_composition.as_ref().map(|c| c.start.node));
         out.extend(self.ime.as_ref().map(|c| c.target));
         out.extend(self.drag.as_ref().map(|d| d.node));
+        out.extend(self.press.as_ref().map(|p| p.node));
         if let Some(d) = &self.doc_drag {
             out.extend([d.base.0.node, d.base.1.node]);
             out.extend(d.root);
@@ -229,6 +237,9 @@ impl InputState {
         }
         if self.drag.as_ref().is_some_and(|d| gone(&d.node)) {
             self.drag = None;
+        }
+        if self.press.as_ref().is_some_and(|p| gone(&p.node)) {
+            self.press = None;
         }
         if self.doc_drag.as_ref().is_some_and(|d| gone(&d.base.0.node) || gone(&d.base.1.node) || d.root.as_ref().is_some_and(gone)) {
             self.doc_drag = None;
@@ -470,6 +481,8 @@ impl Page {
         };
         self.input.last_down = Some((now, Point::new(x, y), count));
 
+        // A press on the selection or on a draggable element does not start a selection: a move can drag it.
+        self.input.press = to.and_then(|n| self.drag_press(n, Point::new(x, y), count));
         let target = to.and_then(|n| self.focus_target(n));
         // A press on a label moves the focus when the click activates the label, not before.
         let on_label = target.is_none() && to.is_some_and(|n| self.label_of(n).is_some());
@@ -478,13 +491,19 @@ impl Page {
             self.focus_element(target, ring);
         }
         match target.filter(|n| text_control_kind(&self.dom, *n).is_some()) {
+            _ if self.input.press.as_ref().is_some_and(|p| p.keeps_selection()) => {}
             Some(n) => {
                 // The selection is in the control now: the document shows none, as in other browsers.
                 self.input.doc_drag = None;
                 self.set_user_selection(None);
                 self.begin_selection(n, x, y, count);
             }
-            None => self.document_pointer_down(x, y, count, to),
+            None => {
+                self.document_pointer_down(x, y, count, to);
+                if self.input.press.is_some() {
+                    self.input.doc_drag = None;
+                }
+            }
         }
         if let Some(n) = to {
             if !self.slider_pointer_down(n, x) {
@@ -501,6 +520,7 @@ impl Page {
         }
         self.input.drag = None;
         self.input.doc_drag = None;
+        self.release_drag_press();
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -513,6 +533,7 @@ impl Page {
 
     /// The default action of a pointer cancel: the press ends and nothing is clicked.
     pub fn pointer_cancel_default(&mut self) {
+        self.input.press = None;
         self.input.drag = None;
         self.input.doc_drag = None;
         self.slider_release();

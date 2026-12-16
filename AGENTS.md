@@ -392,7 +392,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is a view of it. `editing::geom::Map` maps a point to a boundary point and a range to rectangles; it reads
   `TextFrag.src`, so a new place that makes a text fragment must give the bytes of its text node. The highlight
   is in `paint::build::SelectionPaint`. `user-select` and `::selection` are done. The `copy`, `cut`, and `paste`
-  events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
+  events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent`, and `js/transfer.js` has `DataTransfer`).
   Scripts have `navigator.clipboard` in a secure context (`docs/browser-design.md`, section 7, "The clipboard for
   scripts"; tests: `tests/clipboard_api.rs`). A new way for a script to the clipboard asks `clipboard_allowed` of
   `js/editing.rs`. `policy::potentially_trustworthy` is the one function that decides if a URL is trustworthy
@@ -402,6 +402,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Selection.modify` and the arrow keys move the focus with `Map::moved`; `left` and `right` are moves on the
   screen (`Map::visual_step`), also in bidirectional text. A boundary point at a change of the direction has its
   place in the fragment with the direction of the block (`Map::text_place`).
+- Drag and drop is done in the page and from outside (`crates/gloria/src/input/drag.rs`, `js/drag.rs`, `js/transfer.js`;
+  `docs/browser-design.md`, section 7, "Drag and drop"; `docs/embedding.md`, section 4.7; tests:
+  `crates/gloria/tests/drag.rs`). The state and the data of the operation are in Rust (`Page::dnd`), as text and bytes:
+  no object goes from one document to another. A drag of the page goes only to documents with the origin of its source
+  (`Page::drag_hit`): a new path that gives the data to a document must keep this check. Only `drop` gives the data to a
+  script; each other event after `dragstart` uses `Access::Protected`. A press that can start a drag is
+  `InputState::press`: a new default action of a press must leave the selection alone if `Press::keeps_selection`.
 - Editing hosts are done: `contenteditable`, `designMode`, the keys, the input events, undo and redo, the editing
   commands, and the paste (`docs/browser-design.md`, section 7, "Editing hosts", has the lists of the input types
   and of the commands; tests: `crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).

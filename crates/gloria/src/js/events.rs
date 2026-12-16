@@ -1053,7 +1053,7 @@ pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str,
     vm.heap.set_proto(init, Value::NULL);
     let event = hook(vm, "makeEvent", &[i, k, Value::obj(init)])?;
     // The events of the user interface go out of a shadow tree (UI Events, `composed`).
-    let composed = matches!(interface, "UIEvent" | "MouseEvent" | "WheelEvent" | "PointerEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "CompositionEvent" | "TouchEvent")
+    let composed = matches!(interface, "UIEvent" | "MouseEvent" | "WheelEvent" | "PointerEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "CompositionEvent" | "TouchEvent" | "DragEvent")
         || (interface == "Event" && kind == "input");
     // An enter event and a leave event go to one element each.
     let composed = composed && !matches!(kind, "pointerenter" | "pointerleave" | "mouseenter" | "mouseleave");

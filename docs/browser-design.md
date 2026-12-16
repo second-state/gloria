@@ -3127,6 +3127,9 @@ The input of the user:
 | Shift with an arrow key, Home, or End | The focus moves. Ctrl or Alt moves by a word. |
 | Ctrl+A or Meta+A, `Page::select_all` | All of the document, or all of the editing host or text control with the focus. |
 
+A press on the selection and a press on a link, an image, or a draggable element start no new selection: a move can
+start a drag ("Drag and drop", below).
+
 A press in a text control, on a label, or on an element with `user-select: none` starts no selection. A press in a
 text control collapses the selection of the document. A drag does not leave the document of the press: the frames
 of a page have their own selections.
@@ -3149,13 +3152,68 @@ document, one time in the `pump` after one or more changes, also for a change by
 
 The clipboard: `Page::copy`, `cut`, and `paste` (and Ctrl+C, Ctrl+X, Ctrl+V) act in the document that gets the keys.
 Each dispatches a `ClipboardEvent` (`copy`, `cut`, `paste`) at the element with the focus or at the body, with a
-`DataTransfer` (`js/editing.js`). The data has `text/plain` and `text/html`. If no listener cancels a `copy` event,
+`DataTransfer` (`js/transfer.js`). The data has `text/plain` and `text/html`. If no listener cancels a `copy` event,
 the text and the HTML of the selection go to the clipboard; if a listener cancels it, the data that the listener
 put into the `DataTransfer` goes to the clipboard. The `DataTransfer` of a `paste` event is read-only. After the
 dispatch the object gives no data. A script cannot start one of these events with data of the clipboard: the
-events come only from the functions of `Page` that the host calls for the user. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
+events come only from the functions of `Page` that the host calls for the user.
+One object holds at most 16 Mi characters of text and 1024 items (a file of the clipboard is not implemented: `paste` gives text and HTML).
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
+
+### Drag and drop
+
+`crates/gloria/src/input/drag.rs`, `js/drag.rs`, and `js/transfer.js` (HTML Standard, section 6.11); tests:
+`crates/gloria/tests/drag.rs`. One operation runs at a time. Its state and its data are in Rust (`drag::Operation`): the
+data is text and bytes, and each event gets a new `DataTransfer` object in the realm of its document.
+
+**The start.** A press of the primary button can start a drag, and a move by a distance starts it:
+
+| The press is on | Distance | `dragstart` goes to | Data |
+|---|---|---|---|
+| The selection of the document | 3px | The text node | `text/html`, `text/plain` |
+| The selection of the text control with the focus, not of a password field | 3px | The control | `text/plain` |
+| An element with `draggable=true` | 3px | The element | None: a listener of `dragstart` gives it |
+| An `img` with a source | 5px | The image | `text/uri-list`, `text/html` |
+| An `a` with a URL | 40px | The link | `text/uri-list`, `text/plain`, `text/html` |
+
+The first row that matches wins, then the nearest element. In an editing host only the selection and an element with
+`draggable=true` are draggable. A listener that cancels `mousedown`, `pointerdown`, or `dragstart` stops the drag. After
+`dragstart` the page dispatches `pointercancel`; the operation gets the events of the mouse until its end, so no
+`mousemove`, `mouseup`, or `click` comes. A release on the selection without a drag collapses the selection.
+
+**The steps.** For each move, and each 350 ms without a move: `drag` at the source; if the pointer is over another
+element, `dragenter` at the new element and `dragleave` at the old one; then `dragover`. A canceled `dragover` takes the
+drop with `dropEffect`, if `effectAllowed` permits it. Without a listener:
+
+| Element | Takes | `inputType` |
+|---|---|---|
+| A text control that the user can change | `text/plain`, or the first URL | `insertFromDrop` |
+| An editing host | `text/html` (cleaned as for a paste), or the text | `insertFromDrop` |
+| A file control | One file, or more with `multiple` | `input` and `change` events |
+
+A selection of a text control or of an editing host moves: the source gets the input events `deleteByDrag` first. The
+Ctrl key or the Alt key (`Page::set_modifiers`) copies. A drop of a selection on itself does nothing.
+
+**The end.** The release of the button gives `drop` (or `dragleave` if the place takes no drop) and then `dragend` with
+the operation that the drop did. The Escape key and `InputEvent::PointerCancel` end the operation without a drop. If the
+document of the source goes away, the operation ends without events at the source.
+
+**The data.** `DataTransfer` has `items`, `files`, `types`, `getData`, `setData`, and `clearData`. A listener of
+`dragstart` writes the data, a listener of `drop` reads it, and the other events are in the protected mode: a script sees
+the kinds and the types. After the dispatch the object has no data. The data of a drag counts in the Blob budget of
+the document of the source; without room, no drag starts.
+
+**Other origins.** A drag that started in the page goes only to documents with the origin of its document, as in Chrome: a
+page cannot get data out of a frame of another origin, or put data into it, with a drag of the user. Such a document gets
+no event. A sandboxed frame has its own origin. A drop from outside of the page goes to the document at its place.
+
+**From outside.** `Page::drag_over`, `drag_leave`, and `drop_content` ([embedding.md](embedding.md), section 4.7). Without
+a listener and without a control that takes the data, nothing occurs: the page does not navigate to a dropped file or URL.
+
+Not implemented: a drag out of the page, an image of the drag (`setDragImage` checks its arguments and does nothing), the
+caret at the place of the drop, the scroll at the edge of a scroll container, a drag with a finger, the file of a dragged
+image, and `webkitGetAsEntry`.
 
 ### The clipboard for scripts
 
@@ -3206,7 +3264,7 @@ An edit is one task with three steps (`js::editing::edit`):
 
 The events are `InputEvent` objects. `getTargetRanges()` of a `beforeinput` event has one `StaticRange`: the range
 that the edit changes (for a deletion at a collapsed selection: the content that goes away). The `input` event
-and the history events have no ranges. The events of a paste (`insertFromPaste`) and of a replacement
+and the history events have no ranges. The events of a paste (`insertFromPaste`), of a drop (`insertFromDrop`), and of a replacement
 (`insertReplacementText`) have `data` null and a `dataTransfer` object with the plain text (`text/plain`) and the
 HTML (`text/html`) of the content (Input Events, section 5.1.3). The object is in the read-only mode. The HTML
 is the HTML of the clipboard before the page removes the elements that run code: it is data for the listener.
@@ -3384,7 +3442,7 @@ The tests are `crates/gloria/tests/composition_events.rs`.
 Not implemented: the commands `insertBrOnReturn`, `enableObjectResizing`, `enableInlineTableEditing`,
 `enableAbsolutePositionEditor`, `contentReadOnly`, `decreaseFontSize`, `increaseFontSize`, and `heading`
 (other browsers removed them or never had them); a value format for the text that the user types next at a
-collapsed selection; the drop of dragged content (and `dataTransfer` of `insertFromDrop`); and spelling. A text control in an editing host edits as a text control.
+collapsed selection; and spelling. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
 
@@ -3611,6 +3669,10 @@ impl Page {
     pub fn set_picked_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool;   // the files of a picker of the host
     pub fn cancel_picker(&mut self, node: NodeId) -> bool;                              // the user selected no file
     pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool;   // the value of a picker of the host
+    // A drag from outside of the page (section 7, "Drag and drop").
+    pub fn drag_over(&mut self, x: f32, y: f32, content: &DragContent) -> DropEffect;
+    pub fn drag_leave(&mut self);
+    pub fn drop_content(&mut self, x: f32, y: f32, content: DragContent) -> DropEffect;
     // Navigation.
     pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
     pub fn can_go_back(&self) -> bool; pub fn can_go_forward(&self) -> bool;
@@ -5386,7 +5448,7 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `dropfile X,Y PATH...`, `droptext X,Y TEXT`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
   `--touch` states a touch screen before the load.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
@@ -5854,7 +5916,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
