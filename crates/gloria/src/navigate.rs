@@ -856,7 +856,7 @@ impl Page {
             self.set_url(&entry.url);
             self.set_target(fragment_of(&entry.url).map(str::to_string));
             self.nav.scroll_to_target = false;
-            self.nav.restore_scroll = Some(entry.scroll).filter(|_| !entry.manual_scroll);
+            self.nav.restore_scroll = (!entry.manual_scroll).then_some(entry.scroll);
             self.c.manual_scroll = entry.manual_scroll;
             self.c.paint_dirty = true;
             self.c.nav_state = entry.state.clone();
@@ -1763,7 +1763,7 @@ impl Page {
                 self.nav.entries[index].url = url.to_string();
                 self.nav.entries[index].about_origin = None;
                 let entry = &self.nav.entries[index];
-                self.nav.restore_scroll = Some(entry.scroll).filter(|_| !entry.manual_scroll);
+                self.nav.restore_scroll = (!entry.manual_scroll).then_some(entry.scroll);
                 self.c.manual_scroll = entry.manual_scroll;
             }
             NavKind::Reload if !self.nav.entries.is_empty() => {
@@ -1771,7 +1771,7 @@ impl Page {
                 entry.document = document;
                 entry.url = url.to_string();
                 entry.about_origin = None;
-                self.nav.restore_scroll = Some(old_scroll).filter(|_| !entry.manual_scroll);
+                self.nav.restore_scroll = (!entry.manual_scroll).then_some(old_scroll);
                 self.c.manual_scroll = entry.manual_scroll;
             }
             NavKind::Replace if !self.nav.entries.is_empty() => {
