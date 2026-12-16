@@ -15,7 +15,7 @@
 
   class PopStateEvent extends Event {
     #state;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       const t = eventType(arguments.length, type);
       const base = eventInit(init);
       // The members of `PopStateEventInit`, in the order of the standard. The page has no visual transition.
@@ -29,7 +29,7 @@
   }
   class HashChangeEvent extends Event {
     #urls;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       const t = eventType(arguments.length, type);
       const base = eventInit(init);
       // The members of `HashChangeEventInit`, in the order of the standard.
@@ -45,7 +45,7 @@
   }
   class PageTransitionEvent extends Event {
     #persisted;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       const t = eventType(arguments.length, type);
       const base = eventInit(init);
       const persisted = !!member(init, 'persisted');
@@ -65,7 +65,7 @@
   }
   class StorageEvent extends Event {
     #f;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       const t = eventType(arguments.length, type);
       const base = eventInit(init);
       // The members of `StorageEventInit`, in the order of the standard.

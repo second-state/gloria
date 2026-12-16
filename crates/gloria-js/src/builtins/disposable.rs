@@ -460,7 +460,7 @@ pub fn install(vm: &mut Vm) {
     vm.make_ctor("DisposableStack", 0, ds_ctor, proto);
     vm.method(proto, "adopt", 2, ds_adopt);
     vm.method(proto, "defer", 1, ds_defer);
-    let dispose = vm.method(proto, "dispose", 0, ds_dispose);
+    let dispose = vm.method_now(proto, "dispose", 0, ds_dispose);
     vm.getter(proto, "disposed", ds_disposed);
     vm.method(proto, "move", 0, ds_move);
     vm.method(proto, "use", 1, ds_use);
@@ -474,7 +474,7 @@ pub fn install(vm: &mut Vm) {
     vm.make_ctor("AsyncDisposableStack", 0, ads_ctor, proto);
     vm.method(proto, "adopt", 2, ads_adopt);
     vm.method(proto, "defer", 1, ads_defer);
-    let dispose = vm.method(proto, "disposeAsync", 0, ads_dispose_async);
+    let dispose = vm.method_now(proto, "disposeAsync", 0, ads_dispose_async);
     vm.getter(proto, "disposed", ads_disposed);
     vm.method(proto, "move", 0, ads_move);
     vm.method(proto, "use", 1, ads_use);
@@ -484,7 +484,7 @@ pub fn install(vm: &mut Vm) {
 
     // The iterator prototypes.
     let ip = vm.realm.iterator_proto;
-    vm.method_sym(ip, sym_dispose, "[Symbol.dispose]", 0, iterator_dispose, WC);
+    vm.method_sym(ip, sym_dispose, 0, iterator_dispose, WC);
     let aip = vm.realm.intrinsics["AsyncIteratorPrototype"];
-    vm.method_sym(aip, sym_async_dispose, "[Symbol.asyncDispose]", 0, async_iterator_dispose, WC);
+    vm.method_sym(aip, sym_async_dispose, 0, async_iterator_dispose, WC);
 }

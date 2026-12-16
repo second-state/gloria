@@ -117,7 +117,7 @@ fn the_values_of_the_host_realm_do_not_count_for_the_guest() {
     let (mut e, guest) = engine(LIMIT, PART);
     e.gc();
     let empty = e.vm().guest_heap_bytes();
-    assert!(empty > 100_000 && empty < 3 * MIB, "the built-in objects of the guest realm: {empty}");
+    assert!(empty > 50_000 && empty < 3 * MIB, "the built-in objects of the guest realm: {empty}");
     e.eval_script("var held = [new Uint8Array(10 << 20)]; for (var i = 0; i < 10000; i++) held.push('host text ' + i, { i: i }); let text = 'x'.repeat(1 << 20) + '!'; 0").unwrap();
     assert_eq!(e.vm().guest_heap_bytes(), empty);
     e.gc();

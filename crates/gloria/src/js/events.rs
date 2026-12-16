@@ -476,7 +476,17 @@ fn remove_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 /// The event types whose handler attribute on `body` belongs to the window.
 const WINDOW_HANDLERS: &[&str] =
-    &["load", "unload", "beforeunload", "resize", "scroll", "scrollend", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "online", "offline", "storage"];
+    &["load", "unload", "beforeunload", "resize", "scroll", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "messageerror", "online", "offline", "storage",
+      "afterprint", "beforeprint", "languagechange", "rejectionhandled", "unhandledrejection"];
+
+/// The event types with an older name (DOM, "inner invoke"): a trusted event that finds no listener for its type
+/// looks for a listener of the older one.
+const LEGACY_TYPES: &[(&str, &str)] = &[
+    ("animationend", "webkitAnimationEnd"),
+    ("animationiteration", "webkitAnimationIteration"),
+    ("animationstart", "webkitAnimationStart"),
+    ("transitionend", "webkitTransitionEnd"),
+];
 
 /// The source text of the handler attribute `on<kind>` of a target, and the element that has the attribute.
 fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)> {
@@ -489,7 +499,7 @@ fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)
         }
         None => return None,
     };
-    let source = vm.attr(el, &format!("on{kind}"))?.to_string();
+    let source = vm.attr(el, &format!("on{}", kind.to_ascii_lowercase()))?.to_string();
     Some((el, source))
 }
 
@@ -527,19 +537,25 @@ fn set_handler(vm: &mut Vm, target: Value, kind: &str, f: Value, first: bool) {
     }
 }
 
-/// `$.handler(target, type)` and `$.setHandler(target, type, f)`: the accessors `onclick` of the prelude use them.
-fn internal_handler(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let target = target_of(vm, arg(args, 0))?;
-    let kind = string(vm, arg(args, 1))?;
-    handler(vm, target, &kind)
+/// The value of an event handler IDL attribute (HTML, 8.1.8.1).
+pub(crate) fn handler_of(vm: &mut Vm, target: Value, kind: &str) -> R {
+    let target = target_of(vm, target)?;
+    handler(vm, target, kind)
 }
 
-fn internal_set_handler(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let target = target_of(vm, arg(args, 0))?;
-    let kind = string(vm, arg(args, 1))?;
-    let f = if arg(args, 2).is_object() { arg(args, 2) } else { Value::NULL };
-    set_handler(vm, target, &kind, f, false);
-    keep_media_list(vm, target, &kind)?;
+/// The event type of the event handler IDL attribute `name` (`onclick`).
+pub(crate) fn handler_type(name: &str) -> String {
+    let kind = &name["on".len()..];
+    let old = LEGACY_TYPES.iter().find(|t| t.1.eq_ignore_ascii_case(kind));
+    old.map_or(kind, |t| t.1).to_string()
+}
+
+/// An assignment to an event handler IDL attribute.
+pub(crate) fn set_handler_of(vm: &mut Vm, target: Value, kind: &str, f: Value) -> R {
+    let target = target_of(vm, target)?;
+    let f = if f.is_object() { f } else { Value::NULL };
+    set_handler(vm, target, kind, f, false);
+    keep_media_list(vm, target, kind)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -592,7 +608,14 @@ fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option
         None => return Ok(()),
     };
     if listeners.is_empty() {
-        return Ok(());
+        let Some((_, old)) = LEGACY_TYPES.iter().find(|t| t.0 == kind) else { return Ok(()) };
+        if with_event(vm, event, |e| !e.trusted) {
+            return Ok(());
+        }
+        let usual = with_event(vm, event, |e| std::mem::replace(&mut e.kind, Rc::from(*old)));
+        let r = invoke(vm, current, event, old, capture, phase, checkpoint);
+        with_event(vm, event, |e| e.kind = usual);
+        return r;
     }
     with_event(vm, event, |e| {
         e.current = current;
@@ -1254,8 +1277,6 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    vm.method(internal, "handler", 2, internal_handler);
-    vm.method(internal, "setHandler", 3, internal_set_handler);
     vm.method(internal, "dispatch", 1, internal_dispatch);
     vm.method(internal, "listens", 2, internal_listens);
     vm.method(internal, "related", 1, internal_related);

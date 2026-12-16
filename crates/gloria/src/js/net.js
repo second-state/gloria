@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit, trimHttp } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlers, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit, trimHttp } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -57,7 +57,7 @@
     #changed() { if (this.#owner) this.#owner(this.toString()); }
     get size() { return this.#list.length; }
     append(name, value) { this.#list.push([usv(name), usv(value)]); this.#changed(); }
-    delete(name, value) {
+    delete(name, value = undefined) {
       name = usv(name);
       const v = value === undefined ? undefined : usv(value);
       this.#list = this.#list.filter((p) => !(p[0] === name && (v === undefined || p[1] === v)));
@@ -65,7 +65,7 @@
     }
     get(name) { name = usv(name); const p = this.#list.find((p) => p[0] === name); return p ? p[1] : null; }
     getAll(name) { name = usv(name); return this.#list.filter((p) => p[0] === name).map((p) => p[1]); }
-    has(name, value) {
+    has(name, value = undefined) {
       name = usv(name);
       const v = value === undefined ? undefined : usv(value);
       return this.#list.some((p) => p[0] === name && (v === undefined || p[1] === v));
@@ -85,7 +85,7 @@
       this.#list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
       this.#changed();
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (let i = 0; i < this.#list.length; i++) Reflect.apply(callback, thisArg, [this.#list[i][1], this.#list[i][0], this]);
     }
@@ -114,14 +114,14 @@
   class URL {
     #p;
     #params = null;
-    constructor(url, base) {
+    constructor(url, base = undefined) {
       url = usv(url);
       const p = $.urlParse(url, base === undefined ? undefined : usv(base));
       if (p === null) throw new TypeError(`'${url}' is not a valid URL`);
       this.#p = p;
     }
-    static canParse(url, base) { return $.urlParse(usv(url), base === undefined ? undefined : usv(base)) !== null; }
-    static parse(url, base) {
+    static canParse(url, base = undefined) { return $.urlParse(usv(url), base === undefined ? undefined : usv(base)) !== null; }
+    static parse(url, base = undefined) {
       url = usv(url);
       base = base === undefined ? undefined : usv(base);
       return URL.canParse(url, base) ? new URL(url, base) : null;
@@ -200,7 +200,7 @@
     #bytes;
     #type;
     #hold;
-    constructor(parts, options) {
+    constructor(parts = undefined, options) {
       let chunks, type, shared;
       if (parts === made) [chunks, type, shared] = options;
       else {
@@ -221,7 +221,7 @@
     }
     get size() { return this.#bytes.length; }
     get type() { return this.#type; }
-    slice(start, end, contentType) {
+    slice(start = undefined, end, contentType) {
       start = start === undefined ? 0 : num(start);
       end = end === undefined ? this.#bytes.length : num(end);
       const type = contentType === undefined ? '' : str(contentType);
@@ -245,7 +245,7 @@
   class File extends Blob {
     #name;
     #lastModified;
-    constructor(bits, name, options) {
+    constructor(bits, name, options = undefined) {
       let chunks, fileName, type, time, shared;
       if (bits === made) [chunks, fileName, type, time, shared] = name;
       else {
@@ -322,7 +322,7 @@
 
   class ProgressEvent extends Event {
     #f;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       super(eventType(arguments.length, type), eventInit(init));
       const lengthComputable = member(init, 'lengthComputable'), loaded = member(init, 'loaded'), total = member(init, 'total');
       this.#f = { lengthComputable: Boolean(lengthComputable), loaded: loaded === undefined ? 0 : num(loaded) || 0, total: total === undefined ? 0 : num(total) || 0 };
@@ -380,7 +380,7 @@
       }, 0, []);
     }
     readAsArrayBuffer(blob) { this.#read(blob, (bytes) => bytes.slice().buffer); }
-    readAsText(blob, encoding) {
+    readAsText(blob, encoding = undefined) {
       if (!isBlob(blob)) throw new TypeError('The argument is not a Blob');
       const label = encoding === undefined ? undefined : str(encoding);
       this.#read(blob, (bytes) => {
@@ -408,7 +408,7 @@
     }
   }
   constants(FileReader, [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]]);
-  for (const kind of ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend']) handlerAccessor(FileReader.prototype, kind);
+  handlers(FileReader.prototype, ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend']);
   tag(FileReader, 'FileReader');
   expose('FileReader', FileReader);
 
@@ -443,7 +443,7 @@
     #ignoreBOM;
     // The decoder of Rust. It keeps the bytes of a character that is not complete.
     #state;
-    constructor(label, options) {
+    constructor(label = undefined, options) {
       label = label === undefined ? 'utf-8' : str(label);
       const fatal = Boolean(member(options, 'fatal'));
       const ignoreBOM = Boolean(member(options, 'ignoreBOM'));
@@ -457,7 +457,7 @@
     get encoding() { return this.#name; }
     get fatal() { return this.#fatal; }
     get ignoreBOM() { return this.#ignoreBOM; }
-    decode(input, options) {
+    decode(input = undefined, options) {
       // Web IDL converts the two arguments before the steps copy the bytes.
       if (input !== undefined && !isBuffer(input) && !ArrayBuffer.isView(input)) throw new TypeError('The input is not a buffer or a view');
       const stream = Boolean(member(options, 'stream'));
@@ -482,7 +482,7 @@
   };
   class FormData {
     #list = [];
-    constructor(form, submitter) {
+    constructor(form = undefined, submitter) {
       if (form === undefined) return;
       if (!isNode(form) || !$.isHtml(form, 'form')) throw new TypeError('The argument is not a form');
       if (submitter === undefined) submitter = null;
@@ -492,12 +492,12 @@
       // A copy: the object of the event stays with its listeners.
       this.#list = formList(data).map((e) => [e[0], e[1]]);
     }
-    append(name, value, fileName) { this.#list.push([usv(name), entryValue(value, fileName)]); }
+    append(name, value, fileName = undefined) { this.#list.push([usv(name), entryValue(value, fileName)]); }
     delete(name) { name = usv(name); this.#list = this.#list.filter((e) => e[0] !== name); }
     get(name) { name = usv(name); const e = this.#list.find((e) => e[0] === name); return e ? e[1] : null; }
     getAll(name) { name = usv(name); return this.#list.filter((e) => e[0] === name).map((e) => e[1]); }
     has(name) { name = usv(name); return this.#list.some((e) => e[0] === name); }
-    set(name, value, fileName) {
+    set(name, value, fileName = undefined) {
       name = usv(name);
       const entry = [name, entryValue(value, fileName)];
       const at = this.#list.findIndex((e) => e[0] === name);
@@ -507,7 +507,7 @@
         this.#list = this.#list.filter((e, i) => i <= at || e[0] !== name);
       }
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (let i = 0; i < this.#list.length; i++) Reflect.apply(callback, thisArg, [this.#list[i][1], this.#list[i][0], this]);
     }
@@ -606,7 +606,7 @@
     #list = [];
     // `none`, `request`, `request-no-cors`, `response`, or `immutable`.
     #guard = 'none';
-    constructor(init) {
+    constructor(init = undefined) {
       if (init !== undefined) this.#fill(headersInit(init));
     }
     // `pairs` is a list of the bindings (`headersInit`).
@@ -669,7 +669,7 @@
       }
       return out;
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (const [name, value] of this.#sorted()) Reflect.apply(callback, thisArg, [value, name, this]);
     }
@@ -819,7 +819,7 @@
   let requestState;
   class Request {
     #s;
-    constructor(input, init) {
+    constructor(input, init = undefined) {
       if (!Request.#is(input)) input = usv(input);
       init = requestInit(init);
       let s;
@@ -966,7 +966,7 @@
       if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`The status ${status} is not a redirect status`);
       return makeResponse({ status, headers: [['Location', u[HREF]]] });
     }
-    static json(data, init) {
+    static json(data, init = undefined) {
       const text = JSON.stringify(data);
       if (text === undefined) throw new TypeError('The value has no JSON text');
       const r = new Response();
@@ -1431,7 +1431,7 @@
   // ---- XMLHttpRequest ----
 
   class XMLHttpRequestEventTarget extends EventTarget {}
-  for (const kind of ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend']) handlerAccessor(XMLHttpRequestEventTarget.prototype, kind);
+  handlers(XMLHttpRequestEventTarget.prototype, ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend']);
   tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
   class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {
     constructor(key) {
@@ -1721,7 +1721,7 @@
     }
   }
   constants(XMLHttpRequest, [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]);
-  handlerAccessor(XMLHttpRequest.prototype, 'readystatechange');
+  handlers(XMLHttpRequest.prototype, ['readystatechange']);
   tag(XMLHttpRequest, 'XMLHttpRequest');
   expose('XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
   expose('XMLHttpRequestUpload', XMLHttpRequestUpload);

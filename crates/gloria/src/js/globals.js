@@ -304,7 +304,7 @@
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       this.#callback = callback;
     }
-    observe(target, options) {
+    observe(target, options = undefined) {
       target = elementArg(target);
       // The page measures the boxes for each value of `box`. The member is read for the conversion only.
       const box = member(options, 'box');
@@ -376,7 +376,7 @@
     #margin;
     #thresholds;
     #targets = new Map();
-    constructor(callback, options) {
+    constructor(callback, options = undefined) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       // The members of the dictionary, in the order of the standard: `root`, `rootMargin`, `threshold`.
       const given = member(options, 'root');
@@ -1045,7 +1045,7 @@
     // set has weak references: a sheet that a script keeps does not keep a shadow tree that the document dropped.
     #disabled = false; #adopters = new Set();
     // `new CSSStyleSheet()` makes a sheet without an element.
-    constructor(key, owner, source, link) {
+    constructor(key = undefined, owner, source, link) {
       this.#owner = key === secret ? owner : null;
       if (this.#owner !== null) {
         this.#source = source;
@@ -1248,12 +1248,12 @@
       const list = this.#open;
       this.#splice(ruleIndex(index, list.length - 1), 1);
     }
-    addRule(selector, style, index) {
+    addRule(selector = undefined, style, index) {
       const text = `${str(selector)} { ${str(style)} }`;
       this.#insert(text, index === undefined ? this.#open.length : index);
       return -1;
     }
-    removeRule(index) { this.#delete(index === undefined ? 0 : index); }
+    removeRule(index = undefined) { this.#delete(index === undefined ? 0 : index); }
   }
   const sheetOf = CSSStyleSheet.of;
   delete CSSStyleSheet.of;

@@ -7,12 +7,12 @@
 (function ($, hooks, S) {
   'use strict';
   const self = globalThis;
-  const { secret, expose, fail, handlerAccessor, messageEvent, pack, unpack, usv } = S;
+  const { secret, expose, fail, handlers, messageEvent, pack, unpack, usv } = S;
   const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, ORIGIN } = S.net;
 
   // The attributes of a global scope are properties of the global object (WebIDL, `[Global]`): `var onmessage`
   // of a script then sets the handler.
-  for (const kind of ['message', 'messageerror', 'error', 'unhandledrejection', 'rejectionhandled', 'online', 'offline', 'languagechange']) handlerAccessor(self, kind);
+  handlers(self, ['message', 'messageerror', 'error', 'unhandledrejection', 'rejectionhandled', 'online', 'offline', 'languagechange']);
   const attribute = (key, get) => Object.defineProperty(self, key, { get, enumerable: true, configurable: true });
 
   // ---- Messages ----

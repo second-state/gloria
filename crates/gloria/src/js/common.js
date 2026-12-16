@@ -54,7 +54,7 @@
   };
   class SecurityPolicyViolationEvent extends Event {
     #f;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       const t = eventType(arguments.length, type);
       const base = eventInit(init);
       const f = { __proto__: null, disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 };
@@ -91,7 +91,7 @@
   let messageEvent, isPort;
   class MessageEvent extends Event {
     #f;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       const t = eventType(arguments.length, type);
       const base = eventInit(init);
       // The members of `MessageEventInit`, in the order of the standard.
@@ -295,7 +295,7 @@
       state.owner = this;
     }
     static { isPort = (v) => v !== null && typeof v === 'object' && #s in v; }
-    postMessage(message, options) {
+    postMessage(message, options = undefined) {
       const transfer = transferOf(options);
       if (transfer.includes(this)) fail('DataCloneError', 'A port cannot be in its own transfer list');
       const s = this.#s;
@@ -396,7 +396,7 @@
       };
     }
   }
-  S.handlerAccessor(MessagePort.prototype, 'messageerror');
+  S.handlers(MessagePort.prototype, ['messageerror']);
   tag(MessagePort, 'MessagePort');
   expose('MessagePort', MessagePort);
   class MessageChannel {
@@ -449,8 +449,8 @@
       $.channelClose(c.id);
     }
   }
-  S.handlerAccessor(BroadcastChannel.prototype, 'message');
-  S.handlerAccessor(BroadcastChannel.prototype, 'messageerror');
+  S.handlers(BroadcastChannel.prototype, ['message']);
+  S.handlers(BroadcastChannel.prototype, ['messageerror']);
   tag(BroadcastChannel, 'BroadcastChannel');
   expose('BroadcastChannel', BroadcastChannel);
   // The records of a message of a channel. A message of a channel has no port.
@@ -503,7 +503,7 @@
     toJSON() { const v = this.#v; return { name: v.name, entryType: v.entryType, startTime: v.startTime, duration: v.duration, detail: v.detail }; }
   }
   class PerformanceMark extends PerformanceEntry {
-    constructor(name, options) {
+    constructor(name, options = undefined) {
       if (arguments.length === 0) throw new TypeError('A mark needs a name');
       const text = str(name);
       // The members of `PerformanceMarkOptions`, in the order of the standard.
@@ -538,7 +538,7 @@
     }
     getEntries() { return [...this.#list]; }
     getEntriesByType(type) { return byType(this.#list, type); }
-    getEntriesByName(name, type) { return byName(this.#list, name, type); }
+    getEntriesByName(name, type = undefined) { return byName(this.#list, name, type); }
   }
   class PerformanceObserver {
     #callback; #types = new Set(); #records = []; #due = false;
@@ -547,7 +547,7 @@
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       this.#callback = callback;
     }
-    observe(options) {
+    observe(options = undefined) {
       // The members of `PerformanceObserverInit`, in the order of the standard.
       const buffered = !!member(options, 'buffered');
       const types = member(options, 'entryTypes');

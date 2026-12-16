@@ -55,7 +55,7 @@
       if (root !== null) d.appendChild(root);
       return d;
     }
-    createHTMLDocument(title) {
+    createHTMLDocument(title = undefined) {
       if (title !== undefined) title = str(title);
       const d = $.createDocument(true, 'text/html');
       urls.set(d, this.#document.URL);

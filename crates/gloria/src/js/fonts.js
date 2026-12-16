@@ -133,7 +133,7 @@
   let loadEvent;
   class FontFaceSetLoadEvent extends win.Event {
     #faces;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       const t = eventType(arguments.length, type);
       const base = eventInit(init);
       const list = member(init, 'fontfaces');
@@ -209,7 +209,7 @@
         forget(s, face);
       }
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       const list = faceList(setState(this));
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (const face of list) Reflect.apply(callback, thisArg, [face, face, this]);
@@ -238,7 +238,7 @@
   }
   Object.defineProperty(FontFaceSet.prototype, 'keys', { value: FontFaceSet.prototype.values, writable: true, enumerable: true, configurable: true });
   Object.defineProperty(FontFaceSet.prototype, Symbol.iterator, { value: FontFaceSet.prototype.values, writable: true, configurable: true });
-  for (const kind of ['loading', 'loadingdone', 'loadingerror']) S.handlerAccessor(FontFaceSet.prototype, kind);
+  S.handlers(FontFaceSet.prototype, ['loading', 'loadingdone', 'loadingerror']);
   tag(FontFaceSet, 'FontFaceSet');
   expose('FontFaceSet', FontFaceSet);
 

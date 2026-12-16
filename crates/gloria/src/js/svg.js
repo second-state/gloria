@@ -483,8 +483,8 @@
       if (p === null) fail('InvalidStateError', 'The element has no path');
       return new Point(p[0], p[1]);
     },
-    isPointInFill(point) { return $.svgInside(this, ...at(point), false); },
-    isPointInStroke(point) { return $.svgInside(this, ...at(point), true); },
+    isPointInFill(point = undefined) { return $.svgInside(this, ...at(point), false); },
+    isPointInStroke(point = undefined) { return $.svgInside(this, ...at(point), true); },
   });
   mix(P('SVGMarkerElement'), {
     setOrientToAuto() { $.setAttr(this, 'orient', 'auto'); },
@@ -555,7 +555,7 @@
     getEndPositionOfChar(index) { const c = character(this, index); return new Point(c[4], c[5]); },
     getRotationOfChar(index) { return character(this, index)[6]; },
     getExtentOfChar(index) { return rect(character(this, index).slice(7)); },
-    getCharNumAtPosition(point) {
+    getCharNumAtPosition(point = undefined) {
       const [x, y] = at(point), v = $.svgText(this);
       let found = -1;
       for (let i = 0, n = 0; i < v.length; n += v[i], i += 11) if (x >= v[i + 7] && x < v[i + 7] + v[i + 9] && y >= v[i + 8] && y < v[i + 8] + v[i + 10]) found = n;

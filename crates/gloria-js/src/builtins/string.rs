@@ -687,7 +687,7 @@ pub fn install(vm: &mut Vm) {
     ] {
         vm.method(proto, name, len, f);
     }
-    vm.method_sym(proto, vm.realm.sym_iterator, "[Symbol.iterator]", 0, string_iterator, WC);
+    vm.method_sym(proto, vm.realm.sym_iterator, 0, string_iterator, WC);
     let ip = vm.realm.string_iter_proto;
     vm.method(ip, "next", 0, string_iter_next);
     let tag = vm.str("String Iterator");

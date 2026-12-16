@@ -9,14 +9,8 @@
   const dom = win.document !== undefined;
   const P = (name) => win[name].prototype;
   const expose = (name, value) => Object.defineProperty(win, name, { value, writable: true, configurable: true, enumerable: false });
-  // Copies the properties of `source` to an interface. They are enumerable, as WebIDL says.
-  const mix = (proto, source) => {
-    for (const key of Reflect.ownKeys(source)) {
-      const d = Object.getOwnPropertyDescriptor(source, key);
-      d.enumerable = typeof key === 'string';
-      Object.defineProperty(proto, key, d);
-    }
-  };
+  // Moves the members of an object literal to an interface. A member with a name is enumerable, as Web IDL says.
+  const mix = $.mix;
   const isNode = dom ? (v) => v !== null && typeof v === 'object' && $.kind(v) !== 0 : () => false;
   // The state of a node, with the getters of the start. A script can give a node its own `parentNode`,
   // `isConnected`, `ownerDocument`, `nodeName`, or `localName`. A getter of a script can give a false value, and
@@ -231,11 +225,7 @@
     }
     return d;
   };
-  const props = (C, defaults, get) => {
-    for (const k of Object.keys(defaults)) {
-      Object.defineProperty(C.prototype, k, { get() { return get(this)[k]; }, enumerable: true, configurable: true });
-    }
-  };
+  const props = (C, defaults, get) => $.fields(C.prototype, Object.keys(defaults), get);
   const Event = win.Event;
   for (const [name, value] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]]) {
     Object.defineProperty(Event, name, { value, enumerable: true });
@@ -244,14 +234,14 @@
   const customF = { detail: null };
   class CustomEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, customF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, customF); }
     get detail() { return this.#d.detail; }
-    initCustomEvent(type, bubbles, cancelable, detail) { this.initEvent(type, bubbles, cancelable); this.#d.detail = detail; }
+    initCustomEvent(type, bubbles = undefined, cancelable, detail) { this.initEvent(type, bubbles, cancelable); this.#d.detail = detail; }
   }
   const errorF = { message: '', filename: '', lineno: 0, colno: 0, error: undefined };
   class ErrorEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, errorF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, errorF); }
     static { props(this, errorF, (o) => o.#d); }
   }
   // The interfaces of the events that Rust makes. `dom.js` adds the interfaces of the events of a document.
@@ -288,7 +278,7 @@
     get aborted() { return this.#aborted; }
     get reason() { return this.#reason; }
     throwIfAborted() { if (this.#aborted) throw this.#reason; }
-    static abort(reason) { const s = new AbortSignal(secret); abortSignal(s, reason); return s; }
+    static abort(reason = undefined) { const s = new AbortSignal(secret); abortSignal(s, reason); return s; }
     static timeout(ms) {
       // `unsigned long long` with [EnforceRange] (DOM Standard): an integer from 0 to 2^53 - 1.
       ms = num(ms);
@@ -330,7 +320,7 @@
     // A TaskController gives its TaskSignal (`platform.js`).
     constructor(...args) { this.#signal = args[0] === secret ? args[1] : new AbortSignal(secret); }
     get signal() { return this.#signal; }
-    abort(reason) { abortSignal(this.#signal, reason); }
+    abort(reason = undefined) { abortSignal(this.#signal, reason); }
   }
   expose('AbortSignal', AbortSignal);
   expose('AbortController', AbortController);
@@ -339,13 +329,9 @@
 
   // ---- Event handlers (`onclick`) ----
 
-  const handlerAccessor = (target, kind, forward) => Object.defineProperty(target, 'on' + kind, {
-    get() { return $.handler(forward || this, kind); },
-    set(f) { $.setHandler(forward || this, kind, f); },
-    enumerable: true,
-    configurable: true,
-  });
-  handlerAccessor(AbortSignal.prototype, 'abort');
+  // `handlers(target, types, forward)`: the event handler IDL attributes of an interface or of the global object.
+  const handlers = (target, types, forward) => $.handlers(target, types.map((type) => 'on' + type), forward);
+  handlers(AbortSignal.prototype, ['abort']);
 
   // ---- Timers and animation frames ----
 
@@ -751,7 +737,7 @@
     }
   }
   Object.defineProperty(Performance.prototype, Symbol.toStringTag, { value: 'Performance', configurable: true });
-  handlerAccessor(Performance.prototype, 'resourcetimingbufferfull');
+  handlers(Performance.prototype, ['resourcetimingbufferfull']);
   expose('Performance', Performance);
   expose('performance', Object.defineProperties(new Performance(secret), Object.getOwnPropertyDescriptors({
     now: () => $.now(),
@@ -778,7 +764,7 @@
 
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, soon, abortSignal, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
+    handlers, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem, trimAscii, trimHttp };
   return hooks;
 })

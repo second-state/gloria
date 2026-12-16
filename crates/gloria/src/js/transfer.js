@@ -101,7 +101,7 @@
       this.#count = items.length;
     }
     get length() { return this.#store.mode === 'none' ? 0 : this.#store.items.length; }
-    add(data, type) {
+    add(data, type = undefined) {
       const store = this.#store;
       let item;
       if (arguments.length > 1) {
@@ -190,7 +190,7 @@
       if (textAt(store, type) >= 0) setItems(store, old.filter((i) => i.kind === 'file' || i.type !== type));
       if (addText(store, type, data) === null) setItems(store, old);
     }
-    clearData(type) {
+    clearData(type = undefined) {
       const store = this.#store;
       if (type !== undefined) type = format(type);
       if (store.mode !== READ_WRITE) return;
@@ -228,7 +228,7 @@
 
   class DragEvent extends win.MouseEvent {
     #transfer;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       super(eventType(arguments.length, type), init);
       const transfer = member(init, 'dataTransfer');
       if (transfer !== undefined && transfer !== null && !isTransfer(transfer)) throw new TypeError('The member dataTransfer is not a DataTransfer');

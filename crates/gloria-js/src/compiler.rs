@@ -4505,7 +4505,7 @@ impl<'h> Compiler<'h> {
                     let k = self.prop_key_reg(key)?;
                     let f = self.alloc()?;
                     let idx = self.function(func, None, false)?;
-                    self.emit(Instr::Closure { dst: f, idx });
+                    self.emit(Instr::LaterClosure { dst: f, idx });
                     self.emit(match p {
                         Prop::Method { .. } => Instr::DefineMethod { obj, key: k, func: f, flags: WEC },
                         Prop::Getter { .. } => Instr::DefineGetter { obj, key: k, func: f, flags: ENUMERABLE | CONFIGURABLE },
@@ -4859,7 +4859,8 @@ impl<'h> Compiler<'h> {
         let k = self.prop_key_reg(&m.key)?;
         let fr = self.alloc()?;
         let idx = self.function(f, None, false)?;
-        self.emit(Instr::Closure { dst: fr, idx });
+        // A decorator reads the function.
+        self.emit(if b.elements.is_some() { Instr::Closure { dst: fr, idx } } else { Instr::LaterClosure { dst: fr, idx } });
         self.emit(match &m.kind {
             ClassMemberKind::Method(_) => Instr::DefineMethod { obj: target, key: k, func: fr, flags: WC },
             ClassMemberKind::Getter(_) => Instr::DefineGetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },

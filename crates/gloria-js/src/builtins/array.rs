@@ -1305,7 +1305,7 @@ pub fn install(vm: &mut Vm) {
     ] {
         vm.method(proto, name, len, f);
     }
-    let values = vm.method(proto, "values", 0, array_values);
+    let values = vm.method_now(proto, "values", 0, array_values);
     vm.heap.add_prop(proto, PropKey::Symbol(vm.realm.sym_iterator), WC, values, Value::UNDEFINED);
     vm.realm.array_values = values;
 
@@ -1321,7 +1321,7 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(proto, PropKey::Symbol(vm.realm.sym_unscopables), CONFIGURABLE, Value::obj(unscopables), Value::UNDEFINED);
 
     let ip = vm.realm.array_iter_proto;
-    let next = vm.method(ip, "next", 0, array_iter_next);
+    let next = vm.method_now(ip, "next", 0, array_iter_next);
     vm.realm.array_iter_next = next;
     let tag = vm.str("Array Iterator");
     vm.heap.add_prop(ip, PropKey::Symbol(vm.realm.sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);

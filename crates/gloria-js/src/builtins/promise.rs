@@ -34,11 +34,8 @@ impl Job {
 
 impl Vm {
     pub fn make_native_closure(&mut self, name: &str, length: u32, func: NativeFn, data: Vec<Value>) -> Value {
-        let f = self.heap.alloc_function(Value::obj(self.realm.function_proto), ObjectKind::NativeClosure { func, data }, 2);
-        self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
-        let n = self.heap.name_value(name);
-        self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
-        Value::obj(f)
+        let name = self.heap.name_value(name);
+        Value::obj(self.make_function(self.heap.realm_id, ObjectKind::NativeClosure { func, data }, length, name))
     }
 
     /// The captured values of the native closure that runs now. Call it before any other call.
@@ -1162,7 +1159,7 @@ pub fn install(vm: &mut Vm) {
     // %AsyncIteratorPrototype%, async generators, and the wrapper for sync iterators.
     let aip = vm.heap.alloc_object(Value::obj(object_proto), ObjectKind::Ordinary);
     let async_iterator = vm.realm.sym_async_iterator;
-    vm.method_sym(aip, async_iterator, "[Symbol.asyncIterator]", 0, return_this, WC);
+    vm.method_sym(aip, async_iterator, 0, return_this, WC);
     vm.realm.intrinsics.insert("AsyncIteratorPrototype", aip);
 
     let agp = vm.heap.alloc_object(Value::obj(aip), ObjectKind::Ordinary);

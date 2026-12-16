@@ -277,7 +277,7 @@
     constructor(key) {
       if (key !== secret) throw new TypeError('Illegal constructor');
     }
-    define(name, ctor, options) {
+    define(name, ctor, options = undefined) {
       name = str(name);
       if (typeof ctor !== 'function' || !Reflect.ownKeys(ctor).includes('prototype')) throw new TypeError('The second argument is not a constructor');
       let extended = member(options, 'extends');
@@ -405,7 +405,7 @@
     },
     // The copy is in this document, so its elements are upgraded before the call returns. Thus each element of
     // the copy has its class when the first `connectedCallback` runs (a template that a library copies).
-    importNode(n, options) {
+    importNode(n, options = undefined) {
       if (!isNode(n)) throw new TypeError('The argument is not a Node');
       // `(boolean or ImportNodeOptions)`: a dictionary copies the descendants unless `selfOnly` is true.
       let deep = Boolean(options);
@@ -489,7 +489,6 @@
       });
     }
   };
-  S.reflect('Element', Object.fromEntries(ARIA.map((name) => [name, ['maybe', ariaAttribute(name)]])));
   // The lists that the getters of the elements gave.
   const ariaLists = new WeakMap();
   ariaElements(P('Element'), (el, name, attr, one) => {
@@ -526,7 +525,7 @@
       this.#target = target;
     }
     get shadowRoot() { return $.shadowRoot(targetOf(this)); }
-    setFormValue(value, restore) {
+    setFormValue(value, restore = undefined) {
       targetOf(this);
       const v = formValue(value);
       // The state for a restore is converted only: the page does not restore a state.
@@ -535,7 +534,7 @@
       $.internals('setValue', el, v[0], v[1]);
     }
     get form() { return $.control(faceOf(this), 'form'); }
-    setValidity(flags, message, anchor) {
+    setValidity(flags, message = undefined, anchor) {
       targetOf(this);
       let bits = 0;
       for (const name of FLAG_MEMBERS) {
@@ -624,7 +623,7 @@
       set.clear();
       $.internals('states', this.#el, 'clear');
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       const set = CustomStateSet.#of(this);
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (const v of set) Reflect.apply(callback, thisArg, [v, v, this]);

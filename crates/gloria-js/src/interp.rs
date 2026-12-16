@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::later::{self, Role};
 use crate::ast::BinaryOp;
 use crate::builtins::bigint::UnaryKind;
 use crate::bytecode::*;
@@ -117,6 +118,9 @@ pub struct Realm {
     /// Other built-in objects that the engine needs later, by name (for example "MapPrototype").
     /// The GC treats all of them as roots. A new built-in registers here and does not change this struct.
     pub intrinsics: crate::heap::FastMap<&'static str, ObjId>,
+    /// The methods of the classes and of the object literals of the bindings are later functions (`later.rs`).
+    /// True from the first shared script of the bindings to `Vm::guard_realm`.
+    pub(crate) later_members: bool,
     pub array_iter_next: Value,
     pub array_values: Value,
     pub thrower: Value,
@@ -260,6 +264,7 @@ pub struct Vm {
     pub(crate) frames: Vec<Frame>,
     /// The next script that the compiler gets is trusted code (`Vm::eval_trusted_script`).
     pub(crate) next_trusted: bool,
+    pub(crate) later_calls: crate::later::LaterCalls,
     /// See `Vm::set_boundary_hook`.
     boundary_hook: Option<fn(&mut Vm)>,
     boundary_due: bool,
@@ -439,6 +444,7 @@ impl Vm {
             global_lex: HashMap::new(),
             templates: HashMap::new(),
             shared_code: HashMap::new(),
+            later_calls: Default::default(),
             regexp_legacy: Default::default(),
             modules: Default::default(),
             cross_construct: (usize::MAX, 0),
@@ -877,29 +883,36 @@ impl Vm {
     }
 
     pub(crate) fn make_closure(&mut self, p: Rc<FunctionProto>, upvalues: Rc<[CellId]>, home: Value) -> ObjId {
-        let (length, name, is_ctor, class, is_gen) = (p.length, p.name, p.is_ctor, p.is_class_ctor, p.is_generator);
+        let name = self.heap.atom_value(p.name);
+        self.make_closure_in(self.heap.realm_id, p, upvalues, home, name)
+    }
+
+    /// `make_closure` for a function of the realm `realm` with the value `name` for its property `name`.
+    pub(crate) fn make_closure_in(&mut self, realm: u16, p: Rc<FunctionProto>, upvalues: Rc<[CellId]>, home: Value, name: Value) -> ObjId {
+        let (length, is_ctor, class, is_gen) = (p.length, p.is_ctor, p.is_class_ctor, p.is_generator);
         let is_agen = is_gen && p.is_async;
+        let r = self.realm_ref(realm);
         let fp = if is_agen {
-            self.realm.intrinsics.get("AsyncGeneratorFunctionPrototype").copied().unwrap_or(self.realm.function_proto)
+            r.intrinsics.get("AsyncGeneratorFunctionPrototype").copied().unwrap_or(r.function_proto)
         } else if is_gen {
-            self.realm.generator_function_proto
+            r.generator_function_proto
         } else if p.is_async {
-            self.realm.intrinsics.get("AsyncFunctionPrototype").copied().unwrap_or(self.realm.function_proto)
+            r.intrinsics.get("AsyncFunctionPrototype").copied().unwrap_or(r.function_proto)
         } else {
-            self.realm.function_proto
+            r.function_proto
         };
+        let gp = if is_agen { r.intrinsics.get("AsyncGeneratorPrototype").copied().unwrap_or(r.generator_proto) } else { r.generator_proto };
+        let op = r.object_proto;
         let props = if is_gen || is_ctor { 3 } else { 2 };
         let f = self.heap.alloc_function(Value::obj(fp), ObjectKind::Closure(Closure { proto: p, upvalues, home, fields: Value::UNDEFINED }), props);
         self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
-        let n = self.heap.atom_value(name);
-        self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
+        self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, name, Value::UNDEFINED);
         if is_gen {
-            let gp = if is_agen { self.realm.intrinsics.get("AsyncGeneratorPrototype").copied().unwrap_or(self.realm.generator_proto) } else { self.realm.generator_proto };
             let proto = self.heap.alloc_object(Value::obj(gp), ObjectKind::Ordinary);
             self.heap.add_prop(f, PropKey::Atom(self.names.prototype), WRITABLE, Value::obj(proto), Value::UNDEFINED);
         }
         if is_ctor && !class {
-            let proto = self.heap.alloc_object(Value::obj(self.realm.object_proto), ObjectKind::Ordinary);
+            let proto = self.heap.alloc_object(Value::obj(op), ObjectKind::Ordinary);
             self.heap.add_prop(proto, PropKey::Atom(self.names.constructor), WC, Value::obj(f), Value::UNDEFINED);
             self.heap.add_prop(f, PropKey::Atom(self.names.prototype), WRITABLE, Value::obj(proto), Value::UNDEFINED);
         }
@@ -1630,6 +1643,7 @@ impl Vm {
         }
         roots.extend(self.rejections.iter().map(|p| Value::obj(*p)));
         self.slice.trace(&mut roots);
+        self.later_calls.trace(&mut roots);
         // Clear the old values above the frame on the stack, so that garbage is not kept alive.
         let len = self.stack.len();
         self.stack[top.min(len)..].fill(Value::UNDEFINED);
@@ -2715,6 +2729,11 @@ impl Vm {
                     Instr::DefineMethod { obj, key, func, flags } => {
                         let (o, k, f) = (reg!(obj).as_obj().unwrap(), reg!(key), reg!(func));
                         let k = tri!(self.to_key(k));
+                        let flags = later::class_flags(flags, k, proto.trusted);
+                        if f.is_later() {
+                            self.define_later(o, k, f, Role::Method, flags);
+                            continue;
+                        }
                         self.set_home(f, Value::obj(o));
                         tri!(self.set_function_name(f, k, ""));
                         tri!(self.define_data(o, k, f, flags));
@@ -2723,6 +2742,11 @@ impl Vm {
                         let is_get = matches!(instr, Instr::DefineGetter { .. });
                         let (o, k, f) = (reg!(obj).as_obj().unwrap(), reg!(key), reg!(func));
                         let k = tri!(self.to_key(k));
+                        let flags = later::class_flags(flags, k, proto.trusted);
+                        if f.is_later() {
+                            self.define_later(o, k, f, if is_get { Role::Getter } else { Role::Setter }, flags);
+                            continue;
+                        }
                         self.set_home(f, Value::obj(o));
                         tri!(self.set_function_name(f, k, if is_get { "get " } else { "set " }));
                         let mut d = PropDesc { enumerable: Some(flags & ENUMERABLE != 0), configurable: Some(true), ..Default::default() };
@@ -3087,7 +3111,14 @@ impl Vm {
                         self.handlers.pop();
                     }
 
-                    Instr::Closure { dst, idx } => {
+                    Instr::Closure { dst, idx } | Instr::LaterClosure { dst, idx } => {
+                        if matches!(instr, Instr::LaterClosure { .. }) {
+                            let upvalues = self.frames[fi].upvalues.clone();
+                            if let Some(v) = self.later_closure(&proto, &upvalues, idx as usize, base) {
+                                reg!(dst) = v;
+                                continue;
+                            }
+                        }
                         let p = proto.protos[idx as usize].clone();
                         let mut ups = Vec::with_capacity(p.upvals.len());
                         for d in p.upvals.iter() {
@@ -3469,6 +3500,17 @@ impl Vm {
 
     pub fn set_function_name(&mut self, f: Value, key: PropKey, prefix: &str) -> JsResult<()> {
         let Some(o) = f.as_obj() else { return Ok(()) };
+        let v = self.function_name(key, prefix);
+        let d = PropDesc { value: Some(v), writable: Some(false), enumerable: Some(false), configurable: Some(true), ..Default::default() };
+        self.define_own(o, PropKey::Atom(self.names.name), &d)?;
+        Ok(())
+    }
+
+    /// The name of a function for the property `key` (SetFunctionName).
+    pub(crate) fn function_name(&mut self, key: PropKey, prefix: &str) -> Value {
+        if let (PropKey::Atom(a), "") = (key, prefix) {
+            return self.heap.atom_value(a);
+        }
         let mut name: Vec<u16> = prefix.encode_utf16().collect();
         match key {
             PropKey::Symbol(s) => {
@@ -3483,10 +3525,7 @@ impl Vm {
                 name.extend_from_slice(&self.heap.str_data(v.as_str().unwrap()).clone());
             }
         }
-        let v = self.heap.str_from_u16(&name);
-        let d = PropDesc { value: Some(v), writable: Some(false), enumerable: Some(false), configurable: Some(true), ..Default::default() };
-        self.define_own(o, PropKey::Atom(self.names.name), &d)?;
-        Ok(())
+        self.heap.str_from_u16(&name)
     }
 
     fn class_setup(&mut self, ctor: ObjId, parent: Value) -> JsResult<ObjId> {
@@ -3730,7 +3769,7 @@ impl Vm {
         let key = PropKey::Atom(name);
         if let Some((slot, flags)) = self.heap.lookup(g, key) {
             if flags & ACCESSOR == 0 {
-                return Ok(self.heap.obj(g).slots[slot as usize]);
+                return Ok(self.own_slots(g, g, key, slot, flags).0);
             }
         }
         if !self.has_property(g, key)? {

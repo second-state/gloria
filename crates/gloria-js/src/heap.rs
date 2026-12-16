@@ -11,6 +11,7 @@ use crate::builtins::collections::{CollIter, FinRegData, MapData};
 use crate::builtins::disposable::DisposableData;
 use crate::builtins::iterator::IterHelperData;
 use crate::bytecode::FunctionProto;
+use crate::dict::Dict;
 use crate::bigint::BigInt;
 use crate::value::{BigId, CellId, ObjId, StrId, SymId, Value};
 
@@ -605,6 +606,8 @@ pub enum ObjectKind {
     Native { func: NativeFn, ctor: bool },
     /// A native function with captured values. The function reads them through `Vm::callee_data`.
     NativeClosure { func: NativeFn, data: Vec<Value> },
+    /// The source of functions that the engine makes at the first read (`later.rs`). No code can reach it.
+    Later(Box<crate::later::LaterSource>),
     Promise(Box<PromiseData>),
     AsyncGenerator(Box<AsyncGenData>),
     /// An async iterator that wraps a sync iterator: the iterator and its next method.
@@ -735,12 +738,6 @@ impl PrivateList {
     pub(crate) fn bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |l| std::mem::size_of::<Vec<(SymId, PrivateElement)>>() + l.capacity() * std::mem::size_of::<(SymId, PrivateElement)>())
     }
-}
-
-/// Dictionary shape: only one object owns it. It can change in place.
-pub struct Dict {
-    pub table: FastMap<PropKey, (u32, u8)>,
-    pub order: Vec<PropKey>,
 }
 
 /// The shapes that a shape gets with one more property. Most shapes have one: it needs no table.
@@ -907,6 +904,8 @@ pub struct Heap {
     /// After the era `u32::MAX`, no collection frees a shape.
     pub shape_era: u32,
     roots_by_proto: FastMap<u64, ShapeId>,
+    /// The native functions that the realms make at the first read.
+    pub(crate) later_natives: crate::later::LaterNatives,
     atoms: HashMap<Rc<[u16]>, Atom>,
     atom_strs: Vec<StrId>,
     pub symbols: Arena<SymbolData>,
@@ -1048,13 +1047,6 @@ impl Default for Heap {
     }
 }
 
-impl Dict {
-    /// The bytes of the table and of the list.
-    fn bytes(&self) -> usize {
-        self.table.capacity() * TABLE_ENTRY + self.order.capacity() * std::mem::size_of::<PropKey>()
-    }
-}
-
 /// The table entry and the list item of an interned property name.
 const ATOM_BYTES: usize = 48;
 
@@ -1084,6 +1076,7 @@ pub(crate) fn kind_bytes(kind: &ObjectKind) -> usize {
         ObjectKind::Closure(c) => BLOCK + c.upvalues.len() * 4,
         ObjectKind::Generator(g) => BLOCK + size_of::<GenState>() + g.frame.as_ref().map_or(0, |f| frame_bytes(f)),
         ObjectKind::NativeClosure { data, .. } => data.capacity() * 8,
+        ObjectKind::Later(l) => BLOCK + l.bytes(),
         ObjectKind::Promise(p) => BLOCK + size_of::<PromiseData>() + (p.fulfill.capacity() + p.reject.capacity()) * size_of::<PromiseReaction>(),
         ObjectKind::AsyncGenerator(a) => BLOCK + size_of::<AsyncGenData>() + a.queue.capacity() * size_of::<(i32, Value, (Value, Value, Value))>(),
         ObjectKind::Bound { args, .. } => args.capacity() * 8,
@@ -1170,7 +1163,7 @@ impl Heap {
     }
 
     /// The same for bytes that no collection frees.
-    fn charge_fixed(&mut self, n: usize) {
+    pub(crate) fn charge_fixed(&mut self, n: usize) {
         self.fixed_bytes += n;
         self.note_guest_fixed(n);
         self.charge(n);
@@ -1454,6 +1447,7 @@ impl Heap {
             shape_info: Vec::new(),
             script_names: HashMap::new(),
             shape_era: 0,
+            later_natives: Default::default(),
             roots_by_proto: FastMap::default(),
             atoms: HashMap::new(),
             atom_strs: Vec::new(),
@@ -1827,7 +1821,7 @@ impl Heap {
     pub fn shape_lookup(&self, id: ShapeId, key: PropKey) -> Option<(u32, u8)> {
         let mut s = self.shape(id);
         if let Some(d) = &s.dict {
-            return d.table.get(&key).copied();
+            return d.get(key);
         }
         loop {
             if let Some(t) = &s.table {
@@ -1847,7 +1841,7 @@ impl Heap {
     pub fn shape_keys(&self, id: ShapeId) -> Vec<(PropKey, u8)> {
         let mut s = self.shape(id);
         if let Some(d) = &s.dict {
-            return d.order.iter().map(|k| (*k, d.table[k].1)).collect();
+            return d.iter().collect();
         }
         let mut out = Vec::with_capacity(s.len as usize);
         while s.len > 0 {
@@ -1914,22 +1908,20 @@ impl Heap {
     }
 
     /// Change the object to a dictionary shape that only it owns. Do nothing if it already has one.
-    fn make_dict(&mut self, o: ObjId) {
+    pub(crate) fn make_dict(&mut self, o: ObjId) {
         let sid = self.objects.get(o.0).shape;
         if self.shape(sid).dict.is_some() {
             return;
         }
-        let mut table = FastMap::default();
-        let mut order = Vec::new();
         let mut s = self.shape(sid);
+        let mut entries = Vec::with_capacity(s.len as usize);
         let (proto, slot_count, len, has_index) = (s.proto, s.slot_count, s.len, s.has_index);
         while s.len > 0 {
-            table.insert(s.key, (s.slot, s.flags));
-            order.push(s.key);
+            entries.push((s.key, s.slot, s.flags));
             s = self.shape(s.parent.unwrap());
         }
-        order.reverse();
-        self.charge(table.capacity() * TABLE_ENTRY + order.capacity() * std::mem::size_of::<PropKey>());
+        let dict = Dict::from_entries(entries.into_iter().rev());
+        self.charge(dict.bytes());
         let shape = Shape {
             parent: None,
             proto,
@@ -1940,7 +1932,7 @@ impl Heap {
             len,
             transitions: Transitions::None,
             table: None,
-            dict: Some(Box::new(Dict { table, order })),
+            dict: Some(Box::new(dict)),
             ic_cached: false,
             has_index,
         };
@@ -2051,6 +2043,14 @@ impl Heap {
         }
     }
 
+    /// The kept copy of a guarded object that a script changed.
+    pub(crate) fn kept_copy(&self, o: ObjId) -> Option<ObjId> {
+        if self.obj(o).marks & MARK_KEPT != 0 {
+            return Some(self.kept[&o.0]);
+        }
+        None
+    }
+
     /// Each mutator of the properties or of the prototype of an object calls this before the change.
     /// Code that is not trusted, or a native function, changes a guarded object for the first time: make the
     /// kept copy.
@@ -2070,7 +2070,7 @@ impl Heap {
         // A dictionary shape belongs to one object and changes in place: the copy gets its own.
         let shape = self.shape(sid);
         let (proto, slot_count, len, has_index) = (shape.proto, shape.slot_count, shape.len, shape.has_index);
-        let dict = shape.dict.as_ref().map(|d| Box::new(Dict { table: d.table.clone(), order: d.order.clone() }));
+        let dict = shape.dict.clone();
         let copy_sid = match dict {
             Some(dict) => {
                 self.charge(dict.bytes());
@@ -2125,14 +2125,26 @@ impl Heap {
     }
 
     /// Make each object of the current realm a guarded object. The host calls this one time, after it made
-    /// the objects of its bindings and before the first script that is not trusted.
+    /// the objects of its bindings and before the first script that is not trusted. Most of these objects do not
+    /// change again: the space that their lists have for more properties goes back.
     pub fn guard_realm(&mut self) {
         let realm = self.realm_id;
+        let shapes = &mut self.shapes;
+        let mut freed = 0;
         self.objects.for_each_mut(|obj| {
             if obj.realm == realm && obj.marks & MARK_KEPT == 0 {
                 obj.marks |= MARK_GUARD;
+                let before = obj.slots.capacity();
+                obj.slots.shrink_to_fit();
+                freed += (before - obj.slots.capacity()) * 8;
+                if let Some(d) = &mut shapes[obj.shape.0 as usize].dict {
+                    let before = d.bytes();
+                    d.shrink();
+                    freed += before - d.bytes();
+                }
             }
         });
+        self.bytes.set(self.bytes.get() - freed);
     }
     pub fn set_proto(&mut self, o: ObjId, proto: Value) {
         if self.shape(self.obj(o).shape).proto == proto {
@@ -2209,9 +2221,8 @@ impl Heap {
             s.has_index |= matches!(key, PropKey::Index(_));
             let d = s.dict.as_mut().unwrap();
             let before = d.bytes();
-            d.table.insert(key, (slot, flags));
-            d.order.push(key);
-            let grown = d.bytes() - before;
+            d.insert(key, slot, flags);
+            let grown = d.bytes().saturating_sub(before);
             if grown != 0 {
                 self.charge(grown);
             }
@@ -2248,8 +2259,7 @@ impl Heap {
         let sid = self.obj(o).shape;
         let s = &mut self.shapes[sid.0 as usize];
         let d = s.dict.as_mut().unwrap();
-        if let Some((slot, flags)) = d.table.remove(&key) {
-            d.order.retain(|k| *k != key);
+        if let Some((slot, flags)) = d.remove(key) {
             s.len -= 1;
             let obj = self.obj_mut(o);
             obj.slots[slot as usize] = Value::UNDEFINED;
@@ -2293,7 +2303,7 @@ impl Heap {
         } else {
             slot
         };
-        s.dict.as_mut().unwrap().table.insert(key, (slot, flags));
+        s.dict.as_mut().unwrap().insert(key, slot, flags);
         let obj = self.obj_mut(o);
         if obj.slots.len() < slot as usize + 2 && is_accessor {
             obj.slots.resize(slot as usize + 2, Value::UNDEFINED);
@@ -2411,6 +2421,8 @@ impl Heap {
                         tracer.work.push(*self.cells.get(c.0));
                         slots += Arena::<Value>::SLOT;
                     }
+                } else if let Some(o) = v.later_source() {
+                    tracer.work.push(Value::obj(o));
                 } else if let Some(s) = v.as_sym() {
                     if self.symbols.mark(s.0) {
                         live_bytes += symbol_bytes(&self.symbols.get(s.0).description);
@@ -2530,7 +2542,7 @@ impl Heap {
         let (shapes, free_dicts) = (&mut self.shapes, &mut self.free_dicts);
         let freed = self.objects.sweep(mark.map(|m| m.objects), |o| {
             if let Some(d) = &mut shapes[o.shape.0 as usize].dict {
-                **d = Dict { table: FastMap::default(), order: Vec::new() };
+                **d = Dict::default();
                 free_dicts.push(o.shape);
             }
         }) + self.strings.sweep(mark.map(|m| m.strings), |_| {})
@@ -2590,7 +2602,7 @@ impl Heap {
                     work.push(c.proto.clone());
                     p.function_objects += bytes;
                 }
-                ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => p.function_objects += bytes,
+                ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Later(_) => p.function_objects += bytes,
                 _ => p.other_objects += bytes,
             }
             p.dictionaries += self.shape(o.shape).dict.as_ref().map_or(0, |d| d.bytes());
@@ -2670,7 +2682,7 @@ impl Heap {
             t.shapes_seen[sid.0 as usize] = true;
             let shape = self.shape(sid);
             if let Some(d) = &shape.dict {
-                t.work.extend(d.order.iter().filter_map(|k| if let PropKey::Symbol(s) = k { Some(Value::sym(*s)) } else { None }));
+                t.work.extend(d.iter().filter_map(|(k, _)| if let PropKey::Symbol(s) = k { Some(Value::sym(s)) } else { None }));
                 break;
             }
             if shape.len == 0 {
@@ -2728,6 +2740,7 @@ impl Heap {
                 }
             }
             ObjectKind::NativeClosure { data, .. } => t.work.extend_from_slice(data),
+            ObjectKind::Later(l) => l.trace(&mut t.work),
             ObjectKind::AsyncGenerator(a) => {
                 t.work.push(Value::obj(a.inner));
                 for (_, v, (p, r, j)) in a.queue.iter() {

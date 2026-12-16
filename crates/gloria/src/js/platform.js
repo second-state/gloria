@@ -4,7 +4,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, str, num, member, DOMException, handlerAccessor, isSignal, isAborted, reasonOf, follow, setTimer } = S;
+  const { dom, secret, expose, fail, str, num, member, DOMException, handlers, isSignal, isAborted, reasonOf, follow, setTimer } = S;
   const EventTarget = win.EventTarget, Event = win.Event;
   const only = (key) => { if (key !== secret) throw new TypeError('Illegal constructor'); };
   const need = (args, count) => { if (args.length < count) throw new TypeError(`The method needs ${count} argument${count === 1 ? '' : 's'}`); };
@@ -45,7 +45,7 @@
     get name() { return this.#name; }
     get state() { return this.#state; }
   }
-  handlerAccessor(PermissionStatus.prototype, 'change');
+  handlers(PermissionStatus.prototype, ['change']);
   define(PermissionStatus);
   class Permissions {
     #ok = true;
@@ -254,7 +254,7 @@
     }
     get priority() { return this.#priority; }
   }
-  handlerAccessor(TaskSignal.prototype, 'prioritychange');
+  handlers(TaskSignal.prototype, ['prioritychange']);
   define(TaskSignal);
   class TaskController extends win.AbortController {
     #signal;

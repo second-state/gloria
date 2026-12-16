@@ -15,7 +15,7 @@
   class ClipboardEvent extends Event {
     #data;
     static { transferOf = (e) => e.#data; }
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       super(eventType(arguments.length, type), eventInit(init));
       const data = member(init, 'clipboardData');
       if (data !== undefined && data !== null && !S.isTransfer(data)) throw new TypeError('The member clipboardData is not a DataTransfer');
@@ -51,7 +51,7 @@
         // The value of a type (a string, a Blob, or a promise of one), or `undefined`.
         itemValue = (item, type) => { const i = item.#types.indexOf(type); return i < 0 ? undefined : item.#values[i]; };
       }
-      constructor(items, options) {
+      constructor(items, options = undefined) {
         const entries = record(items);
         if (entries.length === 0) throw new TypeError('The item has no data');
         const style = member(options, 'presentationStyle');

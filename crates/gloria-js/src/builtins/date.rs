@@ -798,8 +798,8 @@ pub fn install(vm: &mut Vm) {
         vm.method(proto, name, len, f);
     }
     // `toGMTString` is the same function object as `toUTCString`.
-    let f = vm.method(proto, "toUTCString", 0, to_utc_string);
+    let f = vm.method_now(proto, "toUTCString", 0, to_utc_string);
     vm.data(proto, "toGMTString", f, WC);
     let sym = vm.realm.sym_to_primitive;
-    vm.method_sym(proto, sym, "[Symbol.toPrimitive]", 1, to_primitive, CONFIGURABLE);
+    vm.method_sym(proto, sym, 1, to_primitive, CONFIGURABLE);
 }

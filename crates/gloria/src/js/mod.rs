@@ -28,6 +28,8 @@ mod platform;
 mod refs;
 mod timing;
 pub(crate) mod internals;
+mod members;
+mod reflect;
 pub(crate) mod named;
 pub(crate) mod net;
 pub(crate) mod state;
@@ -85,7 +87,7 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[
 /// The internal functions that the bindings of a worker get. The functions for a document, for its cookies, and for
 /// the page are not in the list.
 const WORKER_INTERNAL: &[&str] = &[
-    "handler", "setHandler", "dispatch", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync",
+    "mix", "handlers", "handler", "setHandler", "fields", "dispatch", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync",
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "keyImport", "keyGenerate", "keyInfo", "keyCheck", "keyExport", "keyClone", "keyPack", "keyUnpack", "cipher", "sign", "verify", "derive", "deriveStep",
@@ -622,8 +624,7 @@ pub(crate) type Accessor = (&'static str, NativeFn, Option<NativeFn>);
 pub(crate) fn define(vm: &mut Vm, proto: ObjId, methods: &[Method], accessors: &[Accessor]) {
     for (name, length, func) in methods {
         let key = vm.key(name);
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
-        vm.heap.add_prop(proto, key, WEC, f, Value::UNDEFINED);
+        vm.method_key(proto, key, *length, *func, WEC);
     }
     for (name, get, set) in accessors {
         vm.accessor(proto, name, *get, *set);
@@ -742,6 +743,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     let trampoline = window::trampoline(vm);
     vm.data(anchor, "trampoline", trampoline, WEC);
     let all = vm.new_object();
+    members::install_internal(vm, all);
     events::install_internal(vm, all);
     window::install_internal(vm, all);
     net::install_internal(vm, all);
@@ -759,12 +761,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     fonts::install_internal(vm, all);
     timing::install_internal(vm, all);
     let internal = vm.new_object();
-    for name in WORKER_INTERNAL {
-        let key = vm.key(name);
-        let f = vm.get(all, key, Value::obj(all)).unwrap_or(Value::UNDEFINED);
-        debug_assert!(!f.is_undefined(), "the internal function {name} exists");
-        vm.data(internal, name, f, WEC);
-    }
+    members::select(vm, internal, all, WORKER_INTERNAL);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);
@@ -785,6 +782,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     collections::install(vm, &protos);
     canvas::install(vm, &protos);
     pointer::install(vm, &protos);
+    reflect::install(vm, &protos);
 
     // The global object is the window: an event target with the prototype `Window.prototype`.
     let global = vm.realm.global;
@@ -805,6 +803,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     // The prelude is a function that takes the internal functions and returns the functions that Rust calls.
     let internal = vm.new_object();
     node::install_internal(vm, internal);
+    members::install_internal(vm, internal);
     events::install_internal(vm, internal);
     collections::install_internal(vm, internal);
     window::install_internal(vm, internal);

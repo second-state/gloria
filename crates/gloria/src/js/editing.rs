@@ -916,8 +916,6 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("clipboardRead", 1, clipboard_read),
     ];
     for (name, length, func) in list {
-        let key = vm.key(name);
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
-        vm.heap.add_prop(internal, key, WEC, f, Value::UNDEFINED);
+        vm.method(internal, name, *length, *func);
     }
 }

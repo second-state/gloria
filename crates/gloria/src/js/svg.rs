@@ -10,7 +10,6 @@ use crate::style::Display;
 use crate::svg::geometry::{self, Geometry, Measured};
 use crate::svg::inline::{href_text, is_svg, outermost, viewport_around};
 use crate::svg::{box_of, Tf};
-use gloria_js::heap::WEC;
 use gloria_js::{JsResult, NativeFn, ObjId, Value, Vm};
 use html5ever::QualName;
 use std::rc::Rc;
@@ -256,7 +255,6 @@ pub fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("setSvgHref", 2, set_href),
     ];
     for (name, length, func) in INTERNAL {
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
-        vm.data(internal, name, f, WEC);
+        vm.method(internal, name, *length, *func);
     }
 }

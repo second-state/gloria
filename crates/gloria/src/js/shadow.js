@@ -82,8 +82,8 @@
   mix(P('HTMLSlotElement'), {
     get name() { return $.attr(slot(this), 'name') ?? ''; },
     set name(v) { slot(this); setAttribute.call(this, 'name', str(v)); },
-    assignedNodes(options) { slot(this); return $.assignedNodes(this, Boolean(member(options, 'flatten'))); },
-    assignedElements(options) { slot(this); return $.assignedNodes(this, Boolean(member(options, 'flatten'))).filter((n) => $.kind(n) === 1); },
+    assignedNodes(options = undefined) { slot(this); return $.assignedNodes(this, Boolean(member(options, 'flatten'))); },
+    assignedElements(options = undefined) { slot(this); return $.assignedNodes(this, Boolean(member(options, 'flatten'))).filter((n) => $.kind(n) === 1); },
     assign(...nodes) {
       slot(this);
       for (const n of nodes) {

@@ -139,7 +139,7 @@ fn the_scroll_of_a_finger_ends_when_the_finger_leaves() {
 #[test]
 fn a_handler_attribute_gets_the_events() {
     let mut h = harness(&format!(
-        "<!doctype html>{PLAIN}<body onscroll='log.push(\"body \" + (this === window))' onscrollend='log.push(\"end\")'><script>var log = []</script>
+        "<!doctype html>{PLAIN}<body onscroll='log.push(\"body \" + (this === window))' onscrollend='log.push(\"not of the window\")'><script>var log = []; onscrollend = () => log.push('end')</script>
          <div id=s style='height:50px;overflow:auto' onscroll='log.push(\"div \" + (this === s))'><div style='height:900px'></div></div><div style='height:3000px'></div>"
     ));
     assert_eq!(frame(&mut h, "scrollTo(0, 9); s.scrollTop = 4"), "body true end div true");

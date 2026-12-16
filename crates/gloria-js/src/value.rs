@@ -12,6 +12,12 @@ const TAG_BIG: u64 = 0xFFFF;
 const CANON_NAN: u64 = 0x7FF8_0000_0000_0000;
 /// Below `TAG_SPECIAL`, a value with bit 32 set is a reference to a box (used only inside the engine).
 const CELL_BIT: u64 = 1 << 32;
+/// Below `TAG_SPECIAL`, a value with this bit set is the value of a property that the engine makes at the first
+/// read (`later.rs`). `CELL_BIT` is not set. The low 32 bits are a number, and the bits above them are an index.
+const LATER_BIT: u64 = 1 << 47;
+const LATER_INDEX: u32 = 33;
+/// The index of a later value is smaller than this number.
+pub(crate) const LATER_MAX: usize = 1 << 14;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ObjId(pub u32);
@@ -91,6 +97,27 @@ impl Value {
         Value((TAG_SPECIAL << 48) | CELL_BIT | id.0 as u64)
     }
 
+    /// A value that only the slot of a property can hold (`later.rs`).
+    #[inline]
+    pub(crate) fn later(source: u32, index: usize) -> Value {
+        debug_assert!(index < LATER_MAX);
+        Value((TAG_SPECIAL << 48) | LATER_BIT | (index as u64) << LATER_INDEX | source as u64)
+    }
+    #[inline(always)]
+    pub(crate) fn is_later(self) -> bool {
+        const MASK: u64 = 0xFFFF << 48 | LATER_BIT;
+        self.0 & MASK == TAG_SPECIAL << 48 | LATER_BIT
+    }
+    /// The object that is the source of a later value. A native function without data has no such object.
+    #[inline]
+    pub(crate) fn later_source(self) -> Option<ObjId> {
+        self.as_later().filter(|l| l.0 != u32::MAX).map(|l| ObjId(l.0))
+    }
+    #[inline]
+    pub(crate) fn as_later(self) -> Option<(u32, usize)> {
+        self.is_later().then_some((self.0 as u32, (self.0 >> LATER_INDEX) as usize & (LATER_MAX - 1)))
+    }
+
     #[inline]
     pub fn is_undefined(self) -> bool {
         self == Value::UNDEFINED
@@ -166,11 +193,12 @@ impl Value {
             None
         }
     }
-    /// The value refers to an item of the heap: an object, a string, a symbol, a BigInt, or a box.
+    /// The value refers to an item of the heap: an object, a string, a symbol, a BigInt, a box, or the source of
+    /// a later value.
     #[inline]
     pub fn is_heap(self) -> bool {
         let tag = self.tag();
-        tag >= TAG_OBJ || (tag == TAG_SPECIAL && self.0 & CELL_BIT != 0)
+        tag >= TAG_OBJ || (tag == TAG_SPECIAL && self.0 & (CELL_BIT | LATER_BIT) != 0)
     }
     #[inline]
     pub fn as_obj(self) -> Option<ObjId> {
@@ -236,6 +264,8 @@ impl fmt::Debug for Value {
             write!(f, "bigint#{}", b.0)
         } else if let Some(c) = self.as_cell() {
             write!(f, "cell#{}", c.0)
+        } else if let Some((source, i)) = self.as_later() {
+            write!(f, "later#{source}.{i}")
         } else {
             write!(f, "<value {:#x}>", self.0)
         }
@@ -263,6 +293,10 @@ mod tests {
         assert_eq!(Value::obj(ObjId(7)).as_obj(), Some(ObjId(7)));
         assert_eq!(Value::cell(CellId(3)).as_cell(), Some(CellId(3)));
         assert_eq!(Value::UNDEFINED.as_cell(), None);
+        let later = Value::later(u32::MAX, LATER_MAX - 1);
+        assert_eq!(later.as_later(), Some((u32::MAX, LATER_MAX - 1)));
+        assert!(later.is_heap() && !later.is_empty() && !later.is_undefined() && later.as_cell().is_none());
+        assert!(![Value::UNDEFINED, Value::NULL, Value::EMPTY, Value::cell(CellId(3)), Value::obj(ObjId(1)), Value::NAN].iter().any(|v| v.is_later()));
         assert_eq!(Value::TRUE.as_bool(), Some(true));
     }
 }

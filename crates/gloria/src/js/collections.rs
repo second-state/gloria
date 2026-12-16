@@ -1649,6 +1649,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "datalistOptions" => Kind::Tags(&["option"], false),
         "areas" => Kind::Tags(&["area"], false),
         "htmlFor" => Kind::Tokens("for"),
+        "sizes" => Kind::Tokens("sizes"),
         "tBodies" => Kind::ChildTags(&["tbody"]),
         "sectionRows" => Kind::ChildTags(&["tr"]),
         "cells" => Kind::ChildTags(&["td", "th"]),
@@ -1660,7 +1661,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 None => StyleOf::Element,
             })
         }
-        "rel" => Kind::Tokens("rel"),
+        "linkRel" | "sheetRel" => Kind::Tokens("rel"),
         "sandbox" => Kind::Tokens("sandbox"),
         _ => return vm.type_err("The collection kind is not known"),
     };

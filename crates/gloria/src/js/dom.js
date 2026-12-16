@@ -9,7 +9,7 @@
   const win = globalThis;
   const doc = win.document;
   const Event = win.Event;
-  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, textOf, setTextOf, listLength, listItem, listArray, tree, trimAscii } = S;
+  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlers, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, textOf, setTextOf, listLength, listItem, listArray, tree, trimAscii } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
@@ -35,7 +35,7 @@
   const uiF = { view: null, detail: 0 };
   class UIEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, uiF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, uiF); }
     static { props(this, uiF, (o) => o.#d); }
     get which() { return 0; }
   }
@@ -46,7 +46,7 @@
   const related = (C) => Object.defineProperty(C.prototype, 'relatedTarget', { get() { return $.related(this); }, enumerable: true, configurable: true });
   class MouseEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, mouseF); $.setRelated(this, this.#d.relatedTarget); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, mouseF); $.setRelated(this, this.#d.relatedTarget); }
     static { props(this, mouseF, (o) => o.#d); related(this); }
     get x() { return this.#d.clientX; }
     get y() { return this.#d.clientY; }
@@ -60,20 +60,20 @@
   const wheelF = { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 };
   class WheelEvent extends MouseEvent {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, wheelF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, wheelF); }
     static { props(this, wheelF, (o) => o.#d); }
   }
   const pointerF = { pointerId: 0, width: 1, height: 1, pressure: 0, tiltX: 0, tiltY: 0, pointerType: '', isPrimary: false };
   class PointerEvent extends MouseEvent {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, pointerF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, pointerF); }
     static { props(this, pointerF, (o) => o.#d); }
   }
   const keyF = { key: '', code: '', location: 0, repeat: false, isComposing: false, ...modF };
   const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, Unidentified: 229, Process: 229 };
   class KeyboardEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, keyF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, keyF); }
     static { props(this, keyF, (o) => o.#d); }
     get keyCode() { const k = this.#d.key; return keyCodes[k] || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0); }
     get which() { return Reflect.get(KeyboardEvent.prototype, 'keyCode', this); }
@@ -89,7 +89,7 @@
     #ranges;
     // The content of a paste or of a replacement in an editing host, or null.
     #transfer;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       super(eventType(arguments.length, type), init);
       this.#d = fill(init, inputF);
       const transfer = member(init, 'dataTransfer');
@@ -110,25 +110,25 @@
   const compositionF = { data: '' };
   class CompositionEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, compositionF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, compositionF); }
     static { props(this, compositionF, (o) => o.#d); }
   }
   const focusF = { relatedTarget: null };
   class FocusEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, focusF); $.setRelated(this, this.#d.relatedTarget); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), init); this.#d = fill(init, focusF); $.setRelated(this, this.#d.relatedTarget); }
     static { props(this, focusF, (o) => o.#d); related(this); }
   }
   const submitF = { submitter: null };
   class SubmitEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, submitF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, submitF); }
     static { props(this, submitF, (o) => o.#d); }
   }
   const transitionF = { propertyName: '', elapsedTime: 0, pseudoElement: '' };
   class TransitionEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, transitionF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, transitionF); }
     static { props(this, transitionF, (o) => o.#d); }
   }
   const currentTarget = Object.getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
@@ -140,7 +140,7 @@
   const toggleF = { oldState: '', newState: '', source: null };
   class ToggleEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF);
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF);
       if (this.#d.source !== null && !(isNode(this.#d.source) && $.kind(this.#d.source) === 1)) throw new TypeError('The member source is not an Element');
     }
     static { props(this, toggleF, (o) => o.#d); exposeSource(this, (o) => o.#d); }
@@ -148,28 +148,32 @@
   const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
   class AnimationEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, animationF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, animationF); }
     static { props(this, animationF, (o) => o.#d); }
   }
   exposeEvents({ UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, CompositionEvent, FocusEvent, SubmitEvent, TransitionEvent, AnimationEvent, ToggleEvent });
 
   // ---- Event handlers (`onclick`) ----
 
-  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'error', 'focus', 'focusin', 'focusout', 'formdata',
-    'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
-    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
-    'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
-  const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'scrollend', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
-    'pagehide', 'message', 'online', 'offline', 'storage', 'beforeprint', 'afterprint'];
-  for (const kind of elementHandlers) {
-    handlerAccessor(P('HTMLElement'), kind);
-    handlerAccessor(P('Document'), kind);
-  }
+  // `GlobalEventHandlers` (HTML, 8.1.8.2, and the standards of the pointer events, the selection, and the animations).
+  const globalHandlers = ['abort', 'animationcancel', 'animationend', 'animationiteration', 'animationstart', 'auxclick', 'beforeinput', 'beforematch', 'beforetoggle',
+    'blur', 'cancel', 'canplay', 'canplaythrough', 'change', 'click', 'close', 'command', 'contextlost', 'contextmenu', 'contextrestored', 'cuechange', 'dblclick',
+    'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'durationchange', 'emptied', 'ended', 'error', 'focus', 'formdata', 'gotpointercapture',
+    'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'loadeddata', 'loadedmetadata', 'loadstart', 'lostpointercapture', 'mousedown', 'mouseenter', 'mouseleave',
+    'mousemove', 'mouseout', 'mouseover', 'mouseup', 'pause', 'play', 'playing', 'pointercancel', 'pointerdown', 'pointerenter', 'pointerleave', 'pointermove',
+    'pointerout', 'pointerover', 'pointerup', 'progress', 'ratechange', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'seeked', 'seeking', 'select',
+    'selectionchange', 'selectstart', 'slotchange', 'stalled', 'submit', 'suspend', 'timeupdate', 'toggle', 'transitioncancel', 'transitionend', 'transitionrun',
+    'transitionstart', 'volumechange', 'waiting', 'webkitanimationend', 'webkitanimationiteration', 'webkitanimationstart', 'webkittransitionend', 'wheel'];
+  // `WindowEventHandlers`: a `body` and a `frameset` have them for the window.
+  const windowHandlers = ['afterprint', 'beforeprint', 'beforeunload', 'hashchange', 'languagechange', 'message', 'messageerror', 'offline', 'online', 'pagehide', 'pageshow',
+    'popstate', 'rejectionhandled', 'storage', 'unhandledrejection', 'unload'];
   // The events of the clipboard have no handler at the window (Clipboard API and events).
-  for (const kind of ['copy', 'cut', 'paste']) for (const name of ['HTMLElement', 'SVGElement', 'Document']) handlerAccessor(P(name), kind);
-  handlerAccessor(P('Document'), 'readystatechange');
-  for (const kind of new Set([...elementHandlers, ...windowHandlers, 'unhandledrejection'])) handlerAccessor(win, kind);
-  for (const kind of windowHandlers) handlerAccessor(P('HTMLBodyElement'), kind, win);
+  for (const name of ['HTMLElement', 'SVGElement', 'Document']) handlers(P(name), [...globalHandlers, 'copy', 'cut', 'paste']);
+  handlers(P('Document'), ['readystatechange', 'visibilitychange']);
+  handlers(win, [...globalHandlers, ...windowHandlers]);
+  // These handlers of a `body` and of a `frameset` are the handlers of the window too.
+  const bodyHandlers = ['blur', 'error', 'focus', 'load', 'resize', 'scroll', ...windowHandlers];
+  handlers(P('HTMLBodyElement'), bodyHandlers, win);
   // Rust compiles a handler attribute with this function. A syntax error gives `null`.
   hooks.compileHandler = (el, kind, source) => {
     // The `sandbox` attribute of the frame forbids the scripts of the document.
@@ -374,7 +378,10 @@
     if (/[\t\n\f\r ]/.test(t)) fail('InvalidCharacterError', 'The token contains white space');
     return t;
   };
-  const writeTokens = (t) => $.setAttr(t.el, t.attr, [...t.set].join(' '));
+  // The update steps (DOM, 7.1): an empty set makes no attribute.
+  const writeTokens = (t) => {
+    if (t.set.size > 0 || $.attr(t.el, t.attr) !== null) $.setAttr(t.el, t.attr, [...t.set].join(' '));
+  };
   mix(P('DOMTokenList'), {
     contains(name) { $.owner(this, 'tokens'); name = str(name); return tokensOf(this).set.has(name); },
     add(...names) {
@@ -393,7 +400,7 @@
       for (const n of list) t.set.delete(n);
       writeTokens(t);
     },
-    toggle(name, force) {
+    toggle(name, force = undefined) {
       $.owner(this, 'tokens');
       name = token(str(name));
       const t = tokensOf(this);
@@ -415,7 +422,17 @@
       writeTokens(t);
       return true;
     },
-    supports() { $.owner(this, 'tokens'); return true; },
+    // The tokens that have an effect in Gloria. An attribute without a list of its supported tokens is a TypeError.
+    supports(name) {
+      const el = $.owner(this, 'tokens'), attr = $.owner(this, 'tokensAttr');
+      name = asciiLower(str(name));
+      if (attr === 'rel') return ($.isHtml(el, 'link') ? ['alternate', 'icon', 'stylesheet'] : ['noopener', 'noreferrer']).includes(name);
+      if (attr === 'sandbox') {
+        return ['allow-downloads', 'allow-forms', 'allow-modals', 'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-same-origin', 'allow-scripts',
+          'allow-top-navigation', 'allow-top-navigation-by-user-activation', 'allow-top-navigation-to-custom-protocols'].includes(name);
+      }
+      throw new TypeError('The attribute has no list of supported tokens');
+    },
     get value() { const t = tokensOf(this); return $.attr(t.el, t.attr) || ''; },
     set value(v) { $.owner(this, 'tokens'); v = str(v); const t = tokensOf(this); $.setAttr(t.el, t.attr, v); },
     toString() { const t = tokensOf(this); return $.attr(t.el, t.attr) || ''; },
@@ -437,7 +454,7 @@
     get right() { return Math.max(this.#r[0], this.#r[0] + this.#r[2]); }
     // Web IDL, the default `toJSON`: the getters of the interface, also if the object has own properties.
     toJSON() { const out = {}; for (const k of ['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left']) out[k] = Reflect.get(DOMRectReadOnly.prototype, k, this); return out; }
-    static fromRect(r) {
+    static fromRect(r = undefined) {
       // The members of `DOMRectInit`, in the order of Web IDL.
       const height = num(member(r, 'height') ?? 0), width = num(member(r, 'width') ?? 0), x = num(member(r, 'x') ?? 0), y = num(member(r, 'y') ?? 0);
       return new this(x, y, width, height);
@@ -606,6 +623,8 @@
 
   // ---- Reflected attributes ----
 
+  // `reflect.rs` has the table of the attributes that only reflect a content attribute.
+
   // The rules for parsing integers, non-negative integers, and floating-point number values (HTML, 2.3.4) of
   // `crate::microsyntax`: the number, or null for an error or for no attribute.
   const integer = (text) => (text === null ? null : $.parseNumber(text, 0));
@@ -621,78 +640,6 @@
   };
   // ASCII lowercase: `toLowerCase` maps more characters (the Kelvin sign gives `k`).
   const asciiLower = (s) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
-  const reflectors = {
-    str: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, str(v)); } }),
-    bool: (attr) => ({ get() { return $.attr(this, attr) !== null; }, set(v) { $.setAttr(this, attr, v ? '' : null); } }),
-    // A `long` (HTML, 2.6.1): an integer in the range of `long`, else the default. Web IDL converts the value of an
-    // assignment with ToInt32.
-    long: (attr, dflt = 0) => ({
-      get() { const n = integer($.attr(this, attr)); return n !== null && n >= -MAX - 1 && n <= MAX ? n : dflt; },
-      set(v) { $.setAttr(this, attr, String(num(v) | 0)); },
-    }),
-    // A `long` limited to only non-negative numbers: -1 without a default. An assignment of a negative value throws.
-    nonNegLong: (attr, dflt = -1) => ({
-      get() { const n = nonNegative($.attr(this, attr)); return n !== null && n <= MAX ? n : dflt; },
-      set(v) {
-        v = num(v) | 0;
-        if (v < 0) fail('IndexSizeError', `The value of ${attr} is negative`);
-        $.setAttr(this, attr, String(v));
-      },
-    }),
-    // An `unsigned long` limited to only positive numbers: a value from 1 to 2147483647, else the default. An
-    // assignment of 0 throws, but not with fallback: then it sets the default.
-    positive: (attr, dflt = 1, fallback = false) => ({
-      get() { const n = nonNegative($.attr(this, attr)); return n !== null && n >= 1 && n <= MAX ? n : dflt; },
-      set(v) {
-        v = num(v) >>> 0;
-        if (v === 0 && !fallback) fail('IndexSizeError', `The value of ${attr} is 0`);
-        $.setAttr(this, attr, String(v >= 1 && v <= MAX ? v : dflt));
-      },
-    }),
-    url: (attr) => ({
-      get() { const a = $.attr(this, attr); if (a === null) return ''; const u = $.url(a); return u ? u[0] : a; },
-      set(v) { $.setAttr(this, attr, str(v)); },
-    }),
-    // An enumerated attribute: the known values, the default for no attribute, and the default for a value that is not known.
-    // HTML Standard: the match is ASCII case-insensitive, and the value is not trimmed (`forms::input_type` of Rust).
-    enum: (attr, values, missing, invalid = missing) => ({
-      get() { const a = $.attr(this, attr); if (a === null) return missing; const l = asciiLower(a); return values.includes(l) ? l : invalid; },
-      set(v) { $.setAttr(this, attr, str(v)); },
-    }),
-    // A CORS settings attribute (HTML, 2.5.4): null for no attribute, and `anonymous` for an empty or unknown value.
-    // An assignment of null removes the attribute.
-    cors: (attr) => ({
-      get() { const a = $.attr(this, attr); if (a === null) return null; const l = asciiLower(a); return l === 'use-credentials' ? l : 'anonymous'; },
-      set(v) { $.setAttr(this, attr, v === null ? null : str(v)); },
-    }),
-    // A string or null: null for no attribute. An assignment of null removes the attribute.
-    maybe: (attr) => ({ get() { return $.attr(this, attr); }, set(v) { $.setAttr(this, attr, v === null || v === undefined ? null : str(v)); } }),
-    // A string with `[LegacyNullToEmptyString]`: an assignment of null sets the empty string.
-    nstr: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, v === null ? '' : str(v)); } }),
-    // An `unsigned long` (HTML, 2.6.1): a value that is not a non-negative integer or that is larger than 2147483647
-    // gives the default. An assignment of such a value sets the default.
-    uint: (attr, dflt = 0) => ({
-      get() { const n = nonNegative($.attr(this, attr)); return n === null || n > MAX ? dflt : n; },
-      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > MAX ? dflt : v)); },
-    }),
-    // An `unsigned long` that is clamped to the range [lo, hi]. An assignment keeps the range 0 to 2147483647.
-    clamped: (attr, dflt, lo, hi) => ({
-      get() { const n = nonNegative($.attr(this, attr)); return n === null ? dflt : n < lo ? lo : n > hi ? hi : n; },
-      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > MAX ? dflt : v)); },
-    }),
-  };
-  const reflect = (name, table) => {
-    const proto = P(name);
-    for (const prop of Object.keys(table)) {
-      const spec = typeof table[prop] === 'string' ? [table[prop]] : table[prop];
-      const [type, attr = prop.toLowerCase(), ...rest] = spec;
-      Object.defineProperty(proto, prop, { ...reflectors[type](attr, ...rest), enumerable: true, configurable: true });
-    }
-  };
-  const inputTypes = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number',
-    'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
-  reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
-  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', inert: 'bool', autofocus: 'bool', accessKey: 'str', translate: 'str' });
   // Without the attribute, an image with a source and a link with a URL are draggable.
   mix(P('HTMLElement'), {
     get hidden() {
@@ -711,88 +658,40 @@
     },
     set draggable(v) { $.setAttr(this, 'draggable', v ? 'true' : 'false'); },
   });
-  const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
-  reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
-  reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', alt: 'str', coords: 'str', shape: 'str' });
-  reflect('HTMLBaseElement', { href: 'url', target: 'str' });
-  reflect('HTMLButtonElement', { type: ['enum', 'type', ['submit', 'reset', 'button'], 'submit'], name: 'str', value: 'str', disabled: 'bool', autofocus: 'bool' });
-  reflect('HTMLFieldSetElement', { disabled: 'bool', name: 'str' });
-  reflect('HTMLFormElement', {
-    action: 'url', method: ['enum', 'method', ['get', 'post', 'dialog'], 'get'], name: 'str', target: 'str', acceptCharset: ['str', 'accept-charset'],
-    enctype: ['enum', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded'],
-    noValidate: 'bool', autocomplete: ['enum', 'autocomplete', ['on', 'off'], 'on'],
-  });
-  reflect('HTMLIFrameElement', { referrerPolicy, src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str', allow: 'str', allowFullscreen: ['bool', 'allowfullscreen'] });
-  mix(P('HTMLIFrameElement'), { get sandbox() { return $.collection(this, 'sandbox'); }, set sandbox(v) { $.setAttr(this, 'sandbox', str(v)); } });
-  reflect('HTMLImageElement', { referrerPolicy, name: 'str', src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
-    decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'cors', hspace: 'uint', vspace: 'uint',
-    border: 'nstr' });
-  reflect('HTMLInputElement', {
-    type: ['enum', 'type', inputTypes, 'text'], name: 'str', defaultValue: ['str', 'value'], defaultChecked: ['bool', 'checked'], disabled: 'bool',
-    readOnly: 'bool', required: 'bool', placeholder: 'str', maxLength: ['nonNegLong', 'maxlength'], minLength: ['nonNegLong', 'minlength'], min: 'str',
-    max: 'str', step: 'str', pattern: 'str', autocomplete: 'str', autofocus: 'bool', multiple: 'bool', size: ['positive', 'size', 20], src: 'url',
-    alt: 'str', accept: 'str', capture: 'str', webkitdirectory: 'bool', inputMode: 'str', formAction: 'url', formMethod: 'str', formNoValidate: 'bool',
-  });
-  reflect('HTMLLabelElement', { htmlFor: ['str', 'for'] });
-  reflect('HTMLLIElement', { value: 'long' });
-  reflect('HTMLLinkElement', { referrerPolicy, href: 'url', rel: 'str', type: 'str', media: 'str', hreflang: 'str', as: 'str', crossOrigin: 'cors', disabled: 'bool' });
-  reflect('HTMLMetaElement', { name: 'str', content: 'str', httpEquiv: ['str', 'http-equiv'], media: 'str' });
-  reflect('HTMLOListElement', { start: ['long', 'start', 1], reversed: 'bool', type: 'str' });
-  reflect('HTMLOptGroupElement', { disabled: 'bool', label: 'str' });
-  reflect('HTMLOptionElement', { disabled: 'bool', defaultSelected: ['bool', 'selected'] });
-  reflect('HTMLScriptElement', { referrerPolicy, src: 'url', type: 'str', defer: 'bool', noModule: 'bool', charset: 'str', crossOrigin: 'cors', integrity: 'str' });
-  reflect('HTMLSelectElement', { name: 'str', disabled: 'bool', multiple: 'bool', required: 'bool', size: 'uint', autofocus: 'bool' });
-  reflect('HTMLStyleElement', { media: 'str', type: 'str' });
-  reflect('HTMLTableCellElement', { colSpan: ['clamped', 'colspan', 1, 1, 1000], rowSpan: ['clamped', 'rowspan', 1, 0, 65534], headers: 'str', scope: 'str' });
-  reflect('HTMLTextAreaElement', {
-    name: 'str', disabled: 'bool', readOnly: 'bool', required: 'bool', placeholder: 'str', rows: ['positive', 'rows', 2, true], cols: ['positive', 'cols', 20, true],
-    maxLength: ['nonNegLong', 'maxlength'], minLength: ['nonNegLong', 'minlength'], wrap: 'str', autofocus: 'bool',
-  });
-  reflect('HTMLDataElement', { value: 'str' });
-  reflect('HTMLDirectoryElement', { compact: 'bool' });
-  reflect('HTMLDListElement', { compact: 'bool' });
-  reflect('HTMLEmbedElement', { src: 'url', type: 'str', width: 'str', height: 'str', align: 'str', name: 'str' });
-  reflect('HTMLFontElement', { color: 'nstr', face: 'str', size: 'str' });
-  reflect('HTMLFrameSetElement', { cols: 'str', rows: 'str' });
-  reflect('HTMLLegendElement', { align: 'str' });
-  reflect('HTMLMapElement', { name: 'str' });
-  reflect('HTMLMenuElement', { compact: 'bool' });
-  reflect('HTMLModElement', { cite: 'url', dateTime: ['str', 'datetime'] });
-  reflect('HTMLObjectElement', {
-    data: 'url', type: 'str', name: 'str', useMap: 'str', width: 'str', height: 'str', align: 'str', archive: 'str', code: 'str', declare: 'bool',
-    hspace: 'uint', standby: 'str', vspace: 'uint', codeBase: ['url', 'codebase'], codeType: ['str', 'codetype'], border: 'nstr',
-  });
-  reflect('HTMLOutputElement', { name: 'str' });
-  reflect('HTMLParamElement', { name: 'str', value: 'str', type: 'str', valueType: ['str', 'valuetype'] });
-  reflect('HTMLPreElement', { width: 'long' });
-  reflect('HTMLQuoteElement', { cite: 'url' });
-  reflect('HTMLSourceElement', { src: 'url', type: 'str', srcset: 'str', sizes: 'str', media: 'str', width: 'uint', height: 'uint' });
-  reflect('HTMLTableCaptionElement', { align: 'str' });
-  reflect('HTMLTableElement', { border: 'str', width: 'str', cellPadding: ['nstr', 'cellpadding'], cellSpacing: ['nstr', 'cellspacing'] });
-  reflect('HTMLTableColElement', { span: ['clamped', 'span', 1, 1, 1000], align: 'str', ch: ['str', 'char'], chOff: ['str', 'charoff'], vAlign: ['str', 'valign'], width: 'str' });
-  reflect('HTMLTimeElement', { dateTime: ['str', 'datetime'] });
-  reflect('HTMLTrackElement', {
-    kind: ['enum', 'kind', ['subtitles', 'captions', 'descriptions', 'chapters', 'metadata'], 'subtitles', 'metadata'], src: 'url', srclang: 'str',
-    label: 'str', default: 'bool',
-  });
-
   // ---- HTML elements ----
 
-  const anchorHref = Object.getOwnPropertyDescriptor(P('HTMLAnchorElement'), 'href').get;
   const urlParts = ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
-  const anchor = {
-    get relList() { return $.collection(this, 'rel'); },
-    toString() { return anchorHref.call(this); },
-  };
-  urlParts.slice(1).forEach((part, i) => Object.defineProperty(anchor, part, {
-    get() { const u = $.url($.attr(this, 'href') ?? ''); return u && $.attr(this, 'href') !== null ? u[i + 1] : ''; },
-    enumerable: true,
-    configurable: true,
-  }));
-  mix(P('HTMLAnchorElement'), anchor);
+  // `HTMLHyperlinkElementUtils` (HTML, 4.6.3). `$.linkPart(el, part)` gives a part of the URL of the link, and
+  // `$.setLinkPart(el, part, value)` writes the changed URL into the attribute.
+  for (const name of ['HTMLAnchorElement', 'HTMLAreaElement']) {
+    const link = (v) => {
+      if (!isNode(v) || !$.isHtml(v, name === 'HTMLAreaElement' ? 'area' : 'a')) throw new TypeError('Illegal invocation');
+      return v;
+    };
+    mix(P(name), {
+      get origin() { return $.linkPart(link(this), 'origin'); },
+      get protocol() { return $.linkPart(link(this), 'protocol'); },
+      set protocol(v) { $.setLinkPart(link(this), 'protocol', usv(v)); },
+      get username() { return $.linkPart(link(this), 'username'); },
+      set username(v) { $.setLinkPart(link(this), 'username', usv(v)); },
+      get password() { return $.linkPart(link(this), 'password'); },
+      set password(v) { $.setLinkPart(link(this), 'password', usv(v)); },
+      get host() { return $.linkPart(link(this), 'host'); },
+      set host(v) { $.setLinkPart(link(this), 'host', usv(v)); },
+      get hostname() { return $.linkPart(link(this), 'hostname'); },
+      set hostname(v) { $.setLinkPart(link(this), 'hostname', usv(v)); },
+      get port() { return $.linkPart(link(this), 'port'); },
+      set port(v) { $.setLinkPart(link(this), 'port', usv(v)); },
+      get pathname() { return $.linkPart(link(this), 'pathname'); },
+      set pathname(v) { $.setLinkPart(link(this), 'pathname', usv(v)); },
+      get search() { return $.linkPart(link(this), 'search'); },
+      set search(v) { $.setLinkPart(link(this), 'search', usv(v)); },
+      get hash() { return $.linkPart(link(this), 'hash'); },
+      set hash(v) { $.setLinkPart(link(this), 'hash', usv(v)); },
+      toString() { return $.linkPart(link(this), 'href'); },
+    });
+  }
   mix(P('HTMLAnchorElement'), { get text() { return textOf(this); }, set text(v) { setTextOf(node(this), str(v)); } });
-  mix(P('HTMLAreaElement'), anchor);
-  mix(P('HTMLLinkElement'), { get relList() { return $.collection(this, 'rel'); } });
 
   // The `tabIndex` IDL attribute (HTML, 6.6.3) reflects `tabindex` as a `long`. The default is 0 for the elements that
   // are focusable without the attribute, and -1 for the others.
@@ -821,7 +720,7 @@
     get outerText() { return $.innerText(this); },
     get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) || $.editable(this) === 2 ? 0 : -1); },
     set tabIndex(v) { setTabIndex(this, v); },
-    focus(options) { focusOptions(options); $.focus(this); },
+    focus(options = undefined) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
     click() {
       if ($.attr(this, 'disabled') !== null && ['button', 'input', 'select', 'textarea'].includes(localNameOf(this))) return;
@@ -836,11 +735,10 @@
     // The SVG `a` element is focusable without the attribute.
     get tabIndex() { return tabIndexOf(this) ?? (localNameOf(this) === 'a' ? 0 : -1); },
     set tabIndex(v) { setTabIndex(this, v); },
-    focus(options) { focusOptions(options); $.focus(this); },
+    focus(options = undefined) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
     get ownerSVGElement() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 ? EP.closest.call(p, 'svg') : null; },
   });
-  for (const kind of elementHandlers) handlerAccessor(P('SVGElement'), kind);
 
   // Tables.
   const indexIn = (list, el) => [...list].indexOf(el);
@@ -886,7 +784,7 @@
     deleteCaption() { removeChildNamed(this, 'caption'); },
     deleteTHead() { removeChildNamed(this, 'thead'); },
     deleteTFoot() { removeChildNamed(this, 'tfoot'); },
-    insertRow(index) {
+    insertRow(index = undefined) {
       const i = index === undefined ? -1 : Math.trunc(num(index)) || 0;
       const rows = $.collection(this, 'tableRows');
       if (i < -1 || i > rows.length) fail('IndexSizeError', 'The index is not in the range of the rows');
@@ -905,7 +803,7 @@
   });
   mix(P('HTMLTableSectionElement'), {
     get rows() { return $.collection(this, 'sectionRows'); },
-    insertRow(index) { return insertAt(this, $.collection(this, 'sectionRows'), index, () => doc.createElement('tr')); },
+    insertRow(index = undefined) { return insertAt(this, $.collection(this, 'sectionRows'), index, () => doc.createElement('tr')); },
     deleteRow(index) { deleteAt($.collection(this, 'sectionRows'), index); },
   });
   const tableOf = (row) => { const p = parentOf(row); return p === null ? null : $.kind(p) === 1 && localNameOf(p) === 'table' ? p : parentOf(p); };
@@ -913,7 +811,7 @@
     get cells() { return $.collection(this, 'cells'); },
     get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && $.kind(t) === 1 && localNameOf(t) === 'table' ? indexIn($.collection(t, 'tableRows'), this) : -1; },
     get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn(listArray(childrenOf(p)).filter((c) => localNameOf(c) === 'tr'), this); },
-    insertCell(index) { return insertAt(this, $.collection(this, 'cells'), index, () => doc.createElement('td')); },
+    insertCell(index = undefined) { return insertAt(this, $.collection(this, 'cells'), index, () => doc.createElement('td')); },
     deleteCell(index) { deleteAt($.collection(this, 'cells'), index); },
   });
   mix(P('HTMLTableCellElement'), {
@@ -923,7 +821,6 @@
   // A `details` element. Rust records each change of the `open` attribute and keeps the name groups
   // (`dom::details_after_open`). The `toggle` events of the changes of one task run in one later task, and an
   // element that changed back gets no event.
-  reflect('HTMLDetailsElement', { open: 'bool', name: 'str' });
   let togglesPending = false;
   hooks.detailsSignal = () => {
     if (togglesPending) return;
@@ -940,7 +837,7 @@
   };
 
   // `popover.js` has the interface of the `dialog` element.
-  Object.assign(S, { reflect, enumMember, ToggleEvent });
+  Object.assign(S, { enumMember, ToggleEvent });
 
   // Form controls.
   const formOwner = { get form() { return $.control(this, 'form'); } };
@@ -1108,6 +1005,7 @@
     }
     return list;
   };
+  hooks.tokens = sameList;
   // The interface of `this`: a node with one of the names, or a TypeError (the brand check of WebIDL).
   const html = (v, name) => {
     if (!isNode(v) || !$.isHtml(v, name)) throw new TypeError('Illegal invocation');
@@ -1125,8 +1023,6 @@
   const outputDefaults = new WeakMap();
   const outputDefault = (el) => { const v = outputDefaults.get(el); return v === undefined ? textOf(el) : v; };
   mix(P('HTMLOutputElement'), {
-    get htmlFor() { return sameList(html(this, 'output'), 'htmlFor'); },
-    set htmlFor(v) { html(this, 'output'); $.setAttr(this, 'for', str(v)); },
     get type() { html(this, 'output'); return 'output'; },
     get defaultValue() { return outputDefault(html(this, 'output')); },
     set defaultValue(v) {
@@ -1200,7 +1096,7 @@
     Object.defineProperty(P('HTMLTrackElement'), name, { value: trackStates[name], enumerable: true });
   }
   mix(P('HTMLTrackElement'), { get readyState() { html(this, 'track'); return 0; } });
-  for (const kind of windowHandlers) handlerAccessor(P('HTMLFrameSetElement'), kind, win);
+  handlers(P('HTMLFrameSetElement'), bodyHandlers, win);
 
   const dateTime = Date.prototype.getTime;
   const selection = {
@@ -1361,10 +1257,8 @@
     },
   });
   Object.defineProperty(P('HTMLFormElement'), Symbol.iterator, { value() { return items($.collection(this, 'formElements')); }, writable: true, configurable: true });
-  const imageSrc = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'src');
-  const imageSrcset = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'srcset');
-  const imageSizes = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'sizes');
-  const imageWidth = reflectors.uint('width'), imageHeight = reflectors.uint('height');
+  // An `unsigned long` that reflects an attribute: a value above the range sets the default 0 (HTML, 2.6.1).
+  const setSize = (el, name, v) => { v = num(v) >>> 0; $.setAttr(el, name, String(v > MAX ? 0 : v)); };
   // HTML Standard, section 4.8.4.4: the size of the content box if the image is rendered, else the natural size,
   // else 0. Chrome and Firefox give the attribute before the natural size when the image is not rendered, so the
   // getters do the same. `i` is 0 for the width and 1 for the height.
@@ -1382,26 +1276,18 @@
   const inputImageSize = (el, i) => inputType(el) === 'image' ? imageSize(el, i) : 0;
   mix(P('HTMLInputElement'), {
     get width() { return inputImageSize(node(this), 0); },
-    set width(v) { imageWidth.set.call(this, v); },
+    set width(v) { setSize(this, 'width', v); },
     get height() { return inputImageSize(node(this), 1); },
-    set height(v) { imageHeight.set.call(this, v); },
+    set height(v) { setSize(this, 'height', v); },
   });
   mix(P('HTMLImageElement'), {
     get width() { return imageSize(node(this), 0); },
-    set width(v) { imageWidth.set.call(this, v); },
+    set width(v) { setSize(this, 'width', v); },
     get height() { return imageSize(node(this), 1); },
-    set height(v) { imageHeight.set.call(this, v); },
+    set height(v) { setSize(this, 'height', v); },
     get complete() { return $.image('info', this)[0]; },
     get naturalWidth() { return $.image('info', this)[1]; },
     get naturalHeight() { return $.image('info', this)[2]; },
-    // A script that sets `src` starts the load, also for an image that is not in the document (`new Image()`).
-    get src() { return imageSrc.get.call(this); },
-    // The page starts the load when the attribute changes (`attribute_changed` in `node.rs`).
-    set src(v) { imageSrc.set.call(this, v); },
-    get srcset() { return imageSrcset.get.call(this); },
-    set srcset(v) { imageSrcset.set.call(this, v); },
-    get sizes() { return imageSizes.get.call(this); },
-    set sizes(v) { imageSizes.set.call(this, v); },
     decode() {
       return new Promise((resolve, reject) => {
         const check = () => {
@@ -1562,7 +1448,7 @@
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       this.#callback = callback;
     }
-    observe(target, options) {
+    observe(target, options = undefined) {
       node(target);
       // The members of `MutationObserverInit`, in the order of Web IDL.
       const filter = member(options, 'attributeFilter');
@@ -1682,7 +1568,7 @@
   const mediaF = { media: '', matches: false };
   class MediaQueryListEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, mediaF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, mediaF); }
     static { props(this, mediaF, (o) => o.#d); }
   }
   exposeEvents({ MediaQueryListEvent });
@@ -1727,7 +1613,7 @@
     addListener(f) { addListener.call(this, 'change', f); }
     removeListener(f) { removeListener.call(this, 'change', f); }
   }
-  handlerAccessor(MediaQueryList.prototype, 'change');
+  handlers(MediaQueryList.prototype, ['change']);
   expose('MediaQueryList', MediaQueryList);
   expose('matchMedia', (query) => new MediaQueryList(secret, str(query)));
 
@@ -1782,7 +1668,7 @@
     get height() { this.#own; return $.visualViewport()[5]; }
     get scale() { this.#own; return $.visualViewport()[6]; }
   }
-  for (const kind of ['resize', 'scroll']) handlerAccessor(VisualViewport.prototype, kind);
+  handlers(VisualViewport.prototype, ['resize', 'scroll']);
   Object.defineProperty(VisualViewport.prototype, Symbol.toStringTag, { value: 'VisualViewport', configurable: true });
   expose('VisualViewport', VisualViewport);
   const visualViewport = new VisualViewport(secret);

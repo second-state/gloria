@@ -4,7 +4,6 @@ use super::collections::{self, Kind};
 use super::{arg, define, dom_err, hook, js, node_arg, nv, opt_node_arg, opt_str, string, string_or_empty, this_el, this_node, R};
 use crate::css::select::{parse_selectors, use_steps, with_steps, Impl, Matcher};
 use crate::dom::{self, Attr, DomTree, NodeId, NodeKind, QuirksMode, ReadyState};
-use gloria_js::heap::WEC;
 use gloria_js::{JsResult, ObjId, Value, Vm};
 use html5ever::{LocalName, Namespace, Prefix, QualName};
 use selectors::parser::SelectorList;
@@ -2200,8 +2199,6 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("parseFragment", 2, parse_fragment),
     ];
     for (name, length, func) in list {
-        let key = vm.key(name);
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
-        vm.heap.add_prop(internal, key, WEC, f, Value::UNDEFINED);
+        vm.method(internal, name, *length, *func);
     }
 }

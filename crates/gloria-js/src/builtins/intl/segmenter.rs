@@ -416,7 +416,7 @@ pub fn install(vm: &mut Vm, intl: ObjId) {
     vm.realm.intrinsics.insert(SEGMENTS_PROTO, segments);
     vm.method(segments, "containing", 1, containing);
     let sym = vm.realm.sym_iterator;
-    vm.method_sym(segments, sym, "[Symbol.iterator]", 0, segments_iterator, WC);
+    vm.method_sym(segments, sym, 0, segments_iterator, WC);
 
     let iterator = vm.heap.alloc_object(Value::obj(vm.realm.iterator_proto), ObjectKind::Ordinary);
     vm.realm.intrinsics.insert(ITERATOR_PROTO, iterator);

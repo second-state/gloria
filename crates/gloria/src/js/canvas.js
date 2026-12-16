@@ -34,9 +34,9 @@
     get y() { return this.#p[1]; }
     get z() { return this.#p[2]; }
     get w() { return this.#p[3]; }
-    matrixTransform(matrix) { const m = DOMMatrixReadOnly.fromMatrix(matrix); return applyMatrix(m, this.#p.slice()); }
+    matrixTransform(matrix = undefined) { const m = DOMMatrixReadOnly.fromMatrix(matrix); return applyMatrix(m, this.#p.slice()); }
     toJSON() { const p = this.#p; return { x: p[0], y: p[1], z: p[2], w: p[3] }; }
-    static fromPoint(p) { const [x, y, z, w] = pointInit(p); return new this(x, y, z, w); }
+    static fromPoint(p = undefined) { const [x, y, z, w] = pointInit(p); return new this(x, y, z, w); }
     static { setPoint = (o, i, v) => { o.#p[i] = num(v); }; }
   }
   class DOMPoint extends DOMPointReadOnly {
@@ -229,7 +229,7 @@
   class DOMMatrixReadOnly {
     #m;
     #flat;
-    constructor(init) {
+    constructor(init = undefined) {
       if (init === undefined) { this.#m = IDENTITY.slice(); this.#flat = true; return; }
       // `(DOMString or sequence<unrestricted double>)`: an object with an iterator is a sequence.
       const list = init !== null && (typeof init === 'object' || typeof init === 'function') ? $.sequence(init, num) : null;
@@ -242,25 +242,25 @@
       make = (C, m, flat) => setState(new C(), m, flat);
       isMatrix = (o) => o !== null && typeof o === 'object' && #m in o;
     }
-    static fromMatrix(other) { const [m, flat] = matrixOf(other); return make(this, m.slice(), flat); }
+    static fromMatrix(other = undefined) { const [m, flat] = matrixOf(other); return make(this, m.slice(), flat); }
     static fromFloat32Array(array) { const [m, flat] = fromValues(floats(array, 'Float32')); return make(this, m, flat); }
     static fromFloat64Array(array) { const [m, flat] = fromValues(floats(array, 'Float64')); return make(this, m, flat); }
     get is2D() { return this.#flat; }
     get isIdentity() { return this.#m.every((v, i) => v === IDENTITY[i]); }
     translate(tx = 0, ty = 0, tz = 0) { return DOMMatrix.fromMatrix(this).translateSelf(tx, ty, tz); }
-    scale(sx, sy, sz, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, sz, ox, oy, oz); }
+    scale(sx = undefined, sy, sz, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, sz, ox, oy, oz); }
     scaleNonUniform(sx = 1, sy = 1) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, 1, 0, 0, 0); }
-    scale3d(scale, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scale3dSelf(scale, ox, oy, oz); }
-    rotate(rx, ry, rz) { return DOMMatrix.fromMatrix(this).rotateSelf(rx, ry, rz); }
-    rotateFromVector(x, y) { return DOMMatrix.fromMatrix(this).rotateFromVectorSelf(x, y); }
-    rotateAxisAngle(x, y, z, angle) { return DOMMatrix.fromMatrix(this).rotateAxisAngleSelf(x, y, z, angle); }
-    skewX(sx) { return DOMMatrix.fromMatrix(this).skewXSelf(sx); }
-    skewY(sy) { return DOMMatrix.fromMatrix(this).skewYSelf(sy); }
-    multiply(other) { return DOMMatrix.fromMatrix(this).multiplySelf(other); }
+    scale3d(scale = undefined, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scale3dSelf(scale, ox, oy, oz); }
+    rotate(rx = undefined, ry, rz) { return DOMMatrix.fromMatrix(this).rotateSelf(rx, ry, rz); }
+    rotateFromVector(x = undefined, y) { return DOMMatrix.fromMatrix(this).rotateFromVectorSelf(x, y); }
+    rotateAxisAngle(x = undefined, y, z, angle) { return DOMMatrix.fromMatrix(this).rotateAxisAngleSelf(x, y, z, angle); }
+    skewX(sx = undefined) { return DOMMatrix.fromMatrix(this).skewXSelf(sx); }
+    skewY(sy = undefined) { return DOMMatrix.fromMatrix(this).skewYSelf(sy); }
+    multiply(other = undefined) { return DOMMatrix.fromMatrix(this).multiplySelf(other); }
     flipX() { return make(DOMMatrix, product(this.#m, from2d([-1, 0, 0, 1, 0, 0])), this.#flat); }
     flipY() { return make(DOMMatrix, product(this.#m, from2d([1, 0, 0, -1, 0, 0])), this.#flat); }
     inverse() { return DOMMatrix.fromMatrix(this).invertSelf(); }
-    transformPoint(point) {
+    transformPoint(point = undefined) {
       if (!isMatrix(this)) throw new TypeError('Illegal invocation');
       return applyMatrix(this, pointInit(point));
     }
@@ -291,12 +291,12 @@
     }
   }
   class DOMMatrix extends DOMMatrixReadOnly {
-    multiplySelf(other) {
+    multiplySelf(other = undefined) {
       const [o, otherFlat] = matrixOf(other), [m, flat] = state(this);
       setState(this, product(m, o), flat && otherFlat);
       return this;
     }
-    preMultiplySelf(other) {
+    preMultiplySelf(other = undefined) {
       const [o, otherFlat] = matrixOf(other), [m, flat] = state(this);
       setState(this, product(o, m), flat && otherFlat);
       return this;
@@ -387,7 +387,7 @@
     #width;
     #height;
     static { imageParts = (v) => (v !== null && typeof v === 'object' && #data in v ? [v.#data, v.#width, v.#height] : null); }
-    constructor(first, second, third, fourth) {
+    constructor(first, second, third = undefined, fourth) {
       if (arguments.length < 2) throw new TypeError('ImageData needs 2 arguments');
       if (ArrayBuffer.isView(first) && S.typedArrayName(first) === 'Uint8ClampedArray') {
         // Web IDL converts each argument before the steps read the data.
@@ -522,13 +522,13 @@
   mix(P('OffscreenCanvasRenderingContext2D'), contextMembers);
   mix(P('Path2D'), {
     roundRect,
-    addPath(path, transform) {
+    addPath(path, transform = undefined) {
       if (!$.isPath(path)) throw new TypeError('The argument of addPath is not a Path2D');
       $.pathAdd(this, path, ...init2d(transform));
     },
   });
   mix(P('CanvasPattern'), {
-    setTransform(transform) { $.patternTransform(this, ...init2d(transform)); },
+    setTransform(transform = undefined) { $.patternTransform(this, ...init2d(transform)); },
   });
   // A sequence with one value of the bindings, for a constructor that converts its argument (`new Blob(parts)`):
   // the conversion of the sequence reads no object that a script can change.
@@ -600,7 +600,7 @@
   });
   mix(P('OffscreenCanvas'), {
     // The engine encodes PNG only, and it does not use the quality.
-    convertToBlob(options) {
+    convertToBlob(options = undefined) {
       try {
         if (!$.isOffscreen(this)) throw new TypeError('Illegal invocation');
         const quality = member(options, 'quality');
@@ -637,7 +637,7 @@
   Object.defineProperty(P('HTMLCanvasElement'), 'width', dimension('width', 0, 300));
   Object.defineProperty(P('HTMLCanvasElement'), 'height', dimension('height', 1, 150));
   mix(P('HTMLCanvasElement'), {
-    toBlob(callback, type, quality) {
+    toBlob(callback, type = undefined, quality) {
       if (typeof callback !== 'function') throw new TypeError('The callback of toBlob is not a function');
       // The engine encodes PNG only, and it does not use the quality: it converts the type, as Web IDL says.
       if (type !== undefined) str(type);

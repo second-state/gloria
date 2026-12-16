@@ -14,7 +14,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, str, num, member, dispatch, secret, eventType, eventInit, DOMException, handlerAccessor } = S;
+  const { expose, fail, str, num, member, dispatch, secret, eventType, eventInit, DOMException, handlers } = S;
   const Promise = win.Promise, Map = win.Map, WeakMap = win.WeakMap, WeakRef = win.WeakRef, Object = win.Object, Number = win.Number;
   const doc = win.document;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -418,7 +418,7 @@
   let isKeyframeEffect;
   class KeyframeEffect extends AnimationEffect {
     #k = true;
-    constructor(target, keyframes, options = undefined) {
+    constructor(target, keyframes = undefined, options = undefined) {
       super(secret);
       const e = effectState(this);
       if (presetEffect !== null) {
@@ -606,7 +606,7 @@
       if (error !== null) fail(error, 'The animation cannot write the style of its target');
     }
   }
-  for (const kind of ['finish', 'cancel', 'remove']) handlerAccessor(Animation.prototype, kind);
+  handlers(Animation.prototype, ['finish', 'cancel', 'remove']);
   tag(Animation, 'Animation');
   expose('Animation', Animation);
 

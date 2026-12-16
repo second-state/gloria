@@ -1087,7 +1087,7 @@ pub fn install(vm: &mut Vm) {
     ] {
         vm.method(proto, name, len, f);
     }
-    let values = vm.method(proto, "values", 0, ta_values);
+    let values = vm.method_now(proto, "values", 0, ta_values);
     vm.heap.add_prop(proto, PropKey::Symbol(sym_iterator), WC, values, Value::UNDEFINED);
     // `toString` is the same function object as `Array.prototype.toString`.
     let k = vm.key("toString");
