@@ -471,16 +471,27 @@ const DATABASE_LINES: &[&str] = &[
     "db throws DataError",
 ];
 
-/// The operations of `navigator.permissions` for a document and for a worker.
+/// The operations of `navigator.permissions` and of the scheduler for a document and for a worker.
 const PLATFORM_OPERATIONS: &str = r#"
 const platform = async () => {
   const status = own(await navigator.permissions.query(D({ name: 'persistent-storage' })));
   say('permission ' + status.name + ' ' + status.state);
+  const c = own(new TaskController(D({ priority: 'background' }))), signal = own(c.signal);
+  const any = own(TaskSignal.any(L(signal), D({ priority: signal })));
+  signal.onprioritychange = (e) => { own(e); say('priority ' + e.previousPriority + ' ' + signal.priority + ' ' + any.priority); };
+  const a = scheduler.postTask(async () => { await scheduler.yield(); say('task yield'); return 1; }, D({ signal }));
+  const b = scheduler.postTask(() => 2, D({ priority: 'user-visible', delay: 1 }));
+  c.setPriority('user-blocking');
+  say('tasks ' + (await a) + (await b));
+  const gone = scheduler.postTask(() => {}, D({ signal }));
+  c.abort('over');
+  try { await gone; } catch (e) { say('task ' + e + ' ' + any.aborted); }
+  say('priority event ' + own(new TaskPriorityChangeEvent('p', D({ previousPriority: 'background' }))).previousPriority);
 };
 "#;
 
 /// The lines of `PLATFORM_OPERATIONS`.
-const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied"];
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:
@@ -1523,6 +1534,8 @@ try {
   pad.append(finger);
   databases().catch(P((e) => say('ERROR ' + e + ' ' + e.stack)));
   platform().catch(P((e) => say('ERROR ' + e + ' ' + e.stack)));
+  const navigation = own(performance.getEntriesByType('navigation')[0]);
+  say('navigation ' + navigation.type + navigation.responseStatus + navigation.toJSON().entryType + performance.timing.domContentLoadedEventStart);
   for (const k of ['touchstart', 'touchend', 'gotpointercapture', 'mouseenter', 'click']) pad.addEventListener(k, P((e) => say('finger ' + k + ' ' + (e.touches ? e.touches.length + ' ' + e.changedTouches[0].target.tagName + ' ' + e.changedTouches[0].pageX : e.pointerType))));
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);

@@ -82,6 +82,18 @@ fn lock_query(vm: &mut Vm, _: Value, _: &[Value]) -> R {
     Ok(Value::obj(vm.new_array(vec![Value::num(id as f64), held, pending])))
 }
 
+/// `$.navigationFacts()`: the type, the status, and the URL of the navigation that made the document.
+fn navigation_facts(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    let (kind, status, url) = core(vm).map_or(("navigate", 0, String::new()), |c| (c.navigation.kind, c.navigation.status, c.navigation.url.clone()));
+    let list = vec![vm.str(kind), Value::int(status as i32), vm.str(&url)];
+    Ok(Value::obj(vm.new_array(list)))
+}
+
+/// `$.taskNumber()`: the number of the task of the global scope that runs now.
+fn task_number(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    Ok(Value::num(core(vm).map_or(0.0, |c| c.task_number as f64)))
+}
+
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("platformSecure", 0, platform_secure),
@@ -89,6 +101,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("lockRequest", 4, lock_request),
         ("lockRelease", 1, lock_release),
         ("lockQuery", 0, lock_query),
+        ("taskNumber", 0, task_number),
+        ("navigationFacts", 0, navigation_facts),
     ];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);

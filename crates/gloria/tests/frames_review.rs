@@ -865,7 +865,7 @@ fn s11_reads_across_origins() {
         ("parent.history", "throws SecurityError"), ("parent.localStorage", "throws SecurityError"), ("parent.eval", "throws SecurityError"), ("parent.scrollY", "throws SecurityError"),
         ("parent.innerWidth", "throws SecurityError"), ("top.opener", "null"), ("document.domain", "string:b.test"), ("(document.domain = 'test', document.domain)", "string:b.test"),
         ("Object.getOwnPropertyDescriptor(parent, 'postMessage').value.constructor === Function", "boolean:true"), ("history.length", "number:1"),
-        ("performance.getEntries().map((e) => e.name).join(' ')", "string:"), ("document.cookie", "string:"), ("parent.parent === parent && parent === top", "boolean:true"),
+        ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://b.test/frame"), ("document.cookie", "string:"), ("parent.parent === parent && parent === top", "boolean:true"),
         ("parent.frames === parent", "boolean:true"), ("parent.location.ancestorOrigins", "throws SecurityError"), ("parent.name", "throws SecurityError"), ("parent.origin", "throws SecurityError"),
     ];
     for (e, want) in from_frame {
@@ -875,7 +875,7 @@ fn s11_reads_across_origins() {
         ("kid === frames[0]", "boolean:true"), ("document.kid === frames[0] || document.kid === document.getElementById('f')", "boolean:true"), ("kid.secret", "throws SecurityError"),
         ("document.getElementById('f').contentDocument", "null"), ("frames[0].name", "throws SecurityError"), ("frames[0].frameElement", "throws SecurityError"),
         ("frames[0].history", "throws SecurityError"), ("document.elementFromPoint(20, 20).tagName", "string:IFRAME"), ("document.activeElement.tagName", "string:BODY"),
-        ("performance.getEntries().map((e) => e.name).join(' ')", "string:"), ("frames[0].origin", "throws SecurityError"), ("frames[0].document", "throws SecurityError"),
+        ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://a.test/"), ("frames[0].origin", "throws SecurityError"), ("frames[0].document", "throws SecurityError"),
     ];
     for (e, want) in from_page {
         assert_eq!(top_try(&mut h, e), want, "{e}");

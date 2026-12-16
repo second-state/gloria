@@ -84,7 +84,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "isOffscreen", "offscreenCheck", "offscreenMove", "offscreenLeave", "offscreenArrive",
     "idbKey", "idbKeyLike", "idbKeyValue", "idbPathOk", "idbOpen", "idbList", "idbClose", "idbEstimate", "idbTx", "idbState", "idbPause", "idbCommit", "idbAbort",
     "idbSchema", "idbCheck", "idbPut", "idbRun", "setParent",
-    "platformSecure", "clipboardPossible", "lockRequest", "lockRelease", "lockQuery",
+    "platformSecure", "clipboardPossible", "lockRequest", "lockRelease", "lockQuery", "taskNumber",
     "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch",
 ];
 

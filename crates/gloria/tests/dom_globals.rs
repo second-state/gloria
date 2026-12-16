@@ -28,7 +28,7 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Worker Worker.prototype.postMessage Worker.prototype.terminate
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Scheduler scheduler.postTask scheduler.yield TaskController TaskSignal TaskPriorityChangeEvent PerformanceNavigationTiming Worker Worker.prototype.postMessage Worker.prototype.terminate
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection AbstractRange StaticRange InputEvent.prototype.getTargetRanges
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
@@ -101,7 +101,7 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages visualViewport indexedDB navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    navigator.languages visualViewport indexedDB scheduler navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.

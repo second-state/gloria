@@ -926,6 +926,7 @@ impl Page {
             has_focus: old.has_focus,
             fallback_base: old.fallback_base.clone(),
             nav_state: old.nav_state.take(),
+            navigation: std::mem::take(&mut old.navigation),
             referrer: std::mem::take(&mut old.referrer),
             referrer_policy: old.referrer_policy,
             encoding: old.encoding,

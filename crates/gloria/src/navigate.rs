@@ -137,6 +137,15 @@ pub(crate) enum NavKind {
     Traverse(usize),
 }
 
+/// What a script can read about the navigation that made its document.
+#[derive(Default)]
+pub(crate) struct Navigation {
+    /// `navigate`, `reload`, or `back_forward`.
+    pub(crate) kind: &'static str,
+    pub(crate) status: u16,
+    pub(crate) url: String,
+}
+
 /// A navigation that waits for its response.
 pub(crate) struct PendingNav {
     id: RequestId,
@@ -1546,6 +1555,12 @@ impl Page {
             self.about_asker = Some(origin);
         }
         self.c.nav_state = state.clone();
+        let kind_name = match kind {
+            NavKind::Reload => "reload",
+            NavKind::Traverse(_) => "back_forward",
+            _ => "navigate",
+        };
+        self.c.navigation = Navigation { kind: kind_name, status, url: url.to_string() };
         self.c.referrer = referrer.clone();
         self.c.referrer_policy = self.c.next_policy.take().unwrap_or_default();
         self.c.encoding = self.c.next_encoding.take().unwrap_or("UTF-8");

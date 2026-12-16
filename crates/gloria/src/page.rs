@@ -816,6 +816,7 @@ frame_core! {
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
     clipboard_writes: u32 = 0,
+    task_number: u64 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
     frames_version: Option<u64> = None,
@@ -882,6 +883,7 @@ frame_core! {
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
+    navigation: crate::navigate::Navigation = Default::default(),
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
@@ -1127,6 +1129,8 @@ pub(crate) struct Core {
     pub(crate) activated: f64,
     /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
     pub(crate) clipboard_writes: u32,
+    /// The number of the tasks of this global scope until now. A task in slices is one task.
+    pub(crate) task_number: u64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
     pub(crate) fallback_base: Option<String>,
     pub(crate) sandbox: Sandbox,
@@ -1306,6 +1310,8 @@ pub(crate) struct Core {
     pub(crate) next_encoding: Option<&'static str>,
     /// The state of the history entry of the document: `history.state` of a document that comes back.
     pub(crate) nav_state: Option<Rc<crate::navigate::HistoryState>>,
+    /// The navigation that made the document, for `PerformanceNavigationTiming`.
+    pub(crate) navigation: crate::navigate::Navigation,
     /// The states of the entries of the other documents of the frame, the oldest first (`NavState::old_states`).
     /// A `pushState` without room discards them. The page sets the list before each task of the frame.
     pub(crate) history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>>,
@@ -2884,6 +2890,7 @@ impl Page {
             revalidate: false,
             activated: f64::NEG_INFINITY,
             clipboard_writes: 0,
+            task_number: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
             frames_version: None,
@@ -2984,6 +2991,7 @@ impl Page {
             encoding: "UTF-8",
             next_encoding: None,
             nav_state: None,
+            navigation: Default::default(),
             history_old: Vec::new(),
             visible: true,
             storage: crate::storage::WebStorage::new(),
@@ -3201,6 +3209,7 @@ impl Page {
                 return None;
             }
         }
+        self.c.task_number += whole as u64;
         let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
         self.c.task = Some(Box::new(move |vm| {

@@ -1,11 +1,11 @@
-// `navigator.storage`, `navigator.locks`, and `navigator.permissions`, for a document and for a worker.
+// `navigator.storage`, `navigator.locks`, `navigator.permissions`, and `scheduler`, for a document and for a worker.
 //
 // The locks are in Rust (`crate::locks`): this file has the promise and the callback of each request.
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, str, num, member, DOMException, handlerAccessor, isSignal, isAborted, reasonOf, follow } = S;
-  const EventTarget = win.EventTarget;
+  const { dom, secret, expose, fail, str, num, member, DOMException, handlerAccessor, isSignal, isAborted, reasonOf, follow, setTimer } = S;
+  const EventTarget = win.EventTarget, Event = win.Event;
   const only = (key) => { if (key !== secret) throw new TypeError('Illegal constructor'); };
   const need = (args, count) => { if (args.length < count) throw new TypeError(`The method needs ${count} argument${count === 1 ? '' : 's'}`); };
   const define = (C) => {
@@ -184,4 +184,174 @@
       waiting.then(end(r.resolve), end(r.reject));
     };
   }
+
+  // ---- scheduler (Prioritized Task Scheduling) ----
+
+  const priorities = ['user-blocking', 'user-visible', 'background'];
+  const priorityOf = (v) => {
+    const s = str(v);
+    if (!priorities.includes(s)) throw new TypeError(`'${s}' is not a priority`);
+    return s;
+  };
+  class TaskPriorityChangeEvent extends Event {
+    #previous;
+    constructor(type, init) {
+      const t = S.eventType(arguments.length, type);
+      if (arguments.length < 2) throw new TypeError('The event needs its dictionary');
+      const base = S.eventInit(init);
+      const previous = member(init, 'previousPriority');
+      if (previous === undefined) throw new TypeError('The dictionary needs `previousPriority`');
+      super(t, base);
+      this.#previous = priorityOf(previous);
+    }
+    get previousPriority() { return this.#previous; }
+  }
+  define(TaskPriorityChangeEvent);
+  // The priority of a TaskSignal, and the function that changes it. An AbortSignal has no priority.
+  let signalPriority, changePriority;
+  class TaskSignal extends win.AbortSignal {
+    #priority; #changing = false;
+    // The signals of `TaskSignal.any` that take the priority of this one.
+    #dependents = [];
+    constructor(...args) { super(args[0]); this.#priority = args[1]; }
+    static any(signals, init = undefined) {
+      const given = member(init, 'priority');
+      const from = given !== null && typeof given === 'object' && #priority in given ? given : null;
+      const s = new TaskSignal(secret, from !== null ? from.#priority : given === undefined ? 'user-visible' : priorityOf(given));
+      const both = win.AbortSignal.any(signals);
+      if (isAborted(both)) S.abortSignal(s, reasonOf(both));
+      else follow(both, () => S.abortSignal(s, reasonOf(both)));
+      if (from !== null) from.#dependents.push(s);
+      return s;
+    }
+    static {
+      signalPriority = (s) => (#priority in s ? s.#priority : null);
+      changePriority = (s, priority) => {
+        if (s.#changing) fail('NotAllowedError', 'The priority changes now');
+        const previousPriority = s.#priority;
+        if (previousPriority === priority) return;
+        s.#changing = true;
+        s.#priority = priority;
+        move(s);
+        S.dispatch.call(s, new TaskPriorityChangeEvent('prioritychange', { __proto__: null, previousPriority }));
+        for (const d of s.#dependents) changePriority(d, priority);
+        s.#changing = false;
+      };
+    }
+    get priority() { return this.#priority; }
+  }
+  handlerAccessor(TaskSignal.prototype, 'prioritychange');
+  define(TaskSignal);
+  class TaskController extends win.AbortController {
+    #signal;
+    constructor(init = undefined) {
+      const given = member(init, 'priority');
+      const signal = new TaskSignal(secret, given === undefined ? 'user-visible' : priorityOf(given));
+      super(secret, signal);
+      this.#signal = signal;
+    }
+    setPriority(priority) {
+      const signal = this.#signal;
+      need(arguments, 1);
+      changePriority(signal, priorityOf(priority));
+    }
+  }
+  define(TaskController);
+
+  // The tasks that wait: for each priority the continuations of `yield`, and then the tasks of `postTask`. A task is
+  // `{ priority, signal, order, continuation, run, reject }`. `signal` is the TaskSignal that gives the priority, or null.
+  const waiting = priorities.flatMap(() => [new Set(), new Set()]);
+  const placeOf = (task) => waiting[2 * priorities.indexOf(task.signal === null ? task.priority : signalPriority(task.signal)) + (task.continuation ? 0 : 1)];
+  let order = 0;
+  // The task of `scheduler` that runs now, with the number of the task of the page: `yield` takes its priority.
+  let current = null, currentNumber = 0;
+  // One task of the page runs one task of the scheduler.
+  const step = () => {
+    const from = waiting.find((s) => s.size !== 0);
+    if (from === undefined) return;
+    const [task] = from;
+    from.delete(task);
+    current = task;
+    currentNumber = $.taskNumber();
+    task.run();
+  };
+  // `abort` is the signal that ends the task, or undefined. `priority` is a fixed priority, or null for the one of
+  // the signal.
+  const enqueue = (task, abort) => {
+    if (abort !== undefined && isAborted(abort)) return;
+    task.order = order++;
+    placeOf(task).add(task);
+    S.soon(step);
+  };
+  // A change of the priority of a signal moves its tasks. The tasks of a priority keep their order.
+  const move = (signal) => {
+    const moved = [];
+    for (const set of waiting) for (const task of set) if (task.signal === signal) { set.delete(task); moved.push(task); }
+    for (const to of new Set(moved.map(placeOf))) {
+      const all = [...to, ...moved.filter((t) => placeOf(t) === to)].sort((a, b) => a.order - b.order);
+      to.clear();
+      for (const task of all) to.add(task);
+    }
+  };
+  const hasPriority = (signal) => signal !== undefined && signalPriority(signal) !== null;
+  // A task and its promise. `start` gives the task to the queue, now or after a delay.
+  const makeTask = (priority, abort, continuation, body, start) => new Promise((resolve, reject) => {
+    const task = { priority: priority === null ? 'user-visible' : priority, signal: priority === null && hasPriority(abort) ? abort : null, abort, order: 0, continuation, run: null };
+    let ended = false;
+    task.run = () => {
+      ended = true;
+      try {
+        resolve(body());
+      } catch (e) {
+        reject(e);
+      }
+    };
+    if (abort !== undefined) {
+      follow(abort, () => {
+        if (ended) return;
+        for (const set of waiting) set.delete(task);
+        reject(reasonOf(abort));
+      });
+    }
+    start(task);
+  });
+  class Scheduler {
+    #ok = true;
+    constructor(...args) { only(args[0]); }
+    postTask(callback, options = undefined) {
+      try {
+        this.#ok;
+        need(arguments, 1);
+        if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+        const given = member(options, 'delay');
+        const delay = given === undefined ? 0 : Math.trunc(num(given));
+        if (!(delay >= 0 && delay <= Number.MAX_SAFE_INTEGER)) throw new TypeError('The delay is out of range');
+        const wanted = member(options, 'priority');
+        const priority = wanted === undefined ? null : priorityOf(wanted);
+        const abort = signalOf(options);
+        if (abort !== undefined && isAborted(abort)) throw reasonOf(abort);
+        return makeTask(priority, abort, false, () => callback(), (task) => {
+          if (delay === 0) enqueue(task, abort);
+          else setTimer(false, () => enqueue(task, abort), Math.min(delay, 0x7FFFFFFF), []);
+        });
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
+    yield() {
+      try {
+        this.#ok;
+        // Only the same task of the page gives its priority and its signal, also in the microtasks after it.
+        const from = current !== null && currentNumber === $.taskNumber() ? current : null;
+        const abort = from === null ? undefined : from.abort;
+        if (abort !== undefined && isAborted(abort)) throw reasonOf(abort);
+        return makeTask(from === null || from.signal !== null ? null : from.priority, abort, true, () => undefined, (task) => enqueue(task, abort));
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
+  }
+  define(Scheduler);
+  const scheduler = new Scheduler(secret);
+  Object.defineProperty(win, 'scheduler', { get: () => scheduler, set(v) { Object.defineProperty(win, 'scheduler', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
 })

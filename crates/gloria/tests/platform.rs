@@ -1,4 +1,5 @@
-//! `navigator.locks`, `navigator.storage`, and `navigator.permissions`. The lines of the cases were read from Chrome too.
+//! `navigator.locks`, `navigator.storage`, `navigator.permissions`, `scheduler`, and the navigation entry of
+//! `performance`. The lines of the cases were read from Chrome too.
 
 mod common;
 mod workers;
@@ -140,4 +141,74 @@ fn the_permissions() {
       return [await q('clipboard-read'), await q('clipboard-write'), await q('persistent-storage'), await q('geolocation'), await q('nothing'), await q(undefined), await name(navigator.permissions.query()), await name(navigator.permissions.query(1))].join();";
     assert_eq!(run(h, None, code), "clipboard-read:prompt::true:true,clipboard-write:granted::true:true,persistent-storage:denied::true:true,TypeError,TypeError,TypeError,TypeError,TypeError");
     assert_eq!(run(h, Some(0), "return [(await navigator.permissions.query({ name: 'clipboard-read' })).state, (await navigator.permissions.query({ name: 'clipboard-write' })).state].join();"), "denied,denied");
+}
+
+#[test]
+fn the_tasks_of_the_scheduler() {
+    let h = &mut page(&[]);
+    h.page.eval(IN_WORKER).expect("a function");
+    let code = "const p = (n, o) => scheduler.postTask(() => { log(n); return n; }, o), c = new TaskController({ priority: 'background' }), stop = new AbortController();
+      c.signal.onprioritychange = (e) => log('change', e.previousPriority, c.signal.priority, e.isTrusted);
+      const all = [p('bg', { priority: 'background' }), p('v1'), p('block', { priority: 'user-blocking' }), p('dyn', { signal: c.signal }), p('late', { delay: 5, priority: 'user-blocking' }), p('fixed', { signal: c.signal, priority: 'background' }), name(p('gone', { signal: stop.signal })), p('v2')];
+      log('sync'); c.setPriority('user-blocking'); stop.abort(); Promise.resolve().then(() => log('microtask'));
+      log((await Promise.all(all)).join());
+      return seen.join('; ');";
+    let expected = "sync; change background user-blocking true; microtask; block; dyn; v1; v2; bg; fixed; late; bg,v1,block,dyn,late,fixed,AbortError,v2";
+    assert_eq!(run(h, None, code), expected);
+    assert_eq!(run(h, None, &format!("return ask({:?});", code.replace("log =", "log ="))), expected);
+    let code = "scheduler.postTask(async () => { log('a1'); await scheduler.yield(); log('a2'); await scheduler.yield(); log('a3'); await wait(1); await scheduler.yield(); log('a4'); }, { priority: 'background' });
+      scheduler.postTask(() => log('b'), { priority: 'background' }); scheduler.postTask(() => log('v'));
+      const c = new AbortController(); scheduler.postTask(async () => { c.abort(); log(await name(scheduler.yield())); }, { signal: c.signal });
+      await wait(20); await scheduler.yield();
+      const t = TaskSignal.any([c.signal], { priority: 'user-blocking' }), d = new TaskController(), u = TaskSignal.any([], { priority: d.signal }); d.setPriority('background');
+      log(t.aborted, t.priority, u.priority, t instanceof AbortSignal, d instanceof AbortController, await name(scheduler.postTask()), await name(scheduler.postTask(1)), await name(scheduler.postTask(() => 1, { priority: 'x' })), await name(scheduler.postTask(() => 1, { delay: -1 })), await name(scheduler.postTask(() => { throw new RangeError(); })), await name(scheduler.postTask(() => 1, { signal: c.signal })));
+      return seen.join('; ');";
+    assert_eq!(run(h, None, code), "v; AbortError; a1; a2; a3; b; a4; true user-blocking background true true TypeError TypeError TypeError TypeError RangeError AbortError");
+}
+
+#[test]
+fn many_tasks_need_little_time() {
+    let h = &mut page(&[]);
+    let start = std::time::Instant::now();
+    let code = "let n = 0; const c = new TaskController(), all = []; for (let i = 0; i < 20000; i++) all.push(scheduler.postTask(() => { n++; }, i % 2 ? { signal: c.signal } : undefined)); c.setPriority('background'); c.setPriority('user-blocking'); await Promise.all(all);
+      for (let i = 0; i < 500; i++) await scheduler.yield(); return n;";
+    assert_eq!(run(h, None, code), "20000");
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+#[test]
+fn the_navigation_entry() {
+    let h = &mut page(&[(&format!("{B}/other"), "")]);
+    let code = "await wait(2); const [e, ...more] = performance.getEntriesByType('navigation'), t = performance.timing, o = performance.getEntriesByName(location.href), j = e.toJSON();
+      const order = [e.startTime, e.fetchStart, e.responseEnd, e.domInteractive, e.domContentLoadedEventStart, e.domContentLoadedEventEnd, e.domComplete, e.loadEventStart, e.loadEventEnd];
+      const got = await new Promise((done) => new PerformanceObserver((l) => done(l.getEntries())).observe({ type: 'navigation', buffered: true }));
+      return [more.length, o[0] === e, got[0] === e, e.name, e.entryType, e.type, e.initiatorType, e.redirectCount, e.responseStatus, e.duration === e.loadEventEnd, order.every((v, i) => i === 0 || v >= order[i - 1]), e.domInteractive >= 0, e instanceof PerformanceNavigationTiming, e instanceof PerformanceEntry, j.type, Object.keys(j).length > 20, PerformanceObserver.supportedEntryTypes, performance.getEntries()[0] === e].join();";
+    let expect = |url: &str, kind: &str| format!("0,true,true,{url},navigation,{kind},navigation,0,200,true,true,true,true,true,{kind},true,mark,measure,navigation,true");
+    assert_eq!(run(h, None, code), expect("https://a.test/", "navigate"));
+    assert_eq!(run(h, Some(0), code), expect("https://b.test/other", "navigate"));
+    // The times are the times of the events. The document and its `load` event come in the call of `load_html`.
+    let mut slow = empty();
+    slow.page.load_html(&format!("<!doctype html><script>{TOOLS}</script>"), &format!("{A}/slow"));
+    slow.clock.advance(7.0);
+    slow.settle();
+    let times = "await wait(2); const e = performance.getEntriesByType('navigation')[0]; return [e.domComplete, e.loadEventStart, e.duration, performance.timing.loadEventStart - performance.timing.navigationStart];";
+    assert_eq!(run(&mut slow, None, times), "0,0,7,0");
+    // An observer gets the entry one time, also if a script dispatches `load`.
+    let once = "let n = 0; new PerformanceObserver((l) => { n += l.getEntries().length; }).observe({ type: 'navigation' }); dispatchEvent(new Event('load')); await wait(3); return n;";
+    assert_eq!(run(&mut slow, None, once), "0");
+    h.page.reload();
+    for _ in 0..5 {
+        h.clock.advance(1.0);
+        h.settle();
+    }
+    assert_eq!(run(h, None, code), expect("https://a.test/", "reload"));
+    h.net.respond("GET", &format!("{A}/next"), ScriptedResponse::html(&format!("<!doctype html><script>{TOOLS}</script>")));
+    h.page.navigate(&format!("{A}/next"));
+    h.settle();
+    h.page.go_back();
+    for _ in 0..5 {
+        h.clock.advance(1.0);
+        h.settle();
+    }
+    assert_eq!(run(h, None, code), expect("https://a.test/", "back_forward"));
 }

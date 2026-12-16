@@ -326,7 +326,9 @@
     }
   }
   class AbortController {
-    #signal = new AbortSignal(secret);
+    #signal;
+    // A TaskController gives its TaskSignal (`platform.js`).
+    constructor(...args) { this.#signal = args[0] === secret ? args[1] : new AbortSignal(secret); }
     get signal() { return this.#signal; }
     abort(reason) { abortSignal(this.#signal, reason); }
   }
@@ -360,6 +362,8 @@
     timers.set(id, { handler, args, repeat, script });
     return id;
   }
+  // Runs a function of the bindings in a task of its own. The delay does not grow with the nesting.
+  const soon = (handler) => { timers.set($.setTimer(0, false, true), { handler, args: [], repeat: false, script: false }); };
   const clearTimer = (id) => {
     id = num(id);
     if (timers.delete(id)) $.clearTimer(id);
@@ -752,7 +756,7 @@
   expose('navigator', navigator);
 
   // The values that the other parts of the bindings use.
-  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
+  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, soon, abortSignal, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
     handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem, trimAscii, trimHttp };
   return hooks;

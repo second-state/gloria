@@ -320,6 +320,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/platform.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
   scope of a lock from `page::Core`. A new permission of `navigator.permissions` must be one that Gloria has, with
   the answer that the feature gives.
+- `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
+  `docs/browser-design.md`, section 9, "The scheduler and the navigation entry"; tests: `tests/platform.rs`). A part of the
+  bindings that needs a task of its own calls `S.soon`, not `S.setTimer`: it has no limit of 4 ms.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network
