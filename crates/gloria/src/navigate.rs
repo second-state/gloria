@@ -114,11 +114,13 @@ pub struct NavRequest {
     pub content_type: Option<String>,
     /// The document that asked, if its policies have a word about the navigation (`Page::nav_request`).
     pub(crate) client: Option<crate::policy::Client>,
+    /// The part of the message budget that the body of a form takes.
+    pub(crate) held: Option<std::rc::Rc<crate::budget::Charge>>,
 }
 
 impl NavRequest {
     pub fn get(url: &str) -> NavRequest {
-        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None, client: None }
+        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None, client: None, held: None }
     }
 }
 
@@ -1364,6 +1366,7 @@ impl Page {
                         if http::redirect_changes_method_to_get(status, &pending.request.method) {
                             pending.request.method = "GET".to_string();
                             pending.request.body.clear();
+                            pending.request.held = None;
                             pending.request.content_type = None;
                         }
                         self.events.push(PageEvent::Redirected { from: pending.request.url.clone(), to: to.clone() });

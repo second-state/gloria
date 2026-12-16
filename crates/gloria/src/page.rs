@@ -2844,7 +2844,9 @@ pub struct Page {
     /// The interaction state and the navigation state of the frames that are not the current frame.
     pub(crate) sides: HashMap<u32, (InputState, NavState)>,
     /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
-    pub(crate) file_requests: Vec<(NodeId, u64)>,
+    pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
+    /// The last action of the user opened a picker already.
+    pub(crate) picker_spent: bool,
     /// The drag and drop operation that runs now (`crate::input::drag`).
     pub(crate) dnd: Option<crate::input::drag::Operation>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
@@ -3054,6 +3056,7 @@ impl Page {
             frame: 0,
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
+            picker_spent: false,
             dnd: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
@@ -3175,6 +3178,7 @@ impl Page {
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
+        held.extend(self.file_requests.iter().filter(|r| !r.old_heap).map(|r| r.node));
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
         held
     }
@@ -3588,8 +3592,11 @@ impl Page {
 
     /// Dispatches the `input` event and the `change` event of a control that the user changed in one step.
     pub(crate) fn fire_input_change(&mut self, node: NodeId) {
+        // A listener of `input` can remove the control, and a file control can be out of the tree.
+        self.hold(&[node]);
+        let loose = !self.dom.is_connected(node);
         self.dispatch_event(node, DomEvent::new("input", true, false));
-        if self.dom.is_connected(node) {
+        if loose || self.dom.is_connected(node) {
             self.dispatch_event(node, DomEvent::new("change", true, false));
         }
     }
@@ -3700,6 +3707,7 @@ impl Page {
         if let Some(d) = &mut self.dnd {
             d.forget_nodes();
         }
+        self.file_requests.iter_mut().for_each(|r| r.old_heap = true);
         let core = &mut *self.c;
         // The documents with an opaque origin go away, and their storage areas with them.
         core.storage.drop_opaque();

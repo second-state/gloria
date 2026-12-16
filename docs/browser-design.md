@@ -6260,11 +6260,15 @@ Not implemented:
 ### The files of a file control
 
 `crates/gloria/src/input/picker.rs`, `dom::ControlFile`, and `S.files` of `js/net.js`; tests:
-`crates/gloria/tests/file_control.rs`. The page has no picker and reads no file: the host does both.
+`crates/gloria/tests/file_control.rs` and `tests/file_review.rs` (attacks). The page has no picker and reads no file: the host does both.
 
 - The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
-  of the document, so `input.click()` opens a picker only in or after an event of the user. The control can be hidden:
+  of the document, so `input.click()` opens a picker only in or after an event of the user. One action of the user gives
+  one request, for each kind of picker (`Page::picker_spent`). The control can be hidden, or it can be out of the tree:
   then `rect` is empty.
+- **A late answer.** `Page::file_requests` has the last 16 requests. The collector keeps their nodes, so no other node
+  gets the id of a control that asked. An answer goes only to the document that asked: a control that moved to another
+  document gets nothing, and an id of the heap of an earlier document gets nothing.
 - The answer: `Page::set_picked_files(node, files)`, or `Page::cancel_picker(node)` for the `cancel` event. The files
   replace the old ones. The `accept` attribute is a hint for the picker: the page does not compare the files with it, as
   in other browsers.
@@ -6273,7 +6277,8 @@ Not implemented:
 - **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
   `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
   makes the only copy: the body of the request. The entry list names the control and the index of the file
-  (`FormFile::selected`).
+  (`FormFile::selected`). Many controls can have the same files, so the body has a limit: it counts in the budget of the
+  messages (`NavRequest::held`) until the response comes.
 - **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
   document has at most one half. They also count for the heap limit. A selection above a limit changes nothing.
 - A script can set `input.files` to a `FileList` (of another control, or of a `DataTransfer`), and `input.value` to the

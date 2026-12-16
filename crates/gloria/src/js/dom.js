@@ -954,13 +954,15 @@
     fileLists.set(el, made);
     return made;
   };
+  // The old list goes away with its files: the budget of the Blob objects gets their bytes back.
+  const setFiles = (el, files) => { fileLists.delete(el); $.setFiles(el, files); };
   // The user selected files with the picker of the host.
-  hooks.pickedFiles = (el, files) => { $.setFiles(el, S.files.native(files.map((f) => S.files.fromHost(...f)))); };
+  hooks.pickedFiles = (el, files) => { setFiles(el, S.files.native(files.map((f) => S.files.fromHost(...f)))); };
   // `v` is a string that the caller converted.
   const setInputValue = (el, v) => {
     switch (inputType(el)) {
       case 'checkbox': case 'radio': case 'hidden': case 'submit': case 'image': case 'reset': case 'button': $.setAttr(el, 'value', v); break;
-      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); $.setFiles(el, []); break;
+      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); setFiles(el, []); break;
       // The page runs the value sanitization algorithm of the type (`forms::sanitize`).
       default: $.setControl(el, 'value', v);
     }

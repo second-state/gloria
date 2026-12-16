@@ -219,13 +219,17 @@ pub(crate) fn files(vm: &Vm, n: NodeId) -> &[ControlFile] {
     }
 }
 
+fn files_size(list: &[ControlFile]) -> usize {
+    list.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.len() + f.content_type.len()).sum()
+}
+
 /// Replaces the selected files of a file control.
 pub(crate) fn set_files(vm: &mut Vm, n: NodeId, list: Vec<ControlFile>) {
+    let bytes = files_size(&list);
     let NodeData::Element(e) = &mut node_mut(vm, n).data else { return };
     if e.files.is_empty() && list.is_empty() {
         return;
     }
-    let bytes = list.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.len() + f.content_type.len()).sum();
     e.files = list;
     vm.note_host_bytes(bytes);
     note(vm, Change::Value(n));
@@ -2967,6 +2971,7 @@ pub trait DomTree {
                     (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone(), e.files.clone())
                 };
                 let copy = self.create_element_in(doc, name, attrs);
+                self.vm_mut().note_host_bytes(value.as_ref().map_or(0, |v| v.len()) + files_size(&files));
                 if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
                     c.value = value;
                     // As in Chrome, the copy of a file control has its files.

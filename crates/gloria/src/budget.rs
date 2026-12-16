@@ -99,6 +99,12 @@ pub struct Charge {
     foreign: bool,
 }
 
+impl std::fmt::Debug for Charge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Charge({})", self.bytes)
+    }
+}
+
 impl Charge {
     /// Takes `bytes` from a budget. `foreign` is true for a foreign document: its bytes must also fit in the
     /// part of the foreign documents. `None`: the page has no memory for the bytes.
