@@ -20,6 +20,8 @@ pub(crate) struct Bar {
     /// The place of the bar on the other axis, and its thickness.
     cross: f32,
     thickness: f32,
+    /// The length of one pixel of the screen: the scroll bars of the page do not grow with its scale.
+    unit: f32,
     /// The distance from the start of the track to the thumb, and the length of the thumb.
     pub at: f32,
     thumb: f32,
@@ -54,7 +56,8 @@ impl Bar {
     fn part(&self, p: Point) -> Option<Part> {
         let across = (if self.vertical { p.x } else { p.y }) - self.cross;
         let along = self.along(p);
-        if !(-MARGIN..self.thickness + MARGIN).contains(&across) || !(-MARGIN..self.track + MARGIN).contains(&along) {
+        let margin = MARGIN * self.unit;
+        if !(-margin..self.thickness + margin).contains(&across) || !(-margin..self.track + margin).contains(&along) {
             return None;
         }
         let axis = usize::from(!self.vertical);
@@ -222,8 +225,11 @@ impl Builder<'_> {
         let Some(b) = f.as_box() else { return none };
         let dom = self.input.dom;
         let (client, range): (Rect, ScrollRange) = if b.role == "viewport" {
-            let view = self.input.viewport;
-            (Rect::new(0.0, 0.0, view.width, view.height), viewport_range(f, view))
+            // The bars have the range of the two viewports.
+            let (layout, view) = (self.input.viewport, self.input.view.rect);
+            let mut range = viewport_range(f, layout);
+            range.max = Point::new(range.max.x + (layout.width - view.width).max(0.0), range.max.y + (layout.height - view.height).max(0.0));
+            (view, range)
         } else {
             let Some(range) = range_of(f, self.input) else { return none };
             // The text of an `input` has no scroll bar, as in Chrome.
@@ -246,7 +252,9 @@ impl Builder<'_> {
             return none;
         }
         let (mut overflow_x, mut overflow_y) = (b.style.overflow_x, b.style.overflow_y);
-        let mut thickness = 6.0f32;
+        let unit = if b.role == "viewport" { 1.0 / self.input.view.scale } else { 1.0 };
+        let margin = MARGIN * unit;
+        let mut thickness = 6.0 * unit;
         let (mut hide_x, mut hide_y) = (false, false);
         for (i, n) in self.owners(f).iter().enumerate() {
             if let Some(s) = dom.style(*n) {
@@ -256,7 +264,7 @@ impl Builder<'_> {
                 }
                 match s.scrollbar_width {
                     ScrollbarWidth::None => (hide_x, hide_y) = (true, true),
-                    ScrollbarWidth::Thin => thickness = 4.0,
+                    ScrollbarWidth::Thin => thickness = 4.0 * unit,
                     ScrollbarWidth::Auto => {}
                 }
             }
@@ -270,13 +278,16 @@ impl Builder<'_> {
             let auto = |o: Overflow| if o == Overflow::Visible { Overflow::Auto } else { o };
             (overflow_x, overflow_y) = (auto(overflow_x), auto(overflow_y));
         }
-        let scroll = self.scroll_of(f);
+        let mut scroll = self.scroll_of(f);
+        if b.role == "viewport" {
+            scroll = Point::new(scroll.x + client.x, scroll.y + client.y);
+        }
         let shows = |o: Overflow, max: f32, hide: bool| !hide && (o == Overflow::Scroll || (o == Overflow::Auto && max > 0.5));
         let show_x = shows(overflow_x, max.x, hide_x);
         let show_y = shows(overflow_y, max.y, hide_y);
         // The two bars do not overlap in the corner, and they leave the resize handle free.
         let left_handle = handle && b.style.direction == Direction::Rtl;
-        let both = if show_x && show_y { thickness + MARGIN } else { 0.0 };
+        let both = if show_x && show_y { thickness + margin } else { 0.0 };
         let corner = |handle: bool| if handle { both.max(HANDLE - MARGIN) } else { both };
         let bar = |vertical: bool, overflow: Overflow| {
             let (start, view, min, max, offset, cross) = if vertical {
@@ -290,15 +301,15 @@ impl Builder<'_> {
                 (true, true) => (0.0, both),
                 _ => (0.0, corner(handle)),
             };
-            let track = view - 2.0 * MARGIN - before - after;
+            let track = view - 2.0 * margin - before - after;
             if track <= 0.0 {
                 return None;
             }
             let size = max - min;
-            let thumb = (track * view / (view + size)).max(MIN_THUMB).min(track);
+            let thumb = (track * view / (view + size)).max(MIN_THUMB * unit).min(track);
             let at = if size > 0.0 { (track - thumb) * ((offset - min) / size).clamp(0.0, 1.0) } else { 0.0 };
-            let (start, cross) = (start + MARGIN + before, cross - MARGIN - thickness);
-            Some(Bar { vertical, track_shows: overflow == Overflow::Scroll, start, track, cross, thickness, at, thumb, view, min, max })
+            let (start, cross) = (start + margin + before, cross - margin - thickness);
+            Some(Bar { vertical, track_shows: overflow == Overflow::Scroll, start, track, cross, thickness, unit, at, thumb, view, min, max })
         };
         [show_y.then(|| bar(true, overflow_y)).flatten(), show_x.then(|| bar(false, overflow_x)).flatten()]
     }

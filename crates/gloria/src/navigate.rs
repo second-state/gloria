@@ -1691,8 +1691,8 @@ impl Page {
     }
 
     fn scroll_to_place(&mut self, y: f32) {
-        let to = Point::new(self.c.scroll.x, y);
-        self.c.move_scroll(&mut self.dom, None, to, crate::scroll::Behavior::Auto, crate::scroll::Intent::End);
+        let to = Point::new(self.c.view_scroll().x, y);
+        self.c.move_view(&mut self.dom, to, crate::scroll::Behavior::Auto, crate::scroll::Intent::End);
     }
 
     /// The work of `pump` after style and layout: the scroll to the target of the fragment, the scroll offset of

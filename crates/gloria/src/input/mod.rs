@@ -660,8 +660,8 @@ impl Page {
     /// Scrolls the viewport by the smallest distance that shows a rectangle of the page.
     pub(crate) fn scroll_rect_into_view(&mut self, rect: Rect, behavior: Behavior) {
         let margin = 8.0;
-        let full = Rect::new(0.0, 0.0, self.c.viewport.width, self.c.viewport.height);
-        let port = self.c.scroll_style(&self.dom, None).and_then(|s| self.c.snapport(&self.dom, None, &s)).unwrap_or(full);
+        let port = self.c.view_port(&self.dom);
+        let now = self.c.view_scroll();
         let (rect, w, h) = (rect.translate(-port.x, -port.y), port.width, port.height);
         let axis = |start: f32, size: f32, scroll: f32, view: f32| {
             if start - margin < scroll || size + 2.0 * margin > view {
@@ -672,8 +672,8 @@ impl Page {
                 scroll
             }
         };
-        let to = Point::new(axis(rect.x, rect.width, self.c.scroll.x, w), axis(rect.y, rect.height, self.c.scroll.y, h));
-        self.c.move_scroll(&mut self.dom, None, to, behavior, crate::scroll::Intent::End);
+        let to = Point::new(axis(rect.x, rect.width, now.x, w), axis(rect.y, rect.height, now.y, h));
+        self.c.move_view(&mut self.dom, to, behavior, crate::scroll::Intent::End);
     }
 
     /// The time of the next change of the caret, if a caret shows.

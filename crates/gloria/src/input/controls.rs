@@ -265,10 +265,10 @@ impl Page {
             .iter()
             .map(|r| host.measure(if r.option.is_some() { font } else { bold }, size, &r.label) + if r.grouped { GROUP_INDENT } else { 0.0 })
             .fold(0.0, f32::max);
-        let (vw, vh) = (self.c.viewport.width, self.c.viewport.height);
-        let width = (widest + 2.0 * POPUP_PAD).max(geom.rect.width).min(vw).max(40.0);
-        let below = vh - geom.rect.bottom() - 4.0;
-        let above = geom.rect.y - 4.0;
+        let view = self.c.view().rect;
+        let width = (widest + 2.0 * POPUP_PAD).max(geom.rect.width).min(view.width).max(40.0);
+        let below = view.bottom() - geom.rect.bottom() - 4.0;
+        let above = geom.rect.y - view.y - 4.0;
         let wanted = rows.len() as f32 * row + 2.0;
         let (y, height) = if wanted <= below || below >= above {
             (geom.rect.bottom() + 1.0, wanted.min(below.max(row + 2.0)))
@@ -276,7 +276,7 @@ impl Page {
             let h = wanted.min(above.max(row + 2.0));
             (geom.rect.y - 1.0 - h, h)
         };
-        let x = geom.rect.x.min(vw - width).max(0.0);
+        let x = geom.rect.x.min(view.right() - width).max(view.x);
         Some(PopupLayout { rect: Rect::new(x, y, width, height), row, rows, font, bold, size, ascent: m.ascent, descent: m.descent })
     }
 
@@ -540,9 +540,10 @@ impl Page {
         let (pad_x, pad_y) = (10.0, 7.0);
         let width = text_width + 2.0 * pad_x;
         let height = m.ascent + m.descent + 2.0 * pad_y;
-        let x = geom.rect.x.min(self.c.viewport.width - 4.0 - width).max(4.0);
+        let view = self.c.view().rect;
+        let x = geom.rect.x.min(view.right() - 4.0 - width).max(view.x + 4.0);
         let below = geom.rect.bottom() + 6.0;
-        let y = if below + height <= self.c.viewport.height || geom.rect.y - 6.0 - height < 0.0 { below } else { geom.rect.y - 6.0 - height };
+        let y = if below + height <= view.bottom() || geom.rect.y - 6.0 - height < view.y { below } else { geom.rect.y - 6.0 - height };
         let rect = Rect::new(x, y, width, height);
         let radii = Radii([(4.0, 4.0); 4]);
         out.push(shadow(rect, radii));

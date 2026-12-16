@@ -356,6 +356,27 @@ impl Core {
         Some((Areas { list, port, range: self.scroll_range_of(target), axes, mandatory: kind.mandatory }, steps))
     }
 
+    /// The part of the visual viewport that `scroll-padding` of the document leaves free, at the scroll offset zero.
+    pub(crate) fn view_port(&self, dom: &Dom) -> Rect {
+        let view = self.view().rect;
+        let full = Rect::new(0.0, 0.0, view.width, view.height);
+        match self.scroll_style(dom, None) {
+            Some(style) => without(full, padding(&style, self.viewport.width, self.viewport.height)),
+            None => full,
+        }
+    }
+
+    /// Puts the visual viewport at a place of the document: it moves in the layout viewport first, and then the
+    /// layout viewport scrolls. Returns the steps of `move_scroll`.
+    pub(crate) fn move_view(&mut self, dom: &mut Dom, to: Point, behavior: Behavior, intent: Intent) -> u64 {
+        if self.view_room() == Point::default() {
+            return self.move_scroll(dom, None, to, behavior, intent);
+        }
+        let now = self.view_scroll();
+        let rest = self.pan(Point::new(to.x - now.x, to.y - now.y));
+        self.move_scroll(dom, None, Point::new(self.scroll.x + rest.x, self.scroll.y + rest.y), behavior, intent)
+    }
+
     /// Scrolls a container to an offset. The layout must be current. Returns the number of the nodes that the
     /// search for a snap position read: a native function counts them as steps.
     pub(crate) fn move_scroll(&mut self, dom: &mut Dom, target: Option<NodeId>, to: Point, behavior: Behavior, intent: Intent) -> u64 {

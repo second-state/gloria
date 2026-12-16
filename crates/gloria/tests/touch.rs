@@ -269,8 +269,9 @@ fn touch_action_has_its_values_in_css() {
 
 #[test]
 fn two_fingers_give_two_touches_and_no_tap_and_no_scroll() {
+    // A page that permits the pinch does not keep the two fingers (`tests/pinch_zoom.rs`).
     let mut h = touch_page(&format!(
-        "{TALL}<script>var out = [];
+        "<style>html{{touch-action:pan-x pan-y}}</style>{TALL}<script>var out = [];
          for (const k of ['touchstart', 'touchmove', 'touchend']) document.addEventListener(k, (e) => out.push([k, e.touches.length, e.targetTouches.length, e.changedTouches.length, e.changedTouches[0].identifier, e.changedTouches[0].clientY].join()));
          for (const k of ['pointerdown', 'pointermove', 'pointerup']) document.addEventListener(k, (e) => out.push([k, e.isPrimary].join()));
          document.addEventListener('click', () => out.push('click'));</script>"

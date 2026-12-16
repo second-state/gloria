@@ -347,7 +347,11 @@ impl Page {
 
     /// Computes the state for the on-screen keyboard again. Returns true if it changed since the last call.
     pub(crate) fn update_text_input(&mut self) -> bool {
-        let state = self.text_input_in_frames();
+        let mut state = self.text_input_in_frames();
+        if let Some(state) = &mut state {
+            let view = self.c.view();
+            (state.rect, state.caret) = (view.rect_on_screen(state.rect), view.rect_on_screen(state.caret));
+        }
         if state == self.input.text_input {
             return false;
         }

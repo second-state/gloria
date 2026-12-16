@@ -1735,8 +1735,8 @@
   const readOnly = {
     innerWidth: () => $.viewportSize()[0],
     innerHeight: () => $.viewportSize()[1],
-    outerWidth: () => $.viewportSize()[0],
-    outerHeight: () => $.viewportSize()[1],
+    outerWidth: () => $.viewportSize()[3],
+    outerHeight: () => $.viewportSize()[4],
     devicePixelRatio: () => $.viewportSize()[2],
     scrollX: () => $.viewport()[3],
     scrollY: () => $.viewport()[4],
@@ -1758,21 +1758,20 @@
       configurable: true,
     });
   }
-  // The visual viewport (CSSOM View, section 11). There is no pinch zoom, so it has the place and the size of the
-  // layout viewport. Rust dispatches its events (`Page::visual_viewport_events`).
+  // The visual viewport (CSSOM View, section 11). Rust has its state (`visual.rs`), and Rust dispatches its events (`Page::visual_viewport_events`).
   class VisualViewport extends win.EventTarget {
     #own = true;
     constructor(key) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       super();
     }
-    get offsetLeft() { this.#own; return 0; }
-    get offsetTop() { this.#own; return 0; }
-    get pageLeft() { this.#own; return $.viewport()[3]; }
-    get pageTop() { this.#own; return $.viewport()[4]; }
-    get width() { this.#own; return $.viewportSize()[0]; }
-    get height() { this.#own; return $.viewportSize()[1]; }
-    get scale() { this.#own; return 1; }
+    get offsetLeft() { this.#own; return $.visualViewport()[0]; }
+    get offsetTop() { this.#own; return $.visualViewport()[1]; }
+    get pageLeft() { this.#own; return $.visualViewport()[2]; }
+    get pageTop() { this.#own; return $.visualViewport()[3]; }
+    get width() { this.#own; return $.visualViewport()[4]; }
+    get height() { this.#own; return $.visualViewport()[5]; }
+    get scale() { this.#own; return $.visualViewport()[6]; }
   }
   for (const kind of ['resize', 'scroll']) handlerAccessor(VisualViewport.prototype, kind);
   Object.defineProperty(VisualViewport.prototype, Symbol.toStringTag, { value: 'VisualViewport', configurable: true });
@@ -1786,7 +1785,7 @@
   });
   const screenSize = (i) => () => $.viewportSize()[i];
   const screen = { colorDepth: 24, pixelDepth: 24, availLeft: 0, availTop: 0 };
-  for (const [name, i] of [['width', 0], ['height', 1], ['availWidth', 0], ['availHeight', 1]]) {
+  for (const [name, i] of [['width', 3], ['height', 4], ['availWidth', 3], ['availHeight', 4]]) {
     Object.defineProperty(screen, name, { get: screenSize(i), enumerable: true });
   }
   expose('screen', screen);

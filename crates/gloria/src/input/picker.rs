@@ -226,7 +226,7 @@ impl Page {
         }
     }
 
-    /// The border box of an element in the viewport of the page. The element can be in the document of a frame.
+    /// The border box of an element on the screen. The element can be in the document of a frame.
     fn rect_in_page(&mut self, node: NodeId) -> Option<Rect> {
         let mut rect = self.box_of(node)?.rect;
         let mut id = self.frame;
@@ -236,7 +236,7 @@ impl Page {
             rect = rect.translate(origin.x, origin.y);
             id = parent;
         }
-        Some(rect)
+        Some(if self.frame == 0 { self.c.view().rect_on_screen(rect) } else { self.in_frame(0, |page| page.c.view().rect_on_screen(rect))? })
     }
 
     /// The activation behavior of a date field and of a color well: the page asks the host for a picker. The

@@ -779,7 +779,7 @@ impl Page {
         }
         self.run_later();
         let (target, next) = (self.dnd.take().and_then(|d| d.target), self.c.hosts.clock.now() + STEP_TIME);
-        let at = Point::new(x, y);
+        let at = self.c.view().point_in_page(Point::new(x, y));
         self.dnd = Some(Operation { source: None, source_gone: false, content: content.outline(), _charge: None, allowed: "all", target, effect: DropEffect::None, at, next, held: Vec::new() });
         self.busy += 1;
         self.drag_step(at);

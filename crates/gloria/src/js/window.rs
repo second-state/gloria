@@ -179,10 +179,25 @@ fn viewport(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(numbers(vm, &v.unwrap_or([0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])))
 }
 
-/// `$.viewportSize()`: the width, the height, and the device pixel ratio. It does not need the layout.
+/// `$.viewportSize()`: the width, the height, the device pixel ratio, and the size of the screen. The screen of a
+/// document in a frame is its viewport. The function does not need the layout.
 fn viewport_size(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
-    let v = core(vm).map_or([0.0, 0.0, 1.0], |c| [c.viewport.width, c.viewport.height, c.viewport.device_pixel_ratio]);
+    let v = core(vm).map_or([0.0, 0.0, 1.0, 0.0, 0.0], |c| {
+        let screen = if c.frame_id == 0 { c.screen } else { c.viewport };
+        [c.viewport.width, c.viewport.height, c.viewport.device_pixel_ratio, screen.width, screen.height]
+    });
     Ok(numbers(vm, &v))
+}
+
+/// `$.visualViewport()`: the offset of the visual viewport in the layout viewport, its place in the document, its size,
+/// and its scale. The function makes the layout current.
+fn visual_viewport(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let v = with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        let (view, page) = (c.view(), c.view_scroll());
+        [view.rect.x, view.rect.y, page.x, page.y, view.rect.width, view.rect.height, view.scale]
+    });
+    Ok(numbers(vm, &v.unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])))
 }
 
 fn scroll_to(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -545,10 +560,10 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let rtl = crate::direction::principal(vm) == crate::style::Direction::Rtl;
     let (how_x, how_y) = physical(crate::direction::principal_mode(vm), rtl);
     steps += with_core(vm, |vm, c| {
-        let Some(port) = c.scroll_style(vm, None).and_then(|s| c.snapport(vm, None, &s)) else { return 0 };
-        let x = into_view(how_x, target.x - port.x, target.width, port.width, c.scroll.x);
-        let y = into_view(how_y, target.y - port.y, target.height, port.height, c.scroll.y);
-        c.move_scroll(vm, None, Point::new(x, y), behavior, intent)
+        let (port, now) = (c.view_port(vm), c.view_scroll());
+        let x = into_view(how_x, target.x - port.x, target.width, port.width, now.x);
+        let y = into_view(how_y, target.y - port.y, target.height, port.height, now.y);
+        c.move_view(vm, Point::new(x, y), behavior, intent)
     })
     .unwrap_or(0);
     vm.tick(steps)?;
@@ -906,6 +921,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("dialog", 3, dialog),
         ("viewport", 0, viewport),
         ("viewportSize", 0, viewport_size),
+        ("visualViewport", 0, visual_viewport),
         ("scrollTo", 2, scroll_to),
         ("rect", 1, rect),
         ("rects", 1, rects),
