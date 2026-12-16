@@ -65,7 +65,8 @@ const FUNCTIONS: &str = "
     CryptoKey SubtleCrypto
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
-    PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
+    PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList PerformancePaintTiming LargestContentfulPaint LayoutShift LayoutShiftAttribution
+    PerformanceEventTiming EventCounts performance.eventCounts.get SVGElement
     SVGGraphicsElement SVGGeometryElement SVGTextContentElement SVGTextPositioningElement SVGGradientElement
     SVGComponentTransferFunctionElement SVGAnimationElement SVGSVGElement SVGGElement SVGDefsElement SVGSymbolElement
     SVGUseElement SVGSwitchElement SVGAElement SVGImageElement SVGForeignObjectElement SVGPathElement SVGRectElement
@@ -160,7 +161,6 @@ const VALUES: &str = "
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     ScrollTimeline ViewTimeline GroupEffect SequenceEffect
-    PerformancePaintTiming
     navigator.storage navigator.locks StorageManager LockManager Lock
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext

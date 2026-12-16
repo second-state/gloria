@@ -590,6 +590,7 @@ impl Core {
     /// The user moved a container from the offset `from`. A container with snap positions snaps when the user
     /// rests.
     pub(crate) fn user_scrolled(&mut self, dom: &Dom, target: Option<NodeId>, from: Point, finger: bool, intent: Intent) {
+        self.metrics.end_largest();
         self.motion.smooth.retain(|s| s.target != target);
         if self.scroll_style(dom, target).is_none_or(|s| s.scroll_snap_type.axis == SnapAxis::None) {
             return;

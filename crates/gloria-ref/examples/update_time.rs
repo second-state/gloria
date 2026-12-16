@@ -75,9 +75,11 @@ fn full(page: &mut Page) -> f64 {
     let t = mean(200, |round| {
         page.set_viewport(viewport(WIDTH + 1.0 - (round % 2) as f32));
         page.pump();
+        page.display_list();
     });
     page.set_viewport(viewport(WIDTH));
     page.pump();
+    page.display_list();
     t
 }
 
@@ -86,6 +88,7 @@ fn hover(page: &mut Page, a: (f32, f32), b: (f32, f32)) -> f64 {
         let (x, y) = if round % 2 == 0 { a } else { b };
         page.handle_event(InputEvent::PointerMove { x, y });
         page.pump();
+        page.display_list();
     })
 }
 
@@ -96,6 +99,7 @@ fn class(page: &mut Page, setup: &str, on: &str, off: &str) -> f64 {
     mean(2000, |round| {
         page.eval(&scripts[(round % 2) as usize]).expect("the class script");
         page.pump();
+        page.display_list();
     })
 }
 

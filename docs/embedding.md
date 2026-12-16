@@ -257,7 +257,8 @@ does not call `measure` for it (section 3.2 has the text items of a vertical lin
 ### 3.2 Paint: the host walks the display list
 
 There is no painter trait. `Page::display_list()` gives the list of the last `pump`. The host draws the items in
-order: a later item is above an earlier one.
+order: a later item is above an earlier one. Take the list when you draw it: the time of the call is the time of the paint in
+the performance entries that a page reads.
 
 ```rust
 pub struct DisplayList { pub items: Vec<DisplayItem>, pub background: Color }

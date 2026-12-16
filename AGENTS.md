@@ -352,6 +352,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `docs/browser-design.md`, section 9, "Resource timing"; tests: `tests/resource_timing.rs`). Rust decides which facts a script
   gets (`Record::entry`). A new kind of request gives its record each response, each redirect, and each refusal of a check;
   a new kind of URL in a style sheet goes into `Stylesheet::each_url`.
+- The metrics of a page are done: the entries `paint`, `largest-contentful-paint`, `layout-shift`, `event`, and `first-input`
+  (`crates/gloria/src/metrics.rs`, `js/timing.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "The metrics of a page"; tests:
+  `tests/page_metrics.rs`). The time of a paint is the call of `Page::display_list`: a test that waits for an entry must call it. A new kind of
+  `BoxContent` that shows something goes into `Search::replaced`. An event of the user goes through `events::fire_with`, `events::fire_made`, or
+  `Page::tell`, which record it. A new field of `Metrics` that holds a node must be in `Metrics::nodes` and `Metrics::forget`.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network

@@ -930,6 +930,8 @@ pub struct Node {
     in_doc: bool,
     /// True if the shadow-including root of the node is a document, and for a document.
     connected: bool,
+    /// What the metrics of the page know about the node (`crate::metrics`).
+    metrics: u8,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
     /// The styles of the pseudo-elements. Most nodes have none.
@@ -1340,6 +1342,7 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
         document,
         in_doc: matches!(data, NodeData::Document(_)),
         connected: matches!(data, NodeData::Document(_)),
+        metrics: 0,
         data,
         style: None,
         pseudo_styles: Default::default(),
@@ -1829,6 +1832,15 @@ pub(crate) fn indexed<'a>(vm: &'a Vm, document: NodeId, t: Table, value: &str) -
         _ => None,
     };
     set.into_iter().flatten().copied()
+}
+
+/// The flags of a node for `crate::metrics`.
+pub(crate) fn metrics(vm: &Vm, n: NodeId) -> u8 {
+    node(vm, n).metrics
+}
+
+pub(crate) fn set_metrics(vm: &mut Vm, n: NodeId, flag: u8) {
+    node_mut(vm, n).metrics |= flag;
 }
 
 /// True if `n` is in the tree of a document. A node of a shadow tree is not.

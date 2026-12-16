@@ -503,6 +503,25 @@ const platform = async () => {
       if (e.name === location.origin + '/data#rt') say('resource ' + e.initiatorType + e.responseStatus + e.transferSize + e.toJSON().contentType + (e.duration >= 0));
     }
   }).observe(D({ type: 'resource', buffered: true }));
+  if (typeof EventCounts === 'function') {
+    const metricTypes = D({});
+    for (const type of ['paint', 'largest-contentful-paint', 'layout-shift', 'event', 'first-input']) {
+      const o = own(new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) {
+          own(e);
+          const n = e.element || e.target || (e.sources && e.sources[0] && own(e.sources[0]).node);
+          if (n) own(n);
+          JSON.stringify(e);
+          if (metricTypes[e.entryType] === undefined) { metricTypes[e.entryType] = 1; say('metric ' + e.entryType); }
+        }
+      }));
+      o.observe(D({ type, buffered: true, durationThreshold: 16 }));
+      if (type === 'event') setTimeout(() => { o.takeRecords(); o.disconnect(); }, 5);
+    }
+    const counts = own(performance.eventCounts);
+    counts.forEach((n, type) => n + type);
+    say('metrics ' + counts.size + [...counts].length + counts.has('click') + (performance.interactionCount >= 0));
+  }
   await (await fetch('/data#rt')).text();
   await scheduler.postTask(() => {}, D({ delay: 1 }));
   say('resource entries ' + performance.getEntriesByName(location.origin + '/data#rt', 'resource').length);
@@ -1870,7 +1889,10 @@ fn operations(sweep: bool) -> (String, String) {
     for phase in [TouchPhase::Start, TouchPhase::End] {
         h.page.handle_event(InputEvent::Touch { id: 1, x: 12.0, y: 12.0, phase });
     }
+    // The host takes the list: the entries of the paint and of the input come.
+    h.page.display_list();
     settle(&mut h);
+    h.page.display_list();
     h.page.set_fullscreen(true);
     settle(&mut h);
     h.page.begin_print();
@@ -1920,7 +1942,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "beforeprint true", "beforematch true", "afterprint true", "contextmenu true",
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
         "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 height 50px", "animation event 1 2", "pseudo ::before ::after false true [rgb(0, 0, 0)] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
-        "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
+        "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true",
+        "metrics 3636truetrue", "metric paint", "metric largest-contentful-paint", "metric first-input"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     for line in DATABASE_LINES.iter().chain(PLATFORM_LINES) {

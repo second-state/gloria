@@ -490,8 +490,8 @@
   // ---- User Timing and PerformanceObserver ----
   //
   // The page records the marks and the measures of scripts, the resources that the document or the worker loads,
-  // and the navigation of a document. A `PerformanceObserver` of another entry type (`paint`, `longtask`, and the others)
-  // gets no entries.
+  // the navigation of a document, and the metrics of the paint and the input of a document (`crate::metrics`). A
+  // `PerformanceObserver` of another entry type (`longtask`, and the others) gets no entries.
 
   // The state of an entry: a script holds the entries, and it can give an entry its own `name` or `entryType`.
   let entryOf;
@@ -536,7 +536,13 @@
     return list.filter((e) => entryOf(e).name === n && (t === undefined || entryOf(e).entryType === t));
   };
   const performanceObservers = new Set();
-  const supported = Object.freeze(S.dom ? ['mark', 'measure', 'navigation', 'resource'] : ['mark', 'measure', 'resource']);
+  // The types of `$.metricEntries`, in the order of the bits of `$.metricWatch`. The entries of the types in `buffers` are
+  // only for an observer: `buffered` gives them, and `performance.getEntries` does not.
+  const metricTypes = S.dom ? ['paint', 'largest-contentful-paint', 'layout-shift', 'event', 'first-input'] : [];
+  const buffers = { __proto__: null, 'largest-contentful-paint': [], 'layout-shift': [], event: [] };
+  const supported = Object.freeze([...metricTypes, ...(S.dom ? ['navigation'] : []), 'mark', 'measure', 'resource'].sort());
+  // The shortest duration in milliseconds of an event with an entry: the default value and the smallest value.
+  const SLOW = 104, LEAST = 16;
   class PerformanceObserverEntryList {
     #list;
     constructor(key, list) {
@@ -548,7 +554,7 @@
     getEntriesByName(name, type = undefined) { return byName(this.#list, name, type); }
   }
   class PerformanceObserver {
-    #callback; #types = new Set(); #records = []; #due = false;
+    #callback; #types = new Set(); #records = []; #due = false; #least = SLOW;
     static get supportedEntryTypes() { return supported; }
     constructor(callback) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
@@ -557,6 +563,8 @@
     observe(options = undefined) {
       // The members of `PerformanceObserverInit`, in the order of the standard.
       const buffered = !!member(options, 'buffered');
+      const threshold = member(options, 'durationThreshold');
+      const least = threshold === undefined ? SLOW : Math.max(LEAST, num(threshold));
       const types = member(options, 'entryTypes');
       const entryTypes = types === undefined ? undefined : seq(types, 'string');
       const given = member(options, 'type');
@@ -565,13 +573,37 @@
       const asked = entryTypes === undefined ? [type] : entryTypes;
       // The entries before this call are not new for the observer.
       if (asked.includes('resource')) takeResources();
+      const metric = asked.some((t) => metricTypes.includes(t));
+      if (metric) takeMetrics();
+      if (type === 'event') this.#least = least;
       for (const t of asked) {
         if (supported.includes(t)) this.#types.add(t);
       }
       if (this.#types.size !== 0) performanceObservers.add(this);
-      if (type !== undefined && buffered) for (const e of timeline) if (entryOf(e).entryType === type && entryOf(e).ready !== false) PerformanceObserver.#add(this, e);
+      if (type !== undefined && buffered) for (const e of buffers[type] || timeline) if (entryOf(e).entryType === type && entryOf(e).ready !== false) PerformanceObserver.#give(this, e);
+      if (metric) PerformanceObserver.#watch();
     }
-    disconnect() { performanceObservers.delete(this); this.#types.clear(); this.#records = []; }
+    disconnect() {
+      performanceObservers.delete(this);
+      const metric = metricTypes.some((t) => this.#types.has(t));
+      this.#types.clear();
+      this.#records = [];
+      this.#least = SLOW;
+      if (metric) PerformanceObserver.#watch();
+    }
+    // Tells the page which metrics the observers want.
+    static #watch() {
+      let types = 0, least = Infinity;
+      for (const o of performanceObservers) {
+        metricTypes.forEach((t, i) => { if (o.#types.has(t)) types |= 1 << i; });
+        if (o.#types.has('event')) least = Math.min(least, o.#least);
+      }
+      $.metricWatch(types, least);
+    }
+    static #give(o, entry) {
+      const e = entryOf(entry);
+      if (e.entryType !== 'event' || e.duration >= o.#least) PerformanceObserver.#add(o, entry);
+    }
     takeRecords() { const r = this.#records; this.#records = []; return r; }
     static #add(o, entry) {
       o.#records.push(entry);
@@ -587,7 +619,7 @@
     // `known`: the entry is in the timeline already.
     static queue(entry, known = false) {
       if (!known) timeline.push(entry);
-      for (const o of [...performanceObservers]) if (o.#types.has(entryOf(entry).entryType)) PerformanceObserver.#add(o, entry);
+      for (const o of [...performanceObservers]) if (o.#types.has(entryOf(entry).entryType)) PerformanceObserver.#give(o, entry);
       return entry;
     }
   }
@@ -649,6 +681,122 @@
   }
   // Rust calls it in a task when there are new entries and a script read the entries before, or when many entries wait.
   hooks.resourceEntries = takeResources;
+
+  // The metrics of the document (Paint Timing, Largest Contentful Paint, Layout Instability, Event Timing). Rust gives the
+  // facts of each entry. An entry does not keep its nodes alive, and it gives only a node of the tree of the document.
+  let takeMetrics = () => {};
+  if (S.dom) {
+    const WeakRef = win.WeakRef, rect = ([x, y, w, h]) => new win.DOMRectReadOnly(x, y, w, h);
+    const refTo = (n) => (n === null ? null : new WeakRef(n));
+    const nodeOf = (ref) => {
+      const n = ref === null ? undefined : ref.deref();
+      return n !== undefined && $.inThisDocument(n) ? n : null;
+    };
+    // The members of a class with their names. `toJSON` has the members that are not in `hidden`.
+    const entryClass = (C, names, hidden = []) => {
+      const { factsOf } = C;
+      getters(C, names, (e, name) => { const v = factsOf(e)[names.indexOf(name)]; return hidden.includes(name) ? nodeOf(v) : v; });
+      mix(C.prototype, {
+        toJSON() {
+          const facts = factsOf(this), v = entryOf(this), out = { name: v.name, entryType: v.entryType, startTime: v.startTime, duration: v.duration };
+          names.forEach((name, i) => { if (!hidden.includes(name)) out[name] = facts[i]; });
+          return out;
+        },
+      });
+      delete C.factsOf;
+      tag(C, C.name);
+      expose(C.name, C);
+    };
+    class PerformancePaintTiming extends PerformanceEntry {
+      #facts; constructor(key, state, facts) { super(key, state); this.#facts = facts; }
+      static factsOf(e) { return e.#facts; }
+    }
+    class LargestContentfulPaint extends PerformanceEntry {
+      #facts; constructor(key, state, facts) { super(key, state); this.#facts = facts; }
+      static factsOf(e) { return e.#facts; }
+    }
+    class LayoutShift extends PerformanceEntry {
+      #facts; constructor(key, state, facts) { super(key, state); this.#facts = facts; }
+      static factsOf(e) { return e.#facts; }
+    }
+    class PerformanceEventTiming extends PerformanceEntry {
+      #facts; constructor(key, state, facts) { super(key, state); this.#facts = facts; }
+      static factsOf(e) { return e.#facts; }
+    }
+    class LayoutShiftAttribution {
+      #facts;
+      constructor(key, facts) {
+        if (key !== secret) throw new TypeError('Illegal constructor');
+        const [node, before, after] = facts;
+        this.#facts = [refTo(node), rect(before), rect(after)];
+      }
+      get node() { return nodeOf(this.#facts[0]); }
+      get previousRect() { return this.#facts[1]; }
+      get currentRect() { return this.#facts[2]; }
+      toJSON() { return { previousRect: this.#facts[1], currentRect: this.#facts[2] }; }
+    }
+    tag(LayoutShiftAttribution, 'LayoutShiftAttribution');
+    expose('LayoutShiftAttribution', LayoutShiftAttribution);
+    entryClass(PerformancePaintTiming, ['paintTime', 'presentationTime']);
+    entryClass(LargestContentfulPaint, ['renderTime', 'loadTime', 'size', 'id', 'url', 'element', 'paintTime', 'presentationTime'], ['element']);
+    entryClass(LayoutShift, ['value', 'hadRecentInput', 'lastInputTime', 'sources']);
+    entryClass(PerformanceEventTiming, ['processingStart', 'processingEnd', 'cancelable', 'target', 'interactionId'], ['target']);
+    const make = (type, state, f) => {
+      if (type === 'paint') return new PerformancePaintTiming(secret, state, f);
+      if (type === 'layout-shift') {
+        f[3] = Object.freeze(f[3].map((s) => new LayoutShiftAttribution(secret, s)));
+        return new LayoutShift(secret, state, f);
+      }
+      if (type === 'largest-contentful-paint') {
+        const [element, size, loadTime, paintTime, presentationTime, id, url] = f;
+        return new LargestContentfulPaint(secret, state, [presentationTime, loadTime, size, id, url, refTo(element), paintTime, presentationTime]);
+      }
+      return new PerformanceEventTiming(secret, state, [f[0], f[1], f[2], refTo(f[3]), f[4]]);
+    };
+    takeMetrics = () => {
+      for (const [entryType, name, startTime, duration, ...facts] of $.metricEntries()) {
+        const entry = make(entryType, { name, entryType, startTime, duration, detail: undefined }, facts);
+        const buffer = buffers[entryType];
+        if (buffer === undefined) {
+          queueEntry(entry);
+        } else {
+          if (buffer.length < 150 && (entryType !== 'event' || duration >= SLOW)) buffer.push(entry);
+          queueEntry(entry, true);
+        }
+      }
+    };
+    hooks.metricEntries = () => takeMetrics();
+
+    // The numbers of the events. The map is a copy at the time of the call.
+    const counts = () => {
+      const list = $.eventCounts(), map = new Map();
+      for (let i = 0; i + 1 < list.length; i += 2) map.set(list[i], list[i + 1]);
+      return map;
+    };
+    class EventCounts {
+      #own;
+      constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
+      get size() { this.#own; return counts().size; }
+      entries() { this.#own; return counts().entries(); }
+      keys() { this.#own; return counts().keys(); }
+      values() { this.#own; return counts().values(); }
+      get(type) { this.#own; needs(arguments, 1); return counts().get(str(type)); }
+      has(type) { this.#own; needs(arguments, 1); return counts().has(str(type)); }
+      forEach(callback, thisArg = undefined) {
+        this.#own;
+        if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+        for (const [type, n] of counts()) Reflect.apply(callback, thisArg, [n, type, this]);
+      }
+    }
+    Object.defineProperty(EventCounts.prototype, Symbol.iterator, { value: EventCounts.prototype.entries, writable: true, configurable: true });
+    tag(EventCounts, 'EventCounts');
+    expose('EventCounts', EventCounts);
+    let eventCounts;
+    mix(win.Performance.prototype, {
+      get eventCounts() { timed(this); return eventCounts = eventCounts || new EventCounts(secret); },
+      get interactionCount() { timed(this); return $.eventCounts().at(-1); },
+    });
+  }
 
   // The navigation of the document. `times` has the times that `globals.js` records, as numbers of `performance.now()`.
   // The document starts with its response, so the times before it are 0, and the page gives no number of redirects
@@ -719,6 +867,7 @@
   };
   const allEntries = () => {
     takeResources();
+    takeMetrics();
     return [...timeline].sort((a, b) => entryOf(a).startTime - entryOf(b).startTime);
   };
   const timed = (v) => { if (v !== S.performance) throw new TypeError('Illegal invocation'); };

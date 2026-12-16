@@ -1027,6 +1027,7 @@ frame_core! {
     base_seen: Option<(u64, u64, String)> = None,
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     timings: crate::resource_timing::Timings = Default::default(),
+    metrics: crate::metrics::Metrics = Default::default(),
     hidden_files: crate::resource_timing::HiddenFiles = Default::default(),
     referrer: String = String::new(),
     referrer_policy: crate::navigate::ReferrerPolicy = crate::navigate::ReferrerPolicy::StrictOriginWhenCrossOrigin,
@@ -1519,6 +1520,10 @@ pub(crate) struct Core {
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
     /// The resource entries of the performance timeline (`crate::resource_timing`).
     pub(crate) timings: crate::resource_timing::Timings,
+    /// The paints, the layout shifts, and the input of the document for the performance timeline.
+    pub(crate) metrics: crate::metrics::Metrics,
+    /// The paints that the host took.
+    pub(crate) presented: crate::metrics::Presented,
     /// The files that a sheet names that the document must not read.
     hidden_files: crate::resource_timing::HiddenFiles,
     /// The `keepalive` requests of the documents that went away, with the state of their fetches (`Core::end_fetch`).
@@ -2071,11 +2076,16 @@ impl Core {
     /// Keeps the file of an image. The pixels come when the image shows (`Pictures::show`).
     pub(crate) fn install_image(&mut self, target: &str, bytes: Vec<u8>) {
         let owner = self.image_owner();
+        let size = bytes.len();
         let info = if crate::image::sniff(&bytes).is_some() {
             self.pictures.add(bytes, target.len(), &owner).map(|(id, width, height)| ImageInfo { id: ImageId(id), width, height, ratio_only: false })
         } else {
             self.install_svg(&bytes, target.len(), &owner)
         };
+        if let Some(info) = info {
+            let now = self.now();
+            self.metrics.image(info.id.0, size, now);
+        }
         self.image_urls.insert(target, info.map_or(ImageState::Failed, ImageState::Ready));
         self.layout_dirty = true;
     }
@@ -2262,6 +2272,25 @@ impl Core {
         }
         let choice = crate::srcset::select(dom, node, &self.device())?;
         Some((resolve(&self.base_url, &choice.url), choice.density))
+    }
+
+    /// The natural size in pixels of an image of a fragment.
+    pub(crate) fn image_size(&self, id: ImageId) -> Option<(u32, u32)> {
+        self.svgs.borrow().natural(id).or_else(|| self.pictures.size(id.0))
+    }
+
+    /// The full URL of an image of a style, and the image if it is complete.
+    pub(crate) fn style_image(&self, url: &str) -> Option<(String, ImageInfo)> {
+        let url = resolve(&self.base_url, url);
+        match self.image_urls.get(&url) {
+            Some(ImageState::Ready(info)) => Some((url, *info)),
+            _ => None,
+        }
+    }
+
+    /// True if the image at `url` is of another origin, and the document must not read it.
+    pub(crate) fn is_tainted(&self, url: &str) -> bool {
+        self.tainted_images.contains(url)
     }
 
     /// `$.image('load', el)`: a script set the `src` or the `srcset` of an image. The image loads also when it is
@@ -3844,6 +3873,8 @@ impl Page {
             settings: crate::navigate::NavSettings::default(),
             fetches: HashMap::new(),
             timings: Default::default(),
+            metrics: Default::default(),
+            presented: Default::default(),
             hidden_files: Default::default(),
             kept: HashMap::new(),
             blobs: HashMap::new(),
@@ -4064,6 +4095,7 @@ impl Page {
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
         held.extend(self.file_requests.iter().filter(|r| !r.old_heap).map(|r| r.node));
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
+        held.extend(c.metrics.nodes());
         held
     }
 
@@ -4379,6 +4411,7 @@ impl Page {
         });
         self.c.older_actions = older;
         self.c.animator.forget(&gone);
+        self.c.metrics.forget(&gone);
         if let Some(n) = select {
             self.dom.set_state(n, ElementState::PICKER_OPEN, false);
         }
@@ -4695,6 +4728,7 @@ impl Page {
         core.image_urls = ImageUrls::default();
         core.image_owner = None;
         core.tainted_images.clear();
+        core.metrics = Default::default();
         // The fonts of the old document leave the host.
         core.fonts = Default::default();
         core.hosts.text.get_mut().set_faces(core.fonts.loaded());
@@ -5169,6 +5203,7 @@ impl Page {
     /// then updates style, layout, and the display list one time.
     pub fn pump(&mut self) -> Pump {
         debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
+        self.metrics_before();
         self.run_later();
         self.drag_tick();
         self.touch_tick();
@@ -5264,6 +5299,7 @@ impl Page {
             self.c.log(LogLevel::Error, format!("The images of the document {url} needed more memory than the image limit of the page. The page does not show each image."));
             self.events.push(PageEvent::OutOfMemory { url });
         }
+        let wants_paint = self.metrics_after(needs_paint);
         let text_input_changed = self.update_text_input();
         // The messages that the tasks of this call sent go to the host now.
         self.c.drive_sockets();
@@ -5283,7 +5319,7 @@ impl Page {
         });
         // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, the
         // rest of a text search, and a navigation to a `javascript:` URL that such a URL started wait for the next call.
-        let next_timer = if self.later.is_empty() && self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = if self.later.is_empty() && self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() && !wants_paint { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -5391,6 +5427,9 @@ impl Page {
     fn stage_before_update(&mut self) {
         if self.c.timings.due() {
             self.task(|vm| js::hook(vm, "resourceEntries", &[]).map(|_| ()));
+        }
+        if self.c.metrics.due() {
+            self.task(|vm| js::hook(vm, "metricEntries", &[]).map(|_| ()));
         }
         self.resource_events();
         self.advance();
@@ -5902,6 +5941,7 @@ impl Page {
             }
         }
         self.c.dirty = true;
+        self.c.metrics.changed = true;
         true
     }
 
@@ -5913,7 +5953,10 @@ impl Page {
 
     /// The display list of the last `pump`. Its coordinates are CSS pixels in the viewport. If the page has a scale
     /// (`visual_viewport`), one `PushTransform` is around all items.
+    ///
+    /// The time of this call is the time of the paint for the performance entries of the page (`PerformancePaintTiming`).
     pub fn display_list(&self) -> &DisplayList {
+        self.c.presented.take(&self.c.time);
         &self.c.list
     }
 

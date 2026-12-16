@@ -40,6 +40,7 @@ pub mod layout;
 pub mod linebreak;
 mod locks;
 mod matrix;
+mod metrics;
 mod scroll;
 pub mod microsyntax;
 pub mod navigate;

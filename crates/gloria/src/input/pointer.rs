@@ -179,7 +179,11 @@ impl Page {
     /// Dispatches an event if a listener can get it. Each move of the pointer has some events, and most pages
     /// listen to none of them. Returns true if no listener canceled the event.
     pub(crate) fn tell(&mut self, n: NodeId, event: DomEvent) -> bool {
-        !crate::js::events::hears(&self.dom, n, &event.kind) || self.dispatch_event(n, event)
+        if !crate::js::events::hears(&self.dom, n, &event.kind) {
+            self.note_unheard(n, &event);
+            return true;
+        }
+        self.dispatch_event(n, event)
     }
 
     /// Makes nodes roots of the collector until the next input event of the document.

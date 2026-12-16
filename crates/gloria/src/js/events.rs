@@ -1181,7 +1181,20 @@ pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str,
         e.trusted = true;
         e.composed |= composed;
     });
-    dispatch(vm, target, event, checkpoint)
+    dispatch_timed(vm, target, event, checkpoint)
+}
+
+/// Dispatches an event of the user agent, and records its times for the performance timeline (`crate::metrics`).
+fn dispatch_timed(vm: &mut Vm, target: Value, event: Value, checkpoint: bool) -> JsResult<bool> {
+    let (kind, start, cancelable) = with_event(vm, event, |e| (e.kind.clone(), e.time, e.cancelable));
+    let Some(index) = crate::metrics::event_index(&kind) else {
+        return dispatch(vm, target, event, checkpoint);
+    };
+    let begin = now(vm);
+    let out = dispatch(vm, target, event, checkpoint);
+    let node = NodeId::from_value(vm, target);
+    crate::metrics::note_event(vm, index, start, begin, cancelable, node);
+    out
 }
 
 /// Dispatches an event that a hook of the bindings made, as an event of the user agent.
@@ -1190,7 +1203,7 @@ pub(crate) fn fire_made(vm: &mut Vm, target: Value, event: Value, checkpoint: bo
         e.trusted = true;
         e.composed = true;
     });
-    dispatch(vm, target, event, checkpoint)
+    dispatch_timed(vm, target, event, checkpoint)
 }
 
 /// Dispatches an event that the bindings made, with the microtasks after each listener. The event is trusted. The

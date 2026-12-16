@@ -1,0 +1,43 @@
+paint first-paint 0 true true duration entryType name paintTime presentationTime startTime ; first-contentful-paint 0 true true duration entryType name paintTime presentationTime startTime
+largest first 650 first 0 true duration entryType id loadTime name paintTime presentationTime renderTime size startTime url
+types truetrue
+lists 000
+counts 36 pointerdown touchend input keydown mouseleave mouseenter drop beforeinput pointerenter dragend pointercancel compositionupdate mousedown dragleave dragover mouseup pointerover lostpointercapture mouseover gotpointercapture dblclick keyup keypress pointerup compositionstart auxclick dragstart touchstart compositionend pointerout dragenter touchcancel click contextmenu mouseout pointerleave undefinedtruetrue
+size a 1750
+size b 7650
+size 
+box 14.58 0 false x 0 0 100 100 > 0 40 100 100
+shift duration entryType hadRecentInput lastInputTime name sources startTime value currentRect previousRect DOMRectReadOnly true
+gone null
+small 
+plain 
+nested 200.00 0 false x 0 0 800 200 > 0 40 800 200
+margin 37.50 0 false x 0 0 100 100 > 80 0 100 100
+transform 
+top 37.50 0 false x 0 0 100 100 > 0 80 100 100
+hidden 
+opacity 
+grow 
+clip 6.25 0 false x 0 0 100 60 > 0 40 100 20
+out 1.04 0 false x 0 590 100 10 > 0 0 0 0
+scroll 
+kept 
+two 27.08 0 false x 0 0 100 100 > 0 40 100 100 ; y 300 0 100 100 > 300 20 100 100
+many 8.75 0 false div 0 0 30 30 > 0 40 30 30 ; div 0 30 30 30 > 0 70 30 30 ; div 0 60 30 30 > 0 100 30 30 ; div 0 90 30 30 > 0 130 30 30 ; div 0 120 30 30 > 0 160 30 30
+insert 10.16 0 false x 0 0 100 100 > 0 30 100 100
+replace 
+fixed 19.53 0 false x 0 0 100 100 > 0 50 100 100
+right 52.08 0 false x 300 0 100 100 > 400 0 100 100
+rtl 52.08 0 false x 300 0 100 100 > 400 0 100 100
+wider 
+end 
+start 29.30 0 false p 100 0 400 50 > 50 0 400 50
+text 16.67 0 false x 0 0 800 10 > 0 40 800 10
+line 7.29 0 false text 0 0 800 10 > 0 0 800 10
+svg 14.58 0 false x 0 0 100 100 > 0 40 100 100
+PerformancePaintTiming TypeError PerformanceEntry
+LargestContentfulPaint TypeError PerformanceEntry
+LayoutShift TypeError PerformanceEntry
+LayoutShiftAttribution TypeError Object
+PerformanceEventTiming TypeError PerformanceEntry
+EventCounts TypeError Object

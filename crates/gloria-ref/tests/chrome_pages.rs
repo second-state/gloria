@@ -1,6 +1,6 @@
 //! Pages whose scripts write lines about the layout and the styles. `tests/chrome/NAME.txt` has the lines of Chrome 159,
 //! and `tests/chrome/chrome.py` writes them. A page that waits for frames needs real time in Chrome and the steps of the
-//! clock here: `anchor-2.txt` comes from Chrome without a virtual time.
+//! clock here: `anchor-2.txt` and `metrics.txt` come from Chrome without a virtual time.
 //!
 //! The text has the font "Gloria Blocks": `A` and `B` are 1 em wide, a space is 0.5 em wide, and a line is 1 em high.
 
@@ -22,6 +22,7 @@ fn lines_of(path: &Path) -> String {
         }
         clock.advance(20.0);
         page.pump();
+        page.display_list();
     }
     page.check_incremental().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     page.eval("document.getElementById('out').textContent").unwrap_or_else(|e| panic!("{}: {e}", path.display()))

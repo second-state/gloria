@@ -63,10 +63,9 @@ missing Navigation NavigateEvent NavigationActivation NavigationCurrentEntryChan
 - html.b activeViewTransition
 - svg.desc activeViewTransition
 
-# The performance timeline has the marks, the measures, the navigation, and the resources only. A page that observes another type gets no entry.
-missing PerformancePaintTiming LargestContentfulPaint LayoutShift LayoutShiftAttribution PerformanceEventTiming EventCounts PerformanceLongTaskTiming TaskAttributionTiming PerformanceLongAnimationFrameTiming PerformanceScriptTiming
+# The performance timeline has the marks, the measures, the navigation, the resources, the paints, the layout shifts, and the events. A page that observes another type gets no entry.
+missing PerformanceLongTaskTiming TaskAttributionTiming PerformanceLongAnimationFrameTiming PerformanceScriptTiming
 missing PerformanceElementTiming PerformanceServerTiming PerformanceSoftNavigation PerformanceTimingConfidence InteractionContentfulPaint VisibilityStateEntry NotRestoredReason*
-- Performance eventCounts interactionCount
 - PerformanceEntry navigationId
 - PerformanceNavigationTiming activationStart confidence criticalCHRestart notRestoredReasons
 - PerformanceResourceTiming contentEncoding finalResponseHeadersStart firstInterimResponseStart serverTiming workerCacheLookupStart workerFinalRouterSource workerFinalSourceType workerMatchedRouterSource workerMatchedSourceType workerRouterEvaluationStart

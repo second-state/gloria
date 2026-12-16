@@ -6676,6 +6676,56 @@ interfaces are in `js/common.js`. The tests are `crates/gloria/tests/resource_ti
 - The connection of an `EventSource` gets its entry at its end. `serverTiming`, `contentEncoding`, `workerStart` with a value, and the
   entries of `WebSocket` (it has none in the standard) are not there.
 
+### The metrics of a page
+
+The performance timeline of a document has the entries that a library for page metrics reads: `paint` (Paint Timing),
+`largest-contentful-paint`, `layout-shift` (Layout Instability), `event`, and `first-input` (Event Timing). The module is
+`crates/gloria/src/metrics.rs`, the native functions are in `js/timing.rs`, and the interfaces, the observers, and the buffers are in
+`js/common.js`. The tests are `crates/gloria/tests/page_metrics.rs` and `metrics.html` of `crates/gloria-ref/tests/chrome`.
+
+**The time of a paint.** `pump` makes the display list, and `paintTime` is the end of that work. `presentationTime` is the
+time at which the host took the list (`Page::display_list`). The next `pump` makes the entries. If an observer waits for them,
+`Pump::next_timer` is the current time one time, so that the next `pump` comes soon. If the host does not take a list, the facts of
+the next paint replace the facts of that list.
+
+**The cost.** `Core::measure_paint` walks the fragment tree of a document after a paint, and only for one of three reasons:
+
+1. The document did not have its first content.
+2. The search for the largest content is not at its end. It ends at the first press, the first key, or the first scroll of the user.
+   Without a new layout, a new style, or a new image, there is no walk.
+3. An observer wants the layout shifts.
+
+**The entries.**
+
+- `first-paint`: a background, a border, a shadow, or a content shows. `first-contentful-paint`: a text, an image, an `svg` element, or a canvas
+  with a bitmap shows. The content of a frame belongs to the frame.
+- `largest-contentful-paint`: the candidates are the text of each block container and each image (`img`, `poster`, `input type=image`, and a
+  background). The size is what shows in the viewport, and an image has at most its natural size. An image that covers the
+  viewport and an image with less than 0.05 bits for each pixel are not candidates. Each candidate counts one time.
+- `layout-shift`: the page compares the start corner of each box and of each text with the last paint that the host took. A
+  move of less than 3 pixels, a transform, a scroll, and a box without a look and without children do not count. The value is the area
+  of the old and the new rectangles in the viewport times the largest distance. `sources` has the five largest moves.
+- `event`: an event of the user in the list `metrics::EVENTS`. Its duration ends at the next paint, with a step of 8 ms. The press of a pointer, its
+  release, and its `click` are one interaction with one `interactionId`, and a key is one. `first-input` is the first event of an
+  interaction. `performance.eventCounts` and `performance.interactionCount` count all of them.
+
+**What a script learns.** The entries of a document are in the `Core` of its frame, so a document gets no entry of another
+document. An entry gives a node only while it is in the tree of the document, and not in a shadow tree. The paint time of an image that the
+document must not read has a step of 4 ms.
+
+**The limits.** 150 entries of each type wait in Rust, and 150 entries of `event`, `layout-shift`, and `largest-contentful-paint` stay
+for an observer with `buffered: true`. The places of the boxes count in the layout limit. The search for the largest content ends after
+10000 images.
+
+**The differences from Chrome:**
+
+- The page finds layout shifts only while an observer of `layout-shift` exists. An entry from before it is not in the buffer. The new
+  observer compares the next paint with the boxes of now.
+- The text in a text control and in a `select` is content, but it is no candidate for the largest content.
+- `longtask` and `long-animation-frame` are not there. A task of the page is one part of the work of the thread of the host, so the page
+  cannot measure the time in which that thread is busy. `PerformanceObserver.supportedEntryTypes` does not name them.
+- `element`, `visibility-state`, and `navigationId` are not there.
+
 ### WebSocket and EventSource
 
 `WebSocket` (WebSockets Standard, RFC 6455) and `EventSource` (HTML Standard, "Server-sent events") are done for
@@ -7472,7 +7522,7 @@ members: the results, the errors, and the order of the events.
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
-| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `navigation`, `mediaDevices`, `credentials`, `share` |
+| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `navigation`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix` (in a document also `WebKitCSSMatrix`), `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
