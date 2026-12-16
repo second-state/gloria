@@ -180,11 +180,16 @@ fn shadow_active(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(nv(focus.filter(|f| vm.root_of(*f) == root)))
 }
 
+/// True if the layout of the current document has the tree of `root`. The root can be in the document of a frame.
+fn in_layout(vm: &Vm, root: NodeId) -> bool {
+    vm.is_connected(root) && vm.document_of(root) == vm.document()
+}
+
 /// `$.shadowHit(root, x, y)`: the element at a point of the viewport as the shadow tree sees it, or `null`.
 fn shadow_hit(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let root = node_arg(vm, arg(args, 0))?;
     let (x, y) = (vm.to_number(arg(args, 1))? as f32, vm.to_number(arg(args, 2))? as f32);
-    if core(vm).is_none() || !vm.is_connected(root) {
+    if core(vm).is_none() || !in_layout(vm, root) {
         return Ok(Value::NULL);
     }
     let hit = with_core(vm, |vm, c| {
@@ -205,7 +210,7 @@ fn hit_list(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let root = node_arg(vm, arg(args, 0))?;
     let (x, y) = (vm.to_number(arg(args, 1))? as f32, vm.to_number(arg(args, 2))? as f32);
     let mut out = Vec::new();
-    if vm.is_connected(root) {
+    if in_layout(vm, root) {
         let found = with_core(vm, |vm, c| {
             c.update_layout(vm);
             c.hit_steps.set(0);

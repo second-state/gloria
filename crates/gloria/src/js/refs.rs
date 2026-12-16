@@ -46,7 +46,11 @@ fn root(vm: &mut Vm, n: NodeId) -> JsResult<NodeId> {
 fn by_id(vm: &mut Vm, el: NodeId, ids: &[&str]) -> JsResult<Vec<NodeId>> {
     let root = root(vm, el)?;
     if ids.len() <= 2 && vm.document_of(el) == root {
-        return Ok(ids.iter().filter_map(|id| vm.element_by_id(root, id)).collect());
+        let mut out = Vec::new();
+        for id in ids {
+            out.extend(crate::dom::id_element(vm, root, id)?);
+        }
+        return Ok(out);
     }
     let mut first: HashMap<&str, Option<NodeId>> = ids.iter().map(|id| (*id, None)).collect();
     let mut steps = ids.len() as u64;

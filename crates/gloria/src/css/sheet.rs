@@ -611,21 +611,24 @@ impl Stylesheet {
     pub(crate) fn each_url(&self, f: &mut dyn FnMut(Option<&str>)) {
         use crate::css::properties::{Decl, PValue};
         self.font_faces.iter().flat_map(|face| &face.sources).for_each(|s| f(Some(&s.url)));
+        // The initial value is absolute: it names its file also in `var()` of another sheet.
+        self.properties.iter().filter_map(|p| p.registration.initial.as_deref()).filter(|t| can_have_url(t)).for_each(|_| f(None));
         let frames = self.keyframes.iter().flat_map(|k| &k.frames).map(|f| &f.declarations);
         let rules = self.rules.iter().map(|r| &*r.declarations).chain(self.position_tries.iter().map(|r| &r.declarations));
         for d in rules.chain(frames).flatten() {
             match &d.decl {
                 Decl::Longhand(_, PValue::Value(v)) => v.image_urls(&mut |url| f(Some(url))),
-                Decl::Custom(_, text) | Decl::WithVar(_, text, _) => {
-                    let text = text.to_ascii_lowercase();
-                    if text.contains("url(") || text.contains("image-set(") || text.contains('\\') {
-                        f(None);
-                    }
-                }
+                Decl::Custom(_, text) | Decl::WithVar(_, text, _) if can_have_url(text) => f(None),
                 _ => {}
             }
         }
     }
+}
+
+/// True if a text of CSS can have a URL. An escape can hide the name of a function.
+fn can_have_url(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("url(") || text.contains("image-set(") || text.contains('\\')
 }
 
 /// The parser of a block that has only declarations: the `style` attribute and a keyframe.

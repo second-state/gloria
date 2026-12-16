@@ -206,6 +206,8 @@ struct Parser {
     end: usize,
     depth: usize,
     prefixes: Vec<String>,
+    /// The index of each prefix in `prefixes`.
+    places: std::collections::HashMap<String, usize>,
     /// For each open predicate: it calls `position()`, and it calls `last()`.
     reads: Vec<(bool, bool)>,
 }
@@ -217,7 +219,7 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, Error> {
     let tokens = tokens(text)?;
     // Each token makes at most one expression, one step, and one predicate.
     let bytes = text.len() + tokens.len() * (std::mem::size_of::<Expr>() + std::mem::size_of::<Step>());
-    let mut p = Parser { tokens, at: 0, end: text.len(), depth: 0, prefixes: Vec::new(), reads: vec![(false, false)] };
+    let mut p = Parser { tokens, at: 0, end: text.len(), depth: 0, prefixes: Vec::new(), places: Default::default(), reads: vec![(false, false)] };
     let expr = p.expr()?;
     if p.at < p.tokens.len() {
         return Err(p.error());
@@ -362,10 +364,12 @@ impl Parser {
         let test = match token {
             Token::Name(prefix, local) => {
                 let prefix = prefix.map(|p| {
-                    self.prefixes.iter().position(|q| *q == p).unwrap_or_else(|| {
+                    let next = self.prefixes.len();
+                    let place = *self.places.entry(p.clone()).or_insert(next);
+                    if place == next {
                         self.prefixes.push(p);
-                        self.prefixes.len() - 1
-                    })
+                    }
+                    place
                 });
                 Test::Name { prefix, local }
             }

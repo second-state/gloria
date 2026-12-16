@@ -228,11 +228,16 @@ impl Page {
 
     /// The border box of an element in the viewport of the page. The element can be in the document of a frame.
     fn rect_in_page(&mut self, node: NodeId) -> Option<Rect> {
+        // A listener that changed the page before the call left no current layout.
+        self.update_layout();
         let mut rect = self.box_of(node)?.rect;
         let mut id = self.frame;
         while id != 0 {
             let (element, parent) = self.c.frames.iter().find(|f| f.id == id).map(|f| (f.element, f.parent))?;
-            let origin = self.in_frame(parent, |page| page.box_of(element).map(|g| g.content()))??;
+            let origin = self.in_frame(parent, |page| {
+                page.update_layout();
+                page.box_of(element).map(|g| g.content())
+            })??;
             rect = rect.translate(origin.x, origin.y);
             id = parent;
         }
@@ -269,8 +274,12 @@ impl Page {
     /// `showPicker()` of an `input` or a `select` element. The native function made the checks and used the action of the
     /// user (`js::window::show_picker`).
     pub(crate) fn show_picker(&mut self, n: NodeId) {
+        self.update_layout();
         if let Some(kind) = self.picker_of(n) {
-            self.open_picker(n, kind);
+            // The script can change the type of the control after the checks.
+            if matches!(kind, PickerKind::Files { .. } | PickerKind::Color) || !crate::frames::foreign_core(&self.dom, &self.c) {
+                self.open_picker(n, kind);
+            }
         } else if self.dom.is_html(n, "select") && !forms::is_disabled(&self.dom, n) && self.box_of(n).is_some() && !super::controls::is_list_box(self, n) {
             self.open_popup(n);
         }

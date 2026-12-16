@@ -4200,15 +4200,16 @@ impl Page {
     }
 
     fn dispatch_at(&mut self, target: Option<NodeId>, event: DomEvent) -> bool {
-        if let Some(n) = target {
-            self.dom.document_data_mut().pinned.push(n);
-        }
-        self.task(move |vm| {
-            let target = target.map_or(Value::obj(vm.realm.global), NodeId::value);
-            let init = event.init(vm);
-            js::events::fire_with(vm, target, event.interface, &event.kind, init, true)
+        // The caller reads the target after the event. A listener can remove the target, and the actions of the listener
+        // run before this function returns.
+        self.holding(target.as_slice(), |page| {
+            page.task(move |vm| {
+                let target = target.map_or(Value::obj(vm.realm.global), NodeId::value);
+                let init = event.init(vm);
+                js::events::fire_with(vm, target, event.interface, &event.kind, init, true)
+            })
+            .unwrap_or(true)
         })
-        .unwrap_or(true)
     }
 
     /// Dispatches a `click` event at an element, as a key or a label does. The activation behavior runs after it.

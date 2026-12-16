@@ -54,7 +54,9 @@ fn xpath_eval(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let Some(parsed) = vm.host_data::<Expression>(arg(args, 0)).map(|e| e.0.clone()) else { return vm.type_err("Illegal invocation") };
     let mut namespaces = Vec::new();
     for v in vm.array_elems(arg(args, 1)) {
-        namespaces.push(string(vm, v)?);
+        let text = string(vm, v)?;
+        vm.tick(text.len() as u64 / super::BYTES_PER_STEP)?;
+        namespaces.push(html5ever::Namespace::from(text));
     }
     let target = arg(args, 2);
     let item = match attr_data(vm, target).map(|a| (a.element(vm), a.ns().to_string(), a.local().to_string())) {

@@ -80,8 +80,10 @@ fn bare(url: &str) -> &str {
     url.split('#').next().unwrap_or("")
 }
 
-fn values<'a>(headers: &'a [(String, String)], name: &'a str) -> impl Iterator<Item = &'a str> {
-    headers.iter().filter(move |(n, _)| n.eq_ignore_ascii_case(name)).flat_map(|(_, v)| v.split(',')).map(crate::ascii::trim_http)
+/// Fetch Standard, "get, decode, and split": the values of a header that is a list. A quoted string is in one value.
+fn values(headers: &[(String, String)], name: &str) -> Vec<String> {
+    let lines: Vec<&str> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| &**v).collect();
+    crate::net::http::combine_header_values(&lines).map_or_else(Vec::new, |v| crate::net::http::split_header_value(&v))
 }
 
 impl Record {
@@ -139,11 +141,12 @@ impl Record {
         }
         let origin = if self.tainted { "null".to_string() } else { self.origin.serialize() };
         if self.foreign {
-            self.allowed &= values(headers, "timing-allow-origin").any(|v| v == "*" || v == origin);
+            self.allowed &= values(headers, "timing-allow-origin").iter().any(|v| v == "*" || *v == origin);
             if let Some(credentials) = self.cors {
-                let mut allowed = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, v)| crate::ascii::trim_http(v));
-                let ok = allowed.next().is_some_and(|v| v == origin || (v == "*" && !credentials));
-                self.refused |= !ok || (credentials && !values(headers, "access-control-allow-credentials").any(|v| v == "true"));
+                // Two headers are one value that is no origin.
+                let allowed: Vec<&str> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, v)| crate::ascii::trim_http(v)).collect();
+                let ok = matches!(allowed[..], [v] if v == origin || (v == "*" && !credentials));
+                self.refused |= !ok || (credentials && !values(headers, "access-control-allow-credentials").iter().any(|v| v == "true"));
             }
         }
         self.response_start = now;
@@ -151,8 +154,8 @@ impl Record {
         self.cache = cache;
         let types: Vec<&str> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| &**v).collect();
         self.content_type = crate::net::http::extract_mime_type(&types).map(|m| m.essence().to_string()).unwrap_or_default();
-        let coded = values(headers, "content-encoding").any(|v| !v.is_empty() && !v.eq_ignore_ascii_case("identity"));
-        self.encoded = values(headers, "content-length").next().filter(|_| coded).and_then(|v| v.parse().ok());
+        let coded = values(headers, "content-encoding").iter().any(|v| !v.is_empty() && !v.eq_ignore_ascii_case("identity"));
+        self.encoded = values(headers, "content-length").first().filter(|_| coded).and_then(|v| v.parse().ok());
     }
 
     pub(crate) fn data(&mut self, bytes: usize) {

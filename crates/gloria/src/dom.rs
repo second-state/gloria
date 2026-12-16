@@ -451,6 +451,26 @@ pub(crate) fn id_count(vm: &Vm, doc: NodeId, id: &str) -> usize {
     }
 }
 
+/// `DomTree::element_by_id`, with the walk through the tree counted as steps of the task. Only a document has a table, and
+/// the table does not know the first one of two elements with the same id.
+pub(crate) fn id_element(vm: &mut Vm, root: NodeId, id: &str) -> gloria_js::JsResult<Option<NodeId>> {
+    if matches!(node(vm, root).data, NodeData::Document(_)) && id_count(vm, root, id) < 2 {
+        return Ok(vm.element_by_id(root, id));
+    }
+    let (mut found, mut steps) = (None, 1);
+    let mut cur = vm.first_child(root);
+    while let Some(n) = cur {
+        steps += 1;
+        if vm.element(n).is_some_and(|e| e.id() == Some(id)) {
+            found = cur;
+            break;
+        }
+        cur = vm.next_in_tree(root, n, false);
+    }
+    vm.tick(steps)?;
+    Ok(found)
+}
+
 /// True if an element of the tree of a document has a `form` attribute: its form owner can be a form that is not
 /// its ancestor.
 pub(crate) fn has_form_refs(vm: &Vm, doc: NodeId) -> bool {

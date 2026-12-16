@@ -6,6 +6,7 @@
 use super::*;
 use crate::dom::{DomTree, NodeId, NodeKind};
 use gloria_js::{JsResult, Vm};
+use html5ever::Namespace;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
@@ -46,8 +47,9 @@ pub(crate) struct Context {
 
 pub(crate) struct Eval<'a> {
     pub vm: &'a mut Vm,
-    /// The namespaces of the prefixes of the expression ("" is no namespace).
-    pub namespaces: &'a [String],
+    /// The namespaces of the prefixes of the expression ("" is no namespace). The comparison of two `Namespace` values
+    /// does not read their texts, which have no limit.
+    pub namespaces: &'a [Namespace],
     work: u64,
     /// The bytes of the texts and of the node lists that are in memory now. An expression that gives no text and no
     /// node set sets the count back to the value at its start.
@@ -63,11 +65,13 @@ struct Nodes {
     /// For `preceding`: the ancestor of the start whose siblings the walk visits.
     edge: NodeId,
     done: bool,
+    /// The nodes that the walk passed on its way to the next one. `Eval::next` counts them.
+    passed: u64,
 }
 
 impl Nodes {
     fn new(axis: Axis, start: Item) -> Nodes {
-        Nodes { axis, start, last: None, edge: start.node, done: false }
+        Nodes { axis, start, last: None, edge: start.node, done: false, passed: 0 }
     }
 
     fn next(&mut self, vm: &Vm) -> Option<Item> {
@@ -103,15 +107,16 @@ impl Nodes {
             (Axis::Following, None) if is_attr => {
                 // The nodes after an attribute start with the children of its element.
                 let first = vm.first_child(start.node);
-                node(first.or_else(|| next_after(vm, start.node)))
+                node(first.or_else(|| next_after(vm, start.node, &mut self.passed)))
             }
-            (Axis::Following, None) => node(next_after(vm, start.node)),
-            (Axis::Following, Some(last)) => node(vm.first_child(last.node).or_else(|| next_after(vm, last.node))),
+            (Axis::Following, None) => node(next_after(vm, start.node, &mut self.passed)),
+            (Axis::Following, Some(last)) => node(vm.first_child(last.node).or_else(|| next_after(vm, last.node, &mut self.passed))),
             (Axis::Preceding, last) => {
                 let mut cur = last.map_or(start.node, |l| l.node);
                 loop {
                     if let Some(mut n) = vm.prev_sibling(cur) {
                         while let Some(c) = vm.last_child(n) {
+                            self.passed += 1;
                             n = c;
                         }
                         return Some(Item::node(n));
@@ -121,6 +126,7 @@ impl Nodes {
                         return Some(Item::node(parent));
                     }
                     // An ancestor is not in the axis.
+                    self.passed += 1;
                     self.edge = parent;
                     cur = parent;
                 }
@@ -138,12 +144,13 @@ impl Nodes {
 }
 
 /// The next node in document order that is not below `n`.
-fn next_after(vm: &Vm, n: NodeId) -> Option<NodeId> {
+fn next_after(vm: &Vm, n: NodeId, passed: &mut u64) -> Option<NodeId> {
     let mut cur = n;
     loop {
         if let Some(s) = vm.next_sibling(cur) {
             return Some(s);
         }
+        *passed += 1;
         cur = vm.parent(cur)?;
     }
 }
@@ -184,7 +191,7 @@ fn round(n: f64) -> f64 {
 }
 
 impl<'a> Eval<'a> {
-    pub(crate) fn new(vm: &'a mut Vm, namespaces: &'a [String]) -> Eval<'a> {
+    pub(crate) fn new(vm: &'a mut Vm, namespaces: &'a [Namespace]) -> Eval<'a> {
         Eval { vm, namespaces, work: 0, held: 0 }
     }
 
@@ -206,11 +213,25 @@ impl<'a> Eval<'a> {
     fn hold(&mut self, bytes: usize) -> JsResult<()> {
         self.held += bytes;
         self.work(bytes as u64 / crate::js::BYTES_PER_STEP)?;
-        if bytes >= 4096 { self.vm.heap_room(self.held, "The XPath expression needs too much memory") } else { Ok(()) }
+        self.room()
+    }
+
+    /// The memory of the evaluation must fit below the heap limit. Many small texts and lists need much memory too.
+    fn room(&mut self) -> JsResult<()> {
+        self.vm.heap_room(self.held, "The XPath expression needs too much memory")
+    }
+
+    /// The next node of an axis. Each node on the way is a step.
+    fn next(&mut self, nodes: &mut Nodes) -> JsResult<Option<Item>> {
+        let item = nodes.next(self.vm);
+        self.work(1 + std::mem::take(&mut nodes.passed))?;
+        Ok(item)
     }
 
     pub(crate) fn eval(&mut self, e: &Expr, cx: Context) -> JsResult<Val> {
         self.vm.check_stack()?;
+        // A long expression has many operators and long texts, and a predicate evaluates it for each node.
+        self.work(1 + if let Expr::String(s) = e { s.len() as u64 / crate::js::BYTES_PER_STEP } else { 0 })?;
         let held = self.held;
         let v = self.value(e, cx)?;
         self.held = held
@@ -219,6 +240,9 @@ impl<'a> Eval<'a> {
                 Val::String(s) => s.len(),
                 _ => 0,
             };
+        if self.held > held {
+            self.room()?;
+        }
         Ok(v)
     }
 
@@ -283,6 +307,7 @@ impl<'a> Eval<'a> {
         let held = self.held;
         let v = if let Expr::Path { from, root, steps } = e {
             self.vm.check_stack()?;
+            self.work(1)?;
             !self.path(from.as_deref(), *root, steps, cx, true)?.is_empty()
         } else {
             truth(&self.eval(e, cx)?)
@@ -353,16 +378,20 @@ impl<'a> Eval<'a> {
         let sorted = !many
             || match step.axis {
                 Axis::Same | Axis::Attribute | Axis::Namespace => true,
-                Axis::Descendant | Axis::DescendantOrSelf => below,
+                Axis::Descendant => below,
+                // An attribute gives itself, and the nodes below its element can be in the list before it.
+                Axis::DescendantOrSelf => below && from.iter().all(|i| i.attr == 0),
                 Axis::Parent => from.iter().all(|i| i.attr > 0),
                 Axis::Child => self.is_flat(&from)?,
                 _ => false,
             };
         let mut out = Vec::new();
+        // The node test can read each byte of the name for each node.
+        let test_work = if let Test::Name { local: Some(l), .. } = &step.test { l.len() as u64 / crate::js::BYTES_PER_STEP } else { 0 };
         // The items that `held` has, and the length of the list that asks for the removal of the double entries.
         let (mut counted_out, mut most) = (0usize, 4 * LIST_PART);
         for &start in &from {
-            if below {
+            if below && start.attr == 0 {
                 // A context node in the subtree of the one before it gives no other node.
                 if let Some(c) = covered {
                     if self.contains(c, start)? {
@@ -385,8 +414,8 @@ impl<'a> Eval<'a> {
             if step.predicates.iter().any(|p| p.last) {
                 let held = self.held;
                 let (mut list, mut counted) = (Vec::new(), 0);
-                while let Some(item) = nodes.next(self.vm) {
-                    self.work(1)?;
+                while let Some(item) = self.next(&mut nodes)? {
+                    self.work(test_work)?;
                     if self.matches(item, step) {
                         list.push(item);
                         self.grow(list.len(), &mut counted)?;
@@ -401,9 +430,10 @@ impl<'a> Eval<'a> {
                 continue;
             }
             // The position of the last node for each predicate.
+            self.work(step.predicates.len() as u64 / 8)?;
             let mut positions = vec![0; step.predicates.len()];
-            'walk: while let Some(item) = nodes.next(self.vm) {
-                self.work(1)?;
+            'walk: while let Some(item) = self.next(&mut nodes)? {
+                self.work(test_work)?;
                 if stops && !visited.insert(item) {
                     break;
                 }
@@ -471,6 +501,7 @@ impl<'a> Eval<'a> {
 
     fn accepts(&mut self, p: &Predicate, cx: Context) -> JsResult<bool> {
         if let Some(index) = p.index {
+            self.work(1)?;
             return Ok(cx.position as f64 == index);
         }
         if p.expr.kind() == Type::Number {
@@ -480,9 +511,9 @@ impl<'a> Eval<'a> {
         self.test(&p.expr, cx)
     }
 
-    /// The node test of a step. The names of HTML elements and of their attributes in an HTML document match without
-    /// the case of ASCII letters, and a name without a prefix is the name of such an element (HTML Standard,
-    /// "Interactions with XPath and XSLT"; Chrome does the same for the attributes).
+    /// The node test of a step. In an HTML document, a name without a prefix is the name of an HTML element (HTML Standard,
+    /// "Interactions with XPath and XSLT"), and the names of HTML elements match without the case of ASCII letters. The name
+    /// of an attribute of such an element matches in lower case, as `getAttribute` reads it. Chrome has the same rules.
     fn matches(&self, item: Item, step: &Step) -> bool {
         let vm = &*self.vm;
         let Test::Name { prefix, local } = &step.test else {
@@ -497,23 +528,33 @@ impl<'a> Eval<'a> {
             };
         };
         let Some(e) = vm.element(item.node) else { return false };
-        let prefix = prefix.map(|i| self.namespaces.get(i).map_or("", |s| &**s));
-        let in_html = || e.name.ns == html5ever::ns!(html) && vm.doc_data(vm.document_of(item.node)).html;
-        let same_name = |name: &str, wanted: &str| name == wanted || (name.eq_ignore_ascii_case(wanted) && in_html());
+        // `None`: the test has no prefix.
+        let wanted = prefix.map(|i| self.namespaces.get(i).cloned().unwrap_or_default());
+        let in_html = || vm.doc_data(vm.document_of(item.node)).html;
+        let html = e.name.ns == html5ever::ns!(html);
         if step.axis == Axis::Attribute {
             let Some(a) = e.attrs.get((item.attr as usize).wrapping_sub(1)) else { return false };
-            return match local {
-                None => prefix.is_none_or(|p| *p == *a.name.ns),
-                Some(l) => *a.name.ns == *prefix.unwrap_or("") && same_name(&a.name.local, l),
+            let Some(l) = local else { return wanted.is_none_or(|ns| ns == a.name.ns) };
+            let name: &str = &a.name.local;
+            return match wanted {
+                Some(ns) => ns == a.name.ns && name == l,
+                None if !a.name.ns.is_empty() || !name.eq_ignore_ascii_case(l) => false,
+                None if html && in_html() => !name.bytes().any(|b| b.is_ascii_uppercase()),
+                None => name == l,
             };
         }
         if item.attr > 0 {
             return false;
         }
-        match (local, prefix) {
-            (None, p) => p.is_none_or(|p| *p == *e.name.ns),
-            (Some(l), Some(p)) => *p == *e.name.ns && same_name(&e.name.local, l),
-            (Some(l), None) => same_name(&e.name.local, l) && (e.name.ns.is_empty() || in_html()),
+        let Some(l) = local else { return wanted.is_none_or(|ns| ns == e.name.ns) };
+        let name: &str = &e.name.local;
+        if !name.eq_ignore_ascii_case(l) {
+            return false;
+        }
+        match wanted {
+            Some(ns) => ns == e.name.ns && (name == l || (html && in_html())),
+            None if html => in_html(),
+            None => e.name.ns.is_empty() && name == l && !in_html(),
         }
     }
 
@@ -980,7 +1021,7 @@ impl<'a> Eval<'a> {
             } else {
                 for id in ids {
                     self.work(1)?;
-                    out.extend(self.vm.element_by_id(root, id).map(Item::node));
+                    out.extend(crate::dom::id_element(self.vm, root, id)?.map(Item::node));
                 }
             }
         }
@@ -992,7 +1033,8 @@ impl<'a> Eval<'a> {
     fn in_language(&mut self, node: NodeId, wanted: &str) -> JsResult<bool> {
         let mut cur = Some(node);
         while let Some(n) = cur {
-            self.work(1)?;
+            // The search for the attribute reads the list of the attributes.
+            self.work(1 + self.vm.element(n).map_or(0, |e| e.attrs.len() as u64 / 4))?;
             let lang = self.vm.element(n).and_then(|e| e.attr_ns("http://www.w3.org/XML/1998/namespace", "lang"));
             if let Some(lang) = lang {
                 let start = lang.get(..wanted.len()).is_some_and(|s| s.eq_ignore_ascii_case(wanted));

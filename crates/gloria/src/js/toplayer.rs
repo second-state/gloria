@@ -97,7 +97,7 @@ fn element_by_id(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     }
     super::node::count_ancestors(vm, el)?;
     let root = vm.root_of(el);
-    Ok(nv(vm.element_by_id(root, &id)))
+    Ok(nv(crate::dom::id_element(vm, root, &id)?))
 }
 
 /// The element with the focus.
