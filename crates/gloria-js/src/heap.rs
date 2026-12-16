@@ -901,6 +901,41 @@ pub struct Heap {
     char_strs: Vec<Value>,
 }
 
+/// The bytes of a heap by part (`Heap::parts`). `docs/performance.md` has the table for a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeapParts {
+    /// The source text of the compilations.
+    pub source: usize,
+    /// The instructions.
+    pub code: usize,
+    /// The cells of the inline caches.
+    pub caches: usize,
+    /// The numbers, the regular expressions, the lists of inner functions and of upvalues.
+    pub constants: usize,
+    /// The position tables.
+    pub positions: usize,
+    /// The `FunctionProto` records.
+    pub functions: usize,
+    /// The number of compiled functions.
+    pub function_count: usize,
+    /// The slots of the function objects, their property values, and their lists of variables.
+    pub function_objects: usize,
+    /// The slots of the other objects, their property values, and the memory of their kinds.
+    pub other_objects: usize,
+    /// The tables of the dictionary shapes.
+    pub dictionaries: usize,
+    /// The shapes, with their lookup tables.
+    pub shapes: usize,
+    /// The slots and the text of the strings, and the slots of the symbols, of the BigInts, and of the boxes.
+    pub strings_and_cells: usize,
+    /// The table of the interned names.
+    pub names: usize,
+    /// The slots of the blocks that have no item, and the other memory.
+    pub rest: usize,
+    /// The count of the heap (`Heap::bytes`): the sum of the parts.
+    pub total: usize,
+}
+
 /// A collection becomes due after this allocated amount. An object counts as 2, a box counts as 1.
 pub const GC_THRESHOLD: usize = 200_000;
 
@@ -2413,6 +2448,58 @@ impl Heap {
         self.tune();
         self.gc_count += 1;
         (freed, tracer.realms_seen)
+    }
+
+    /// The bytes of the heap by part. It is for measurements: it reads each item. Code that only a suspended
+    /// run holds is in `rest`.
+    pub fn parts(&self) -> HeapParts {
+        use crate::bytecode::{FunctionProto, Instr};
+        use std::mem::size_of;
+        let mut p = HeapParts { total: self.bytes.get(), ..HeapParts::default() };
+        let mut work: Vec<Rc<FunctionProto>> = Vec::new();
+        for i in 0..self.objects.len as u32 {
+            let Some(o) = self.objects.slot(i) else { continue };
+            let bytes = Arena::<Object>::SLOT + o.slots.capacity() * 8 + o.private.capacity() * size_of::<(SymId, PrivateElement)>() + kind_bytes(&o.kind);
+            match &o.kind {
+                ObjectKind::Closure(c) => {
+                    work.push(c.proto.clone());
+                    p.function_objects += bytes;
+                }
+                ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => p.function_objects += bytes,
+                _ => p.other_objects += bytes,
+            }
+            p.dictionaries += self.shape(o.shape).dict.as_ref().map_or(0, |d| d.bytes());
+        }
+        let (mut seen, mut sources) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        while let Some(f) = work.pop() {
+            if !seen.insert(f.id) {
+                continue;
+            }
+            if sources.insert(Rc::as_ptr(&f.origin)) {
+                p.source += f.source.len();
+            }
+            let (code, caches) = (f.code.capacity() * size_of::<Instr>(), f.caches.len() * size_of::<crate::ic::IcEntry>());
+            p.code += code;
+            p.caches += caches;
+            p.positions += f.positions.len();
+            p.functions += size_of::<FunctionProto>();
+            p.constants += f.bytes - code - caches - f.positions.len() - size_of::<FunctionProto>();
+            p.function_count += 1;
+            work.extend(f.protos.iter().cloned());
+        }
+        for (s, info) in self.shapes.iter().zip(&self.shape_info) {
+            if info & SHAPE_FREE == 0 {
+                p.shapes += shape_bytes(s);
+            }
+        }
+        for i in 0..self.strings.len as u32 {
+            p.strings_and_cells += self.strings.slot(i).map_or(0, |s| Arena::<JsString>::SLOT + string_bytes(s));
+        }
+        p.strings_and_cells += self.cells.live() * Arena::<Value>::SLOT + self.symbols.live() * Arena::<SymbolData>::SLOT + self.bigints.live() * Arena::<Rc<BigInt>>::SLOT;
+        p.names = self.atom_strs.len() * ATOM_BYTES;
+        let sum = p.source + p.code + p.caches + p.constants + p.positions + p.functions + p.function_objects + p.other_objects + p.dictionaries + p.shapes + p.strings_and_cells + p.names;
+        p.rest = p.total.saturating_sub(sum);
+        p
     }
 
     /// Whether the mark phase reached this value. A value that is not in the heap is always live.
