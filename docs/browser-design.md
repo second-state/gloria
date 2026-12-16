@@ -5982,7 +5982,12 @@ logs of Chrome 159. The tests are `crates/gloria/tests/popover.rs` and `tests/di
 
 **The list.** Each document has a list of the elements of its top layer: the modal dialogs and the popovers that show
 (`auto`, `hint`, `manual`). A hint popover whose parent is an auto popover is in the list of the auto popovers. An
-element that goes out of the tree leaves the list without events, and the popovers over it leave it too.
+element that goes out of the tree leaves the list without events, and the popovers over it leave it too. A popover that
+a listener shows while another popover hides goes away too, as in Chrome. A script controls the length of the list, so
+an operation for one element does not read the full list (`toplayer::Ordered`); a list for the bindings counts as steps.
+
+**The source.** `source` of a `ToggleEvent` and of a `CommandEvent` is the element that the listener can see: a button in
+a closed shadow tree gives the host of the tree.
 
 **The style.** An element of the top layer has the state `MODAL` or `POPOVER_OPEN` (`ElementState`). The cascade gives
 it `position: absolute` in place of `static` and `relative`, `display: block` in place of `contents`, and the style of
@@ -5996,12 +6001,14 @@ over each `z-index` of the document. A press on a backdrop has the element of th
 **Inert content.** `toplayer::is_inert` is the one check: the `inert` attribute of an element or of an ancestor in the
 flat tree, and all elements outside of the topmost modal dialog. An inert element is not in the hit test, it cannot
 have the focus, and it loses the focus at the next update of the layout. An element that loses its box loses the focus
-too. A script can still call `click()`.
+too. A script can still call `click()`. `toplayer::InertNodes` has the answers for many nodes: the hit test reads each
+ancestor one time.
 
 **The focus.** A popover moves the focus only to an element with `autofocus`. A dialog gives the focus to such an element,
 or to its first element that can have it, or to itself. The focus goes back to the element that had it. The Tab key
 goes from the button of a popover into the popover, and then to the element after the button
-(`input::focus::sequential_focus_order`).
+(`input::focus::sequential_focus_order`). The focus of a document is an element of that document: `set_focus` does nothing
+for an element that moved to another document.
 
 **The close requests.** The Escape key goes to the page as `keydown`, then to a drop-down list, and then to the last group
 of the close watchers (`Page::close_request`). A popover, a dialog that permits it (`closedby`), and an object

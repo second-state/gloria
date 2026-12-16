@@ -131,13 +131,19 @@
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, transitionF); }
     static { props(this, transitionF, (o) => o.#d); }
   }
+  const currentTarget = Object.getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
+  // The source of an event can be in a closed shadow tree: a listener gets the element that it can see.
+  const exposeSource = (C, get) => Object.defineProperty(C.prototype, 'source', {
+    get() { const { source } = get(this); return source === null ? null : $.retarget(source, currentTarget.call(this)); }, enumerable: true, configurable: true,
+  });
+  S.exposeSource = exposeSource;
   const toggleF = { oldState: '', newState: '', source: null };
   class ToggleEvent extends Event {
     #d;
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF);
       if (this.#d.source !== null && !(isNode(this.#d.source) && $.kind(this.#d.source) === 1)) throw new TypeError('The member source is not an Element');
     }
-    static { props(this, toggleF, (o) => o.#d); }
+    static { props(this, toggleF, (o) => o.#d); exposeSource(this, (o) => o.#d); }
   }
   const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
   class AnimationEvent extends Event {

@@ -36,21 +36,23 @@ fn top_remove(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-fn nodes(vm: &mut Vm, list: Vec<NodeId>) -> Value {
-    Value::obj(vm.new_array(list.into_iter().map(|n| n.value()).collect()))
+/// A list for the bindings. A script controls its length, so it counts as steps of the task.
+fn nodes(vm: &mut Vm, list: Vec<NodeId>) -> R {
+    vm.tick(list.len() as u64)?;
+    Ok(Value::obj(vm.new_array(list.into_iter().map(|n| n.value()).collect())))
 }
 
 /// `$.topList(kind)`: the elements of one kind in the document of the caller, from the lowest one.
 fn top_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let kind = vm.to_number(arg(args, 0))? as usize;
     let list = TopKind::from_number(kind).map(|k| vm.document_data().top.of_kind(k)).unwrap_or_default();
-    Ok(nodes(vm, list))
+    nodes(vm, list)
 }
 
 /// `$.openDialogs()`: the connected dialogs with the `open` attribute, in the order in which they opened.
 fn open_dialogs(vm: &mut Vm, _: Value, _: &[Value]) -> R {
-    let list = vm.document_data().top.dialogs().to_vec();
-    Ok(nodes(vm, list))
+    let list = vm.document_data().top.dialogs();
+    nodes(vm, list)
 }
 
 /// `$.popoverState(element)`: the state of the `popover` attribute, as a number of `TopKind`, or 0. The function is
@@ -65,7 +67,7 @@ fn popover_state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 fn take_popover_changes(vm: &mut Vm, _: Value, _: &[Value]) -> R {
     let list = vm.document_data_mut().top.take_changed();
-    Ok(nodes(vm, list))
+    nodes(vm, list)
 }
 
 fn flat_parent(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -76,6 +78,7 @@ fn flat_parent(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.composedContains(a, b)`: `b` is `a`, or it is in the tree below `a` with the shadow trees.
 fn composed_contains(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let (a, b) = (node_arg(vm, arg(args, 0))?, node_arg(vm, arg(args, 1))?);
+    super::node::count_ancestors(vm, b)?;
     Ok(Value::bool(vm.composed_contains(a, b)))
 }
 
@@ -92,9 +95,9 @@ fn element_by_id(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if id.is_empty() {
         return Ok(Value::NULL);
     }
+    super::node::count_ancestors(vm, el)?;
     let root = vm.root_of(el);
-    let found = vm.descendants(root).into_iter().find(|n| vm.element(*n).is_some_and(|e| e.id() == Some(id.as_str())));
-    Ok(nv(found))
+    Ok(nv(vm.element_by_id(root, &id)))
 }
 
 /// The element with the focus.
@@ -118,6 +121,19 @@ fn focus_below(vm: &Vm, el: NodeId, wanted: impl Fn(NodeId) -> bool) -> Option<N
 fn focus_area(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let mode = vm.to_number(arg(args, 1))?;
+    // Most popovers have no such element. Then the function needs no layout.
+    let marked = |vm: &Vm, n: NodeId| vm.has_attr(n, "autofocus");
+    let wanted = match mode {
+        0.0 => marked(vm, el),
+        _ => {
+            let below = vm.descendants(el);
+            vm.tick(below.len() as u64 * super::node::ANCESTOR_STEPS)?;
+            mode == 2.0 || below.into_iter().any(|n| marked(vm, n))
+        }
+    };
+    if !wanted {
+        return Ok(Value::NULL);
+    }
     // An element without a box cannot have the focus.
     with_core(vm, |vm, core| core.update_layout(vm));
     if mode == 0.0 {

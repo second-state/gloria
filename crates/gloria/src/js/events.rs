@@ -1093,7 +1093,9 @@ fn dispatch_as(vm: &mut Vm, this: Value, args: &[Value], trusted: bool) -> R {
 /// Moves the focus to an element, or away from all elements. The function dispatches the focus events.
 pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> JsResult<()> {
     let old = vm.document_data().focus;
-    if old == to {
+    // A script can call `focus` of its document for an element of another document, or the element moved to it.
+    let other = to.is_some_and(|n| vm.document_of(n) != vm.document());
+    if old == to || other {
         return Ok(());
     }
     // A shadow host matches `:focus` while an element of its shadow tree has the focus.

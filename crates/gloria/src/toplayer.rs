@@ -6,6 +6,7 @@
 //! list. The algorithms of popovers and dialogs run events, so they are in the bindings (`js/popover.js`).
 
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId};
+use std::collections::{BTreeMap, HashMap};
 
 /// The reason for which an element is in the top layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +36,6 @@ impl TopKind {
 
 #[derive(Clone, Copy, Debug)]
 struct TopItem {
-    node: NodeId,
     kind: TopKind,
     /// The state of the `popover` attribute when the popover came. A hint popover can be in the list of the auto
     /// popovers.
@@ -44,13 +44,45 @@ struct TopItem {
     source: Option<NodeId>,
 }
 
+/// Elements in the order in which they came. A script can put many elements into a list, so each operation for one
+/// element needs a time that does not grow with the list.
+#[derive(Default)]
+struct Ordered {
+    next: usize,
+    nodes: BTreeMap<usize, NodeId>,
+    places: HashMap<NodeId, usize>,
+}
+
+impl Ordered {
+    /// Adds an element at the end. An element of the list keeps its place.
+    fn add(&mut self, n: NodeId) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.places.entry(n) {
+            self.nodes.insert(*e.insert(self.next), n);
+            self.next += 1;
+        }
+    }
+
+    fn remove(&mut self, n: NodeId) {
+        if let Some(at) = self.places.remove(&n) {
+            self.nodes.remove(&at);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes.values().copied()
+    }
+}
+
 /// The top layer of one document.
 #[derive(Default)]
 pub(crate) struct TopLayer {
     /// The elements, from the lowest one.
-    items: Vec<TopItem>,
+    order: Ordered,
+    items: HashMap<NodeId, TopItem>,
+    /// The elements of each kind (`TopKind::index`).
+    kinds: [Ordered; 4],
     /// The connected `dialog` elements with the `open` attribute, in the order in which they opened.
-    dialogs: Vec<NodeId>,
+    dialogs: Ordered,
     /// The popovers that show and whose `popover` attribute changed. The bindings hide them before a script
     /// continues (`js::boundary`).
     changed: Vec<NodeId>,
@@ -60,35 +92,35 @@ pub(crate) struct TopLayer {
 
 impl TopLayer {
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.items.iter().flat_map(|i| [Some(i.node), i.source]).flatten().chain(self.dialogs.iter().copied()).chain(self.changed.iter().copied())
+        self.items.iter().flat_map(|(n, i)| [Some(*n), i.source]).flatten().chain(self.dialogs.iter()).chain(self.changed.iter().copied())
     }
 
     /// True if a press of the Escape key or of the mouse can close something.
     pub(crate) fn can_close(&self) -> bool {
-        self.watchers > 0 || !self.dialogs.is_empty() || self.items.iter().any(|i| matches!(i.kind, TopKind::Auto | TopKind::Hint))
+        self.watchers > 0 || [&self.dialogs, &self.kinds[TopKind::Auto as usize], &self.kinds[TopKind::Hint as usize]].iter().any(|l| !l.nodes.is_empty())
     }
 
     /// The elements of one kind, from the lowest one.
     pub(crate) fn of_kind(&self, kind: TopKind) -> Vec<NodeId> {
-        self.items.iter().filter(|i| i.kind == kind).map(|i| i.node).collect()
+        self.kinds[kind as usize].iter().collect()
     }
 
     pub(crate) fn kind(&self, n: NodeId) -> Option<TopKind> {
-        self.items.iter().find(|i| i.node == n).map(|i| i.kind)
+        self.items.get(&n).map(|i| i.kind)
     }
 
     /// The popovers with the button that opened each one.
     pub fn sources(&self) -> Vec<(NodeId, NodeId)> {
-        self.items.iter().filter_map(|i| Some((i.node, i.source?))).collect()
+        self.order.iter().filter_map(|n| Some((n, self.items.get(&n)?.source?))).collect()
     }
 
     /// The place of an element in the top layer.
     pub(crate) fn place(&self, n: NodeId) -> Option<usize> {
-        self.items.iter().position(|i| i.node == n)
+        self.order.places.get(&n).copied()
     }
 
-    pub(crate) fn dialogs(&self) -> &[NodeId] {
-        &self.dialogs
+    pub(crate) fn dialogs(&self) -> Vec<NodeId> {
+        self.dialogs.iter().collect()
     }
 
     pub(crate) fn has_changed(&self) -> bool {
@@ -100,7 +132,14 @@ impl TopLayer {
     }
 
     fn modal(&self) -> Option<NodeId> {
-        self.items.iter().rev().find(|i| i.kind == TopKind::Modal).map(|i| i.node)
+        self.kinds[TopKind::Modal as usize].nodes.last_key_value().map(|(_, n)| *n)
+    }
+
+    fn take(&mut self, n: NodeId) {
+        if let Some(i) = self.items.remove(&n) {
+            self.order.remove(n);
+            self.kinds[i.kind as usize].remove(n);
+        }
     }
 }
 
@@ -128,36 +167,34 @@ pub(crate) fn add(dom: &mut Dom, n: NodeId, kind: TopKind, source: Option<NodeId
     take_out(dom, n);
     let document = dom.document_of(n);
     let attr = popover_state(dom, n);
-    dom.doc_data_mut(document).top.items.push(TopItem { node: n, kind, attr, source });
+    let top = &mut dom.doc_data_mut(document).top;
+    top.items.insert(n, TopItem { kind, attr, source });
+    top.order.add(n);
+    top.kinds[kind as usize].add(n);
     dom.set_state(n, kind.state(), true);
 }
 
 /// Takes an element out of the top layer of its document.
 pub(crate) fn take_out(dom: &mut Dom, n: NodeId) {
     let document = dom.document_of(n);
-    dom.doc_data_mut(document).top.items.retain(|i| i.node != n);
+    dom.doc_data_mut(document).top.take(n);
     dom.set_state(n, ElementState::TOP_LAYER, false);
 }
 
-/// The work after a node left the tree of `document`: the top layer loses the elements that are not connected. A
-/// popover that goes away closes the popovers that came after it in its list. No event tells it.
-pub(crate) fn after_remove(dom: &mut Dom, document: NodeId) {
-    let items = &dom.doc_data(document).top.items;
-    let mut gone = Vec::new();
-    let mut closed: Vec<TopKind> = Vec::new();
-    for i in items {
-        if !dom.is_connected(i.node) {
-            gone.push(i.node);
-            if matches!(i.kind, TopKind::Auto | TopKind::Hint) {
-                closed.push(i.kind);
-            }
-        } else if closed.contains(&i.kind) {
-            gone.push(i.node);
-        }
-    }
+/// The work after a node left the tree of `document`: the top layer loses the elements `gone`, which went with the
+/// node. A popover that goes away closes the popovers that came after it in its list. No event tells it.
+pub(crate) fn after_remove(dom: &mut Dom, document: NodeId, gone: Vec<NodeId>) {
     for n in gone {
-        dom.doc_data_mut(document).top.items.retain(|i| i.node != n);
-        dom.set_state(n, ElementState::TOP_LAYER, false);
+        let top = &mut dom.doc_data_mut(document).top;
+        let mut closed = vec![n];
+        if let Some(kind) = top.kind(n).filter(|k| matches!(k, TopKind::Auto | TopKind::Hint)) {
+            let list = &top.kinds[kind as usize];
+            closed.extend(list.nodes.range(list.places[&n] + 1..).map(|(_, n)| *n));
+        }
+        for n in closed {
+            dom.doc_data_mut(document).top.take(n);
+            dom.set_state(n, ElementState::TOP_LAYER, false);
+        }
     }
 }
 
@@ -169,10 +206,10 @@ pub(crate) fn dialog_changed(dom: &mut Dom, n: NodeId) {
     let open = dom.is_connected(n) && dom.has_attr(n, "open");
     let document = dom.document_of(n);
     let dialogs = &mut dom.doc_data_mut(document).top.dialogs;
-    if !open {
-        dialogs.retain(|x| *x != n);
-    } else if !dialogs.contains(&n) {
-        dialogs.push(n);
+    if open {
+        dialogs.add(n);
+    } else {
+        dialogs.remove(n);
     }
 }
 
@@ -184,7 +221,8 @@ pub(crate) fn popover_attr_changed(dom: &mut Dom, n: NodeId) {
     let state = popover_state(dom, n);
     let document = dom.document_of(n);
     let top = &mut dom.doc_data_mut(document).top;
-    if top.items.iter().any(|i| i.node == n && i.attr != state) && !top.changed.contains(&n) {
+    // The list can have an element two times: the second time, the element does not show any more.
+    if top.items.get(&n).is_some_and(|i| i.attr != state) && top.changed.last() != Some(&n) {
         top.changed.push(n);
         dom.vm_mut().request_boundary();
     }
@@ -198,21 +236,38 @@ pub(crate) fn can_have_inert(dom: &Dom) -> bool {
 /// True if the user cannot use the node: the node or an ancestor of it in the flat tree has the `inert` attribute,
 /// or a modal dialog that does not contain the node blocks the document.
 pub(crate) fn is_inert(dom: &Dom, n: NodeId) -> bool {
-    let modal = dom.doc_data(dom.document_of(n)).top.modal();
-    let attrs = dom::has_inert(dom);
-    if modal.is_none() && !attrs {
-        return false;
-    }
-    let mut at = Some(n);
-    while let Some(x) = at {
-        if attrs && is_html(dom, x) && dom.has_attr(x, "inert") {
-            return true;
-        }
-        if modal == Some(x) {
-            // The content of the dialog is not inert, also if the dialog is in an element with `inert`.
+    InertNodes::default().has(dom, n)
+}
+
+/// The answers of `is_inert` for many nodes of one tree that does not change. Each ancestor is read one time.
+#[derive(Default)]
+pub(crate) struct InertNodes(HashMap<NodeId, bool>);
+
+impl InertNodes {
+    pub(crate) fn has(&mut self, dom: &Dom, n: NodeId) -> bool {
+        let modal = dom.doc_data(dom.document_of(n)).top.modal();
+        let attrs = dom::has_inert(dom);
+        if modal.is_none() && !attrs {
             return false;
         }
-        at = dom.flat_parent_element(x);
+        let mut path = Vec::new();
+        let mut at = Some(n);
+        let inert = loop {
+            let Some(x) = at else { break modal.is_some() };
+            if let Some(known) = self.0.get(&x) {
+                break *known;
+            }
+            path.push(x);
+            if attrs && is_html(dom, x) && dom.has_attr(x, "inert") {
+                break true;
+            }
+            if modal == Some(x) {
+                // The content of the dialog is not inert, also if the dialog is in an element with `inert`.
+                break false;
+            }
+            at = dom.flat_parent_element(x);
+        };
+        self.0.extend(path.into_iter().map(|x| (x, inert)));
+        inert
     }
-    modal.is_some()
 }

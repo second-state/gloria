@@ -1351,11 +1351,12 @@ fn push_change(vm: &mut Vm, change: Change) {
 /// keeps the tables of the document (`Table`). A caller calls this function after it changed the parent of `n`.
 /// All nodes of one tree have the same flags, so the function does nothing if `n` has the flags already: an
 /// insertion into a tree that is not in a document, and a node without children, need no walk.
-fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
+/// The result is the list of the elements of the top layer that are not in the document now.
+fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<NodeId> {
     {
         let node = node(vm, n);
         if node.in_doc == in_doc && node.connected == connected {
-            return;
+            return Vec::new();
         }
     }
     let checked = state(vm).has_checked;
@@ -1363,6 +1364,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
     let (mut metas, mut nonces) = (Vec::new(), Vec::new());
     // The open dialogs that came into the document or went out of it.
     let mut dialogs = Vec::new();
+    let mut top = Vec::new();
     // The ids that came into a document or went out of it (`radios_after_id`).
     let mut ids = Vec::new();
     let mut stack = vec![(n, in_doc)];
@@ -1380,6 +1382,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
             }
             if &*e.name.local == "dialog" && e.attr("open").is_some() {
                 dialogs.push(x);
+            }
+            if !connected && e.state.intersects(ElementState::TOP_LAYER) {
+                top.push(x);
             }
         }
         let mut cur = node.first_child;
@@ -1418,6 +1423,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
     for n in dialogs {
         crate::toplayer::dialog_changed(vm, n);
     }
+    top
 }
 
 /// The policies of the owner document of a node.
@@ -3092,10 +3098,10 @@ pub trait DomTree {
         node.next = None;
         let element = matches!(node.data, NodeData::Element(_));
         let document = node.document;
-        set_tree_flags(vm, n, false, false);
+        let top = set_tree_flags(vm, n, false, false);
         if let Some(document) = document {
             selection_after_remove(vm, document, n, parent, prev);
-            crate::toplayer::after_remove(vm, document);
+            crate::toplayer::after_remove(vm, document, top);
         }
         note(vm, Change::Remove { parent, element });
         state_mut(vm).structure_version += 1;
