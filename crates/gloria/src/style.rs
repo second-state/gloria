@@ -62,6 +62,8 @@ impl Display {
 keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
 keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
 keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
+// The types of a container for the size queries. `scroll-state` is not implemented.
+keywords!(ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" });
 keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
@@ -1174,6 +1176,15 @@ impl FromSv for CounterList {
     }
 }
 
+impl FromSv for Rc<[Rc<str>]> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<[Rc<str>]>> {
+        match sv {
+            Sv::Names(list) => Some(list.clone().into()),
+            _ => None,
+        }
+    }
+}
+
 /// The value of `quotes`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Quotes {
@@ -1673,6 +1684,9 @@ pub struct RarerStyle {
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
     pub counter_set: CounterList,
+    pub container_type: ContainerType,
+    /// `container-name`. An empty list is `none`.
+    pub container_name: Rc<[Rc<str>]>,
     /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
     /// The times are in milliseconds.
     pub transition_property: Layers<TransitionProperty>,
@@ -1816,6 +1830,7 @@ impl RarerStyle {
             + counters(&self.counter_reset)
             + counters(&self.counter_increment)
             + counters(&self.counter_set)
+            + part(&self.container_name, self.container_name.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
             + layers_bytes(&self.transition_property)
             + layers_bytes(&self.transition_duration)
             + layers_bytes(&self.transition_delay)
@@ -1907,6 +1922,8 @@ impl ComputedStyle {
             counter_reset: Rc::from(Vec::new()),
             counter_increment: Rc::from(Vec::new()),
             counter_set: Rc::from(Vec::new()),
+            container_type: ContainerType::Normal,
+            container_name: Rc::from(Vec::new()),
             transition_property: Layers::one(TransitionProperty::All),
             transition_duration: Layers::one(0.0),
             transition_delay: Layers::one(0.0),
@@ -2206,6 +2223,7 @@ impl ComputedStyle {
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
+                container_name
             );
             if same_image {
                 to.border_image_source = from.border_image_source.clone();

@@ -40,6 +40,8 @@ pub enum Sv {
     AutoFlow(GridAutoFlow),
     Content(Vec<ContentItem>),
     Counters(Vec<(String, i32)>),
+    /// `container-name`. An empty list is `none`.
+    Names(Vec<Rc<str>>),
     Quotes(Vec<(String, String)>),
     /// `aspect-ratio`: the `auto` keyword and the ratio.
     Ratio(bool, Option<f32>),
@@ -167,8 +169,9 @@ pub enum Syn {
     Color,
     /// `auto` or a color.
     AutoColor,
-    Num,
     NumNN,
+    /// A number or a percentage.
+    Alpha,
     Int,
     ZIndex,
     LineHeight,
@@ -228,6 +231,8 @@ pub enum Syn {
     ListType,
     /// A list of counters. The number is the value of a counter without a number.
     Counters(i32),
+    /// `container-name`: `none`, or the names of a container.
+    ContainerNames,
     Quotes,
     Ratio,
     /// A list with commas of items of a transition or animation property.
@@ -360,7 +365,7 @@ properties! {
     OverflowX, "overflow-x", overflow_x, false, kw!(Overflow);
     OverflowY, "overflow-y", overflow_y, false, kw!(Overflow);
     ZIndex, "z-index", z_index, false, Syn::ZIndex;
-    Opacity, "opacity", opacity, false, Syn::Num;
+    Opacity, "opacity", opacity, false, Syn::Alpha;
     BackgroundColor, "background-color", background_color, false, Syn::Color;
     BackgroundImage, "background-image", background_image, false, Syn::Layers(LayerSyn::Image);
     BackgroundPosition, "background-position", background_position, false, Syn::Layers(LayerSyn::Position);
@@ -440,6 +445,8 @@ properties! {
     CounterReset, "counter-reset", counter_reset, false, Syn::Counters(0);
     CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
     CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
+    ContainerType, "container-type", container_type, false, kw!(ContainerType);
+    ContainerName, "container-name", container_name, false, Syn::ContainerNames;
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ObjectPosition, "object-position", object_position, false, Syn::Position2;
@@ -648,6 +655,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "text-wrap" => vec![P::TextWrapMode, P::TextWrapStyle],
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
+        "container" => vec![P::ContainerName, P::ContainerType],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
@@ -659,11 +667,11 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
 }
 
 /// The shorthands, in lexicographical order. `shorthand` gives the longhands of each.
-pub const SHORTHANDS: [&str; 56] = [
+pub const SHORTHANDS: [&str; 57] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
-    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "flex", "flex-flow", "font", "gap",
+    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "container", "flex", "flex-flow", "font", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "padding", "padding-block", "padding-inline",
     "place-content", "place-items", "place-self", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
@@ -926,25 +934,15 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::Margin => kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)),
         Syn::Color => parse_color(input).map(Sv::Color),
         Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
-        Syn::Num => parse_number(input).map(Sv::Num),
+        Syn::Alpha => parse_number_or_percent(input).map(Sv::Num),
         Syn::NumNN => {
-            parse_number(input).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) })
+            parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num)
         }
-        Syn::Int => input
-            .expect_integer()
-            .map(|i| Sv::Num(i as f32))
-            .map_err(|_| ()),
-        Syn::ZIndex => kw(input, &["auto"]).or_else(|_| {
-            input
-                .expect_integer()
-                .map(|i| Sv::Num(i as f32))
-                .map_err(|_| ())
-        }),
+        Syn::Int => parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32)),
+        Syn::ZIndex => kw(input, &["auto"]).or_else(|_| parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32))),
         Syn::LineHeight => kw(input, &["normal"]).or_else(|_| {
             input
-                .try_parse(|i| {
-                    parse_number(i).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) })
-                })
+                .try_parse(|i| parse_number_in(i, 0.0, f32::INFINITY).map(Sv::Num))
                 .or_else(|_| parse_len_nonneg(input, true).map(Sv::Len))
         }),
         Syn::Families => parse_families(input).map(Sv::Families),
@@ -977,13 +975,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 .map(Sv::Len)
         }),
         Syn::FontWeight => kw(input, &["normal", "bold", "bolder", "lighter"]).or_else(|_| {
-            parse_number(input).and_then(|n| {
-                if (1.0..=1000.0).contains(&n) {
-                    Ok(Sv::Num(n))
-                } else {
-                    Err(())
-                }
-            })
+            parse_number_in(input, 1.0, 1000.0).map(Sv::Num)
         }),
         Syn::BorderWidth => kw(input, &["thin", "medium", "thick"]).or_else(|_| {
             parse_len_nonneg(input, false)
@@ -1153,13 +1145,23 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             let mut list = Vec::new();
             while let Ok(name) = input.try_parse(|i| i.expect_ident_cloned()) {
-                let n = input.try_parse(|i| i.expect_integer()).unwrap_or(default);
+                let n = input.try_parse(|i| parse_integer(i, i32::MIN)).unwrap_or(default);
                 list.push((name.to_string(), n));
             }
             if list.is_empty() {
                 return Err(());
             }
             Ok(Sv::Counters(list))
+        }
+        Syn::ContainerNames => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Names(Vec::new()));
+            }
+            let mut list: Vec<Rc<str>> = Vec::new();
+            while let Ok(name) = input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|s| if super::container::is_name(s) { Ok(Rc::from(&**s)) } else { Err(()) })) {
+                list.push(name);
+            }
+            if list.is_empty() { Err(()) } else { Ok(Sv::Names(list)) }
         }
         Syn::Quotes => kw(input, &["auto", "none"]).or_else(|_| {
             let mut pairs = Vec::new();
@@ -1174,11 +1176,9 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }),
         Syn::Ratio => {
             let ratio = |i: &mut Parser| -> PR<f32> {
-                let w = parse_number(i)?;
-                let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { parse_number(i)? } else { 1.0 };
-                if w < 0.0 || h < 0.0 {
-                    return Err(());
-                }
+                let side = |i: &mut Parser| parse_number_in(i, 0.0, f32::INFINITY);
+                let w = side(i)?;
+                let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { side(i)? } else { 1.0 };
                 Ok(w / h)
             };
             let mut auto = ident_in(input, |s| s == "auto").is_ok();
@@ -1305,10 +1305,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
-        Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| match input.expect_integer() {
-            Ok(i) if i >= 1 => Ok(Sv::Num(i as f32)),
-            _ => Err(()),
-        }),
+        Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| parse_integer(input, 1).map(|i| Sv::Num(i as f32))),
         Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
         Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
@@ -1579,7 +1576,7 @@ fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
         if !conic {
             return parse_len(i, true, false);
         }
-        if let Ok(p) = i.try_parse(|i| i.expect_percentage()) {
+        if let Ok(p) = i.try_parse(parse_percentage) {
             return Ok(Len::Pct(p));
         }
         parse_angle(i).map(|degrees| Len::Pct(degrees / 360.0))
@@ -1682,7 +1679,7 @@ fn parse_position_edges(input: &mut Parser) -> PR<(Len, Len)> {
         let offset = input.try_parse(|i| parse_len(i, true, false)).ok();
         offsets += usize::from(offset.is_some());
         // The distance from the right edge or from the bottom edge is `100% - offset`.
-        let from_end = |o: Len| Len::Calc(Box::new(Calc::Sub(Box::new(Calc::Len(Len::Pct(1.0))), Box::new(Calc::Len(o)))));
+        let from_end = |o: Len| Len::Calc(Box::new(super::math::Calc::from_end(o)));
         let value = match (word.as_str(), offset) {
             ("left" | "top", o) => o.unwrap_or(Len::Pct(0.0)),
             (_, Some(o)) => from_end(o),
@@ -1952,11 +1949,6 @@ pub fn parse_filters(input: &mut Parser) -> PR<Vec<FilterFn<Len>>> {
     Ok(list)
 }
 
-/// Parses a number or a percentage. 50% is 0.5.
-fn parse_number_or_percent(input: &mut Parser) -> PR<f32> {
-    input.try_parse(|i| i.expect_percentage()).map_err(|_| ()).or_else(|_| parse_number(input))
-}
-
 /// Parses a `transform` list. A function of three dimensions parses only if its result is in the plane of the
 /// page: `translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotateZ()`, `rotate3d()` around the z axis,
 /// and a `matrix3d()` that has the form of a `matrix()`. The engine has no perspective, so a movement or a scale
@@ -2170,18 +2162,6 @@ fn parse_border_image(input: &mut Parser, out: &mut Out) -> PR<()> {
     Ok(())
 }
 
-/// Parses a time. The result is in milliseconds.
-fn parse_time(input: &mut Parser) -> PR<f32> {
-    match input.next().map_err(|_| ())?.clone() {
-        Token::Dimension { value, ref unit, .. } => match unit.to_ascii_lowercase().as_str() {
-            "s" => Ok(value * 1000.0),
-            "ms" => Ok(value),
-            _ => Err(()),
-        },
-        _ => Err(()),
-    }
-}
-
 /// The timing function of a text, or `None` if the text is not one.
 pub fn easing_from_text(text: &str) -> Option<Easing> {
     if super::nests_too_deep(text) {
@@ -2227,7 +2207,7 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                 Ok(Easing::CubicBezier(p[0], p[1], p[2], p[3]))
             }
             "steps" => {
-                let count = i.expect_integer().map_err(|_| ())?;
+                let count = parse_integer(i, 1)?;
                 let position = if i.try_parse(|i| i.expect_comma()).is_ok() {
                     match parse_ident(i)?.as_str() {
                         "jump-start" | "start" => StepPosition::Start,
@@ -2239,7 +2219,7 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                 } else {
                     StepPosition::End
                 };
-                if count < 1 || (count < 2 && position == StepPosition::None) {
+                if count < 2 && position == StepPosition::None {
                     return Err(());
                 }
                 Ok(Easing::Steps(count as u32, position))
@@ -2248,7 +2228,7 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                 // Each stop: a number, and zero to two percentages before or after it.
                 let mut stops: Vec<(f32, Option<f32>)> = Vec::new();
                 loop {
-                    let percent = |i: &mut Parser| i.try_parse(|i| i.expect_percentage()).ok();
+                    let percent = |i: &mut Parser| i.try_parse(parse_percentage).ok();
                     let mut inputs: Vec<f32> = Vec::new();
                     inputs.extend(percent(i));
                     inputs.extend(percent(i));
@@ -2309,13 +2289,17 @@ fn parse_item(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
 }
 
 fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
-    let non_negative = |n: f32| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) };
     match item {
-        ItemSyn::Time => parse_time(input).map(Sv::Num),
-        ItemSyn::TimeNN => parse_time(input).and_then(non_negative),
+        ItemSyn::Time => parse_time(input, f32::NEG_INFINITY).map(Sv::Num),
+        ItemSyn::TimeNN => parse_time(input, 0.0).map(Sv::Num),
         ItemSyn::Easing => parse_easing(input).map(Sv::Easing),
         ItemSyn::TransitionProperty => {
-            let name = parse_ident(input)?;
+            let name = input.expect_ident().map_err(|_| ())?.clone();
+            // The names of custom properties have a case.
+            if name.starts_with("--") {
+                return Ok(Sv::Kw(name.to_string()));
+            }
+            let name = name.to_ascii_lowercase();
             if is_wide_keyword(&name) {
                 return Err(());
             }
@@ -2337,7 +2321,7 @@ fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
         }
         ItemSyn::Count => ident_in(input, |s| s == "infinite")
             .map(|_| Sv::Num(f32::INFINITY))
-            .or_else(|_| parse_number(input).and_then(non_negative)),
+            .or_else(|_| parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num)),
         ItemSyn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
     }
 }
@@ -2507,6 +2491,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "transition" => parse_transition(input, out),
         "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "container" => {
+            // `<'container-name'> [ / <'container-type'> ]?`.
+            let names = parse_longhand(Syn::ContainerNames, input, quirk)?;
+            let ty = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(kw!(ContainerType), input, quirk)? } else { Sv::Kw("normal".to_string()) };
+            out.push((P::ContainerName, names));
+            out.push((P::ContainerType, ty));
+            Ok(())
+        }
         "columns" => {
             // `<'column-width'> || <'column-count'>`. `auto` is a value of each of the two.
             let (mut width, mut count, mut autos) = (None, None, 0);

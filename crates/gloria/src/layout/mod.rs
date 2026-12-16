@@ -825,6 +825,10 @@ impl<'a> LayoutCx<'a> {
         if let (Some(w), _) = self.control_size(b) {
             return (w, w);
         }
+        // Size containment: the content of a container does not change its width.
+        if let Some(empty) = &b.empty {
+            return self.compute_intrinsic(empty, height);
+        }
         match &b.kind {
             // A replaced element with a ratio and no natural size adds only the width that a minimum size gives.
             // CSS Sizing 3, section 5.1, gives it the width of the initial containing block as its max-content
@@ -1090,12 +1094,26 @@ impl<'a> LayoutCx<'a> {
         frag
     }
 
+    /// The height of a container with `container-type: size`: its content does not change it (size containment).
+    fn contained_height(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight, dims: &Dims) -> BoxHeight {
+        let Some(empty) = b.empty.as_ref().filter(|_| b.style.container_type == ContainerType::Size && height.value().is_none()) else { return height };
+        if height == BoxHeight::Style && self.definite_height(&b.style, cb.height, dims).is_some() {
+            return height;
+        }
+        self.begin_measure();
+        let h = self.layout_box_as(empty, content_w, cb, height).rect.height - dims.bp_v();
+        self.end_measure();
+        // The height from a ratio is definite. Another height is not: the percentages in the content are `auto`.
+        if Ratio::of_style(&b.style).is_some() { BoxHeight::Fixed(h) } else { BoxHeight::Loose(h) }
+    }
+
     fn layout_box_kind(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
         if b.kind == BoxKind::Orthogonal {
             return self.layout_orthogonal(b, content_w, cb, height.value());
         }
         let mark = self.abs.len();
         let dims = self.dims(&b.style, cb.width);
+        let height = self.contained_height(b, content_w, cb, height, &dims);
         let mut frag = match &b.kind {
             BoxKind::Replaced(r) => {
                 let size = self.replaced_size(b, r, cb, &dims);

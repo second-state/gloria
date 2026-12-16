@@ -118,6 +118,7 @@ fn breakable(f: &Fragment) -> bool {
         && !s.has_transform()
         && !s.has_filter()
         && s.break_inside != BreakInside::Avoid
+        && !crate::css::container::contains(s)
 }
 
 /// Adds the atoms, the slices, and the forced breaks of a fragment. `oy` is the position of the border box of

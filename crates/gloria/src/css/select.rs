@@ -10,7 +10,7 @@ use selectors::context::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
 };
 use selectors::matching::ElementSelectorFlags;
-use selectors::parser::{AncestorHashes, ParseRelative, SelectorParseErrorKind};
+use selectors::parser::{AncestorHashes, Component, ParseRelative, Selector, SelectorParseErrorKind};
 use selectors::{OpaqueElement, SelectorImpl, SelectorList};
 use std::fmt;
 
@@ -221,7 +221,10 @@ impl SelectorImpl for Impl {
     type PseudoElement = PseudoElement;
 }
 
-pub struct SelectorParser;
+pub struct SelectorParser {
+    /// The selector is in an `@scope` rule: `&` is the scoping root.
+    scoped: bool,
+}
 
 impl<'i> selectors::parser::Parser<'i> for SelectorParser {
     type Impl = Impl;
@@ -244,6 +247,9 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
     }
     fn parse_part(&self) -> bool {
         true
+    }
+    fn parse_parent_selector(&self) -> bool {
+        self.scoped
     }
 
     fn parse_non_ts_pseudo_class(
@@ -342,16 +348,36 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
     }
 }
 
-/// The answer of `selector()` in a condition of `@supports`.
-pub(crate) fn supports_selector(input: &mut cssparser::Parser) -> bool {
-    // The argument is one complex selector, not a list.
-    input.parse_entirely(parse_selectors).is_ok_and(|list| list.slice().len() == 1)
-}
-
 /// Parses a list of selectors.
 pub fn parse_selectors<'i>(
     input: &mut cssparser::Parser<'i, '_>,
 ) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
+    parse_list(input, false, true)
+}
+
+/// Parses a list of scoped selectors (CSS Cascade 6, section 2.5): `:scope` and `&` are the scoping root, and a
+/// selector can start with a combinator. A selector without `:scope` and `&` is for a descendant of the root.
+pub(crate) fn parse_scoped_selectors<'i>(
+    input: &mut cssparser::Parser<'i, '_>,
+) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
+    parse_list(input, true, true)
+}
+
+/// Parses the selectors of the prelude of an `@scope` rule. They name elements: a pseudo-element is not valid.
+pub(crate) fn parse_scope_bounds<'i>(
+    input: &mut cssparser::Parser<'i, '_>,
+    scoped: bool,
+) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
+    parse_list(input, scoped, false)
+}
+
+fn parse_list<'i>(
+    input: &mut cssparser::Parser<'i, '_>,
+    scoped: bool,
+    pseudo_elements: bool,
+) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
+    let parser = SelectorParser { scoped };
+    let relative = if scoped { ParseRelative::ForScope } else { ParseRelative::No };
     // The crate `selectors` parses and matches a nested selector recursively: limit the nesting before it.
     let state = input.state();
     let start = input.position();
@@ -367,12 +393,41 @@ pub fn parse_selectors<'i>(
         // Thus the parser reads `:host(:host-context(S))`, and `:host-context()` is a pseudo-class of `Impl`.
         let parsed = host_context_as_host(text).filter(|t| !super::nests_too_deep(t)).and_then(|t| {
             let mut input = cssparser::ParserInput::new(&t);
-            SelectorList::parse(&SelectorParser, &mut cssparser::Parser::new(&mut input), ParseRelative::No).ok()
+            SelectorList::parse(&parser, &mut cssparser::Parser::new(&mut input), relative).ok()
         });
         return parsed.ok_or_else(|| input.new_custom_error(SelectorParseErrorKind::EmptySelector));
     }
     input.reset(&state);
-    SelectorList::parse(&SelectorParser, input, ParseRelative::No)
+    if pseudo_elements {
+        SelectorList::parse(&parser, input, relative)
+    } else {
+        SelectorList::parse_disallow_pseudo(&parser, input, relative)
+    }
+}
+
+/// The answer of `selector()` in a condition of `@supports`: the text is one complex selector, and the engine
+/// implements each part of it. A part that parses and matches no element is not implemented.
+pub(crate) fn supports_selector(input: &mut cssparser::Parser) -> bool {
+    parse_selectors(input).is_ok_and(|list| list.len() == 1 && list.slice().iter().all(has_effect))
+}
+
+fn has_effect(selector: &Selector<Impl>) -> bool {
+    let all = |list: &SelectorList<Impl>| list.slice().iter().all(has_effect);
+    selector.iter_raw_match_order().all(|component| match component {
+        Component::PseudoElement(p) => pseudo_slot(*p).is_some(),
+        Component::NonTSPseudoClass(pc) => match pc {
+            PseudoClass::Visited | PseudoClass::Indeterminate | PseudoClass::Dir(None) => false,
+            PseudoClass::HostContext(list) => all(&list.0),
+            _ => true,
+        },
+        Component::Negation(list) | Component::Is(list) | Component::Where(list) => all(list),
+        Component::Has(list) => list.iter().all(|r| has_effect(&r.selector)),
+        Component::NthOf(nth) => nth.selectors().iter().all(has_effect),
+        Component::Host(Some(s)) | Component::Slotted(s) => has_effect(s),
+        // An alternative of `:is()` that is not valid.
+        Component::Invalid(_) => false,
+        _ => true,
+    })
 }
 
 /// The text of a selector with `:host(:host-context(S))` in the place of each `:host-context(S)`.
@@ -764,6 +819,11 @@ pub struct Matcher {
     depth: usize,
     /// The element is the host of the shadow tree of the selector (`matches_host`).
     featureless: bool,
+    /// The element that `:scope` matches. `None`: `:scope` matches the root element of the document.
+    scope: Option<NodeId>,
+    /// The caches for the selectors that match with a scope element, and that element. A cache has answers for
+    /// one selector, and the answer of a selector with `:scope` is another one for another scope element.
+    scoped_caches: (Option<NodeId>, SelectorCaches),
 }
 
 /// The hashes of the ancestors that a selector needs (`Matcher::matches_fast`).
@@ -784,6 +844,16 @@ impl Matcher {
             ancestors: BloomFilter::new(),
             depth: 0,
             featureless: false,
+            scope: None,
+            scoped_caches: (None, SelectorCaches::default()),
+        }
+    }
+
+    /// Sets the element that `:scope` matches in the next calls.
+    pub(crate) fn set_scope(&mut self, scope: Option<NodeId>) {
+        self.scope = scope;
+        if scope.is_some() && self.scoped_caches.0 != scope {
+            self.scoped_caches = (scope, SelectorCaches::default());
         }
     }
 
@@ -906,12 +976,13 @@ impl Matcher {
         let mut context = MatchingContext::new(
             mode,
             hashes.map(|_| &self.ancestors),
-            &mut self.caches,
+            if self.scope.is_some() { &mut self.scoped_caches.1 } else { &mut self.caches },
             quirks,
             NeedsSelectorFlags::No,
             MatchingForInvalidation::No,
         );
         let element = El { dom, id: node };
+        context.scope_element = self.scope.filter(|n| dom.is_element(*n)).map(|id| selectors::Element::opaque(&El { dom, id }));
         let featureless = self.featureless;
         match host {
             None => selectors::matching::matches_selector(selector, 0, hashes, &element, &mut context),

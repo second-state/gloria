@@ -116,6 +116,14 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
             }
             input.reset(&before);
         }
+        if let Some(text) = super::math::text(input) {
+            if space {
+                out.push(' ');
+            }
+            space = false;
+            out.push_str(&text);
+            continue;
+        }
         let Ok(token) = input.next_including_whitespace_and_comments().cloned() else { return };
         if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
             space |= !out.is_empty() && !out.ends_with([' ', '(', '[']);
@@ -214,6 +222,11 @@ fn normal(source: &str, rules: Rules) -> String {
     out
 }
 
+/// The normal form of the text of a value whose identifiers keep their case.
+pub(crate) fn normal_names(source: &str) -> String {
+    normal(source.trim_ascii(), Rules { zero: Zero::Number, names: true })
+}
+
 /// The parts of a text between the characters that `split` accepts, out of brackets and strings.
 fn split_top(text: &str, split: impl Fn(char) -> bool) -> Vec<&str> {
     let (mut depth, mut quote, mut escaped, mut from) = (0i32, None, false, 0);
@@ -263,7 +276,7 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         Syn::Shadows | Syn::TextShadows => items(&text)
             .into_iter()
             .map(|shadow| {
-                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || ["calc(", "min(", "max(", "clamp("].iter().any(|f| p.starts_with(f));
+                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || p.split_once('(').is_some_and(|(name, _)| super::math::is_math(name));
                 let (lengths, rest): (Vec<&str>, Vec<&str>) = components(shadow).into_iter().partition(|p| is_length(p));
                 let (inset, color): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|p| *p == "inset");
                 [color, lengths, inset].concat().join(" ")
@@ -292,6 +305,7 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Areas(areas) => areas_text(areas),
         Sv::CounterStyle(style) => style_text(style),
         Sv::Counters(list) => counters_text(list),
+        Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Quotes(pairs) => quotes_text(pairs),
         Sv::Tracks(list) if list.is_empty() => "none".to_string(),
@@ -318,17 +332,20 @@ fn initial_text(prop: Prop, value: &Sv) -> String {
     }
 }
 
-/// A length that the parser made from a keyword. A length of the source has its own text.
-fn len_text(l: &Len) -> String {
+/// The text of a specified length.
+pub(super) fn len_text(l: &Len) -> String {
     let unit = |v: f32, unit: &str| format!("{}{unit}", number(v));
     match l {
         Len::Px(v) => unit(*v, "px"),
         Len::Em(v) => unit(*v, "em"),
         Len::Rem(v) => unit(*v, "rem"),
+        Len::Lh(v) => unit(*v, "lh"),
+        Len::Rlh(v) => unit(*v, "rlh"),
         Len::Vw(v) => unit(*v, "vw"),
         Len::Vh(v) => unit(*v, "vh"),
         Len::Vmin(v) => unit(*v, "vmin"),
         Len::Vmax(v) => unit(*v, "vmax"),
+        Len::Cq(c, v) => unit(*v, c.name()),
         Len::Pct(v) => percent(*v),
         Len::Calc(_) => String::new(),
     }
@@ -531,6 +548,8 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
                 join(&[(position, "outside"), (image, "none"), (ty, "disc")], "disc")
             }
         }
+        "container" if v[1] == "normal" => v[0].to_string(),
+        "container" => format!("{} / {}", v[0], v[1]),
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
         "text-decoration" => join(&[(v[0], "none"), (v[1], current.unwrap_or("currentcolor"))], "none"),
         "text-emphasis" if current.is_some() => v.join(" "),
@@ -786,6 +805,11 @@ fn areas_text(areas: &GridAreas) -> String {
     cells.iter().map(|row| quoted(&row.join(" "))).collect::<Vec<_>>().join(" ")
 }
 
+fn names_text(list: &[std::rc::Rc<str>]) -> String {
+    let names: Vec<String> = list.iter().map(|n| ident(n)).collect();
+    if names.is_empty() { "none".to_string() } else { names.join(" ") }
+}
+
 fn counters_text(list: &[(String, i32)]) -> String {
     if list.is_empty() {
         return "none".to_string();
@@ -871,6 +895,9 @@ pub fn lp(v: LP) -> String {
         p if p < 0.0 => format!("{} - {}", percent(v.percent), px(-p)),
         p => format!("{} + {}", percent(v.percent), px(p)),
     };
+    if let Some((step, by)) = v.step() {
+        return format!("{}{linear}, {})", step.text(), px(by));
+    }
     // The limits are those of `min()`, `max()`, and `clamp()`.
     match (v.lo.is_finite(), v.hi.is_finite()) {
         (false, false) if v.px == 0.0 => linear,
@@ -1107,6 +1134,8 @@ impl Computed<'_> {
             P::CounterReset => counters_text(&s.counter_reset),
             P::CounterIncrement => counters_text(&s.counter_increment),
             P::CounterSet => counters_text(&s.counter_set),
+            P::ContainerType => kw(&s.container_type),
+            P::ContainerName => names_text(&s.container_name),
             P::ObjectFit => kw(&s.object_fit),
             P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.ratio) {
                 (_, None) => "auto".to_string(),

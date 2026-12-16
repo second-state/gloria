@@ -383,8 +383,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 ### Parsing
 
 - A media query reads the width, the height, the aspect ratio, the resolution, the orientation, and
-  `prefers-reduced-motion`; other features have a fixed answer. A length can be a math function (`calc()`,
-  `min()`, `max()`, `clamp()`). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
+  `prefers-reduced-motion`; other features have a fixed answer. A length and a number can be a math function
+  ("The math functions"). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
   nested parentheses are read (Media Queries 4, section 3).
 - A `MediaQueryList` gives `change` (`MediaQueryListEvent`) when its answer is not the answer of the last frame
   (CSSOM View, section 4.2; `Page::media_events`, `hooks.mediaUpdate` in `js/dom.js`). The step runs only after a
@@ -395,7 +395,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
-  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), and `@starting-style` (the section
+  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), `@property` (the section
+  "Registered custom properties"), `@container` (the section "Container queries"), and `@starting-style` (the section
   "Transitions and animations"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
@@ -417,7 +418,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 The order, from low to high:
 
 1. user-agent declarations
-2. author declarations (in order of the cascade layer, then of specificity, then of source order)
+2. author declarations (in order of the cascade layer, then of specificity, then of the scoping proximity, then of
+   source order)
 3. the `style` attribute
 4. author `!important` declarations, then the `style` attribute `!important`
 5. user-agent `!important` declarations
@@ -468,6 +470,39 @@ There is no user style sheet.
 - **Limits.** Two `style` elements with the same text in one shadow tree have one sheet: their anonymous layers are
   one layer. `CSS.supports('at-rule(@layer)')` is false: `at-rule()` is not implemented.
 
+### Scoped rules
+
+`@scope` is done (CSS Cascade 6, section 2.5; tests: `crates/gloria/tests/css_scope.rs`, with the values of Chrome).
+
+- **The parser.** `sheet::Scope` has the selectors of the start, the selectors of the limits (`to (...)`), and the
+  `@scope` rule around it. Each style rule has its innermost scope. `select::parse_scoped_selectors` parses the
+  selectors in an `@scope` rule, the limits, and the start in another `@scope` rule: `:scope` and `&` are the scoping
+  root, and a selector can start with a combinator. A selector without `:scope` and without `&` gets the part
+  `:where(:scope) ` at its front, so it does not match the root itself. A prelude with a selector that is not valid
+  or that has a pseudo-element makes the rule not valid. The declarations directly in the block are a rule for the
+  root without specificity.
+- **The scoping roots.** An element has a list of roots for each scope: itself and its ancestors that match the start,
+  without the roots below which it or an ancestor of it is a limit. `cascade::ScopeRoots` makes the list of an
+  element from the list of its parent, and it keeps the lists for the pass. Thus the work for an element is the
+  number of its roots, also for `@scope` rules in `@scope` rules. An element has at most 64 roots for one rule
+  (`MAX_SCOPE_ROOTS`): the nearest ones. The cascade examines the roots only for a rule whose index key fits the
+  element, so a page without `@scope` does nothing.
+- **The proximity.** The rule applies with the nearest root with which its selector matches. The number of steps to this
+  root is in the cascade key between the specificity and the order: the nearest root wins, and each scoped rule wins
+  over a rule without a scope with the same specificity.
+- **A scope without a start.** The root is the parent element of the `style` or `link` element, the host for an element
+  at the top of a shadow tree, and the root element or the host for an adopted sheet. The list of the sheets of a rule
+  set has this node (`cascade::Sheets`), so a move of the element makes a new rule set.
+- **Shadow trees.** The host can be a root, with `:host` in the start or without a start. For `::slotted()` the
+  element of the scope is the slot, and for `::part()` it is the host.
+- **Changes.** `Features::add_scope` records the names of the start and of the limits with the reach of a subtree.
+- **The CSSOM.** `CSSScopeRule` has `start`, `end`, and the members of `CSSGroupingRule`. The declarations directly in
+  the block are a `CSSRule` in `cssRules`: `CSSNestedDeclarations` is not defined.
+- **Limits.** `@scope` in a style rule is not valid, because the engine has no nested style rules.
+
+In `querySelector`, `querySelectorAll`, `matches`, and `closest`, `:scope` is the element of the call
+(`Matcher::set_scope`).
+
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
 sheet changes or a media query has a new answer (`RuleSet::set_device`). Each selector is in a list of the rule set: the list of the
 id, of the first class, of the element name, or of the first attribute of its rightmost compound selector. A
@@ -483,7 +518,7 @@ For each element the cascade:
 
 1. collects the matching rules of the rule set, in cascade order;
 2. sorts the declarations;
-3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
+3. computes the custom properties (`css::custom`: inherited from the parent, then the declared ones, with `var()` substitution and cycle detection; the section "Registered custom properties" has the rules for a registered one);
 4. starts from the inherited properties of the parent and the initial values of the others;
 5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here, and `revert` and
    `revert-layer` roll back first (the section "Cascade layers"). `font-size` is applied first, because `em`
@@ -600,6 +635,7 @@ roots of the new pass:
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
 | The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
 | An effect changes an inherited property | The descendants of the element |
+| The layout gives a container another size | The elements that read the size ("Container queries") |
 
 The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
 `:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
@@ -633,15 +669,42 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 
 ### Computed values
 
-- A length is absolute (`px`) after the cascade. `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`, `Q`
-  are resolved. `ex` is 0.5 em and `ch` is 0.5 em: the cascade does not ask the Text interface.
-- A value that can hold a percentage is `LengthPercentage { px, percent }`. `calc()` with lengths and percentages reduces to this pair.
+- A length is absolute (`px`) after the cascade. `math::UNITS` has the table of the units. `ex` and `ch` are 0.5 em,
+  `cap` is 0.7 em, and `ic` is 1 em; `rex`, `rch`, `rcap`, and `ric` are the same parts of the font size of the root
+  element. The units of a container are in the section "Container queries". `lh` is the line height of the element, and `rlh` is the one of the root element; for `line-height: normal`
+  they are 1.2 times the font size. The cascade does not ask the Text interface. In `font-size` and `line-height`,
+  `em` and `lh` read the parent.
+- A value that can hold a percentage is `LP { px, percent, lo, hi }`. `calc()` with lengths and percentages reduces to
+  this value ("The math functions").
 - `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows. This is also the
   rule for a color expression with `currentColor` in it (see "Colors").
 - `line-height` keeps a number as a number, so that it inherits as a factor.
 - `display` is changed for floats, for absolutely positioned boxes, for flex items, and for the root element (CSS 2.2 section 9.7).
   A child of an element with `display: contents` reads the `display` of the box above that element: in a flex
   or grid container it is a flex item or a grid item.
+
+### The math functions
+
+`css::math` has the functions of CSS Values 4, section 10: `calc()`, `min()`, `max()`, `clamp()` (also with `none`),
+`round()` with the four strategies, `mod()`, `rem()`, `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()`,
+`atan2()`, `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`, `abs()`, `sign()`, and the constants `e`, `pi`, `infinity`,
+`-infinity`, and `NaN`. The tests are `crates/gloria/tests/css_math.rs`.
+
+- **The type.** The parser makes a tree and checks its type: the exponents of the length, the angle, the time, and the
+  percentage. Thus `calc(100vw / 1px)` is a number, and `calc(1px * 1px)` does not parse. Each property that takes a
+  number, an integer, a length, a percentage, an angle, or a time takes a math function of that type.
+- **The range.** The result of a function goes into the range of the property: `width: calc(-5px)` is 0px, and
+  `z-index: calc(1.5)` is 2. NaN is zero. An infinite length is 33554432px, as in Chrome.
+- **Percentages.** The layout knows the base of a percentage, so the computed value must be a function of the base.
+  `LP` holds `px + percent * base` with one lower and one upper limit (`min()`, `max()`, `clamp()` of one percentage and
+  lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). A function that `LP` cannot
+  hold does not parse, and `CSS.supports` is false for it: `abs(10% - 5px)`, `calc(round(down, 100%, 7px) + 5px)`.
+  There are two approximations: `min()` and `max()` of two percentages that also have lengths compare only the lengths,
+  and a sum of two percentages loses the limits.
+- **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
+  `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
+- A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
+- **Not implemented.** `progress()`, `random()`, `sibling-index()`, and the typed arithmetic of two percentages.
 
 ### Colors
 
@@ -654,7 +717,7 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 | `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
 | `lab()`, `lch()`, `oklab()`, `oklch()` | done |
 | `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
-| `none` as a component; `calc()`, `min()`, `max()`, `clamp()` in a component | done |
+| `none` as a component; the math functions in a component | done |
 | `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
 | The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
 | `light-dark()` | the first color: the engine has only the light color scheme |
@@ -783,8 +846,8 @@ the block does not stay. A write that changes nothing does not write the attribu
 
 - **The text of a value** keeps the units and the names of the author, in one form (`css::serialize`): lower-case
   keywords, `0px` for `0`, `rgb(255, 0, 0)` for `#f00`, one space between the components, and double quotes. The
-  parser of the longhands gives the text of each component (`properties::parse_with_sources`). `calc()` stays as it
-  is: the engine does not simplify it. The text of a custom property does not change.
+  parser of the longhands gives the text of each component (`properties::parse_with_sources`). A math function
+  gives its simplified calculation (`math::text`). The text of a custom property does not change.
 - **`var()`.** A shorthand with `var()` has no longhand values. The longhands read as an empty string, the
   shorthand reads as its text, and `cssText` writes the shorthand one time, before the longhands that override it.
   The state of the block is its text, so `removeProperty` of one longhand of such a shorthand has no effect.
@@ -842,8 +905,97 @@ regions).
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: 3D transforms,
-`@container`, `::first-line`.
+`css::sheet::supports_condition` evaluates a condition (CSS Conditional 3, section 6). A function that the engine does
+not know is false, so `not foo(x)` is true; a text that is not a condition is false.
+
+- `selector(S)` is true if `S` is one complex selector and each part of it has an effect (`select::has_effect`). It is
+  false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and `:indeterminate`, which
+  match no element, for `&`, and for an alternative of `:is()` that is not valid.
+- `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
+- `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
+
+Later rounds: 3D transforms, `::first-line`.
+
+### Container queries
+
+`css/container.rs` has the container queries of CSS Conditional 5: `container-type` (`normal`, `inline-size`, `size`),
+`container-name`, `container`, `@container` with size features and `style()`, and the units `cqw`, `cqh`, `cqi`, `cqb`,
+`cqmin`, and `cqmax`. The tests are `crates/gloria/tests/container_queries.rs`; the expected values come from Chrome.
+
+- **The condition.** The size features are `width`, `height`, `inline-size`, `block-size`, `aspect-ratio`, and
+  `orientation`, with `min-`, `max-`, and the range syntax. A length can be a math function; `em` is the font size of
+  the container. `style(--x: 1)` compares the tokens of the two values, or the computed values of a registered property;
+  `style(--x)` and a range (`style(--x > 5)`) are there too. An unknown part makes the query false, also with `not`.
+- **The container.** It is the nearest ancestor in the flat tree that has the name and each axis that the query reads.
+  An element is not its own container, but it is the container of its pseudo-elements. A box of a table, an inline box,
+  and an element without a box are no containers for a size query. Each element with a style is one for `style()`.
+  `Cx::levels` has the containers around the element in work, and each level keeps the answers of its queries.
+- **The units.** A unit reads the nearest container that has its axis. `cqi` and `cqb` follow the writing mode of the
+  element. Without a container, the base is the small viewport.
+- **The loop.** A query needs the layout, and the layout needs the styles. `Core::update_pass` computes the styles with
+  the sizes of the last layout (`Containers::sizes`; a size that is not known makes the query false), and then the
+  layout. `Containers::update` reads the new sizes from the fragment tree, in steps of 1/64 px. Only the elements that
+  read a size that changed (`Containers::readers`) get new styles, and layout runs again only if a new style can change
+  it (`ComputedStyle::same_layout`).
+- **The end of the loop.** Size containment keeps the content of a container from its size, so each pass makes at least
+  one more nested level final. An update has at most 16 passes after the first one (`MAX_PASSES`). The next update
+  continues with containers that nest deeper: until then, their content has the styles for the sizes of the pass before.
+  Thus one update costs at most 17 layouts of the document, and no work is exponential in the depth. A document without
+  a reader of a size has one pass, and one without a container does no work for the containers.
+- **Transitions.** The passes of one update are one style change event. `Animator::begin_update` keeps the style before
+  the update of each element that gets a style more than one time: a transition starts from that style, and a transition
+  or an animation that only a pass in the middle wanted gives no event.
+- **Size containment.** The box of a container has a copy without content (`LayoutBox::empty`). The intrinsic widths are
+  the ones of the copy, and for `size` also the automatic height (`LayoutCx::contained_height`). A grid keeps its fixed
+  tracks, and `aspect-ratio` gives the height. A form control keeps its size.
+- **Style containment.** A change of a counter or of the depth of the quotation marks in a container has no effect after
+  it (`Counters::enter_children`, `leave_children`).
+- **The formatting context.** A container has an independent formatting context: it contains its floats, and the
+  margins of its content do not collapse through it. It does not break between columns. As in Chrome, it has no layout
+  containment: it is not the containing block of its `absolute` and `fixed` boxes (the standard removed this).
+- **The CSSOM.** `CSSContainerRule` has `containerName`, `containerQuery`, and `conditionText`; for a list of conditions
+  the first two are empty. A `@keyframes` rule and an `@property` rule in `@container` have effect without the condition.
+
+Not implemented: `scroll-state()` and `container-type: scroll-state` (the query is false, and the value does not parse);
+`style()` with a property that is not a custom property (false, as in Chrome); `CSSContainerRule.conditions`; size
+containment of a replaced element (an `img` with `container-type: size` keeps its size).
+
+### Registered custom properties
+
+`css/registered.rs` has CSS Properties and Values API Level 1: the `@property` rule and `CSS.registerProperty`. The tests
+are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
+
+- **The registry.** The rule set of the document has the registrations (`cascade::RuleSet`, `registered::Registry`): the
+  `@property` rules whose media queries match, then the registrations of the scripts. The last one for a name wins, and a
+  later cascade layer wins. An `@property` rule in the sheet of a shadow tree registers nothing, as in Chrome. A
+  registration of a script stays while the document lives. A document without a registration does no work for this.
+- **The syntax.** All data types of the standard, `|`, `+`, `#`, identifiers, and `*`. A rule or a call with a syntax that
+  is not valid, with an initial value that is not valid for the syntax, or with an initial value that depends on an
+  element (`em`, `rem`, `lh`, a container unit, `var()`) registers nothing.
+- **The computed value.** `ComputedStyle::custom` keeps the computed value as text: a length is in pixels, a math function
+  has its result, and a color has its serialization. `var()` puts this text into a declaration. A value that is not valid
+  for the syntax is `unset`. A property with `inherits: false` has its initial value in each element without a
+  declaration (`Registry::reset_own`). A length in an initial value follows the size of the viewport.
+- **The units of the font.** A value with `em` needs the font size of the element, and the font size can need a custom
+  property. `Cx::font_units` first calculates the font size without the registered properties that have such a unit, then
+  the line height, and then these properties. If the font size reads one of them, the two are in a cycle: the
+  declaration of the font size and the value of the property are not valid.
+- **Transitions and animations.** `Animator::restyle` calculates the custom properties first (`compile_custom`,
+  `compose_custom`). If an effect changes one, the cascade makes the style of the element again with the new values
+  (the argument `again`), so a declaration with `var()` follows the animation, also in another custom property and in a
+  keyframe. The base style of the element stays without the effects: a transition of `width` goes to the width without
+  the transition of `--x`. `tick` asks for a new style of an element whose custom properties changed
+  (`dom::request_restyle`), because descendants can inherit them. A property without a registration changes at the middle of an animation, and
+  it has no transition. `transition-property: all` does not name the custom properties, as in Chrome.
+- **The values between two values.** Numbers, lengths, percentages, angles, times, resolutions, integers, colors (in
+  sRGB), transform functions, and lists with the same number of items. Other values change at the middle, and they have a
+  transition only with `allow-discrete`. Two transform lists with different functions become matrices.
+- **The limits.** A sheet has at most 4096 `@property` rules, and the scripts of a document register at most 4096
+  properties (a `RangeError` above this). The registrations of the scripts count in the Blob budget.
+
+Not implemented: the absolute URL in the computed value of `<url>` and `<image>` (`var()` makes the URL absolute where the
+declaration uses it); the lengths in a computed `<image>` keep their units, as in Chrome; `iterationComposite:
+'accumulate'` for a custom property; `composite: 'accumulate'` for a transform list is `add`.
 
 ### Counter styles
 
@@ -992,7 +1144,7 @@ value changes at the middle of the transition, after the timing function. Such a
 each other one: it has the four events, an `Animation` object (`CSSTransition`), and the faster reverse. The
 `Animator` holds its two values as the two styles that have them (`animate::Value::Discrete`), and it compares
 them with `Prop::same`. With `transition-property: all`, `restyle` compares each longhand only if the style has
-`allow-discrete` or the element has a transition that runs. A custom property has no transition.
+`allow-discrete` or the element has a transition that runs.
 
 `display` is the exception (CSS Display 4, section 2.9): between `none` and another value, the box shows while
 the progress is between 0 and 1. Thus an element that changes to `display: none` with a transition of `display`
@@ -1180,12 +1332,12 @@ Animations 2 and CSS Transitions 2.
 
 Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and the group effects (they are not
 defined); effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
-(`pseudoElement` keeps its value, and the effect has its timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
+(`pseudoElement` keeps its value, and the effect has its timing but shows nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
 API is not in the global scope of a worker.
 
-Not implemented: `overlay` and `content-visibility`; a transition of a custom property;
+Not implemented: `overlay` and `content-visibility`;
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
 interpolation of gradients, `clip-path`, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
@@ -5920,7 +6072,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText` (only as the class of `CSSContainerRule`), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |

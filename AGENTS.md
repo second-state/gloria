@@ -565,6 +565,29 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   multi-column container, and a box with a transform or a filter do not break between columns. The first column
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
+- The math functions of CSS Values 4 are done (`crates/gloria/src/css/math.rs`; `docs/browser-design.md`, section 5,
+  "The math functions", has the rules and the limits; tests: `crates/gloria/tests/css_math.rs`). A new value parser
+  reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,
+  `parse_integer`, `parse_percentage`, `parse_time`, `parse_angle`), never with `expect_number` of cssparser: these
+  functions take a math function and move its result into the range. A new unit goes into `math::UNITS`. A `Ctx` is
+  made with `Ctx::new`. `LP` can have a step: code that reads `lo` and `hi` asks `LP::step` first.
+- `@scope` is done (`cascade::ScopeRoots`; `docs/browser-design.md`, section 5, "Scoped rules"; tests:
+  `crates/gloria/tests/css_scope.rs`). A selector in an `@scope` rule is parsed with `select::parse_scoped_selectors`
+  and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
+  `Cx::add_matches`, which examines the scope. `selector()` in a condition of `@supports` reads `select::has_effect`:
+  a new pseudo-class or pseudo-element that parses and has no effect must be false there. CSS nesting is not done.
+- Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
+  (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
+  properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the
+  computed value as text. New code that resolves a custom property uses `custom::Customs`. The animator calculates the
+  custom properties before the other properties: an effect on a custom property makes the style of the cascade again
+  (`again` of `Animator::restyle`), and the property of a transition is an `animate::Name`.
+- Container queries are done (`crates/gloria/src/css/container.rs`; `docs/browser-design.md`, section 5, "Container
+  queries", has the loop of the styles and the layout, its limit, and the rules; tests:
+  `crates/gloria/tests/container_queries.rs`). The cascade reads the sizes of the last layout, and `Core::update_pass`
+  gives new styles to the elements that read a size that changed. New code of the cascade that reads the size of a
+  container calls `container::note_read`, or the element keeps an old style. New code that finds a size from the content
+  of a box uses `LayoutBox::empty` if the box has one (size containment).
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
   and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:

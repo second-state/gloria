@@ -2049,7 +2049,7 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 /// (one tile of the background).
 fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::Gradient {
     let (w, h) = (rect.width, rect.height);
-    let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0 };
+    let ctx = crate::css::values::Ctx::new(style.font_size, style.font_size, 0.0, 0.0);
     let center = |at: &[crate::css::values::Len; 2]| Point::new(rect.x + at[0].to_px(&ctx, w), rect.y + at[1].to_px(&ctx, h));
     // The shape, and the length that is the base of a stop position with a length.
     let (shape, length) = match &g.kind {

@@ -5,9 +5,9 @@
 //! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
 //! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
-use crate::css::cascade::{Origin, RuleSet, Scopes};
+use crate::css::cascade::{Origin, RuleSet, Scopes, Sheets};
 use crate::css::invalidate;
-use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
+use crate::css::sheet::{parse_page_stylesheet, parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
 use crate::css::ua::{self, QUIRKS_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
@@ -351,6 +351,9 @@ pub(crate) struct DocSheet {
     edited: Option<Rc<str>>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
     scope: Option<NodeId>,
+    /// The scoping root of an `@scope` rule without a start: the parent element of the element. For an adopted
+    /// sheet, and for an element at the top of a shadow tree, it is the root element or the host.
+    owner: Option<NodeId>,
 }
 
 pub(crate) enum Pending {
@@ -850,7 +853,6 @@ frame_core! {
     slots: Vec<SheetSlot> = Vec::new(),
     free_slots: Vec<usize> = Vec::new(),
     file_count: usize = 0,
-    top_slots: Vec<usize> = Vec::new(),
     doc_sheets: Vec<DocSheet> = Vec::new(),
     loads: HashMap<RequestId, Load> = HashMap::new(),
     outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
@@ -876,7 +878,10 @@ frame_core! {
     dirty: bool = false,
     seen_tree: Option<u64> = None,
     rules: Option<Rc<RuleSet>> = None,
+    registered: Vec<Rc<crate::css::registered::Registration>> = Vec::new(),
+    registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
+    containers: crate::css::container::Containers = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
     timers: std::collections::BTreeMap<u32, Timer> = Default::default(),
@@ -1173,7 +1178,6 @@ pub(crate) struct Core {
     free_slots: Vec<usize>,
     /// The number of the last file of a sheet (`SheetFile::id`).
     file_count: usize,
-    top_slots: Vec<usize>,
     doc_sheets: Vec<DocSheet>,
     pub(crate) loads: HashMap<RequestId, Load>,
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
@@ -1231,8 +1235,14 @@ pub(crate) struct Core {
     seen_tree: Option<u64>,
     /// The rule set of the last cascade pass (`Core::rule_set`).
     rules: Option<Rc<RuleSet>>,
+    /// The custom properties that the scripts of the document registered (`CSS.registerProperty`), and their memory in
+    /// the Blob budget.
+    pub(crate) registered: Vec<Rc<crate::css::registered::Registration>>,
+    pub(crate) registered_charges: Vec<crate::budget::Charge>,
     /// The rule sets of the shadow trees (`Core::scope_rule_sets`).
     scope_rules: Scopes,
+    /// The sizes of the containers of the container queries, and the elements that read them.
+    pub(crate) containers: crate::css::container::Containers,
     quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
@@ -1675,7 +1685,7 @@ impl Core {
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
-        let mut sheet = parse_stylesheet(css, self.quirks);
+        let mut sheet = parse_page_stylesheet(css, self.quirks, crate::font::page_formats(self.hosts.text.font_formats()));
         sheet.resolve_urls(base);
         sheet.enter_layers(layers);
         for rule in &mut sheet.rules {
@@ -1872,15 +1882,17 @@ impl Core {
         }
     }
 
-    fn flatten(&self, slot: usize, out: &mut Vec<Rc<Stylesheet>>) {
+    /// Adds the sheets of a slot: the imported sheets first. `owner` is `DocSheet::owner`: it is in the list only
+    /// for a sheet that reads it, so that two shadow trees with the same sheets have one rule set.
+    fn flatten(&self, slot: usize, owner: Option<NodeId>, out: &mut Sheets) {
         if crate::guard::stack_low() {
             return;
         }
         for &i in &self.slots[slot].imports {
-            self.flatten(i, out);
+            self.flatten(i, owner, out);
         }
         if let Some(s) = &self.slots[slot].sheet {
-            out.push(s.clone());
+            out.push((Origin::Author, s.clone(), owner.filter(|_| s.implicit_scope)));
         }
     }
 
@@ -2032,7 +2044,6 @@ impl Core {
         self.refresh_base(dom);
         self.title.clear();
         let old = std::mem::take(&mut self.doc_sheets);
-        self.top_slots.clear();
         let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string();
         let mut has_title = false;
         for &n in &nodes {
@@ -2074,10 +2085,8 @@ impl Core {
                 };
                 let file = is_link.then_some(slot);
                 let (slot, edited) = if is_link { self.edited_slot(dom, n, slot, &media, &old) } else { (slot, None) };
-                if scope.is_none() {
-                    self.top_slots.push(slot);
-                }
-                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope });
+                let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
+                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
@@ -2112,10 +2121,11 @@ impl Core {
                     self.install_sheet(slot, &text, &base, media, 0, &ImportLayers::default());
                     slot
                 });
-                if scope.is_none() {
-                    self.top_slots.push(slot);
-                }
-                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope });
+                let owner = match scope {
+                    Some(root) => dom.shadow_host(root),
+                    None => dom.children(root).find(|c| dom.is_element(*c)),
+                };
+                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope, owner });
             }
         }
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
@@ -2133,29 +2143,28 @@ impl Core {
         }
         let device = self.device();
         // The sheets of each shadow root, in the order of the tree.
-        type Sheets = Vec<(Origin, Rc<Stylesheet>)>;
         let mut sheets: Vec<(NodeId, Sheets)> = Vec::new();
         for s in self.doc_sheets.iter().filter(|s| s.scope.is_some()) {
             let root = s.scope.expect("a sheet of a shadow tree");
-            let mut list = Vec::new();
-            self.flatten(s.slot, &mut list);
-            let list = list.into_iter().map(|sheet| (Origin::Author, sheet));
-            match sheets.iter_mut().find(|(r, _)| *r == root) {
-                Some((_, all)) => all.extend(list),
-                None => sheets.push((root, list.collect())),
-            }
+            let i = sheets.iter().position(|(r, _)| *r == root).unwrap_or_else(|| {
+                sheets.push((root, Sheets::new()));
+                sheets.len() - 1
+            });
+            self.flatten(s.slot, s.owner, &mut sheets[i].1);
         }
         let mut changed: Vec<NodeId> = Vec::new();
         let mut sets: HashMap<NodeId, Rc<RuleSet>> = HashMap::new();
         for (root, list) in sheets {
             // The shadow trees with the same sheets have one rule set.
-            let old = self.scope_rules.sets.get(&root).filter(|set| set.is_for(&list, device));
+            // An `@property` rule of a shadow tree registers nothing: only the rule set of the document has a registry
+            // that the cascade reads.
+            let old = self.scope_rules.sets.get(&root).filter(|set| set.is_for(&list, device, &[]));
             let set = match old {
                 Some(set) => set.clone(),
                 None => {
                     changed.push(root);
-                    let same = sets.values().chain(self.scope_rules.sets.values()).find(|set| set.is_for(&list, device));
-                    same.cloned().unwrap_or_else(|| Rc::new(RuleSet::new(&list, device)))
+                    let same = sets.values().chain(self.scope_rules.sets.values()).find(|set| set.is_for(&list, device, &[]));
+                    same.cloned().unwrap_or_else(|| Rc::new(RuleSet::new(&list, device, &[])))
                 }
             };
             sets.insert(root, set);
@@ -2199,26 +2208,24 @@ impl Core {
     /// The rule set of the style sheets of the page for the device of now. The page keeps it until a style sheet
     /// or the device changes; then all elements need new styles.
     fn rule_set(&mut self) -> Rc<RuleSet> {
-        let mut sheets = vec![(Origin::UserAgent, self.ua_sheet.clone())];
+        let mut sheets: Sheets = vec![(Origin::UserAgent, self.ua_sheet.clone(), None)];
         if self.quirks {
-            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone()));
+            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone(), None));
         }
-        let mut author = Vec::new();
-        for &slot in &self.top_slots {
-            self.flatten(slot, &mut author);
+        for s in self.doc_sheets.iter().filter(|s| s.scope.is_none()) {
+            self.flatten(s.slot, s.owner, &mut sheets);
         }
-        sheets.extend(author.into_iter().map(|s| (Origin::Author, s)));
         let device = self.device();
         if let Some(rules) = &self.rules {
-            if rules.is_for(&sheets, device) {
+            if rules.is_for(&sheets, device, &self.registered) {
                 return rules.clone();
             }
         }
         self.style_dirty = true;
         // A new size of the viewport changes the lengths, and most sizes give no media query a new answer.
         let mut rules = self.rules.take();
-        let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device));
-        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device)));
+        let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device, &self.registered));
+        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device, &self.registered)));
         self.rules = Some(rules.clone());
         rules
     }
@@ -2298,6 +2305,7 @@ impl Core {
     /// element gets its style in one more pass.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         self.update_pass(dom);
+        self.animator.end_update();
         for _ in 0..2 {
             let moved = self.animator.take_stale();
             if moved.is_empty() {
@@ -2307,6 +2315,7 @@ impl Core {
                 crate::dom::request_restyle(dom, n);
             }
             self.update_pass(dom);
+            self.animator.end_update();
         }
     }
 
@@ -2361,6 +2370,7 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
+        self.animator.begin_update();
         if self.style_dirty {
             self.style_dirty = false;
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
@@ -2368,7 +2378,7 @@ impl Core {
             self.drop_layout();
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
-            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
+            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator), &mut self.containers);
             crate::policy::report_styles(dom, self);
             if self.styles_refused(dom, foreign) {
                 return;
@@ -2377,47 +2387,39 @@ impl Core {
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.script_clock(), self.time_origin);
-            crate::layout::meter::begin(self.style_room(dom, foreign));
-            let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
-            crate::policy::report_styles(dom, self);
-            if self.styles_refused(dom, foreign) {
+            if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
             }
-            styled = changed.iter().map(|c| c.node).collect();
-            // Layout runs only if a new style can give a different box tree or a different fragment tree.
-            let mut room = crate::layout::TRANSFORM_WALK;
-            let pairs: Option<Vec<Vec<_>>> = changed
-                .into_iter()
-                .map(|mut c| match (c.old, c.new) {
-                    (Some(old), Some(new))
-                        if !c.pseudo
-                            && old.same_layout(&new)
-                            && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
-                    {
-                        c.pseudo_paint.push((old, new));
-                        Some(c.pseudo_paint)
-                    }
-                    _ => None,
-                })
-                .collect();
-            let pairs = pairs.map(|lists| lists.concat());
-            match pairs {
-                Some(pairs) => self.patch_styles(&pairs),
-                None => self.layout_dirty = true,
+        }
+        self.load_style_images(dom, &styled);
+        let mut laid_out = self.layout_pass(dom, &rules, foreign);
+        // The sizes of the containers after the layout: the elements that read another size get new styles
+        // (`css::container`). The limit ends a document whose containers nest deeper, or whose sizes do not settle.
+        for _ in 0..crate::css::container::MAX_PASSES {
+            let Some(f) = self.fragment.as_ref().filter(|_| !self.containers.is_current()) else { break };
+            let roots: Vec<(NodeId, bool)> = self.containers.update(dom, f).into_iter().map(|n| (n, false)).collect();
+            if roots.is_empty() {
+                break;
             }
-        }
-        // The background images of the new computed styles.
-        let mut wanted = Vec::new();
-        for n in styled {
-            // Also the images of list markers and of generated content.
-            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop].into_iter().filter_map(|p| dom.pseudo_style(n, p));
-            for style in dom.style(n).into_iter().chain(pseudos) {
-                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            self.animator.repeat_update();
+            let mut styled = Vec::new();
+            if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
+                return;
             }
+            self.load_style_images(dom, &styled);
+            laid_out |= self.layout_pass(dom, &rules, foreign);
         }
-        for target in wanted {
-            self.load_image(&target);
+        if laid_out && !self.layout_refused {
+            self.measure_content();
+            self.limit_scrolls(dom);
+            self.scroll_to(self.scroll.x, self.scroll.y);
+            self.paint_dirty = true;
         }
+    }
+
+    /// Makes the fragment tree for the styles of now. Returns false if it is current.
+    fn layout_pass(&mut self, dom: &mut Dom, rules: &RuleSet, foreign: bool) -> bool {
+        let laid_out = self.layout_dirty;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
         for _ in 0..3 {
             if !self.layout_dirty {
@@ -2427,7 +2429,7 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             crate::layout::meter::begin(self.layout_held.room(foreign));
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules: &rules, scopes: &self.scope_rules };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
@@ -2441,6 +2443,7 @@ impl Core {
                 break;
             }
             self.layout_refused = false;
+            self.containers.layout_changed();
             self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes, foreign));
             self.derived = derived.unwrap_or_default();
             self.fragment = fragment;
@@ -2449,12 +2452,59 @@ impl Core {
                 crate::layout::store_rects(dom, f);
                 self.has_sticky = crate::layout::sticky::any(f);
             }
-            self.measure_content();
-            self.limit_scrolls(dom);
-            self.scroll_to(self.scroll.x, self.scroll.y);
-            self.paint_dirty = true;
             self.load_used_fonts();
         }
+        laid_out
+    }
+
+    /// Loads the images of the new computed styles of the elements: the background images, and the images of list markers
+    /// and of generated content.
+    fn load_style_images(&mut self, dom: &Dom, styled: &[NodeId]) {
+        let mut wanted = Vec::new();
+        for &n in styled {
+            // Also the images of list markers and of generated content.
+            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+            for style in dom.style(n).into_iter().chain(pseudos) {
+                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            }
+        }
+        for target in wanted {
+            self.load_image(&target);
+        }
+    }
+
+    /// Computes the styles of a part of the document (`RuleSet::restyle`), and puts the elements whose style changed on
+    /// `styled`. Layout runs after it only if it can give another result. Returns false if the page refused the styles.
+    fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
+        crate::layout::meter::begin(self.style_room(dom, foreign));
+        let changed = rules.restyle(dom, &self.scope_rules, roots, Some(&mut self.animator), &mut self.containers);
+        crate::policy::report_styles(dom, self);
+        if self.styles_refused(dom, foreign) {
+            return false;
+        }
+        styled.extend(changed.iter().map(|c| c.node));
+        // Layout runs only if a new style can give a different box tree or a different fragment tree.
+        let mut room = crate::layout::TRANSFORM_WALK;
+        let pairs: Option<Vec<Vec<_>>> = changed
+            .into_iter()
+            .map(|mut c| match (c.old, c.new) {
+                (Some(old), Some(new))
+                    if !c.pseudo
+                        && old.same_layout(&new)
+                        && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
+                {
+                    c.pseudo_paint.push((old, new));
+                    Some(c.pseudo_paint)
+                }
+                _ => None,
+            })
+            .collect();
+        let pairs = pairs.map(|lists| lists.concat());
+        match pairs {
+            Some(pairs) => self.patch_styles(&pairs),
+            None => self.layout_dirty = true,
+        }
+        true
     }
 
     /// The bytes that a pass of the cascade can make. The nodes own their computed styles, and a node is in
@@ -2925,7 +2975,6 @@ impl Page {
             slots: Vec::new(),
             free_slots: Vec::new(),
             file_count: 0,
-            top_slots: Vec::new(),
             doc_sheets: Vec::new(),
             loads: HashMap::new(),
             outbox: Vec::new(),
@@ -2961,7 +3010,10 @@ impl Page {
             dirty: false,
             seen_tree: None,
             rules: None,
+            registered: Vec::new(),
+            registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
+            containers: Default::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
@@ -3695,7 +3747,6 @@ impl Page {
         core.title.clear();
         core.slots.clear();
         core.free_slots.clear();
-        core.top_slots.clear();
         core.doc_sheets.clear();
         core.images.clear();
         core.svgs.borrow_mut().clear();
@@ -4904,6 +4955,7 @@ impl Page {
         let dirty = self.c.dirty;
         let incremental = snapshot(self);
         self.c.style_dirty = true;
+        self.c.containers = Default::default();
         self.update();
         self.c.dirty = dirty;
         let full = snapshot(self);
