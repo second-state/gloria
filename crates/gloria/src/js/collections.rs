@@ -1402,6 +1402,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "tableRows" => Kind::TableRows,
         "computed" => Kind::Computed(None),
         "computed::marker" => Kind::Computed(Some(crate::dom::Pseudo::Marker)),
+        "computed::backdrop" => Kind::Computed(Some(crate::dom::Pseudo::Backdrop)),
         "computed::before" => Kind::Computed(Some(crate::dom::Pseudo::Before)),
         "computed::after" => Kind::Computed(Some(crate::dom::Pseudo::After)),
         "rel" => Kind::Tokens("rel"),

@@ -131,10 +131,12 @@
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, transitionF); }
     static { props(this, transitionF, (o) => o.#d); }
   }
-  const toggleF = { oldState: '', newState: '' };
+  const toggleF = { oldState: '', newState: '', source: null };
   class ToggleEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF); }
+    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF);
+      if (this.#d.source !== null && !(isNode(this.#d.source) && $.kind(this.#d.source) === 1)) throw new TypeError('The member source is not an Element');
+    }
     static { props(this, toggleF, (o) => o.#d); }
   }
   const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
@@ -147,7 +149,7 @@
 
   // ---- Event handlers (`onclick`) ----
 
-  const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
+  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
     'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
@@ -657,7 +659,16 @@
   const inputTypes = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number',
     'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
-  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', accessKey: 'str', draggable: 'bool', translate: 'str' });
+  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', inert: 'bool', autofocus: 'bool', accessKey: 'str', translate: 'str' });
+  // Without the attribute, an image with a source and a link with a URL are draggable.
+  mix(P('HTMLElement'), {
+    get draggable() {
+      const v = asciiLower($.attr(this, 'draggable') ?? '');
+      if (v === 'true' || v === 'false') return v === 'true';
+      return ($.isHtml(this, 'a') && $.attr(this, 'href') !== null) || ($.isHtml(this, 'img') && $.attr(this, 'src') !== null);
+    },
+    set draggable(v) { $.setAttr(this, 'draggable', v ? 'true' : 'false'); },
+  });
   const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
   reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
   reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });
@@ -886,32 +897,8 @@
     }, 0, []);
   };
 
-  // A dialog. `showModal` shows the dialog as `show` does: the top layer, the backdrop, and the inert state of
-  // the rest of the document are not implemented.
-  const dialogValues = new WeakMap();
-  mix(P('HTMLDialogElement'), {
-    get open() { return $.attr(this, 'open') !== null; },
-    set open(v) { $.setAttr(this, 'open', v ? '' : null); },
-    get returnValue() { $.attr(this, 'id'); return dialogValues.get(this) ?? ''; },
-    set returnValue(v) { $.attr(this, 'id'); dialogValues.set(this, str(v)); },
-    show() { $.setAttr(this, 'open', ''); },
-    showModal() {
-      if ($.attr(this, 'open') !== null) fail('InvalidStateError', 'The dialog is open');
-      if (!connected(this)) fail('InvalidStateError', 'The dialog is not in a document');
-      $.setAttr(this, 'open', '');
-    },
-    close(value) {
-      // The event is trusted: only a dialog gets it.
-      if (!$.isHtml(this, 'dialog')) throw new TypeError('Illegal invocation');
-      if (value !== undefined) value = str(value);
-      if ($.attr(this, 'open') === null) return;
-      $.setAttr(this, 'open', null);
-      if (value !== undefined) dialogValues.set(this, value);
-      setTimer(false, () => dispatch.call(this, new Event('close')), 0, []);
-    },
-  });
-  handlerAccessor(P('HTMLDialogElement'), 'close');
-  handlerAccessor(P('HTMLDialogElement'), 'cancel');
+  // `popover.js` has the interface of the `dialog` element.
+  Object.assign(S, { reflect, enumMember, ToggleEvent });
 
   // Form controls.
   const formOwner = { get form() { return $.control(this, 'form'); } };
@@ -947,15 +934,27 @@
     switch (inputType(el)) {
       case 'checkbox': case 'radio': return $.attr(el, 'value') ?? 'on';
       case 'hidden': case 'submit': case 'image': case 'reset': case 'button': return $.attr(el, 'value') ?? '';
-      case 'file': return '';
+      case 'file': { const files = $.files(el); return files.length === 0 ? '' : 'C:\\fakepath\\' + S.files.native([files[0]])[0][1]; }
       default: return $.control(el, 'value');
     }
   };
+  // The `FileList` of a file control: the same object while the files are the same.
+  const fileLists = new WeakMap();
+  const filesOf = (el) => {
+    const files = $.files(el), list = fileLists.get(el);
+    const old = list === undefined ? null : S.files.of(list);
+    if (old !== null && old.length === files.length && old.every((f, i) => f === files[i])) return list;
+    const made = S.files.list(files);
+    fileLists.set(el, made);
+    return made;
+  };
+  // The user selected files with the picker of the host.
+  hooks.pickedFiles = (el, files) => { $.setFiles(el, S.files.native(files.map((f) => S.files.fromHost(...f)))); };
   // `v` is a string that the caller converted.
   const setInputValue = (el, v) => {
     switch (inputType(el)) {
       case 'checkbox': case 'radio': case 'hidden': case 'submit': case 'image': case 'reset': case 'button': $.setAttr(el, 'value', v); break;
-      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); break;
+      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); $.setFiles(el, []); break;
       // The page runs the value sanitization algorithm of the type (`forms::sanitize`).
       default: $.setControl(el, 'value', v);
     }
@@ -1196,7 +1195,17 @@
     },
     get indeterminate() { return $.slot(this, 9) === true; },
     set indeterminate(v) { $.attr(this, 'id'); $.setSlot(this, 9, Boolean(v)); },
-    get files() { $.attr(this, 'id'); return null; },
+    get files() { return inputType(this) === 'file' ? filesOf(this) : null; },
+    set files(v) {
+      const type = inputType(this);
+      if (v === null || v === undefined) return;
+      const list = S.files.of(v);
+      if (list === null) throw new TypeError('The value is not a FileList');
+      if (type !== 'file') return;
+      $.setFiles(this, S.files.native(list));
+      // The control keeps the object of the script, as in Chrome.
+      fileLists.set(this, v);
+    },
   });
   mix(P('HTMLTextAreaElement'), {
     get type() { $.attr(this, 'id'); return 'textarea'; },
@@ -1604,7 +1613,7 @@
   expose('confirm', (message = '') => $.dialog('confirm', str(message), ''));
   expose('prompt', (message = '', value = '') => { message = str(message); return $.dialog('prompt', message, str(value)); });
   // The pseudo-elements whose style a script can read. Each other value of `pseudoElt` gives the style of the element.
-  const computedKinds = { __proto__: null, '::before': 'computed::before', ':before': 'computed::before', '::after': 'computed::after', ':after': 'computed::after', '::marker': 'computed::marker' };
+  const computedKinds = { __proto__: null, '::before': 'computed::before', ':before': 'computed::before', '::after': 'computed::after', ':after': 'computed::after', '::marker': 'computed::marker', '::backdrop': 'computed::backdrop' };
   expose('getComputedStyle', (el, pseudoElt) => {
     if (!isNode(el) || $.kind(el) !== 1) throw new TypeError('The argument is not an Element');
     let kind = 'computed';

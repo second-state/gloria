@@ -43,6 +43,7 @@ mod sockets;
 pub mod storage;
 pub mod style;
 pub mod svg;
+mod toplayer;
 mod webp;
 pub mod worker;
 mod worker_task;

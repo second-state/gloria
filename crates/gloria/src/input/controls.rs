@@ -4,7 +4,7 @@
 use super::focus::is_details_summary;
 use super::text::font_of;
 use super::{labeled_control, text_control_kind, Popup};
-use crate::dom::{DomTree, NodeId};
+use crate::dom::{DomTree, ElementState, NodeId};
 use crate::forms;
 use crate::geom::{Color, Edges, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery};
@@ -187,13 +187,16 @@ impl Page {
             return;
         }
         let highlighted = self.dom.selected_index(select);
+        self.close_popup();
         self.input.popup = Some(Popup { select, highlighted, scroll: 0.0, pressed: false });
+        self.dom.set_state(select, ElementState::PICKER_OPEN, true);
         self.reveal_popup_row();
         self.c.paint_dirty = true;
     }
 
-    fn close_popup(&mut self) {
-        if self.input.popup.take().is_some() {
+    pub(crate) fn close_popup(&mut self) {
+        if let Some(popup) = self.input.popup.take() {
+            self.dom.set_state(popup.select, ElementState::PICKER_OPEN, false);
             self.c.paint_dirty = true;
         }
     }
@@ -201,6 +204,7 @@ impl Page {
     /// Makes the highlighted option of the open list the selected option of the `select`, and closes the list.
     fn commit_popup(&mut self) {
         if let Some(popup) = self.input.popup.take() {
+            self.dom.set_state(popup.select, ElementState::PICKER_OPEN, false);
             if popup.highlighted.is_some() && popup.highlighted != self.dom.selected_index(popup.select) {
                 self.dom.set_selected_index(popup.select, popup.highlighted);
                 self.c.paint_dirty = true;

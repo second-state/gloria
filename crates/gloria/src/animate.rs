@@ -848,13 +848,15 @@ fn damage_of(p: Prop) -> Damage {
 }
 
 /// The part of an element that an effect changes: the element, or one of its pseudo-elements. The order is the
-/// order of the tree (Web Animations, section 5.4.1: an element, its marker, its `::before`, its `::after`).
+/// order of the tree (Web Animations, section 5.4.1: an element, its marker, its `::before`, its `::after`), and the
+/// other pseudo-elements come after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Part {
     Element,
     Marker,
     Before,
     After,
+    Backdrop,
     /// A pseudo-element that has no effects in the engine (`::first-letter`, for example). An effect for it has
     /// its timing, and it shows nothing.
     Other,
@@ -862,13 +864,14 @@ pub(crate) enum Part {
 
 impl Part {
     /// The parts that have a style slot.
-    const STYLED: [Part; 4] = [Part::Element, Part::Marker, Part::Before, Part::After];
+    const STYLED: [Part; 5] = [Part::Element, Part::Marker, Part::Before, Part::After, Part::Backdrop];
 
     pub(crate) fn of(pseudo: Pseudo) -> Part {
         match pseudo {
             Pseudo::Marker => Part::Marker,
             Pseudo::Before => Part::Before,
             Pseudo::After => Part::After,
+            Pseudo::Backdrop => Part::Backdrop,
             _ => Part::Other,
         }
     }
@@ -878,6 +881,7 @@ impl Part {
             Part::Marker => Some(Pseudo::Marker),
             Part::Before => Some(Pseudo::Before),
             Part::After => Some(Pseudo::After),
+            Part::Backdrop => Some(Pseudo::Backdrop),
             Part::Element | Part::Other => None,
         }
     }
@@ -888,7 +892,7 @@ impl Part {
     }
 
     pub(crate) fn from_number(n: usize) -> Part {
-        [Part::Element, Part::Marker, Part::Before, Part::After].get(n).copied().unwrap_or(Part::Other)
+        Part::STYLED.get(n).copied().unwrap_or(Part::Other)
     }
 
     /// The value of `pseudoElement` of an event.
@@ -897,6 +901,7 @@ impl Part {
             Part::Marker => "::marker",
             Part::Before => "::before",
             Part::After => "::after",
+            Part::Backdrop => "::backdrop",
             Part::Element | Part::Other => "",
         }
     }

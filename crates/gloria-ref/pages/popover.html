@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>The top layer</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 16px; }
+  .clip { overflow: hidden; width: 200px; height: 40px; opacity: .6; border: 1px solid #999; }
+  #menu { inset: auto; left: 16px; top: 120px; width: 180px; border: 1px solid #889; border-radius: 8px; padding: 8px; background: #f4f6ff; }
+  #menu button { display: block; width: 100%; }
+  dialog { border-radius: 12px; border: 1px solid #889; }
+  dialog::backdrop { background: rgb(0 20 60 / .35); }
+</style>
+<h1>The top layer</h1>
+<div class=clip><button popovertarget=menu>Menu</button>
+  <div id=menu popover><button commandfor=ask command=show-modal popovertarget=menu>Open the dialog</button><button>Second entry</button></div>
+</div>
+<p>A press outside of the menu closes it. The Escape key closes the menu and the dialog.</p>
+<dialog id=ask closedby=any>
+  <form method=dialog>
+    <p>Do you want to continue?</p>
+    <button value=no>No</button> <button value=yes autofocus>Yes</button>
+  </form>
+</dialog>
+<p inert><button>An inert button</button></p>
+<script>ask.onclose = () => document.title = 'The answer is ' + ask.returnValue;</script>

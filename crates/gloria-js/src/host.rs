@@ -227,6 +227,19 @@ impl Vm {
         Ok(o)
     }
 
+    /// Make an ArrayBuffer that owns the bytes: the function makes no copy. The bytes count for the heap limit.
+    pub fn new_array_buffer_from(&mut self, bytes: Vec<u8>) -> JsResult<ObjId> {
+        crate::builtins::arraybuffer::buffer_from(self, bytes)
+    }
+
+    /// The bytes of an ArrayBuffer, without a copy. The result is `None` for another value, also for a
+    /// SharedArrayBuffer. A detached buffer has no bytes.
+    pub fn array_buffer_slice(&self, v: Value) -> Option<&[u8]> {
+        let o = crate::builtins::arraybuffer::buffer_of(&self.heap, v)?;
+        let b = crate::builtins::arraybuffer::buf(&self.heap, o);
+        (!b.shared).then_some(b.data.as_slice())
+    }
+
     /// A copy of the bytes of an ArrayBuffer or of a SharedArrayBuffer. The result is `None` if the value is not
     /// such an object. A detached buffer has no bytes.
     pub fn array_buffer_bytes(&self, v: Value) -> Option<Vec<u8>> {

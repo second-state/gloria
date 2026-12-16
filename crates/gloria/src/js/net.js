@@ -289,6 +289,32 @@
     return name === null ? new Blob(made, [null, type, shared]) : new File(made, [null, name, type, time, shared]);
   };
   tag(File, 'File');
+  // The list of the files of a file control or of a drag. The files are `File` objects of the bindings.
+  let filesOf;
+  class FileList {
+    #items;
+    constructor(key, items) {
+      if (key !== made) throw new TypeError('Illegal constructor');
+      this.#items = items;
+      for (let i = 0; i < items.length; i++) Object.defineProperty(this, i, { value: items[i], enumerable: true, configurable: true });
+    }
+    get length() { return this.#items.length; }
+    item(i) { return this.#items[num(i) >>> 0] ?? null; }
+    static { filesOf = (v) => (v !== null && typeof v === 'object' && #items in v ? v.#items : null); }
+  }
+  Object.defineProperty(FileList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+  tag(FileList, 'FileList');
+  expose('FileList', FileList);
+  S.blobs.files = filesOf;
+  S.blobs.list = (items) => (items.every(isFile) ? new FileList(made, items) : null);
+  S.files = {
+    of: filesOf,
+    list: (items) => new FileList(made, items),
+    // A file of the host: the buffer has its bytes, and no script holds it.
+    fromHost: (name, type, time, buffer) => new File(made, [null, name, type, time, [new U8(buffer), holdBytes(buffer.byteLength)]]),
+    // The files as `$.setFiles` reads them.
+    native: (items) => items.map((f) => [f, fileName(f), blobType(f), exact(blobBytes(f))]),
+  };
   expose('Blob', Blob);
   expose('File', File);
 

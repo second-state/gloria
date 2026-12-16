@@ -392,7 +392,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is a view of it. `editing::geom::Map` maps a point to a boundary point and a range to rectangles; it reads
   `TextFrag.src`, so a new place that makes a text fragment must give the bytes of its text node. The highlight
   is in `paint::build::SelectionPaint`. `user-select` and `::selection` are done. The `copy`, `cut`, and `paste`
-  events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
+  events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent`, and `js/transfer.js` has `DataTransfer`).
   Scripts have `navigator.clipboard` in a secure context (`docs/browser-design.md`, section 7, "The clipboard for
   scripts"; tests: `tests/clipboard_api.rs`). A new way for a script to the clipboard asks `clipboard_allowed` of
   `js/editing.rs`. `policy::potentially_trustworthy` is the one function that decides if a URL is trustworthy
@@ -402,6 +402,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Selection.modify` and the arrow keys move the focus with `Map::moved`; `left` and `right` are moves on the
   screen (`Map::visual_step`), also in bidirectional text. A boundary point at a change of the direction has its
   place in the fragment with the direction of the block (`Map::text_place`).
+- Drag and drop is done in the page and from outside (`crates/gloria/src/input/drag.rs`, `js/drag.rs`, `js/transfer.js`;
+  `docs/browser-design.md`, section 7, "Drag and drop"; `docs/embedding.md`, section 4.7; tests:
+  `crates/gloria/tests/drag.rs`). The state and the data of the operation are in Rust (`Page::dnd`), as text and bytes:
+  no object goes from one document to another. A drag of the page goes only to documents with the origin of its source
+  (`Page::drag_hit`): a new path that gives the data to a document must keep this check. Only `drop` gives the data to a
+  script; each other event after `dragstart` uses `Access::Protected`. A press that can start a drag is
+  `InputState::press`: a new default action of a press must leave the selection alone if `Press::keeps_selection`.
 - Editing hosts are done: `contenteditable`, `designMode`, the keys, the input events, undo and redo, the editing
   commands, and the paste (`docs/browser-design.md`, section 7, "Editing hosts", has the lists of the input types
   and of the commands; tests: `crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).
@@ -430,8 +437,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
     A new kind of picker must need the user activation, as `request_picker` does.
-  - `input type=file` selects no file. The design has the proposal for the host interface ("The files of a file
-    control: a proposal"): a script must never read a path.
+  - `input type=file` takes the files that the host gives (`Page::set_picked_files`; `docs/browser-design.md`,
+    section 12, "The files of a file control"; `docs/embedding.md`, section 4.6; tests: `tests/file_control.rs`). A script
+    must never read a path: a new way for a file into the page goes through `picker::host_files`, which keeps only the
+    name. The bytes are one time in the heap, in a buffer that no script gets (`dom::ControlFile`), and in the Blob
+    budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list.
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
   - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
@@ -442,6 +452,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `ComputedStyle::fieldset_content`: a new property of a container that the layout reads must be in that list. The
   first child of such a box is the legend, and `overflow` does not clip it (`paint::build::is_fieldset`). The tests are
   `crates/gloria/tests/fieldset.rs` and `tests/pages/fieldset-legend.html`.
+- The top layer is done: popovers, modal dialogs, `inert`, the light dismiss, the commands of the buttons, and
+  `CloseWatcher` (`crates/gloria/src/toplayer.rs`, `js/popover.js`, `js/toplayer.rs`; `docs/browser-design.md`,
+  section 12, "The top layer", has the rules and what is not done; tests: `tests/popover.rs`, `tests/dialog_modal.rs`).
+  The list of the top layer is in `DocumentData.top`, and the states `MODAL` and `POPOVER_OPEN` of an element follow
+  it: change both only with `toplayer::add` and `toplayer::take_out`. The boxes of the top layer are not in the box of
+  their parent (`tree::Boxes::top`), so code that walks the boxes or the fragments of a document reads the children of
+  the viewport too. New code that gives an element the focus or an event of the pointer asks `toplayer::is_inert`.
+  A new thing that the Escape key closes is a watcher of `js/popover.js`.
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`

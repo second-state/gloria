@@ -3127,6 +3127,9 @@ The input of the user:
 | Shift with an arrow key, Home, or End | The focus moves. Ctrl or Alt moves by a word. |
 | Ctrl+A or Meta+A, `Page::select_all` | All of the document, or all of the editing host or text control with the focus. |
 
+A press on the selection and a press on a link, an image, or a draggable element start no new selection: a move can
+start a drag ("Drag and drop", below).
+
 A press in a text control, on a label, or on an element with `user-select: none` starts no selection. A press in a
 text control collapses the selection of the document. A drag does not leave the document of the press: the frames
 of a page have their own selections.
@@ -3149,13 +3152,68 @@ document, one time in the `pump` after one or more changes, also for a change by
 
 The clipboard: `Page::copy`, `cut`, and `paste` (and Ctrl+C, Ctrl+X, Ctrl+V) act in the document that gets the keys.
 Each dispatches a `ClipboardEvent` (`copy`, `cut`, `paste`) at the element with the focus or at the body, with a
-`DataTransfer` (`js/editing.js`). The data has `text/plain` and `text/html`. If no listener cancels a `copy` event,
+`DataTransfer` (`js/transfer.js`). The data has `text/plain` and `text/html`. If no listener cancels a `copy` event,
 the text and the HTML of the selection go to the clipboard; if a listener cancels it, the data that the listener
 put into the `DataTransfer` goes to the clipboard. The `DataTransfer` of a `paste` event is read-only. After the
 dispatch the object gives no data. A script cannot start one of these events with data of the clipboard: the
-events come only from the functions of `Page` that the host calls for the user. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
+events come only from the functions of `Page` that the host calls for the user.
+One object holds at most 16 Mi characters of text and 1024 items (a file of the clipboard is not implemented: `paste` gives text and HTML).
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
+
+### Drag and drop
+
+`crates/gloria/src/input/drag.rs`, `js/drag.rs`, and `js/transfer.js` (HTML Standard, section 6.11); tests:
+`crates/gloria/tests/drag.rs`. One operation runs at a time. Its state and its data are in Rust (`drag::Operation`): the
+data is text and bytes, and each event gets a new `DataTransfer` object in the realm of its document.
+
+**The start.** A press of the primary button can start a drag, and a move by a distance starts it:
+
+| The press is on | Distance | `dragstart` goes to | Data |
+|---|---|---|---|
+| The selection of the document | 3px | The text node | `text/html`, `text/plain` |
+| The selection of the text control with the focus, not of a password field | 3px | The control | `text/plain` |
+| An element with `draggable=true` | 3px | The element | None: a listener of `dragstart` gives it |
+| An `img` with a source | 5px | The image | `text/uri-list`, `text/html` |
+| An `a` with a URL | 40px | The link | `text/uri-list`, `text/plain`, `text/html` |
+
+The first row that matches wins, then the nearest element. In an editing host only the selection and an element with
+`draggable=true` are draggable. A listener that cancels `mousedown`, `pointerdown`, or `dragstart` stops the drag. After
+`dragstart` the page dispatches `pointercancel`; the operation gets the events of the mouse until its end, so no
+`mousemove`, `mouseup`, or `click` comes. A release on the selection without a drag collapses the selection.
+
+**The steps.** For each move, and each 350 ms without a move: `drag` at the source; if the pointer is over another
+element, `dragenter` at the new element and `dragleave` at the old one; then `dragover`. A canceled `dragover` takes the
+drop with `dropEffect`, if `effectAllowed` permits it. Without a listener:
+
+| Element | Takes | `inputType` |
+|---|---|---|
+| A text control that the user can change | `text/plain`, or the first URL | `insertFromDrop` |
+| An editing host | `text/html` (cleaned as for a paste), or the text | `insertFromDrop` |
+| A file control | One file, or more with `multiple` | `input` and `change` events |
+
+A selection of a text control or of an editing host moves: the source gets the input events `deleteByDrag` first. The
+Ctrl key or the Alt key (`Page::set_modifiers`) copies. A drop of a selection on itself does nothing.
+
+**The end.** The release of the button gives `drop` (or `dragleave` if the place takes no drop) and then `dragend` with
+the operation that the drop did. The Escape key and `InputEvent::PointerCancel` end the operation without a drop. If the
+document of the source goes away, the operation ends without events at the source.
+
+**The data.** `DataTransfer` has `items`, `files`, `types`, `getData`, `setData`, and `clearData`. A listener of
+`dragstart` writes the data, a listener of `drop` reads it, and the other events are in the protected mode: a script sees
+the kinds and the types. After the dispatch the object has no data. The data of a drag counts in the Blob budget of
+the document of the source; without room, no drag starts.
+
+**Other origins.** A drag that started in the page goes only to documents with the origin of its document, as in Chrome: a
+page cannot get data out of a frame of another origin, or put data into it, with a drag of the user. Such a document gets
+no event. A sandboxed frame has its own origin. A drop from outside of the page goes to the document at its place.
+
+**From outside.** `Page::drag_over`, `drag_leave`, and `drop_content` ([embedding.md](embedding.md), section 4.7). Without
+a listener and without a control that takes the data, nothing occurs: the page does not navigate to a dropped file or URL.
+
+Not implemented: a drag out of the page, an image of the drag (`setDragImage` checks its arguments and does nothing), the
+caret at the place of the drop, the scroll at the edge of a scroll container, a drag with a finger, the file of a dragged
+image, and `webkitGetAsEntry`.
 
 ### The clipboard for scripts
 
@@ -3206,7 +3264,7 @@ An edit is one task with three steps (`js::editing::edit`):
 
 The events are `InputEvent` objects. `getTargetRanges()` of a `beforeinput` event has one `StaticRange`: the range
 that the edit changes (for a deletion at a collapsed selection: the content that goes away). The `input` event
-and the history events have no ranges. The events of a paste (`insertFromPaste`) and of a replacement
+and the history events have no ranges. The events of a paste (`insertFromPaste`), of a drop (`insertFromDrop`), and of a replacement
 (`insertReplacementText`) have `data` null and a `dataTransfer` object with the plain text (`text/plain`) and the
 HTML (`text/html`) of the content (Input Events, section 5.1.3). The object is in the read-only mode. The HTML
 is the HTML of the clipboard before the page removes the elements that run code: it is data for the listener.
@@ -3384,7 +3442,7 @@ The tests are `crates/gloria/tests/composition_events.rs`.
 Not implemented: the commands `insertBrOnReturn`, `enableObjectResizing`, `enableInlineTableEditing`,
 `enableAbsolutePositionEditor`, `contentReadOnly`, `decreaseFontSize`, `increaseFontSize`, and `heading`
 (other browsers removed them or never had them); a value format for the text that the user types next at a
-collapsed selection; the drop of dragged content (and `dataTransfer` of `insertFromDrop`); and spelling. A text control in an editing host edits as a text control.
+collapsed selection; and spelling. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
 
@@ -3608,7 +3666,13 @@ impl Page {
     pub fn undo(&mut self) -> bool; pub fn redo(&mut self) -> bool;         // false: the history has no edit
     pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
     pub fn validation_message(&self) -> Option<(NodeId, &str)>;
+    pub fn set_picked_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool;   // the files of a picker of the host
+    pub fn cancel_picker(&mut self, node: NodeId) -> bool;                              // the user selected no file
     pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool;   // the value of a picker of the host
+    // A drag from outside of the page (section 7, "Drag and drop").
+    pub fn drag_over(&mut self, x: f32, y: f32, content: &DragContent) -> DropEffect;
+    pub fn drag_leave(&mut self);
+    pub fn drop_content(&mut self, x: f32, y: f32, content: DragContent) -> DropEffect;
     // Navigation.
     pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
     pub fn can_go_back(&self) -> bool; pub fn can_go_forward(&self) -> bool;
@@ -3649,7 +3713,7 @@ pub enum PageEvent {
     OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },   // the first problem of the control
-    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color
+    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color, Files { multiple, accept }
 }
 ```
 
@@ -5384,7 +5448,7 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `dropfile X,Y PATH...`, `droptext X,Y TEXT`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
   `--touch` states a touch screen before the load.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
@@ -5628,7 +5692,7 @@ Implemented:
   text controls of the page have no target ranges.
 - The network interfaces (`js/net.js`, `js/net.rs`; the tests are `tests/dom_url.rs`, `tests/net_fetch.rs`,
   `tests/net_fetch_rules.rs`, `tests/net_xhr.rs`):
-  - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`,
+  - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileList`, `FileReader`, `TextEncoder`, `TextDecoder`,
     `URL.createObjectURL`.
   - `fetch`, `Request`, `Response`, `Headers`, the body functions (`text`, `json`, `arrayBuffer`, `bytes`, `blob`,
     `formData`), `body` as a `ReadableStream`, a `ReadableStream` as the body of a new `Response`, an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
@@ -5854,7 +5918,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
@@ -5893,8 +5957,7 @@ Notes on the table:
   `select` element, and of a `legend` the form owner of its parent `fieldset` element. The default value override
   of an `output` element is in the bindings; the reset of a form resets it (`js::internals::queue_form_resets`).
   The tests are `tests/dom_elements.rs`.
-- `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
-  rest of the document are not implemented.
+- The popovers, the dialogs, the commands of the buttons, and `CloseWatcher` are in "The top layer" below.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
   interface gives the seed of `Math.random`, the boundary of a multipart body, the names of `blob:` URLs, the keys
   of `crypto.subtle.generateKey`, and the seed of RSA-OAEP.
@@ -5906,6 +5969,58 @@ Notes on the table:
 - An error that no code of the page handles, and a promise that is rejected without a handler, give
   `PageEvent::ScriptError` and a line in the console log. Both have the URL, the line, and the column
   ("The positions of errors" in section 9).
+
+### The top layer
+
+HTML Standard, sections 4.10.6 (the commands), 4.11.4 (`dialog`), 6.3 (`inert`), 6.10 (the close watchers), and 6.12
+(popovers); CSS Positioned Layout 4, "Top Layer". The state is in Rust (`crates/gloria/src/toplayer.rs`,
+`DocumentData.top`), and the algorithms that call scripts are in `js/popover.js`. The expected logs of the tests are the
+logs of Chrome 159. The tests are `crates/gloria/tests/popover.rs` and `tests/dialog_modal.rs`.
+
+**The list.** Each document has a list of the elements of its top layer: the modal dialogs and the popovers that show
+(`auto`, `hint`, `manual`). A hint popover whose parent is an auto popover is in the list of the auto popovers. An
+element that goes out of the tree leaves the list without events, and the popovers over it leave it too.
+
+**The style.** An element of the top layer has the state `MODAL` or `POPOVER_OPEN` (`ElementState`). The cascade gives
+it `position: absolute` in place of `static` and `relative`, `display: block` in place of `contents`, and the style of
+its `::backdrop`. The default styles are in `css/ua.rs`, as in the standard.
+
+**The boxes.** `tree::build_all` puts the boxes of the top layer into a list of their own (`Boxes::top`): the box of a
+backdrop, then the box of its element. The viewport lays them out after the document, so no ancestor clips them, and
+no transform or opacity of an ancestor applies. Their `order` starts at `TOP_ORDER`: the paint and the hit test put them
+over each `z-index` of the document. A press on a backdrop has the element of the backdrop as its target.
+
+**Inert content.** `toplayer::is_inert` is the one check: the `inert` attribute of an element or of an ancestor in the
+flat tree, and all elements outside of the topmost modal dialog. An inert element is not in the hit test, it cannot
+have the focus, and it loses the focus at the next update of the layout. An element that loses its box loses the focus
+too. A script can still call `click()`.
+
+**The focus.** A popover moves the focus only to an element with `autofocus`. A dialog gives the focus to such an element,
+or to its first element that can have it, or to itself. The focus goes back to the element that had it. The Tab key
+goes from the button of a popover into the popover, and then to the element after the button
+(`input::focus::sequential_focus_order`).
+
+**The close requests.** The Escape key goes to the page as `keydown`, then to a drop-down list, and then to the last group
+of the close watchers (`Page::close_request`). A popover, a dialog that permits it (`closedby`), and an object
+`CloseWatcher` each have a watcher. A new group needs an action of the user, so one press closes all things that a
+script opened without one. `cancel` can be canceled only one time for each action of the user. The host has no other
+close request: a host with a button "back" sends the Escape key.
+
+**The light dismiss.** A press that starts and ends outside of a popover hides it after `mouseup` and before `click`. A
+press on its button does not. A dialog with `closedby=any` closes in the same way, and the press gives no `click`.
+
+**The commands.** `commandfor` and `command` work for `show-popover`, `hide-popover`, `toggle-popover`, `show-modal`,
+`close`, `request-close`, and for a name that starts with `--` (only the event). A button of a form with a command and
+without a `type` does nothing, as in Chrome.
+
+Not implemented: CSS Anchor Positioning (`anchor-name`, `position-anchor`, `anchor()`, `anchor-size()`, `position-area`,
+`position-try-fallbacks`). `CSS.supports` is false for each of them, so a page uses its script. A part of it is worse than
+nothing: a popover is in the top layer and its anchor scrolls with the document, so the place of the popover must follow
+the scroll offset without a layout, and the fallbacks are selected again when the space changes.
+
+Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
+the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
+parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
 
 ### `crypto.subtle`
 
@@ -6122,8 +6237,6 @@ Not implemented:
 
 - The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
-- A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
-  empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
@@ -6131,25 +6244,31 @@ Not implemented:
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.
 
-### The files of a file control: a proposal
+### The files of a file control
 
-Not implemented. This is the design that fits the picker request, for a decision of the owner.
+`crates/gloria/src/input/picker.rs`, `dom::ControlFile`, and `S.files` of `js/net.js`; tests:
+`crates/gloria/tests/file_control.rs`. The page has no picker and reads no file: the host does both.
 
-- The request: `PageEvent::PickerRequested` with the new kind `PickerKind::Files { multiple: bool, accept: String }`,
-  after a user activation of the control.
-- The answer: `Page::set_picked_files(node, files: Vec<PickedFile>) -> bool`, with
-  `PickedFile { name: String, mime_type: String, last_modified: f64, bytes: Vec<u8> }`. The host reads the files. The
-  engine gets bytes, and it never gets a path.
-- What a script sees: `input.files` (a `FileList` of `File` objects), `input.value` as `C:\fakepath\name`, and the
-  `input` and `change` events. `name` must be a file name without a directory: the page removes each part before
-  the last `/` or `\`. No interface gives a script a path of the device.
-- Memory: the bytes belong to the budget of the Blob objects of the document (`budget.rs`), so a foreign document
-  holds at most its half. A call above the budget returns false.
-- The entry list gives each file as a file entry; `multipart/form-data` sends the bytes. The other encoding types
-  send the name.
-- The work that this needs: the `FileList` interface, the files in `dom::ElementData` with a `budget::Charge`,
-  the entries of `forms::entry_list`, a reset that clears the files, and an attack test that no member gives a path.
-  The size of this work is the reason why it is not in this round.
+- The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
+  of the document, so `input.click()` opens a picker only in or after an event of the user. The control can be hidden:
+  then `rect` is empty.
+- The answer: `Page::set_picked_files(node, files)`, or `Page::cancel_picker(node)` for the `cancel` event. The files
+  replace the old ones. The `accept` attribute is a hint for the picker: the page does not compare the files with it, as
+  in other browsers.
+- **No path.** The engine gets bytes and a name. The page removes each part of the name before the last `/` or `\`.
+  `input.value` is `C:\fakepath\name`, and `webkitRelativePath` is empty.
+- **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
+  `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
+  makes the only copy: the body of the request. The entry list names the control and the index of the file
+  (`FormFile::selected`).
+- **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
+  document has at most one half. They also count for the heap limit. A selection above a limit changes nothing.
+- A script can set `input.files` to a `FileList` (of another control, or of a `DataTransfer`), and `input.value` to the
+  empty text. These changes give no event.
+- The control shows a button and the name of the file, or the number of the files.
+
+Not implemented: `capture`, `webkitdirectory`, `webkitEntries`, `showPicker()`, `::file-selector-button`, and the event
+`formdata`.
 
 ## 13. Open choices
 

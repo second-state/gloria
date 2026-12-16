@@ -501,7 +501,8 @@
   // `net.js` sets the two functions. `parts(value)`: `[bytes, hold, type, name, lastModified]` of a Blob or a
   // File object (`name` is null for a Blob), or null. `make(bytes, hold, type, name, lastModified)`: a new object
   // with these bytes; `hold` undefined takes the bytes from the budget of the page.
-  const blobs = { parts: () => null, make: null };
+  // `files(value)`: the files of a FileList, or null. `list(files)`: a new FileList, or null if a value is not a File.
+  const blobs = { parts: () => null, make: null, files: () => null, list: () => null };
   // `crypto.js` sets the two functions. `is(value)`: the value is a CryptoKey. `make(key)`: gives the interface of this
   // realm to a key that Rust made.
   const keys = { is: () => false, make: null };
@@ -580,6 +581,11 @@
       if ($.isOffscreen(v)) {
         if (!moving.has(v)) noClone('An OffscreenCanvas that is not in the transfer list');
         r.push('Offscreen', v);
+        return [id];
+      }
+      const files = blobs.files(v);
+      if (files !== null) {
+        r.push('FileList', files.map(enc));
         return [id];
       }
       const tag = Object.prototype.toString.call(v).slice(8, -1);
@@ -692,6 +698,11 @@
           else if (typeof r[1] === 'string') bytes = bytesOf(r[1]);
           else break;
           return (made[id] = blobs.make(bytes, hold, r[3], file ? r[4] : null, file ? r[5] : 0));
+        }
+        case 'FileList': {
+          const list = Array.isArray(r[1]) ? blobs.list(r[1].map(dec)) : null;
+          if (list === null) break;
+          return (made[id] = list);
         }
         case 'ImageBitmap':
           // An object of this heap, the bytes of another heap, or the text of a window of another origin. Rust

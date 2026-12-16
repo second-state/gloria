@@ -151,6 +151,8 @@ fn the_selection_goes_over_inline_boxes_line_wraps_and_blocks() {
     assert_eq!(rects(&h, HIGHLIGHT), [Rect::new(10.0, 0.0, 30.0, 20.0), Rect::new(40.0, 0.0, 30.0, 20.0), Rect::new(0.0, 20.0, 50.0, 20.0)]);
     assert_eq!(h.page.selected_html(), "ne <b>two</b> three");
     // A point at the right of a line is the end of that line, and a point below the text is in the last line.
+    // A press on the selection drags it (`tests/drag.rs`).
+    h.page.clear_selection();
     drag(&mut h, (15.0, 10.0), (390.0, 10.0));
     assert_eq!(h.page.selected_text(), "ne two");
     h.key("Ctrl+a");
@@ -216,6 +218,7 @@ fn a_listener_can_cancel_the_start_of_a_selection() {
     // A listener removes the node of the press: the selection starts in the text that is nearest to the point
     // in the new document.
     eval(&mut h, "q.addEventListener('selectstart', () => q.remove()); 0");
+    h.page.clear_selection();
     drag(&mut h, (0.0, 30.0), (40.0, 30.0));
     assert_eq!(selection(&mut h), r#"Hell | "Hello big world" 0 | "Hello big world" 4"#);
 }
@@ -264,8 +267,10 @@ fn text_from_right_to_left_and_a_replaced_box() {
     assert_eq!(h.page.selected_html(), r#"b<img id="m" style="width:30px;height:20px">c"#);
     let over = h.page.display_list().items.iter().any(|i| matches!(i, DisplayItem::Rect { rect, color, .. } if *rect == Rect::new(20.0, 20.0, 30.0, 20.0) && color.a < 255 && color.a > 0));
     assert!(over);
+    h.page.clear_selection();
     drag(&mut h, (10.0, 30.0), (25.0, 30.0));
     assert_eq!(selection(&mut h), r#"b | "ab" 1 | "ab" 2"#);
+    h.page.clear_selection();
     drag(&mut h, (10.0, 30.0), (45.0, 30.0));
     assert_eq!(selection(&mut h), r#"b | "ab" 1 | "cd" 0"#);
 }

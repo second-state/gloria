@@ -199,7 +199,8 @@ type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport. `direction` is the principal direction of the
 /// document (`crate::direction::principal`): the direction of the viewport and of the initial containing block.
-pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSize, direction: Direction) -> Fragment {
+/// `top_layer` has the boxes of the top layer (`tree::Boxes`).
+pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction) -> Fragment {
     let mut cx = LayoutCx {
         text,
         viewport,
@@ -267,6 +268,17 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
     // The initial containing block has the size of the viewport.
     let icb = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     cx.resolve_abs(0, &mut view, icb, true);
+    // The containing block of a box of the top layer is the viewport or the initial containing block, and its
+    // fragment comes after the fragments of the document (CSS Positioned Layout 4, section 3.1).
+    let first = view.children.len();
+    for b in top_layer {
+        let rtl = direction == Direction::Rtl;
+        cx.push_abs(b, Point::new(if rtl { viewport.width } else { 0.0 }, 0.0), rtl);
+    }
+    cx.resolve_abs(0, &mut view, icb, true);
+    for b in view.children[first..].iter_mut().filter_map(|f| f.as_box_mut()).filter(|b| b.node.is_none()) {
+        b.role = "backdrop";
+    }
     flip::reframe(&mut view, mode, Mode::Htb, None);
     view.compute_overflow();
     // The table of the widths goes away with this function.

@@ -822,3 +822,37 @@ fn a_text_clip_has_the_shape_of_the_text() {
         assert!(ink > 20_000 && differ < ink / 4, "{html}: {differ} of {ink}");
     }
 }
+
+/// The page `pages/drag.html`: a drag of a card, a drop of text, and a drop of a file.
+#[test]
+fn the_steps_of_a_drag() {
+    use gloria_ref::{run_script, settle, ManualClock};
+    let clock = ManualClock::new();
+    let text = SharedText::new(CosmicText::new());
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 400.0, device_pixel_ratio: 1.0 });
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pages/drag.html");
+    page.navigate(&format!("file://{path}"));
+    settle(&mut page);
+    run_script(&mut page, &text, &clock, &format!("drag 60,80 350,80; droptext 350,200 hello page; dropfile 350,80 {path}")).expect("the steps");
+    assert_eq!(page.eval("[...document.querySelectorAll('#done .card')].map((e) => e.textContent).join()").unwrap(), "First card,drag.html");
+    assert_eq!(page.eval("document.getElementById('note').value").unwrap(), "hello page");
+    assert!(run_script(&mut page, &text, &clock, "droptext 5,5 x").is_err());
+}
+
+/// The step `files` gives a local file to the file control that asked for it.
+#[test]
+fn a_step_gives_a_file() {
+    use gloria_ref::{run_script, settle, ManualClock};
+    let clock = ManualClock::new();
+    let text = SharedText::new(CosmicText::new());
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 300.0, device_pixel_ratio: 1.0 });
+    page.load_html("<!doctype html><body style='margin:0'><input type=file id=i>", "http://a.test/");
+    settle(&mut page);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pages/popover.html");
+    assert!(run_script(&mut page, &text, &clock, &format!("files {path}")).is_err(), "no control asked");
+    run_script(&mut page, &text, &clock, &format!("click 20,10; files {path}")).expect("the steps");
+    assert_eq!(page.eval("const f = document.getElementById('i').files[0]; f.name + ' ' + f.type + ' ' + (f.size > 100)").unwrap(), "popover.html text/html true");
+    assert!(page.dump_layout().contains("popover.html"), "{}", page.dump_layout());
+}

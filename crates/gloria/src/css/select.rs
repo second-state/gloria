@@ -120,6 +120,17 @@ pub enum PseudoClass {
     /// `:dir(ltr)` and `:dir(rtl)`: the directionality of the element (`crate::direction`). Another name is valid
     /// and matches no element (`None`).
     Dir(Option<crate::style::Direction>),
+    /// `:modal`: a modal dialog.
+    Modal,
+    /// `:popover-open`: a popover that shows.
+    PopoverOpen,
+    /// `:open`: a `details` element or a `dialog` element that is open, and a `select` whose list shows.
+    Open,
+    /// `:fullscreen` and `:autofill`: they match no element, because the page has no such element.
+    Fullscreen,
+    Autofill,
+    /// `:lang(range, ...)`: the content language of the element matches a language range (RFC 4647, section 3.3.2).
+    Lang(std::rc::Rc<[String]>),
     /// `:host-context(S)`: the element or an ancestor of it matches `S`. The ancestors include the hosts of the
     /// shadow trees around the element. The parser has this pseudo-class only in `:host()` (`parse_selectors`).
     HostContext(HostContext),
@@ -138,6 +149,16 @@ impl ToCss for PseudoClass {
                 Some(crate::style::Direction::Rtl) => ":dir(rtl)",
                 None => ":dir()",
             }),
+            PseudoClass::Lang(ranges) => {
+                dest.write_str(":lang(")?;
+                for (i, range) in ranges.iter().enumerate() {
+                    if i > 0 {
+                        dest.write_str(", ")?;
+                    }
+                    cssparser::serialize_string(range, dest)?;
+                }
+                dest.write_str(")")
+            }
             _ => write!(dest, ":{self:?}"),
         }
     }
@@ -166,6 +187,7 @@ pub enum PseudoElement {
     Selection,
     FirstLetter,
     Scrollbar,
+    Backdrop,
     Other,
 }
 
@@ -254,6 +276,11 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "invalid" => PseudoClass::Invalid,
             "in-range" => PseudoClass::InRange,
             "out-of-range" => PseudoClass::OutOfRange,
+            "modal" => PseudoClass::Modal,
+            "popover-open" => PseudoClass::PopoverOpen,
+            "open" => PseudoClass::Open,
+            "fullscreen" => PseudoClass::Fullscreen,
+            "autofill" | "-webkit-autofill" => PseudoClass::Autofill,
             _ => {
                 return Err(location.new_custom_error(
                     SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
@@ -277,6 +304,10 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             let ident = parser.expect_ident()?;
             return Ok(PseudoClass::Dir(crate::style::Direction::from_kw(&ident.to_ascii_lowercase())));
         }
+        if name.eq_ignore_ascii_case("lang") {
+            let ranges = parser.parse_comma_separated(|p| Ok::<_, ParseError<'i, Self::Error>>(p.expect_ident_or_string()?.to_string()))?;
+            return Ok(PseudoClass::Lang(ranges.into()));
+        }
         if !name.eq_ignore_ascii_case("host-context") {
             return Err(parser.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)));
         }
@@ -297,7 +328,8 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "selection" | "-moz-selection" => PseudoElement::Selection,
             "first-letter" => PseudoElement::FirstLetter,
             "-webkit-scrollbar" => PseudoElement::Scrollbar,
-            "first-line" | "backdrop" | "file-selector-button" => PseudoElement::Other,
+            "backdrop" => PseudoElement::Backdrop,
+            "first-line" | "file-selector-button" => PseudoElement::Other,
             n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
                 PseudoElement::Other
             }
@@ -308,6 +340,12 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             }
         })
     }
+}
+
+/// The answer of `selector()` in a condition of `@supports`.
+pub(crate) fn supports_selector(input: &mut cssparser::Parser) -> bool {
+    // The argument is one complex selector, not a list.
+    input.parse_entirely(parse_selectors).is_ok_and(|list| list.slice().len() == 1)
 }
 
 /// Parses a list of selectors.
@@ -596,6 +634,16 @@ impl<'a> selectors::Element for El<'a> {
                 state.contains(ElementState::CUSTOM_DEFINED)
                     || !(self.is_html() && (self.dom.local_name(self.id).is_some_and(|n| n.contains('-')) || crate::dom::is_value(self.dom, self.id).is_some()))
             }
+            PseudoClass::Modal => state.contains(ElementState::MODAL),
+            PseudoClass::PopoverOpen => state.contains(ElementState::POPOVER_OPEN),
+            PseudoClass::Open => {
+                (self.name_is(&["details", "dialog"]) && attr("open")) || (self.name_is(&["select"]) && state.contains(ElementState::PICKER_OPEN))
+            }
+            PseudoClass::Fullscreen | PseudoClass::Autofill => false,
+            PseudoClass::Lang(ranges) => {
+                let lang = crate::dom::content_language(self.dom, self.id);
+                ranges.iter().any(|r| language_matches(r, lang))
+            }
             PseudoClass::State(name) => self.has_custom_state(name),
             PseudoClass::Dir(dir) => dir.is_some_and(|d| crate::direction::directionality(self.dom, self.id) == d),
         }
@@ -665,6 +713,32 @@ impl<'a> selectors::Element for El<'a> {
     }
 }
 
+/// True if the language range matches the language tag (RFC 4647, section 3.3.2, "Extended Filtering"). An empty
+/// range matches only an empty language.
+fn language_matches(range: &str, tag: &str) -> bool {
+    if range.is_empty() || tag.is_empty() {
+        return range.is_empty() && tag.is_empty();
+    }
+    let mut wanted = range.split('-');
+    let mut parts = tag.split('-');
+    let (first, start) = (wanted.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if first != "*" && !first.eq_ignore_ascii_case(start) {
+        return false;
+    }
+    for w in wanted.filter(|w| *w != "*") {
+        loop {
+            match parts.next() {
+                None => return false,
+                Some(p) if p.eq_ignore_ascii_case(w) => break,
+                // A singleton starts an extension: the range cannot skip it.
+                Some(p) if p.len() == 1 => return false,
+                Some(_) => {}
+            }
+        }
+    }
+    true
+}
+
 /// The style slot of a pseudo-element.
 pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
     Some(match p {
@@ -675,6 +749,7 @@ pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
         PseudoElement::Selection => Pseudo::Selection,
         PseudoElement::FirstLetter => Pseudo::FirstLetter,
         PseudoElement::Scrollbar => Pseudo::Scrollbar,
+        PseudoElement::Backdrop => Pseudo::Backdrop,
         PseudoElement::Other => return None,
     })
 }

@@ -8,7 +8,7 @@ use crate::css::values::LP;
 use crate::style::*;
 use crate::writing::Mode;
 use gloria_js::unicode;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -256,27 +256,52 @@ impl Resources for NoResources {
 
 /// Builds the box tree of the document. Returns `None` if the root element makes no box.
 pub fn build(dom: &Dom, resources: &dyn Resources) -> Option<LayoutBox> {
-    build_with_derived(dom, resources).map(|(root, _)| root)
+    build_all(dom, resources).map(|all| all.root)
 }
 
-/// Builds the box tree, and gives the styles that the builder made for the boxes without an element.
-pub(crate) fn build_with_derived(dom: &Dom, resources: &dyn Resources) -> Option<(LayoutBox, Vec<Derived>)> {
+/// The boxes of a document.
+pub(crate) struct Boxes {
+    pub root: LayoutBox,
+    /// The boxes of the top layer, from the lowest one. The box of a backdrop is before the box of its element.
+    pub top: Vec<LayoutBox>,
+    /// The styles that the builder made for the boxes without an element.
+    pub derived: Vec<Derived>,
+}
+
+/// The `order` of the first box of the top layer. A box of the document has a smaller number.
+pub(crate) const TOP_ORDER: u32 = 1 << 31;
+
+pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     let root = dom.root_element()?;
-    let builder = Builder { dom, resources, counters: RefCell::new(Counters::default()), derived: RefCell::new(Vec::new()) };
+    let builder = Builder {
+        dom,
+        resources,
+        counters: RefCell::new(Counters::default()),
+        derived: RefCell::new(Vec::new()),
+        waiting: RefCell::new(Vec::new()),
+        placed: Cell::new(None),
+    };
     let mut boxes = builder.element(root);
     if boxes.is_empty() {
         return None;
     }
     let mut root = boxes.remove(0);
-    modes(&mut root, crate::direction::principal_mode(dom));
-    number(&mut root);
-    Some((root, builder.derived.into_inner()))
+    let mode = crate::direction::principal_mode(dom);
+    modes(&mut root, mode, Some(mode));
+    number(&mut root, 0);
+    let mut top = builder.top_layer();
+    let mut next = TOP_ORDER;
+    for b in &mut top {
+        modes(b, mode, None);
+        next = number(b, next);
+    }
+    Some(Boxes { root, top, derived: builder.derived.into_inner() })
 }
 
 /// Gives each box its place in the order-modified document order: the tree order, with the items of a flex container
-/// and of a grid in the order of the `order` property.
-fn number(root: &mut LayoutBox) {
-    let mut next = 0;
+/// and of a grid in the order of the `order` property. `next` is the first number; the result is the number after
+/// the last one.
+fn number(root: &mut LayoutBox, mut next: u32) -> u32 {
     // A list of work, not recursion: the tree can be deep.
     let mut work = vec![root];
     while let Some(b) = work.pop() {
@@ -290,12 +315,14 @@ fn number(root: &mut LayoutBox) {
             work[start..].sort_by_key(|c| std::cmp::Reverse(if c.is_out_of_flow() { 0 } else { c.style.order }));
         }
     }
+    next
 }
 
 /// Gives each box the style for the writing mode of its formatting context (`crate::writing::logical_style`),
 /// and makes the boxes of the orthogonal flows. `principal` is the principal writing mode of the document: the
-/// writing mode of the root box. A tree in which each box has `horizontal-tb` does not change.
-fn modes(root: &mut LayoutBox, principal: Mode) {
+/// writing mode of the root box. A tree in which each box has `horizontal-tb` does not change. `forced` is the
+/// writing mode that `root` must have; without it, the box has the writing mode of its style.
+fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
     // The copies of the styles. The key has the address of a style; the copy keeps that style, so the address
     // is not used again.
     let mut copies: HashMap<(*const ComputedStyle, Mode), Rc<ComputedStyle>> = HashMap::new();
@@ -313,7 +340,7 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
     };
     // A list of work, not recursion: the tree can be deep. An entry has a box, the writing mode of its
     // formatting context, and the mode that the box must have.
-    let mut work: Vec<(&mut LayoutBox, Mode, Option<Mode>)> = vec![(root, principal, Some(principal))];
+    let mut work: Vec<(&mut LayoutBox, Mode, Option<Mode>)> = vec![(root, principal, forced)];
     while let Some((b, outer, forced)) = work.pop() {
         let style = b.style.clone();
         let container = matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table | BoxKind::Cell | BoxKind::Caption);
@@ -382,16 +409,29 @@ pub(crate) struct Derived {
     style: Rc<ComputedStyle>,
     /// For the style of a marker box: the style of `::marker`, if the list item has one.
     marker: Option<Option<Rc<ComputedStyle>>>,
-    /// True for the box of the content of a `fieldset`.
-    fieldset: bool,
+    part: DerivedPart,
+}
+
+/// What a box without an element is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DerivedPart {
+    /// A box with only the inherited properties.
+    Anonymous,
+    /// The box of the content of a `fieldset`.
+    Fieldset,
+    /// The button of a file control.
+    FileButton,
 }
 
 impl Derived {
-    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> ComputedStyle {
-        if fieldset {
+    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> ComputedStyle {
+        if part == DerivedPart::Fieldset {
             return ComputedStyle::fieldset_content(from, display);
         }
         let mut s = ComputedStyle::anonymous(from, display);
+        if part == DerivedPart::FileButton {
+            s.file_button();
+        }
         // The marker box has no box properties of its own in this implementation: only the text properties count.
         if let Some(Some(ms)) = marker {
             s.color = ms.color;
@@ -421,7 +461,7 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
         *found = true;
         let from = pair.1.clone();
-        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.fieldset));
+        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.part));
         let old = std::mem::replace(&mut d.style, style.clone());
         d.from = from;
         map.insert(Rc::as_ptr(&old), ((old, style), true));
@@ -468,6 +508,11 @@ struct Builder<'a> {
     resources: &'a dyn Resources,
     counters: RefCell<Counters>,
     derived: RefCell<Vec<Derived>>,
+    /// The elements of the top layer that the walk of the tree found, with the counters at their place. Their
+    /// boxes are not at that place (`top_layer`).
+    waiting: RefCell<Vec<(NodeId, Counters)>>,
+    /// The element of the top layer whose boxes `top_layer` makes.
+    placed: Cell<Option<NodeId>>,
 }
 
 fn transform_text(text: &str, transform: TextTransform) -> String {
@@ -509,7 +554,7 @@ fn kind_for(display: Display) -> BoxKind {
 
 /// The counters of the document at one place of the walk through the tree (CSS Lists Level 3, section 4), and
 /// the depth of the quotation marks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Counters {
     /// The counters of each name, from the outermost one: the value, and the depth of the element that made it.
     map: HashMap<String, Vec<(i32, usize)>>,
@@ -690,7 +735,7 @@ impl Builder<'_> {
     fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>, bool)> {
         let mut spaced = false;
         let own = self.dom.pseudo_style(node, Pseudo::Marker);
-        let marker_style = self.derive(style, Display::Block, Some(own.cloned()), false);
+        let marker_style = self.derive(style, Display::Block, Some(own.cloned()), DerivedPart::Anonymous);
         let marker = match own.map(|ms| &ms.content) {
             Some(Content::None) => return None,
             Some(Content::Items(items)) => {
@@ -809,19 +854,19 @@ impl Builder<'_> {
     }
 
     /// Makes the style of a box without an element from the style `from`, and records it for `patch_styles`.
-    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> Rc<ComputedStyle> {
-        let style = Rc::new(Derived::make(from, display, &marker, fieldset));
+    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> Rc<ComputedStyle> {
+        let style = Rc::new(Derived::make(from, display, &marker, part));
         // The page keeps the style and its record with the fragment tree.
         // The style has the groups of `from`, and the box of a `fieldset` has copies of them.
-        let groups = if fieldset { style.group_bytes() } else { 0 };
+        let groups = if part != DerivedPart::Anonymous { style.group_bytes() } else { 0 };
         super::meter::add(super::meter::STYLE + std::mem::size_of::<Derived>() + groups);
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, fieldset });
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part });
         style
     }
 
     /// The style of an anonymous box that has a box with the style `from` as its parent.
     fn anonymous(&self, from: &Rc<ComputedStyle>, display: Display) -> Rc<ComputedStyle> {
-        self.derive(from, display, None, false)
+        self.derive(from, display, None, DerivedPart::Anonymous)
     }
 
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
@@ -880,16 +925,42 @@ impl Builder<'_> {
         }
     }
 
+    /// The boxes of the elements of the top layer that the walk of the tree found. The boxes of an element can
+    /// contain other elements of the top layer.
+    fn top_layer(&self) -> Vec<LayoutBox> {
+        let mut done: Vec<(Option<usize>, Vec<LayoutBox>)> = Vec::new();
+        loop {
+            let Some((node, counters)) = self.waiting.borrow_mut().pop() else { break };
+            *self.counters.borrow_mut() = counters;
+            self.placed.set(Some(node));
+            let boxes = self.element(node);
+            // An element with effects of `display: none` has no box, and no backdrop.
+            if boxes.is_empty() {
+                continue;
+            }
+            let mut both = Vec::new();
+            if let Some(style) = self.dom.pseudo_style(node, Pseudo::Backdrop).filter(|s| s.display != Display::None) {
+                both.push(LayoutBox::new(style.clone(), None, BoxKind::Block));
+            }
+            both.extend(boxes);
+            done.push((self.dom.doc_data(self.dom.document_of(node)).top.place(node), both));
+        }
+        done.sort_by_key(|(place, _)| *place);
+        done.into_iter().flat_map(|(_, boxes)| boxes).collect()
+    }
+
     /// The part of `element` before the children.
     #[inline(never)]
     fn open_element(&self, node: NodeId) -> Start {
         let dom = self.dom;
+        if dom.state(node).intersects(ElementState::TOP_LAYER) && self.placed.get() != Some(node) {
+            self.waiting.borrow_mut().push((node, self.counters.borrow().clone()));
+            return Start::Done(Vec::new());
+        }
         let Some(style) = dom.style(node).cloned() else { return Start::Done(Vec::new()) };
         // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
-        const PSEUDOS: [Pseudo; Pseudo::COUNT] =
-            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
         let pseudos: usize =
-            PSEUDOS.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
+            Pseudo::ALL.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
         super::meter::add(super::meter::STYLE + style.list_bytes() + pseudos);
         if style.display == Display::None {
             return Start::Done(Vec::new());
@@ -1015,7 +1086,7 @@ impl Builder<'_> {
             BoxKind::Grid => Display::Grid,
             _ => Display::FlowRoot,
         };
-        let mut content = LayoutBox::new(self.derive(&b.style, display, None, true), None, b.kind.clone());
+        let mut content = LayoutBox::new(self.derive(&b.style, display, None, DerivedPart::Fieldset), None, b.kind.clone());
         let children = self.ruby_parts(&content, children);
         content.children = self.fix_children(&content, children);
         b.kind = BoxKind::Block;
@@ -1248,7 +1319,21 @@ impl Builder<'_> {
                         let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
                         replaced(Replaced::Image { info, density: 1.0 })
                     }
-                    "file" => block_with_text("Choose File", Control::Button, style),
+                    "file" => {
+                        let files = crate::dom::files(dom, node);
+                        let label = match files {
+                            [] => "No file chosen".to_string(),
+                            [one] => one.name.clone(),
+                            _ => format!("{} files", files.len()),
+                        };
+                        let button_style = self.derive(style, Display::InlineBlock, None, DerivedPart::FileButton);
+                        let mut button = LayoutBox::new(button_style.clone(), None, BoxKind::Block);
+                        let text = if dom.has_attr(node, "multiple") { "Choose Files" } else { "Choose File" };
+                        button.children.push(self.text_box(&button_style, None, text));
+                        let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+                        b.children = vec![button, self.text_box(style, None, &format!(" {label}"))];
+                        Some(b)
+                    }
                     "range" => replaced(Replaced::Control(129.0, 16.0)),
                     "color" => replaced(Replaced::Control(44.0, 23.0)),
                     _ => {
