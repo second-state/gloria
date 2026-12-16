@@ -338,7 +338,7 @@ fn subject(selector: &Selector<Impl>) -> Subject {
 fn names_scope(selector: &Selector<Impl>) -> bool {
     let mut iter = selector.iter();
     loop {
-        if (&mut iter).any(|c| matches!(c, Component::Scope | Component::ImplicitScope | Component::ParentSelector | Component::Is(_) | Component::Where(_))) {
+        if iter.any(|c| matches!(c, Component::Scope | Component::ImplicitScope | Component::ParentSelector | Component::Is(_) | Component::Where(_))) {
             return true;
         }
         if iter.next_sequence() != Some(Combinator::PseudoElement) {
@@ -976,14 +976,16 @@ const MAX_SCOPE_ROOTS: usize = 64;
 /// The largest number of items in `ScopeRoots`.
 const MAX_SCOPE_ITEMS: usize = 1 << 18;
 
+/// The `@scope` rule, the owner of its sheet, the host of the tree of the sheet, and the element. Two shadow trees
+/// with the same rule set can have one element: the host of the one is an element of the other.
+type RootsKey = (*const Scope, Option<NodeId>, Option<NodeId>, NodeId);
+
 /// The scoping roots of the elements that the pass examined, for each `@scope` rule. The roots of an element come from
 /// the roots of its parent, so nested roots and nested `@scope` rules do not multiply the work.
 #[derive(Default)]
 struct ScopeRoots {
-    /// The roots whose scope has the element, from the nearest root, with the number of steps. The key has the
-    /// `@scope` rule, the owner of its sheet, the host of the tree of the sheet, and the element. Two shadow trees
-    /// with the same rule set can have one element: the host of the one is an element of the other.
-    known: HashMap<(*const Scope, Option<NodeId>, Option<NodeId>, NodeId), Roots>,
+    /// The roots whose scope has the element, from the nearest root, with the number of steps.
+    known: HashMap<RootsKey, Roots>,
     /// The number of items in `known`.
     items: usize,
 }

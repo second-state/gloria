@@ -1243,6 +1243,9 @@ impl Anim {
     }
 }
 
+/// The values that effects gave to custom properties. `None`: the property has no value.
+type CustomChanges = Vec<(Rc<str>, Option<String>)>;
+
 /// The base style of an element with effects.
 struct Element {
     /// The style of the cascade, without the effects.
@@ -1255,7 +1258,7 @@ struct Element {
     customs: Vec<(Rc<str>, CustomValue)>,
     /// The values that the effects gave to custom properties at the last cascade pass, and the style of the cascade
     /// with these values: `var()` reads them.
-    shown: Option<(Vec<(Rc<str>, Option<String>)>, Rc<ComputedStyle>)>,
+    shown: Option<(CustomChanges, Rc<ComputedStyle>)>,
     /// `tick` found other values than `shown`: the cascade runs for the element after it.
     stale: bool,
 }
@@ -1301,6 +1304,9 @@ pub(crate) struct PlaybackEvent {
     /// A script made the change in a call: the bindings did the steps of the promises in that call.
     pub scripted: bool,
 }
+
+/// The target, its style, the properties, and the custom properties with their values (`Animator::committed`).
+pub(crate) type Committed = (NodeId, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, String)>);
 
 /// A keyframe of an effect of CSS for `getKeyframes`: the offset, the timing function, the style, and the
 /// properties that the keyframe sets, and the custom properties that it sets.
@@ -1990,7 +1996,7 @@ impl Animator {
 
     /// The custom properties of an element whose value with the effects is not the value of the base style. `until`
     /// is the argument of `compose`.
-    fn compose_custom(&self, node: Who, t: f64, until: Option<AnimId>) -> Vec<(Rc<str>, Option<String>)> {
+    fn compose_custom(&self, node: Who, t: f64, until: Option<AnimId>) -> CustomChanges {
         let Some(el) = self.elements.get(&node).filter(|el| !el.customs.is_empty()) else { return Vec::new() };
         let mut values = el.customs.clone();
         for id in self.stack(node) {
@@ -2760,7 +2766,7 @@ impl Animator {
 
     /// The style of the target of an animation with the effects up to that animation, and the properties of the
     /// animation (`commitStyles`), with the values of its custom properties. `None`: the target has no style.
-    pub(crate) fn committed(&self, id: AnimId) -> Option<(NodeId, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, String)>)> {
+    pub(crate) fn committed(&self, id: AnimId) -> Option<Committed> {
         let e = self.anims.get(&id)?.effect.as_ref()?;
         let node = e.who()?;
         let style = self.compose(node, self.time(), Some(id))?;

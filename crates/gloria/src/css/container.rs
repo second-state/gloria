@@ -452,7 +452,7 @@ fn style_feature(input: &mut Parser) -> Option<Parsed> {
         let mut text = String::new();
         let _ = cssparser::serialize_identifier(&name, &mut text);
         if input.is_exhausted() {
-            return custom.then(|| (Some(Node::Custom(name, None)), text));
+            return custom.then_some((Some(Node::Custom(name, None)), text));
         }
         if input.try_parse(|i| i.expect_colon()).is_ok() {
             let value = rest(input)?;
