@@ -5,6 +5,7 @@
 //! `page::Core`, and it checks each number and each key. A number of another global scope does nothing.
 
 use super::{arg, core, dom_err, events, hook, string, R};
+use crate::idb::fuel::Fuel;
 use crate::idb::key::{Key, KeyBuilder, Range, Token, Tokens, MAX_KEY_DEPTH};
 use crate::idb::record::{Clone as Text, KeyPath};
 use crate::idb::store::{Answer, Data, Direction, Name, Op, Position, Row, Source, What};
@@ -53,6 +54,16 @@ fn origin(vm: &mut Vm, origin: Option<String>) -> JsResult<String> {
         Some(o) => Ok(o),
         None => dom_err(vm, "SecurityError", "A document with an opaque origin has no databases"),
     }
+}
+
+/// Does work of the databases with the steps that the task has left, and counts the steps that it used. A task with
+/// too few steps ends, and then the transaction aborts.
+fn with_fuel<T>(vm: &mut Vm, f: impl FnOnce(&Fuel) -> T) -> JsResult<T> {
+    let fuel = Fuel::new(if vm.step_limit() == 0 { u64::MAX } else { vm.step_limit().saturating_sub(vm.steps) });
+    let out = f(&fuel);
+    // One more step than the task has ends it.
+    vm.tick(fuel.used() + fuel.is_empty() as u64)?;
+    Ok(out)
 }
 
 // ---- Keys ----
@@ -379,21 +390,18 @@ fn idb_schema(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let path = path_arg(vm, arg(args, 5))?;
     let (first, second) = (vm.to_boolean(arg(args, 6)), vm.to_boolean(arg(args, 7)));
     let (databases, place, _) = here(vm)?;
-    if what == "makeIndex" {
-        let steps = databases.state().index_steps(tx, store);
-        vm.tick(steps)?;
-    }
-    let mut s = databases.state();
-    let r = match (what.as_str(), path) {
-        ("makeStore", path) => s.make_store(&place, tx, new_name, path, first),
-        ("makeIndex", Some(path)) => s.make_index(&place, tx, store, new_name, path, first, second),
-        ("deleteStore", _) => s.delete_store(&place, tx, store).map(|()| 0),
-        ("nameStore", _) => s.rename_store(&place, tx, store, new_name).map(|()| 0),
-        ("deleteIndex", _) => s.delete_index(&place, tx, store, index).map(|()| 0),
-        ("nameIndex", _) => s.rename_index(&place, tx, store, index, new_name).map(|()| 0),
-        _ => Ok(0),
-    };
-    drop(s);
+    let r = with_fuel(vm, |fuel| {
+        let mut s = databases.state();
+        match (what.as_str(), path) {
+            ("makeStore", path) => s.make_store(&place, tx, new_name, path, first),
+            ("makeIndex", Some(path)) => s.make_index(&place, tx, store, new_name, path, first, second, fuel),
+            ("deleteStore", _) => s.delete_store(&place, tx, store).map(|()| 0),
+            ("nameStore", _) => s.rename_store(&place, tx, store, new_name).map(|()| 0),
+            ("deleteIndex", _) => s.delete_index(&place, tx, store, index).map(|()| 0),
+            ("nameIndex", _) => s.rename_index(&place, tx, store, index, new_name).map(|()| 0),
+            _ => Ok(0),
+        }
+    })?;
     result(vm, r).map(num)
 }
 
@@ -431,17 +439,22 @@ fn idb_put(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let key = match &path {
         None => given,
         Some(path) => {
-            let clone = Text::new(&text, &buffers);
-            match (clone.as_ref().and_then(|c| c.key(path)), path) {
-                (Some(Some(key)), _) => {
+            let (key, takes) = with_fuel(vm, |fuel| {
+                let clone = Text::new(&text, &buffers, fuel);
+                let key = clone.as_ref().and_then(|c| c.key(path));
+                let takes = key.is_none() && matches!(path, KeyPath::One(text) if clone.is_some_and(|c| c.takes_key(text)));
+                (key, takes)
+            })?;
+            match key {
+                Some(Some(key)) => {
                     if mode == 2 && given.as_ref() != Some(&key) {
                         return dom_err(vm, "DataError", "The key of the value is not the key of the record of the cursor");
                     }
                     Some(key)
                 }
-                (None, KeyPath::One(text)) if auto && mode != 2 && clone.is_some_and(|c| c.takes_key(text)) => None,
-                (None, _) => return dom_err(vm, "DataError", "The value has no key at the key path, and it cannot get one"),
-                (Some(None), _) => return dom_err(vm, "DataError", "The value at the key path is not a valid key"),
+                None if auto && mode != 2 && takes => None,
+                None => return dom_err(vm, "DataError", "The value has no key at the key path, and it cannot get one"),
+                Some(None) => return dom_err(vm, "DataError", "The value at the key path is not a valid key"),
             }
         }
     };
@@ -456,10 +469,7 @@ fn idb_put(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 fn request(vm: &mut Vm, databases: &Databases, tx: u64, op: Op) -> R {
-    // The work counts before it starts.
-    let steps = databases.state().call_steps(tx, &op);
-    vm.tick(steps)?;
-    let r = databases.state().request(tx, op);
+    let r = with_fuel(vm, |fuel| databases.state().request(tx, op, fuel))?;
     result(vm, r).map(num)
 }
 
@@ -614,9 +624,7 @@ pub(crate) fn deliver(vm: &mut Vm, event: Event) -> JsResult<()> {
             } else if let Some(o) = result {
                 o.result
             } else {
-                let steps = databases.state().next_steps(tx);
-                vm.tick(steps)?;
-                databases.state().perform(tx)
+                with_fuel(vm, |fuel| databases.state().perform(tx, fuel))?
             };
             let (kind, data) = match result {
                 Err(name) => ("fail", vm.str(name)),

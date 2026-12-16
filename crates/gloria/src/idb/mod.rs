@@ -12,6 +12,7 @@
 //!
 //! The design is in docs/browser-design.md, section 9, "IndexedDB".
 
+pub(crate) mod fuel;
 pub(crate) mod key;
 pub(crate) mod record;
 mod snapshot;
@@ -20,6 +21,7 @@ pub(crate) mod store;
 use crate::budget::{Budget, Charge};
 use crate::page::{DocOrigin, Page};
 use crate::worker::{Home, Life};
+use fuel::Fuel;
 pub use snapshot::LoadError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -44,12 +46,18 @@ pub(crate) const MAX_TRANSACTIONS: usize = 1 << 16;
 pub(crate) const MAX_REQUESTS: usize = 1 << 20;
 /// The largest number of code units of a name.
 pub(crate) const MAX_NAME: usize = 1 << 12;
-/// The largest number of bytes of the results of upgrade transactions that wait: one entry of a list counts as
-/// `size_of::<store::Row>()`. The values count in the quota of their origin.
-const MAX_ANSWERS: usize = 64 << 20;
+/// The object stores in the scope of a transaction that count as one more transaction.
+const STORES_PER_COUNT: usize = 16;
+/// The largest number of bytes that the requests hold while they wait: the keys of their operations, and the results
+/// of upgrade transactions (one entry of a list counts as `size_of::<store::Row>()`). The values count in the quota of
+/// their origin.
+const MAX_WAITING: usize = 64 << 20;
 
 /// The largest number of tasks of databases in one `Page::pump`. The other events wait for the next call.
 const MAX_TASKS: usize = 1024;
+/// The steps of the tasks of databases after which the other events wait for the next `Page::pump`. An event that a
+/// task makes comes in the same call, so a script that asks again in each event could keep the page in one call.
+const MAX_STEPS: u64 = 20_000_000;
 
 /// A global scope of a page that uses the databases.
 #[derive(Clone, Copy)]
@@ -91,12 +99,50 @@ struct Tx {
     /// False while the transaction waits for the end of another one.
     started: bool,
     /// The operations of the first requests of `requests`, one for each. An upgrade transaction has none.
-    waiting: VecDeque<Op>,
+    waiting: VecDeque<(Op, Charge)>,
     /// The requests whose events wait, in their order.
     requests: VecDeque<u64>,
     log: Log,
     /// The page aborts the transaction later (`Event::Fail`).
     failing: bool,
+}
+
+impl Tx {
+    /// What the transaction counts in `MAX_TRANSACTIONS`. The scope is a list that a script controls.
+    fn weight(&self) -> isize {
+        (1 + self.scope.len() / STORES_PER_COUNT) as isize
+    }
+}
+
+/// The events of one page in their order: a queue for the documents (0) and one for each worker, with a number that gives
+/// the order of all. A worker in a long task takes no event, and the others do not search behind its events.
+#[derive(Default)]
+struct Events {
+    last: u64,
+    queues: BTreeMap<u32, VecDeque<(u64, Place, Event)>>,
+}
+
+impl Events {
+    fn push(&mut self, place: Place, event: Event) {
+        self.last += 1;
+        self.queues.entry(place.home.worker).or_default().push_back((self.last, place, event));
+    }
+
+    /// The next event that is not for a worker of `long`.
+    fn pop(&mut self, long: &[u32]) -> Option<(Place, Event)> {
+        let fronts = self.queues.iter().filter(|(worker, _)| !long.contains(worker)).filter_map(|(worker, q)| Some((q.front()?.0, *worker)));
+        let (_, worker) = fronts.min()?;
+        let queue = self.queues.get_mut(&worker)?;
+        let (_, place, event) = queue.pop_front()?;
+        if queue.is_empty() {
+            self.queues.remove(&worker);
+        }
+        Some((place, event))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.queues.values().all(VecDeque::is_empty)
+    }
 }
 
 struct Conn {
@@ -155,7 +201,7 @@ pub(crate) enum Event {
     Closed { conn: u64 },
 }
 
-/// The result of an operation, or the name of the exception, with its part of `MAX_ANSWERS`.
+/// The result of an operation, or the name of the exception, with its part of `MAX_WAITING`.
 pub(crate) struct Outcome {
     pub(crate) result: Result<Answer, Failure>,
     _room: Option<Charge>,
@@ -188,11 +234,14 @@ pub(crate) struct State {
     conns: BTreeMap<u64, Conn>,
     txs: BTreeMap<u64, Tx>,
     openings: Vec<Opening>,
-    events: HashMap<u64, VecDeque<(Place, Event)>>,
+    events: HashMap<u64, Events>,
     /// The transactions and the requests of each page that are not at their end.
     count: HashMap<u64, (Count, Count)>,
     held: Rc<Budget>,
-    answers: Rc<Budget>,
+    /// The bytes of the requests that wait (`MAX_WAITING`).
+    waiting: Rc<Budget>,
+    /// The transactions that can start now, if no other one stands against them (`start_free`).
+    free: VecDeque<u64>,
     quota: usize,
     last: u64,
     /// The origins whose databases changed since the last `take_changes`.
@@ -225,7 +274,8 @@ impl Databases {
             events: HashMap::new(),
             count: HashMap::new(),
             held: Rc::new(Budget::new(DEFAULT_LIMIT, usize::MAX)),
-            answers: Rc::new(Budget::new(MAX_ANSWERS, MAX_ANSWERS)),
+            waiting: Rc::new(Budget::new(MAX_WAITING, MAX_WAITING)),
+            free: VecDeque::new(),
             quota: DEFAULT_QUOTA,
             last: 0,
             changed: BTreeSet::new(),
@@ -323,6 +373,7 @@ const AT_END: CallError = ("InvalidStateError", "The transaction is at its end")
 const NOT_THERE: CallError = ("InvalidStateError", "The object store or the index was deleted");
 const NO_UPGRADE: CallError = ("InvalidStateError", "The database is not in an upgrade transaction");
 const NO_ROOM: CallError = ("QuotaExceededError", "The databases of the origin have no more memory");
+const NO_WAITING_ROOM: CallError = ("QuotaExceededError", "The requests that wait have no more memory for their keys");
 const TOO_MANY: CallError = ("QuotaExceededError", "The page has too many connections, transactions, or requests of databases");
 
 impl State {
@@ -332,7 +383,7 @@ impl State {
     }
 
     fn push(&mut self, place: Place, event: Event) {
-        self.events.entry(place.page).or_default().push_back((place, event));
+        self.events.entry(place.page).or_default().push(place, event);
     }
 
     /// The origins that changed, without the ones that have no page that saves them.
@@ -351,7 +402,7 @@ impl State {
     /// True if the worker of a page has a connection or an event that waits.
     fn held_by_worker(&self, page: u64, worker: u32) -> bool {
         let of = |p: &Place| p.page == page && p.home.worker == worker;
-        self.openings.iter().any(|o| of(&o.place)) || self.txs.values().any(|t| of(&t.place)) || self.events.get(&page).is_some_and(|q| q.iter().any(|(p, _)| of(p)))
+        self.openings.iter().any(|o| of(&o.place)) || self.txs.values().any(|t| of(&t.place)) || self.events.get(&page).is_some_and(|e| e.queues.get(&worker).is_some_and(|q| !q.is_empty()))
     }
 
     /// The bytes of an origin, and its quota.
@@ -418,7 +469,9 @@ impl State {
     fn drop_database(&mut self, id: u64) {
         if let Some(db) = self.dbs.remove(&id) {
             if let Some(o) = self.origins.get_mut(&db.origin) {
-                o.names.remove(&db.name);
+                if o.names.get(&db.name) == Some(&id) {
+                    o.names.remove(&db.name);
+                }
             }
         }
     }
@@ -559,7 +612,7 @@ impl State {
             log: Log::default(),
             failing: false,
         };
-        self.count.entry(place.page).or_default().0.add(place.foreign, 1);
+        self.count.entry(place.page).or_default().0.add(place.foreign, tx.weight());
         self.dbs.get_mut(&db).expect("the database exists").live.add(id, &tx.scope, mode == Mode::Write);
         self.txs.insert(id, tx);
         self.conns.get_mut(&conn).expect("the connection exists").txs.insert(id);
@@ -586,33 +639,29 @@ impl State {
     }
 
     /// Starts the transactions that waited for a transaction that ended. Two transactions with a common object store
-    /// do not run at the same time if one of them writes.
-    fn start_waiting(&mut self, ended: &Tx) {
-        let Some(d) = self.dbs.get(&ended.db) else { return };
-        let next = d.live.next(&ended.scope, ended.mode == Mode::Write);
-        let free: Vec<u64> = next.into_iter().filter(|id| self.txs.get(id).is_some_and(|t| !t.started && d.live.is_free(*id, &t.scope, t.mode == Mode::Write))).collect();
-        for id in free {
-            let Some(t) = self.txs.get_mut(&id) else { continue };
+    /// do not run at the same time if one of them writes. A transaction without a request ends at once, and others
+    /// can wait for it: the list is a loop and no recursion, because a script selects the length of such a chain.
+    fn start_free(&mut self) {
+        while let Some(id) = self.free.pop_front() {
+            let Some(t) = self.txs.get_mut(&id).filter(|t| !t.started) else { continue };
+            if !self.dbs.get(&t.db).is_some_and(|d| d.live.is_free(id, &t.scope, t.mode == Mode::Write)) {
+                continue;
+            }
             t.started = true;
             let (place, requests) = (t.place, t.requests.clone());
             for request in requests {
                 self.push(place, Event::Done { request, tx: id, result: None });
             }
-            self.settle(id);
+            self.end_idle(id);
         }
     }
 
-    /// The steps of the operation of the next request of a transaction (`perform`).
-    pub(crate) fn next_steps(&self, id: u64) -> u64 {
-        self.txs.get(&id).and_then(|t| t.waiting.front()).map_or(0, |op| self.steps(id, op))
-    }
-
     /// Does the operation of the next request of a transaction.
-    pub(crate) fn perform(&mut self, id: u64) -> Result<Answer, Failure> {
+    pub(crate) fn perform(&mut self, id: u64, fuel: &Fuel) -> Result<Answer, Failure> {
         let t = self.txs.get_mut(&id).ok_or("AbortError")?;
-        let op = t.waiting.pop_front().ok_or("AbortError")?;
+        let (op, _room) = t.waiting.pop_front().ok_or("AbortError")?;
         let d = self.dbs.get_mut(&t.db).ok_or("AbortError")?;
-        d.run(op, &mut t.log, t.place.foreign)
+        d.run(op, &mut t.log, t.place.foreign, fuel)
     }
 
     /// The transaction of the caller with this number.
@@ -658,19 +707,11 @@ impl State {
         self.txs.get(&id).and_then(|t| self.dbs.get(&t.db)).and_then(|d| d.stores.get(&store)).map(|s| (s.path.clone(), s.auto))
     }
 
-    /// The steps of an operation.
-    fn steps(&self, id: u64, op: &Op) -> u64 {
-        self.txs.get(&id).and_then(|t| self.dbs.get(&t.db)).map_or(0, |d| d.steps(op))
-    }
-
-    /// The steps of the call that makes a request: the operation of an upgrade transaction.
-    pub(crate) fn call_steps(&self, id: u64, op: &Op) -> u64 {
-        if self.txs.get(&id).is_some_and(|t| t.mode == Mode::Upgrade) { self.steps(id, op) } else { 1 }
-    }
-
-    /// Makes a request of a transaction. The caller called `check`. The result is the number of the request.
-    pub(crate) fn request(&mut self, id: u64, op: Op) -> Result<u64, CallError> {
+    /// Makes a request of a transaction. The caller called `check`. The result is the number of the request. An
+    /// upgrade transaction does the operation now.
+    pub(crate) fn request(&mut self, id: u64, op: Op, fuel: &Fuel) -> Result<u64, CallError> {
         let request = self.next();
+        let room = Charge::take(&self.waiting, op.key_bytes(), self.txs.get(&id).is_some_and(|t| t.place.foreign)).ok_or(NO_WAITING_ROOM)?;
         let Some(t) = self.txs.get_mut(&id) else { return Err(NOT_ACTIVE) };
         let place = t.place;
         let count = &mut self.count.entry(place.page).or_default().1;
@@ -681,14 +722,14 @@ impl State {
         t.requests.push_back(request);
         let result = if t.mode == Mode::Upgrade {
             let result = match self.dbs.get_mut(&t.db) {
-                Some(d) => d.run(op, &mut t.log, place.foreign),
+                Some(d) => d.run(op, &mut t.log, place.foreign, fuel),
                 None => Err("AbortError"),
             };
             let size = result.as_ref().map_or(0, Answer::size);
-            let room = Charge::take(&self.answers, size, place.foreign);
+            let room = Charge::take(&self.waiting, size, place.foreign);
             Some(Outcome { result: if room.is_some() { result } else { Err("QuotaExceededError") }, _room: room })
         } else {
-            t.waiting.push_back(op);
+            t.waiting.push_back((op, room));
             None
         };
         if t.started {
@@ -736,6 +777,11 @@ impl State {
     /// Ends a transaction without an error if nothing can come from it: it has no request, and no script can make
     /// one.
     pub(crate) fn settle(&mut self, id: u64) {
+        self.end_idle(id);
+        self.start_free();
+    }
+
+    fn end_idle(&mut self, id: u64) {
         let Some(t) = self.txs.get(&id) else { return };
         if t.state == TxState::Active || !t.started || t.failing || !t.requests.is_empty() {
             return;
@@ -765,6 +811,7 @@ impl State {
         }
         self.push(t.place, Event::Finish { tx: id, abort: Some(name) });
         self.end_tx(id, &t, true);
+        self.start_free();
     }
 
     /// The work after the end of a transaction.
@@ -773,7 +820,7 @@ impl State {
             d.live.remove(id, &t.scope, t.mode == Mode::Write);
         }
         if let Some((txs, requests)) = self.count.get_mut(&t.place.page) {
-            txs.add(t.place.foreign, -1);
+            txs.add(t.place.foreign, -t.weight());
             requests.add(t.place.foreign, -(t.requests.len() as isize));
         }
         if let Some(c) = self.conns.get_mut(&t.conn) {
@@ -796,7 +843,9 @@ impl State {
             }
         }
         self.end_connection(t.conn);
-        self.start_waiting(t);
+        if let Some(d) = self.dbs.get(&t.db) {
+            self.free.extend(d.live.next(id, &t.scope, t.mode == Mode::Write));
+        }
         if t.mode == Mode::Upgrade {
             if let Some((origin, name)) = self.dbs.get(&t.db).map(|d| (d.origin.clone(), d.name.clone())) {
                 self.advance(&origin, &name);
@@ -847,14 +896,15 @@ impl State {
         if d.stores.iter().any(|(id, s)| *id != store && s.name == name) {
             return Err(("ConstraintError", "The database has an object store with this name"));
         }
-        let hold = d.memory.thing(&name, None, place.foreign).ok_or(NO_ROOM)?;
+        let memory = d.memory.clone();
         let s = d.stores.get_mut(&store).ok_or(NOT_THERE)?;
+        let hold = memory.thing(&name, s.path.as_ref(), place.foreign).ok_or(NO_ROOM)?;
         log.push(Undo::StoreName(store, std::mem::replace(&mut s.name, name), std::mem::replace(&mut s._hold, hold)));
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn make_index(&mut self, place: &Place, tx: u64, store: u64, name: Name, path: record::KeyPath, unique: bool, multi: bool) -> Result<u64, CallError> {
+    pub(crate) fn make_index(&mut self, place: &Place, tx: u64, store: u64, name: Name, path: record::KeyPath, unique: bool, multi: bool, fuel: &Fuel) -> Result<u64, CallError> {
         let id = self.next();
         let (d, log) = self.upgrade(place, tx)?;
         let s = d.stores.get(&store).ok_or(NOT_THERE)?;
@@ -865,18 +915,13 @@ impl State {
             return Err(("ConstraintError", "The object store has an index with this name"));
         }
         let hold = d.memory.thing(&name, Some(&path), place.foreign).ok_or(NO_ROOM)?;
-        let failed = d.make_index(hold, store, id, name, path, unique, multi, place.foreign).err();
+        let failed = d.make_index(hold, store, id, name, path, unique, multi, place.foreign, fuel).err();
         log.push(Undo::IndexMade { store, index: id });
         if let Some(name) = failed {
             self.txs.get_mut(&tx).expect("the transaction exists").failing = true;
             self.push(*place, Event::Fail { tx, name });
         }
         Ok(id)
-    }
-
-    /// The steps of `make_index`: the bytes of the values of the object store.
-    pub(crate) fn index_steps(&self, tx: u64, store: u64) -> u64 {
-        self.txs.get(&tx).and_then(|t| self.dbs.get(&t.db)).and_then(|d| d.stores.get(&store)).map_or(0, |s| s.records.values().map(|d| d.steps()).sum())
     }
 
     pub(crate) fn delete_index(&mut self, place: &Place, tx: u64, store: u64, index: u64) -> Result<(), CallError> {
@@ -893,8 +938,8 @@ impl State {
         if s.indexes.iter().any(|(id, i)| *id != index && i.name == name) {
             return Err(("ConstraintError", "The object store has an index with this name"));
         }
-        let hold = memory.thing(&name, None, place.foreign).ok_or(NO_ROOM)?;
         let i = s.indexes.get_mut(&index).ok_or(NOT_THERE)?;
+        let hold = memory.thing(&name, Some(&i.path), place.foreign).ok_or(NO_ROOM)?;
         log.push(Undo::IndexName { store, index, old: std::mem::replace(&mut i.name, name), hold: std::mem::replace(&mut i._hold, hold) });
         Ok(())
     }
@@ -931,8 +976,8 @@ impl State {
         }
         // The answers of the events that do not come. An answer can give other global scopes an event.
         let mut answers = Vec::new();
-        if let Some(queue) = self.events.get_mut(&page) {
-            queue.retain(|(place, event)| {
+        for queue in self.events.get_mut(&page).into_iter().flat_map(|e| e.queues.values_mut()) {
+            queue.retain(|(_, place, event)| {
                 if gone(place) {
                     if let Event::VersionChange { opening, .. } = event {
                         answers.push(*opening);
@@ -955,8 +1000,10 @@ impl State {
     }
 
     fn remove_origin(&mut self, origin: &str) {
-        let Some(o) = self.origins.get(origin) else { return };
-        let dbs: Vec<u64> = o.names.values().copied().collect();
+        let Some(o) = self.origins.get_mut(origin) else { return };
+        // The names go first: a request that waits for the end of a connection then makes a new database, and it gets
+        // no connection to a database that goes away.
+        let dbs: Vec<u64> = std::mem::take(&mut o.names).into_values().collect();
         for db in dbs {
             let conns: Vec<u64> = self.conns.iter().filter(|(_, c)| c.db == db).map(|(id, _)| *id).collect();
             for id in conns {
@@ -1034,16 +1081,14 @@ impl Page {
             return;
         }
         let long = self.long_workers();
-        // The events before this place are for workers in a long task.
-        let mut from = 0;
+        let mut steps = 0;
         for _ in 0..MAX_TASKS {
+            if steps > MAX_STEPS {
+                break;
+            }
             let next = {
                 let mut s = self.c.idb.databases.state();
-                let Some(queue) = s.events.get_mut(&page) else { break };
-                while queue.get(from).is_some_and(|(p, _)| long.contains(&p.home.worker)) {
-                    from += 1;
-                }
-                queue.remove(from)
+                s.events.get_mut(&page).and_then(|events| events.pop(&long))
             };
             let Some((place, event)) = next else { break };
             let home = place.home;
@@ -1056,7 +1101,8 @@ impl Page {
                 if page.c.doc_id != home.doc || page.c.dead {
                     return None;
                 }
-                page.task(move |vm| crate::js::idb::deliver(vm, event))
+                let done = page.task(move |vm| crate::js::idb::deliver(vm, event));
+                Some((done, page.dom.steps))
             };
             // A worker that ended runs no more tasks.
             let done = if home.worker == 0 {
@@ -1067,8 +1113,10 @@ impl Page {
                 self.c.forget_databases(home.doc);
                 None
             };
+            let (done, used) = done.flatten().unwrap_or((None, 0));
+            steps += used;
             let mut s = self.c.idb.databases.state();
-            if done.flatten().is_none() {
+            if done.is_none() {
                 // The page stopped the task: the transaction cannot go on.
                 if let Some(tx) = tx {
                     s.abort(tx, Some("AbortError"));
