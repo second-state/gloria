@@ -75,16 +75,18 @@ impl Display {
         matches!(self, Display::Inline | Display::Ruby) || self.is_ruby_internal()
     }
 }
-keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
-keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
-keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
+keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky", Absolute = "absolute", Fixed = "fixed" });
+// `ComputedStyle::float_side` and `clear_side` give the physical side of a flow-relative one.
+keywords!(Float { None = "none", Left = "left", Right = "right", InlineStart = "inline-start", InlineEnd = "inline-end" });
+keywords!(Clear { None = "none", Left = "left", Right = "right", Both = "both", InlineStart = "inline-start", InlineEnd = "inline-end" });
 // The types of a container for the size queries. `scroll-state` is not implemented.
 keywords!(ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" });
 keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(TextAlign {
-    Start = "start", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center" | "-moz-center",
+    Start = "start", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center",
+    WebkitLeft = "-webkit-left", WebkitRight = "-webkit-right",
     Justify = "justify", End = "end",
 });
 keywords!(Direction { Ltr = "ltr", Rtl = "rtl" });
@@ -209,27 +211,65 @@ impl FromSv for ListStyleType {
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
 keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
-keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
+
+/// `font-style`. The text interface of the host has one slanted form for `Italic` and `Oblique`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FontStyle {
+    Normal,
+    Italic,
+    /// The angle in degrees.
+    Oblique(f32),
+}
+
+impl FontStyle {
+    /// The angle of `oblique` without an angle.
+    pub const OBLIQUE: f32 = 14.0;
+
+    pub fn is_slanted(self) -> bool {
+        self != FontStyle::Normal
+    }
+
+    /// The computed value as text.
+    pub fn text(self) -> String {
+        match self {
+            FontStyle::Normal | FontStyle::Oblique(0.0) => "normal".to_string(),
+            FontStyle::Italic => "italic".to_string(),
+            FontStyle::Oblique(Self::OBLIQUE) => "oblique".to_string(),
+            FontStyle::Oblique(angle) => format!("oblique {}deg", crate::css::serialize::number(angle)),
+        }
+    }
+}
+
+impl FromSv for FontStyle {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<FontStyle> {
+        match sv {
+            Sv::Kw(s) => Some(if s == "italic" { FontStyle::Italic } else { FontStyle::Normal }),
+            Sv::Oblique(angle) => Some(FontStyle::Oblique(*angle)),
+            _ => None,
+        }
+    }
+}
+
 keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
 keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(CaptionSide { Top = "top", Bottom = "bottom" });
 keywords!(WordBreak { Normal = "normal", KeepAll = "keep-all", BreakAll = "break-all", BreakWord = "break-word" });
 keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" });
 keywords!(LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" });
-// There is no dictionary for hyphenation: `auto` is `manual`.
-keywords!(Hyphens { None = "none", Manual = "manual" | "auto" });
+// There is no dictionary for hyphenation: `auto` has the effect of `manual`.
+keywords!(Hyphens { None = "none", Manual = "manual", Auto = "auto" });
 // The decoder turns a JPEG file by its Exif orientation. The value `none` is not implemented.
 keywords!(ImageOrientation { FromImage = "from-image" });
 keywords!(ImageRendering {
     Auto = "auto", Smooth = "smooth", HighQuality = "high-quality", Pixelated = "pixelated",
-    CrispEdges = "crisp-edges" | "-webkit-optimize-contrast" | "-moz-crisp-edges",
+    CrispEdges = "crisp-edges", WebkitOptimizeContrast = "-webkit-optimize-contrast",
 });
 
 impl ImageRendering {
     /// The sampling that the host uses when it draws an image with a scale.
     pub fn sampling(self) -> crate::paint::Sampling {
         match self {
-            ImageRendering::Pixelated | ImageRendering::CrispEdges => crate::paint::Sampling::Nearest,
+            ImageRendering::Pixelated | ImageRendering::CrispEdges | ImageRendering::WebkitOptimizeContrast => crate::paint::Sampling::Nearest,
             _ => crate::paint::Sampling::Smooth,
         }
     }
@@ -239,8 +279,7 @@ keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None 
 keywords!(Appearance {
     None = "none", Auto = "auto", Textfield = "textfield", MenulistButton = "menulist-button", Button = "button",
     Checkbox = "checkbox", Listbox = "listbox", Menulist = "menulist", Meter = "meter", ProgressBar = "progress-bar",
-    PushButton = "push-button", Radio = "radio", Searchfield = "searchfield", SliderHorizontal = "slider-horizontal",
-    SquareButton = "square-button", Textarea = "textarea",
+    Radio = "radio", Searchfield = "searchfield", Textarea = "textarea",
 });
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
 keywords!(TouchCallout { Default = "default", None = "none" });
@@ -251,13 +290,13 @@ keywords!(PointerEvents {
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(ColumnSpan { None = "none", All = "all" });
-keywords!(ColumnFill { Balance = "balance" | "balance-all", Auto = "auto" });
+keywords!(ColumnFill { Balance = "balance", Auto = "auto" });
 // `break-before` and `break-after`. Only the values for columns have an effect: there are no pages.
 keywords!(BreakBetween {
-    Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", AvoidRegion = "avoid-region",
-    Column = "column" | "always" | "all", Page = "page", Left = "left", Right = "right", Recto = "recto", Verso = "verso", Region = "region",
+    Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", Column = "column", Page = "page", Left = "left",
+    Right = "right", Recto = "recto", Verso = "verso",
 });
-keywords!(BreakInside { Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", AvoidRegion = "avoid-region" });
+keywords!(BreakInside { Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column" });
 
 impl BreakBetween {
     /// True if a break between columns at this place is not wanted.
@@ -539,21 +578,35 @@ impl<T: FromSv> FromSv for Layers<T> {
 }
 keywords!(Cursor {
     Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Move = "move", NotAllowed = "not-allowed",
-    Wait = "wait", Progress = "progress", Crosshair = "crosshair", Help = "help", Grab = "grab", Grabbing = "grabbing",
-    None = "none", ColResize = "col-resize", RowResize = "row-resize", ZoomIn = "zoom-in", ZoomOut = "zoom-out",
-    Other = "context-menu" | "cell" | "vertical-text" | "alias" | "copy" | "no-drop" | "all-scroll" | "e-resize"
-        | "n-resize" | "ne-resize" | "nw-resize" | "s-resize" | "se-resize" | "sw-resize" | "w-resize" | "ew-resize"
-        | "ns-resize" | "nesw-resize" | "nwse-resize",
+    Wait = "wait", Progress = "progress", Crosshair = "crosshair", Help = "help", Grab = "grab" | "-webkit-grab", Grabbing = "grabbing" | "-webkit-grabbing",
+    None = "none", ColResize = "col-resize", RowResize = "row-resize", ZoomIn = "zoom-in" | "-webkit-zoom-in", ZoomOut = "zoom-out" | "-webkit-zoom-out",
+    ContextMenu = "context-menu", Cell = "cell", VerticalText = "vertical-text", Alias = "alias", Copy = "copy", NoDrop = "no-drop",
+    AllScroll = "all-scroll", EResize = "e-resize", NResize = "n-resize", NeResize = "ne-resize", NwResize = "nw-resize", SResize = "s-resize",
+    SeResize = "se-resize", SwResize = "sw-resize", WResize = "w-resize", EwResize = "ew-resize", NsResize = "ns-resize",
+    NeswResize = "nesw-resize", NwseResize = "nwse-resize",
 });
 
 impl FromSv for BorderStyle {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BorderStyle> {
         match sv {
-            // `outline-style: auto` is drawn as a solid line.
-            Sv::Kw(s) if s == "auto" => Some(BorderStyle::Solid),
             Sv::Kw(s) => border_style_kw(s),
             _ => None,
         }
+    }
+}
+
+/// `outline-style`. The engine draws `auto` as a solid line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutlineStyle {
+    pub auto: bool,
+    pub line: BorderStyle,
+}
+
+impl FromSv for OutlineStyle {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<OutlineStyle> {
+        let Sv::Kw(s) = sv else { return None };
+        let auto = s == "auto";
+        Some(OutlineStyle { auto, line: if auto { BorderStyle::Solid } else { border_style_kw(s)? } })
     }
 }
 
@@ -1600,18 +1653,26 @@ impl FromSv for Quotes {
     }
 }
 
-/// The value of `aspect-ratio`. `ratio` is the width divided by the height.
+/// The value of `aspect-ratio`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AspectRatio {
     /// True for `auto`: a replaced element with a natural ratio uses that ratio.
     pub auto: bool,
-    pub ratio: Option<f32>,
+    /// The width and the height of the ratio.
+    pub sides: Option<[f32; 2]>,
+}
+
+impl AspectRatio {
+    /// The width divided by the height. A ratio with a zero or with an infinite value behaves as `auto`.
+    pub fn ratio(&self) -> Option<f32> {
+        self.sides.map(|[w, h]| w / h).filter(|v| v.is_finite() && *v > 0.0)
+    }
 }
 
 impl FromSv for AspectRatio {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<AspectRatio> {
         match sv {
-            Sv::Ratio(auto, ratio) => Some(AspectRatio { auto: *auto, ratio: *ratio }),
+            Sv::Ratio(auto, ratio) => Some(AspectRatio { auto: *auto, sides: *ratio }),
             _ => None,
         }
     }
@@ -1670,6 +1731,8 @@ impl DecorLines {
     pub const UNDERLINE: u8 = 1;
     pub const OVERLINE: u8 = 2;
     pub const LINE_THROUGH: u8 = 4;
+    /// It has no effect, as in each browser.
+    pub const BLINK: u8 = 8;
 }
 
 /// `touch-action`: the actions that the page can do for a finger on the element.
@@ -1712,6 +1775,14 @@ impl TouchAction {
             if Self::bits(word) == Some(self.0) {
                 return word.to_string();
             }
+        }
+        self.words()
+    }
+
+    /// The text of a value that has no keyword for all its actions.
+    pub(crate) fn words(self) -> String {
+        if self.0 == 0 || self == Self::AUTO {
+            return self.text();
         }
         let axis = |all: u8, words: [&'static str; 3]| words.into_iter().find(|w| Self::bits(w) == Some(self.0 & all));
         let words = [axis(Self::X, ["pan-x", "pan-left", "pan-right"]), axis(Self::Y, ["pan-y", "pan-up", "pan-down"]), axis(Self::PINCH, ["pinch-zoom"; 3])];
@@ -2026,14 +2097,11 @@ pub struct RareStyle {
     pub justify_content: Alignment,
     pub align_items: Alignment,
     pub align_self: Alignment,
-    pub align_content: Alignment,
     pub row_gap: LP,
     pub column_gap: LP,
     pub order: i32,
-    pub justify_items: Alignment,
-    pub justify_self: Alignment,
     pub outline_width: f32,
-    pub outline_style: BorderStyle,
+    pub outline_style: OutlineStyle,
     pub outline_color: CssColor,
     pub outline_offset: f32,
     pub box_shadow: Rc<[Shadow]>,
@@ -2071,6 +2139,10 @@ impl std::ops::DerefMut for RareStyle {
 /// The properties of `RareStyle` that fewer elements set. No property of this group is inherited.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RarerStyle {
+    /// The alignment properties that few containers have.
+    pub align_content: Alignment,
+    pub justify_items: Alignment,
+    pub justify_self: Alignment,
     pub border_image_source: BgImage,
     pub border_image_slice: BorderSlice,
     pub border_image_width: [BorderImageEdge; 4],
@@ -2142,6 +2214,8 @@ pub struct RarerStyle {
     /// Not a property: the box above this one in the flat tree has a `perspective`, or `transform-style:
     /// preserve-3d` (`ComputedStyle::note_parent`).
     pub in_space: bool,
+    /// The parent of a box with a flow-relative `float` or `clear` is from right to left (`ComputedStyle::note_parent`).
+    pub(crate) float_rtl: bool,
     pub scroll_behavior: ScrollBehavior,
     pub overscroll_behavior_x: OverscrollBehavior,
     pub overscroll_behavior_y: OverscrollBehavior,
@@ -2408,6 +2482,9 @@ impl ComputedStyle {
 
     fn new_initial() -> ComputedStyle {
         let rarer = RarerStyle {
+            align_content: Alignment::NORMAL,
+            justify_items: Alignment::NORMAL,
+            justify_self: Alignment::AUTO,
             border_image_source: BgImage::None,
             border_image_slice: BorderSlice { edges: [const { BorderImageEdge::Lp(LP::percent(1.0)) }; 4], fill: false },
             border_image_width: [const { BorderImageEdge::Number(1.0) }; 4],
@@ -2453,7 +2530,8 @@ impl ComputedStyle {
             transition_timing_function: Layers::one(Easing::EASE),
             transition_behavior: Layers::one(TransitionBehavior::Normal),
             animation_name: Layers::one(None),
-            animation_duration: Layers::one(0.0),
+            // `auto` (`AUTO_DURATION` of the parser).
+            animation_duration: Layers::one(-0.0),
             animation_delay: Layers::one(0.0),
             animation_timing_function: Layers::one(Easing::EASE),
             animation_iteration_count: Layers::one(1.0),
@@ -2468,6 +2546,7 @@ impl ComputedStyle {
             transform_style: TransformStyle::Flat,
             backface_visibility: BackfaceVisibility::Visible,
             in_space: false,
+            float_rtl: false,
             scroll_behavior: ScrollBehavior::Auto,
             overscroll_behavior_x: OverscrollBehavior::Auto,
             overscroll_behavior_y: OverscrollBehavior::Auto,
@@ -2521,14 +2600,11 @@ impl ComputedStyle {
             justify_content: Alignment::NORMAL,
             align_items: Alignment::NORMAL,
             align_self: Alignment::AUTO,
-            align_content: Alignment::NORMAL,
             row_gap: LP::NORMAL,
             column_gap: LP::NORMAL,
             order: 0,
-            justify_items: Alignment::NORMAL,
-            justify_self: Alignment::AUTO,
             outline_width: 3.0,
-            outline_style: BorderStyle::None,
+            outline_style: OutlineStyle { auto: false, line: BorderStyle::None },
             outline_color: CssColor::Current,
             outline_offset: 0.0,
             box_shadow: Rc::from(Vec::new()),
@@ -2628,7 +2704,7 @@ impl ComputedStyle {
             text_shadow: Rc::from(Vec::new()),
             interpolate_size: InterpolateSize::NumericOnly,
             image_rendering: ImageRendering::Auto,
-            aspect_ratio: AspectRatio { auto: true, ratio: None },
+            aspect_ratio: AspectRatio { auto: true, sides: None },
             unicode_bidi: UnicodeBidi::Normal,
             color: Color::BLACK,
             font_family: Rc::from(vec!["serif".to_string()]),
@@ -3074,6 +3150,28 @@ impl ComputedStyle {
         let in_space = if parent.display == Display::Contents { parent.in_space } else { parent.makes_space() };
         if in_space != self.in_space {
             self.in_space = in_space;
+        }
+        let logical = matches!(self.float, Float::InlineStart | Float::InlineEnd) || matches!(self.clear, Clear::InlineStart | Clear::InlineEnd);
+        if (logical && parent.direction == Direction::Rtl) != self.float_rtl {
+            self.float_rtl = !self.float_rtl;
+        }
+    }
+
+    /// The physical side of the float: the direction of the parent gives the side of `inline-start`.
+    pub fn float_side(&self) -> Float {
+        match self.float {
+            Float::InlineStart | Float::InlineEnd if (self.float == Float::InlineEnd) != self.float_rtl => Float::Right,
+            Float::InlineStart | Float::InlineEnd => Float::Left,
+            side => side,
+        }
+    }
+
+    /// The physical sides of `clear`.
+    pub fn clear_side(&self) -> Clear {
+        match self.clear {
+            Clear::InlineStart | Clear::InlineEnd if (self.clear == Clear::InlineEnd) != self.float_rtl => Clear::Right,
+            Clear::InlineStart | Clear::InlineEnd => Clear::Left,
+            side => side,
         }
     }
 

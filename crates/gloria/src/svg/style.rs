@@ -11,7 +11,7 @@ use crate::style::{FilterFn, PointerEvents, TransformOp};
 use crate::css::properties::{Decl, PValue, Prop, Sv};
 use crate::css::values::{CssColor, Ctx, LP};
 use crate::geom::Color;
-use crate::style::{ComputedStyle, Direction, FontProps, FontStyle};
+use crate::style::{ComputedStyle, Direction, FontProps};
 use std::rc::Rc;
 
 /// A length that the renderer resolves when it knows the viewport and the font size.
@@ -443,7 +443,7 @@ impl Spec {
                 }
                 (Prop::FontStyle, _) => {
                     one(16.0, &mut style);
-                    self.text().italic = Some(style.font_style == FontStyle::Italic);
+                    self.text().italic = Some(style.font_style.is_slanted());
                 }
                 (Prop::Direction, _) => {
                     one(16.0, &mut style);
@@ -654,6 +654,15 @@ fn parse_filter(text: &str) -> Option<Shared<FilterFn<f32>>> {
 
 /// True if the text is a valid value of the presentation property with this name.
 pub fn is_valid(name: &str, value: &str) -> bool {
+    let negative = || super::path::numbers(value, MAX_DASHES).iter().any(|v| *v < 0.0);
+    match name {
+        "stroke-width" | "stroke-dasharray" if value.contains('-') && negative() => return false,
+        "stroke-miterlimit" if value.parse::<f32>().is_ok_and(|v| v < 0.0) => return false,
+        // Only the attributes of SVG 1.1 have these values.
+        "dominant-baseline" if matches!(value.to_ascii_lowercase().as_str(), "text-top" | "text-bottom") => return false,
+        "stroke-linejoin" if matches!(value.to_ascii_lowercase().as_str(), "miter-clip" | "arcs") => return false,
+        _ => {}
+    }
     let mut spec = Spec::default();
     spec.set(name, value);
     spec != Spec::default() || (matches!(name, "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color") && mixed_color(value, Color::BLACK).is_some())

@@ -67,7 +67,7 @@ pub(crate) struct Wanted {
 
 impl Wanted {
     pub(crate) fn of(style: &ComputedStyle) -> Wanted {
-        Wanted { width: style.inherited.font.stretch.0, italic: style.font_style == crate::style::FontStyle::Italic, weight: style.font_weight }
+        Wanted { width: style.inherited.font.stretch.0, italic: style.font_style.is_slanted(), weight: style.font_weight }
     }
 }
 
@@ -560,7 +560,7 @@ const MAX_ADJUSTED: usize = 1024;
 
 /// The font of a style.
 pub(crate) fn font_of(host: &mut dyn TextHost, style: &ComputedStyle) -> FontId {
-    let italic = style.font_style == crate::style::FontStyle::Italic;
+    let italic = style.font_style.is_slanted();
     select(host, &style.font_family, style.font_weight, italic, &style.inherited.font)
 }
 

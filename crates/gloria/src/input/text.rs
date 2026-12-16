@@ -228,8 +228,8 @@ impl TextLayout {
             let start = if level % 2 == 1 { free } else { 0.0 };
             let shift = match style.text_align {
                 _ if free < 0.0 => free,
-                TextAlign::Left => 0.0,
-                TextAlign::Right => free,
+                TextAlign::Left | TextAlign::WebkitLeft => 0.0,
+                TextAlign::Right | TextAlign::WebkitRight => free,
                 TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
                 TextAlign::Start | TextAlign::Justify => start,
                 TextAlign::End => free - start,

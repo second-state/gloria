@@ -1165,7 +1165,7 @@ fn justify_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
 fn width_from_height(container: &ComputedStyle, b: &LayoutBox) -> bool {
     let s = &b.style;
     let auto_h = s.margin_left.is_auto() || s.margin_right.is_auto();
-    !is_replaced(b) && s.aspect_ratio.ratio.is_some() && s.width.is_auto() && (auto_h || justify_of(container, b) != Align::Stretch)
+    !is_replaced(b) && s.aspect_ratio.ratio().is_some() && s.width.is_auto() && (auto_h || justify_of(container, b) != Align::Stretch)
 }
 
 /// The alignment of an item with the free space `free` on the block axis.
@@ -1175,7 +1175,7 @@ fn align_in(container: &ComputedStyle, b: &LayoutBox, free: f32) -> Align {
         Align::Stretch if is_replaced(b) => Align::Start,
         // `normal` is `start` for a box with a ratio whose width is known: the ratio gives the height (section 6.2).
         // `align-items: stretch` of the container has the same value as `normal` here.
-        Align::Stretch if b.style.align_self.kind == AlignKind::Auto && b.style.aspect_ratio.ratio.is_some() && !width_from_height(container, b) => Align::Start,
+        Align::Stretch if b.style.align_self.kind == AlignKind::Auto && b.style.aspect_ratio.ratio().is_some() && !width_from_height(container, b) => Align::Start,
         other => other,
     }
 }

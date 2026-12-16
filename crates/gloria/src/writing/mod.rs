@@ -300,7 +300,7 @@ pub fn logical_style(style: &Rc<ComputedStyle>, mode: Mode) -> Rc<ComputedStyle>
     if p.contain_intrinsic_width != p.contain_intrinsic_height {
         (s.contain_intrinsic_width, s.contain_intrinsic_height) = (p.contain_intrinsic_height, p.contain_intrinsic_width);
     }
-    s.aspect_ratio.ratio = p.aspect_ratio.ratio.map(|r| 1.0 / r);
+    s.aspect_ratio.sides = p.aspect_ratio.sides.map(|[w, h]| [h, w]);
     // The first length of `border-spacing` is the horizontal distance.
     s.border_spacing = [p.border_spacing[1], p.border_spacing[0]];
     // Upright text has no direction from right to left (CSS Writing Modes 4, section 5.1).

@@ -40,6 +40,8 @@ enum Zero {
     Number,
     Px,
     Deg,
+    /// A number, and a percentage is a number too: 50% is 0.5.
+    Factor,
 }
 
 /// How the text of a value serializes.
@@ -53,7 +55,8 @@ struct Rules {
 /// The unit of a zero in the arguments of a function.
 fn zero_of(function: &str) -> Zero {
     match function {
-        "rotate" | "rotatex" | "rotatey" | "rotatez" | "skew" | "skewx" | "skewy" | "hue-rotate" | "conic-gradient" | "repeating-conic-gradient" => Zero::Deg,
+        "scale" | "scalex" | "scaley" | "scalez" | "scale3d" => Zero::Factor,
+        "rotate" | "rotatex" | "rotatey" | "rotatez" | "skew" | "skewx" | "skewy" | "hue-rotate" => Zero::Deg,
         "translate" | "translatex" | "translatey" | "translatez" | "translate3d" | "perspective" | "blur" | "drop-shadow" | "inset" | "circle"
         | "ellipse" | "polygon" | "rect" | "xywh" | "minmax" | "fit-content" | "linear-gradient" | "repeating-linear-gradient"
         | "-webkit-linear-gradient" | "radial-gradient" | "repeating-radial-gradient" => Zero::Px,
@@ -178,12 +181,13 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
                 out.push_str(&number(value));
                 if value == 0.0 {
                     out.push_str(match rules.zero {
-                        Zero::Number => "",
+                        Zero::Number | Zero::Factor => "",
                         Zero::Px => "px",
                         Zero::Deg => "deg",
                     });
                 }
             }
+            Token::Percentage { unit_value, .. } if rules.zero == Zero::Factor => out.push_str(&number(unit_value)),
             Token::Percentage { unit_value, .. } => {
                 out.push_str(&number((f64::from(unit_value) * 1.0e8).round() as f32 / 1.0e6));
                 out.push('%');
@@ -194,12 +198,11 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
             }
             Token::Function(ref name) => {
                 let lower = name.to_ascii_lowercase();
-                out.push_str(&lower);
-                out.push('(');
                 // The arguments of `repeat()` are tracks. The others have the unit of the function.
                 let zero = if lower == "repeat" { rules.zero } else { zero_of(&lower) };
-                write_block(input, Rules { zero, ..rules }, out);
-                out.push(')');
+                let mut inner = String::new();
+                write_block(input, Rules { zero, ..rules }, &mut inner);
+                out.push_str(&function_text(&lower, inner));
             }
             Token::ParenthesisBlock => {
                 out.push('(');
@@ -227,6 +230,133 @@ fn write_block(input: &mut Parser, rules: Rules, out: &mut String) {
         Ok(())
     });
     out.push_str(&inner);
+}
+
+/// The functions of `transform` whose name has a capital letter.
+const CAPITALS: [&str; 11] = ["translateX", "translateY", "translateZ", "scaleX", "scaleY", "scaleZ", "rotateX", "rotateY", "rotateZ", "skewX", "skewY"];
+
+/// The text of a function from its name in lower case and the normal form of its arguments. Some functions have a
+/// shorter form or another order in the text.
+fn function_text(name: &str, inner: String) -> String {
+    let plain = name.strip_prefix("repeating-").unwrap_or(name);
+    let inner = match plain {
+        "drop-shadow" => shadow_words(&inner),
+        "grayscale" | "invert" | "opacity" | "sepia" => match inner.parse::<f32>() {
+            Ok(v) if v > 1.0 => "1".to_string(),
+            _ => inner,
+        },
+        "linear-gradient" | "radial-gradient" | "conic-gradient" => gradient_words(plain, &inner),
+        "image-set" | "-webkit-image-set" => return format!("image-set({})", items(&inner).into_iter().map(image_option_words).collect::<Vec<_>>().join(", ")),
+        "circle" | "ellipse" | "polygon" => shape_words(&inner),
+        _ => inner,
+    };
+    let name = CAPITALS.iter().find(|n| n.eq_ignore_ascii_case(name)).copied().unwrap_or(name);
+    format!("{name}({inner})")
+}
+
+/// The words of a shadow: the color is first, and `inset` is last.
+fn shadow_words(shadow: &str) -> String {
+    let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || p.split_once('(').is_some_and(|(name, _)| super::math::is_math(name));
+    let (lengths, rest): (Vec<&str>, Vec<&str>) = components(shadow).into_iter().partition(|p| is_length(p));
+    let (inset, color): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|p| *p == "inset");
+    [color, lengths, inset].concat().join(" ")
+}
+
+/// One option of `image-set()`: the image, the resolution, and the type. A string is a URL.
+fn image_option_words(option: &str) -> String {
+    let words = components(option);
+    let image = match words.first() {
+        Some(s) if s.starts_with('"') => format!("url({s})"),
+        Some(s) => s.to_string(),
+        None => return String::new(),
+    };
+    let (kind, density): (Vec<&str>, Vec<&str>) = words[1..].iter().partition(|w| w.starts_with("type("));
+    [vec![image.as_str()], density, kind].concat().join(" ")
+}
+
+/// The words of a basic shape: without the initial radii, and with the position of the center on both axes.
+fn shape_words(inner: &str) -> String {
+    let inner = inner.strip_prefix("nonzero, ").unwrap_or(inner);
+    let (radii, at) = match inner.strip_prefix("at ") {
+        Some(at) => ("", Some(at)),
+        None => inner.split_once(" at ").map_or((inner, None), |(r, at)| (r, Some(at))),
+    };
+    let radii = if matches!(radii, "closest-side" | "closest-side closest-side") { "" } else { radii };
+    let at = at.map(|at| format!("at {}", position_words(at)));
+    [radii, at.as_deref().unwrap_or("")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The arguments of a gradient of CSS Images 4 in the shortest form. `name` has no `repeating-`.
+fn gradient_words(name: &str, inner: &str) -> String {
+    let args = items(inner);
+    let Some((first, stops)) = args.split_first() else { return String::new() };
+    let words = components(first);
+    let mut config: Vec<String> = Vec::new();
+    // The interpolation is at the end of the first argument.
+    let space = words.iter().position(|w| *w == "in").map(|at| {
+        let len = words[at + 1..].iter().take_while(|w| !matches!(**w, "to" | "from" | "at") && !w.starts_with(|c: char| c.is_ascii_digit() || c == '-')).count();
+        (at, words[at..=at + len].join(" "))
+    });
+    let others: Vec<&str> = match &space {
+        Some((at, text)) => {
+            let n = components(text).len();
+            [&words[..*at], &words[at + n..]].concat()
+        }
+        None => words,
+    };
+    let starts = |w: &[&str]| w.iter().position(|w| *w == "at");
+    let place = |at: Option<usize>| at.map(|i| position_words(&others[i + 1..].join(" "))).filter(|p| p != "center center" && p != "50% 50%");
+    let is_config = space.is_some()
+        || match name {
+            "linear-gradient" => others.first() == Some(&"to") || super::values::angle_of_text(first).is_some() || *first == "0",
+            "radial-gradient" => {
+                let shape = |w: &&str| matches!(*w, "circle" | "ellipse" | "at" | "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner");
+                others.first().is_some_and(shape) || others.first().is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '.') || w.split_once('(').is_some_and(|(n, _)| super::math::is_math(n)))
+            }
+            _ => matches!(others.first(), Some(&"from" | &"at")),
+        };
+    if is_config {
+        match name {
+            "linear-gradient" => match others[..] {
+                [] | ["to", "bottom"] => {}
+                ["to", a @ ("top" | "bottom"), b] => config.push(format!("to {b} {a}")),
+                [angle] if angle != "to" => match super::values::angle_of_text(angle) {
+                    Some(180.0) => {}
+                    _ => config.push(if angle == "0" { "0deg".to_string() } else { angle.to_string() }),
+                },
+                _ => config.push(others.join(" ")),
+            },
+            "radial-gradient" => {
+                let at = starts(&others);
+                let shape = &others[..at.unwrap_or(others.len())];
+                let sized = shape.iter().any(|w| !matches!(*w, "circle" | "ellipse" | "farthest-corner" | "farthest-side" | "closest-side" | "closest-corner"));
+                config.extend((shape.contains(&"circle") && !sized).then(|| "circle".to_string()));
+                config.extend(shape.iter().filter(|w| !matches!(**w, "circle" | "ellipse" | "farthest-corner")).map(|w| w.to_string()));
+                config.extend(place(at).map(|p| format!("at {p}")));
+            }
+            _ => {
+                let at = starts(&others);
+                let from = &others[..at.unwrap_or(others.len())];
+                if from.len() > 1 && !matches!(super::values::angle_of_text(from[1]), Some(0.0)) && from[1] != "0" {
+                    config.push(from.join(" "));
+                }
+                config.extend(place(at).map(|p| format!("at {p}")));
+            }
+        }
+        config.extend(space.map(|(_, text)| text.strip_suffix(" shorter hue").map_or(text.clone(), str::to_string)).filter(|t| t != "in srgb"));
+    }
+    let stops = if is_config { stops } else { &args[..] };
+    let unit = |p: &str| if p == "0" { if name == "conic-gradient" { "0deg".to_string() } else { "0px".to_string() } } else { p.to_string() };
+    let mut out: Vec<String> = if config.is_empty() { Vec::new() } else { vec![config.join(" ")] };
+    for stop in stops {
+        match components(stop)[..] {
+            // A stop with two positions is two stops.
+            [color, a, b] => out.extend([format!("{color} {}", unit(a)), format!("{color} {}", unit(b))]),
+            [color, a] => out.push(format!("{color} {}", unit(a))),
+            _ => out.push(unit(stop)),
+        }
+    }
+    out.join(", ")
 }
 
 /// The normal form of the text of a value that is valid for the syntax.
@@ -292,18 +422,78 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
     let text = normal(source, syntax_rules(syn));
     match syn {
         // `ex-height` is the metric of a number without a name.
+        Syn::Items(ItemSyn::Easing) if text.starts_with("steps(") || text.starts_with("linear(") => match value {
+            Sv::Easing(e) => e.text(),
+            _ => text,
+        },
         Syn::SizeAdjust => text.trim_start_matches("ex-height ").to_string(),
-        // The color is first, and `inset` is last.
-        Syn::Shadows | Syn::TextShadows => items(&text)
-            .into_iter()
-            .map(|shadow| {
-                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || p.split_once('(').is_some_and(|(name, _)| super::math::is_math(name));
-                let (lengths, rest): (Vec<&str>, Vec<&str>) = components(shadow).into_iter().partition(|p| is_length(p));
-                let (inset, color): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|p| *p == "inset");
-                [color, lengths, inset].concat().join(" ")
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
+        Syn::Shadows | Syn::TextShadows => items(&text).into_iter().map(shadow_words).collect::<Vec<_>>().join(", "),
+        Syn::Alpha => match (value, text.strip_suffix('%')) {
+            (Sv::Num(v), Some(_)) => number(*v),
+            _ => text,
+        },
+        // An integer has all its digits, and a large one is the limit.
+        Syn::Int | Syn::ZIndex | Syn::ColumnCount | Syn::Lines | Syn::LineClamp => match source.trim_ascii().parse::<i128>() {
+            Ok(v) => v.clamp(i32::MIN.into(), i32::MAX.into()).to_string(),
+            Err(_) => text,
+        },
+        Syn::Ratio => {
+            let sides = components(&text).into_iter().filter(|w| *w != "auto").collect::<Vec<_>>().join(" ");
+            let auto = components(&text).contains(&"auto");
+            match (auto, sides.as_str()) {
+                (_, "") => "auto".to_string(),
+                (auto, s) => format!("{}{s}{}", if auto { "auto " } else { "" }, if s.contains(" / ") { "" } else { " / 1" }),
+            }
+        }
+        Syn::Origin => match components(&text)[..] {
+            [x, y, z] => format!("{} {z}", position_words(&format!("{x} {y}"))),
+            _ => position_words(&text),
+        },
+        Syn::Translate => match components(&text)[..] {
+            [x, "0px"] | [x, "0px", "0px"] => x.to_string(),
+            [x, y, "0px"] => format!("{x} {y}"),
+            _ => text,
+        },
+        Syn::Scale => {
+            let parts: Vec<String> = components(&normal(source, Rules { zero: Zero::Factor, names: false })).into_iter().map(str::to_string).collect();
+            match &parts[..] {
+                [x, y] | [x, y, _] if x == y && parts.get(2).is_none_or(|z| z == "1") => x.clone(),
+                [x, y, z] if z == "1" => format!("{x} {y}"),
+                _ => parts.join(" "),
+            }
+        }
+        Syn::Rotate => {
+            let parts = components(&text);
+            let angle = parts.iter().find(|p| super::values::angle_of_text(p).is_some() || p.contains('(')).copied().unwrap_or("");
+            let axis: Vec<&str> = parts.iter().copied().filter(|p| *p != angle).collect();
+            match axis[..] {
+                [] | ["z"] | ["0", "0", "1"] => angle.to_string(),
+                ["x"] | ["1", "0", "0"] => format!("x {angle}"),
+                ["y"] | ["0", "1", "0"] => format!("y {angle}"),
+                _ => format!("{} {angle}", axis.join(" ")),
+            }
+        }
+        Syn::ClipRect => match text.strip_prefix("rect(").and_then(|t| t.strip_suffix(')')) {
+            Some(inner) if !inner.contains(", ") => format!("rect({})", components(inner).join(", ")),
+            _ => text,
+        },
+        Syn::Shape(outside) => {
+            let default = if outside { "margin-box" } else { "border-box" };
+            let parts = components(&text);
+            let (boxes, shape): (Vec<&str>, Vec<&str>) = parts.into_iter().partition(|p| p.ends_with("-box"));
+            let shape = match value {
+                Sv::Shape(Some(s)) => match &s.form {
+                    Form::Path(path) if !path.shape => path_text(path, true, &|l: &Len| if let Len::Px(v) = l { number(*v) } else { "0".to_string() }),
+                    _ => shape.join(" "),
+                },
+                _ => shape.join(" "),
+            };
+            match boxes[..] {
+                [area] if shape.is_empty() => area.to_string(),
+                [area] if area != default => format!("{shape} {area}"),
+                _ => shape,
+            }
+        }
         Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(size_words).collect::<Vec<_>>().join(", "),
         Syn::Position2 | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
         Syn::Radius | Syn::BorderSpacing | Syn::SnapAlign => match components(&text)[..] {
@@ -323,7 +513,34 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         // The computed value has the name `flow-start` for `flex-start`.
         Syn::Align(_) => text.trim_start_matches("first ").to_string(),
         Syn::SnapType => text.strip_suffix(" proximity").unwrap_or(&text).to_string(),
+        Syn::Svg(name) => svg_words(name, &text),
+        // A name that is one identifier has no quotation marks.
+        Syn::Items(ItemSyn::AnimationName) => match value {
+            Sv::Str(name) => animation_name_text(name),
+            _ => text,
+        },
         _ => text,
+    }
+}
+
+/// The text of a presentation property of SVG from its normal form.
+fn svg_words(name: &str, text: &str) -> String {
+    match name {
+        "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" => match text.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
+            Some(p) => number(p / 100.0),
+            None => text.to_string(),
+        },
+        "stroke-dasharray" => text.replace(',', "").split_ascii_whitespace().collect::<Vec<_>>().join(", "),
+        // The text ends at the last part that the rest of the order does not give.
+        "paint-order" => {
+            let words = components(text);
+            fn full<'a>(list: &[&'a str]) -> Vec<&'a str> {
+                let rest = ["fill", "stroke", "markers"].into_iter().filter(|w| !list.contains(w));
+                list.iter().copied().chain(rest).collect()
+            }
+            (1..words.len()).find(|n| full(&words[..*n]) == full(&words)).map_or(text.to_string(), |n| words[..n].join(" "))
+        }
+        _ => text.to_string(),
     }
 }
 
@@ -369,6 +586,12 @@ pub fn will_change_text(names: &[std::rc::Rc<str>]) -> String {
     names.iter().map(|n| ident(n)).collect::<Vec<_>>().join(", ")
 }
 
+/// The text of `font-family`. A name that is not one identifier is a string, and so is the name of a generic family in quotation marks.
+pub(crate) fn families_text(list: &[String]) -> String {
+    let one = |f: &String| if f.starts_with('"') { f.clone() } else if ident(f) == *f && !super::properties::is_wide_keyword(f) { f.clone() } else { quoted(f) };
+    list.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
 /// The text of OpenType tags with their values. The value 1 of a feature is not in the text.
 fn tags_text(list: &[([u8; 4], f32)], features: bool) -> String {
     let one = |(tag, value): &([u8; 4], f32)| {
@@ -394,6 +617,8 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Counters(list) => counters_text(list),
         Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
+        Sv::Families(list) => families_text(list),
+        Sv::TouchAction(bits) => TouchAction(*bits).words(),
         Sv::Quotes(pairs) => quotes_text(pairs),
         Sv::Anchor(value) => value.text(),
         Sv::Align(a) if a.kind == AlignKind::Start => a.text(),
@@ -408,7 +633,7 @@ fn initial_text(prop: Prop, value: &Sv) -> String {
         return text;
     }
     match value {
-        Sv::Num(v) if matches!(prop, Prop::TransitionDuration | Prop::TransitionDelay | Prop::AnimationDuration | Prop::AnimationDelay) => format!("{}s", number(v / 1000.0)),
+        Sv::Num(v) if matches!(prop, Prop::TransitionDuration | Prop::TransitionDelay | Prop::AnimationDuration | Prop::AnimationDelay) => if v.is_sign_negative() { "auto".to_string() } else { format!("{}s", number(v / 1000.0)) },
         Sv::Num(v) => number(*v),
         Sv::Len(l) => len_text(l),
         Sv::Pair(a, b) => format!("{} {}", len_text(a), len_text(b)),
@@ -558,29 +783,22 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
                 of_part.all(|v| v == first).then_some(first)
             };
             let (width, style, color) = (part("-width")?, part("-style")?, part("-color")?);
-            let (first, last) = if name == "outline" { ((color, "currentcolor"), (width, "medium")) } else { ((width, "medium"), (color, "currentcolor")) };
+            // The text of a line in which each part has its initial value.
+            let initial = match name {
+                "outline" => "none",
+                "column-rule" => "medium",
+                _ => "",
+            };
             match current {
-                Some(_) => format!("{} {style} {}", first.0, last.0),
-                None => join(&[first, (style, "none"), last], "none"),
+                Some(_) if name == "column-rule" && style == "none" => format!("{width} {color}"),
+                Some(_) => format!("{width} {style} {color}"),
+                None => join(&[(width, "medium"), (style, "none"), (color, "currentcolor")], initial),
             }
         }
         "marker" => return v.iter().all(|m| *m == v[0]).then(|| v[0].to_string()),
-        "background" | "mask" => return layers(v, name == "mask"),
-        "border-image" if current.is_some() => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
-        "border-image" => {
-            let is_initial = |i: usize| v[i] == BORDER_IMAGE_INITIAL[i].1;
-            let mut slice = if (1..4).all(is_initial) { String::new() } else { v[1].to_string() };
-            if !is_initial(2) || !is_initial(3) {
-                slice.push_str(" /");
-                if !is_initial(2) {
-                    slice.push_str(&format!(" {}", v[2]));
-                }
-                if !is_initial(3) {
-                    slice.push_str(&format!(" / {}", v[3]));
-                }
-            }
-            join(&[(v[0], "none"), (&slice, ""), (v[4], "stretch")], "none")
-        }
+        "background" | "mask" => return Some(layers(v, name == "mask", current.is_some())),
+        "border-image" if current.is_some() && v[0] == "none" || v.iter().zip(BORDER_IMAGE_INITIAL).all(|(v, i)| *v == i.1) => "none".to_string(),
+        "border-image" => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
         "font" => {
             let (style, weight, size, line_height, family, caps) = (v[0], v[1], v[2], v[3], v[4], v[6]);
             let weight = if weight == "400" { "normal" } else { weight };
@@ -608,9 +826,11 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             join(&on.map(|(word, _)| (word, "")).collect::<Vec<_>>(), "none")
         }
         "flex" => v.join(" "),
+        "flex-flow" if current.is_some() => format!("{} {}", v[0], v[1]),
         "flex-flow" => join(&[(v[0], "row"), (v[1], "nowrap")], "row"),
         "grid-row" | "grid-column" => grid_lines(v),
         "grid-area" => grid_lines(&[v[0], v[1], v[2], v[3]]),
+        "grid" if current.is_some() => format!("{} / {} / {} / {} / {} / {}", v[0], v[1], v[2], v[5], v[3], v[4]),
         "grid-template" => return grid_template(v[0], v[1], v[2]),
         "grid" => {
             let (rows, columns, areas, auto_rows, auto_columns, flow) = (v[0], v[1], v[2], v[3], v[4], v[5]);
@@ -651,6 +871,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             (collapse, mode) => join(&[(collapse, "collapse"), (mode, "wrap")], "normal"),
         },
         "text-wrap" => join(&[(v[0], "wrap"), (v[1], "auto")], "wrap"),
+        "list-style" if current.is_some() => format!("{} {} {}", v[1], v[2], v[0]),
         "list-style" => {
             let (ty, position, image) = (v[0], v[1], v[2]);
             // `none` is the type and the image.
@@ -681,7 +902,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         "text-emphasis" if current.is_some() => v.join(" "),
         "text-emphasis" => join(&[(v[0], "none"), (v[1], "currentcolor")], "none"),
         "transition" => return transition(v),
-        "animation" => return animation(v),
+        "animation" => animation(v, current.is_some()),
         _ => return None,
     })
 }
@@ -755,25 +976,28 @@ fn grid_template(rows: &str, columns: &str, areas: &str) -> Option<String> {
     Some(text)
 }
 
-/// The text of a command of `path()`. The coordinates are numbers.
-fn path_command(command: &PathCommand<LP>) -> String {
+/// The text of a `path()`. The coordinates are numbers, and `one` gives the text of one. The commands of a computed
+/// value are absolute.
+fn path_text<L>(path: &ShapePath<L>, specified: bool, one: &dyn Fn(&L) -> String) -> String {
     use PathCommand as C;
-    let one = |l: &LP| number(l.px);
-    let two = |p: &[LP; 2]| format!("{} {}", one(&p[0]), one(&p[1]));
-    match command {
-        C::Move(_, p) => format!("M {}", two(p)),
-        C::Line(_, p) => format!("L {}", two(p)),
-        C::Horizontal(_, x) => format!("H {}", one(x)),
-        C::Vertical(_, y) => format!("V {}", one(y)),
-        C::Cubic(_, p, a, b) => format!("C {} {} {}", two(a), two(b), two(p)),
-        C::SmoothCubic(_, p, b) => format!("S {} {}", two(b), two(p)),
-        C::Quadratic(_, p, a) => format!("Q {} {}", two(a), two(p)),
-        C::SmoothQuadratic(_, p) => format!("T {}", two(p)),
-        C::Arc { to, radii, angle, large, sweep, .. } => {
-            format!("A {} {} {} {} {}", two(radii), number(*angle), u8::from(*large), u8::from(*sweep), two(to))
+    let two = |p: &[L; 2]| format!("{} {}", one(&p[0]), one(&p[1]));
+    let word = |relative: bool, name: char| if relative && specified { name.to_ascii_lowercase() } else { name };
+    let command = |command: &PathCommand<L>| match command {
+        C::Move(r, p) => format!("{} {}", word(*r, 'M'), two(p)),
+        C::Line(r, p) => format!("{} {}", word(*r, 'L'), two(p)),
+        C::Horizontal(r, x) => format!("{} {}", word(*r, 'H'), one(x)),
+        C::Vertical(r, y) => format!("{} {}", word(*r, 'V'), one(y)),
+        C::Cubic(r, p, a, b) => format!("{} {} {} {}", word(*r, 'C'), two(a), two(b), two(p)),
+        C::SmoothCubic(r, p, b) => format!("{} {} {}", word(*r, 'S'), two(b), two(p)),
+        C::Quadratic(r, p, a) => format!("{} {} {}", word(*r, 'Q'), two(a), two(p)),
+        C::SmoothQuadratic(r, p) => format!("{} {}", word(*r, 'T'), two(p)),
+        C::Arc { relative, to, radii, angle, large, sweep } => {
+            format!("{} {} {} {} {} {}", word(*relative, 'A'), two(radii), number(*angle), u8::from(*large), u8::from(*sweep), two(to))
         }
         C::Close => "Z".to_string(),
-    }
+    };
+    let commands: Vec<String> = path.commands.iter().map(command).collect();
+    format!("path({}{})", if path.even_odd { "evenodd, " } else { "" }, quoted(&commands.join(" ")))
 }
 
 fn shape_function(path: &ShapePath<LP>) -> String {
@@ -811,31 +1035,39 @@ fn shape_function(path: &ShapePath<LP>) -> String {
     format!("shape({}{})", if path.even_odd { "evenodd " } else { "" }, commands.collect::<Vec<_>>().join(", "))
 }
 
-/// The text of `background` or `mask`. The lists of the layers must have one length.
-fn layers(v: &[&str], mask: bool) -> Option<String> {
+/// The text of `background` or `mask`. A specified value has a layer for each value of the longest list. A computed
+/// value has a layer for each image, and the computed text of `background` has each part.
+fn layers(v: &[&str], mask: bool, computed: bool) -> String {
     let (color, lists) = if mask { (None, v) } else { (Some(v[0]), &v[1..]) };
     let lists: Vec<Vec<&str>> = lists.iter().map(|l| items(l)).collect();
-    let count = lists[0].len();
-    if lists.iter().any(|l| l.len() != count) {
-        return None;
-    }
+    let count = if computed { lists[0].len() } else { lists.iter().map(Vec::len).max().unwrap_or(0) };
+    let initial: &[&str] = if mask { &["none", "0% 0%", "auto", "repeat", "border-box", "border-box", "add", "match-source"] } else { &["none", "0% 0%", "auto", "repeat", "padding-box", "border-box", "scroll"] };
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let get = |k: usize| lists.get(k).map_or("", |l| l[i]);
-        let mut parts = Vec::new();
-        if get(0) != "none" {
-            parts.push(get(0).to_string());
+        let get = |k: usize| match lists.get(k) {
+            Some(list) if computed => list[i % list.len()],
+            Some(list) => list.get(i).copied().unwrap_or(initial[k]),
+            None => "",
+        };
+        let last = i + 1 == count;
+        let (image, position, size, repeat, origin, clip) = (get(0), get(1), get(2), get(3), get(4), get(5));
+        if computed && !mask {
+            let color = color.filter(|_| last).map_or(String::new(), |c| format!("{c} "));
+            out.push(format!("{color}{image} {repeat} {} {position} / {size} {origin} {clip}", get(6)));
+            continue;
         }
-        let (position, size) = (get(1), get(2));
+        let mut parts = Vec::new();
+        if image != "none" {
+            parts.push(image.to_string());
+        }
         if size != "auto" {
             parts.push(format!("{position} / {size}"));
         } else if position != "0% 0%" {
             parts.push(position.to_string());
         }
-        if get(3) != "repeat" {
-            parts.push(get(3).to_string());
+        if repeat != "repeat" {
+            parts.push(repeat.to_string());
         }
-        let (origin, clip) = (get(4), get(5));
         if mask {
             match (origin, clip) {
                 ("border-box", "border-box") => {}
@@ -854,13 +1086,13 @@ fn layers(v: &[&str], mask: bool) -> Option<String> {
             } else if (origin, clip) != ("padding-box", "border-box") {
                 parts.push(format!("{origin} {clip}"));
             }
-            if i + 1 == count {
+            if last {
                 parts.extend(color.filter(|c| *c != "transparent").map(str::to_string));
             }
         }
         out.push(if parts.is_empty() { "none".to_string() } else { parts.join(" ") });
     }
-    Some(out.join(", "))
+    out.join(", ")
 }
 
 fn transition(v: &[&str]) -> Option<String> {
@@ -897,46 +1129,51 @@ fn zero_time(text: &str) -> bool {
     matches!(text, "0s" | "0ms")
 }
 
-fn animation(v: &[&str]) -> Option<String> {
+/// The text of `animation`. A specified value has each part, and a computed value has only the parts that are not
+/// initial.
+fn animation(v: &[&str], computed: bool) -> String {
     let lists: Vec<Vec<&str>> = v.iter().map(|l| items(l)).collect();
-    let count = lists[0].len();
-    if lists.iter().any(|l| l.len() != count) {
-        return None;
+    const INITIAL: [&str; 7] = ["auto", "ease", "0s", "1", "normal", "none", "running"];
+    let part = |k: usize, i: usize| {
+        let list = &lists[k];
+        if computed { Some(list[i % list.len()]) } else { list.get(i).copied() }
+    };
+    if !computed {
+        let count = lists.iter().map(Vec::len).max().unwrap_or(0);
+        return (0..count).map(|i| (0..8).filter_map(|k| part(k, i)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(", ");
     }
-    const INITIAL: [&str; 7] = ["0s", "ease", "0s", "1", "normal", "none", "running"];
     let one = |i: usize| {
-        let name = lists[7][i];
-        // A name that is a keyword of another part: each part is in the text, so that the name stays the name.
-        let like_keyword = AnimationDirection::from_kw(name).is_some()
-            || AnimationPlayState::from_kw(name).is_some()
-            || (name != "none" && AnimationFillMode::from_kw(name).is_some())
-            || name == "infinite"
-            || super::properties::easing_from_text(name).is_some();
-        let delay = !zero_time(lists[2][i]);
-        let mut out = Vec::new();
-        for (k, initial) in INITIAL.iter().enumerate() {
-            let value = lists[k][i];
-            let shown = match k {
-                0 => !zero_time(value) || delay,
-                2 => delay,
-                _ => value != *initial,
-            };
-            if shown || like_keyword {
-                out.push(value);
-            }
-        }
+        let get = |k: usize| part(k, i).unwrap_or("");
+        let name = get(7);
+        let plain = name.trim_matches('"');
+        let delay = !zero_time(get(2));
+        // A part stays in the text if the name is a keyword of it.
+        let like_keyword = |k: usize| match k {
+            1 => super::properties::easing_from_text(plain).is_some(),
+            3 => plain == "infinite",
+            4 => AnimationDirection::from_kw(plain).is_some(),
+            5 => name != "none" && AnimationFillMode::from_kw(plain).is_some(),
+            6 => AnimationPlayState::from_kw(plain).is_some(),
+            _ => false,
+        };
+        let shown = |k: &usize| match k {
+            0 => get(0) != "auto" || delay,
+            2 => delay,
+            k => get(*k) != INITIAL[*k] || like_keyword(*k),
+        };
+        let mut out: Vec<&str> = (0..7).filter(shown).map(|k| if k == 0 && get(0) == "auto" { "0s" } else { get(k) }).collect();
         if name != "none" {
             out.push(name);
         }
         if out.is_empty() { "none".to_string() } else { out.join(" ") }
     };
-    Some((0..count).map(one).collect::<Vec<_>>().join(", "))
+    (0..lists[7].len()).map(one).collect::<Vec<_>>().join(", ")
 }
 
 // ---- The values that a specified value and a computed value write in the same way ----
 
 fn decor_text(lines: DecorLines) -> String {
-    let names = [(DecorLines::UNDERLINE, "underline"), (DecorLines::OVERLINE, "overline"), (DecorLines::LINE_THROUGH, "line-through")];
+    let names = [(DecorLines::UNDERLINE, "underline"), (DecorLines::OVERLINE, "overline"), (DecorLines::LINE_THROUGH, "line-through"), (DecorLines::BLINK, "blink")];
     let list: Vec<&str> = names.iter().filter(|(bit, _)| lines.0 & bit != 0).map(|(_, n)| *n).collect();
     if list.is_empty() { "none".to_string() } else { list.join(" ") }
 }
@@ -955,6 +1192,11 @@ fn ident(name: &str) -> String {
     let mut out = String::new();
     let _ = cssparser::serialize_identifier(name, &mut out);
     out
+}
+
+/// The name of an animation. A name that is a keyword is a string.
+fn animation_name_text(name: &str) -> String {
+    if name.eq_ignore_ascii_case("none") || super::properties::is_wide_keyword(name) { quoted(name) } else { ident(name) }
 }
 
 fn grid_line_text(line: &GridLine) -> String {
@@ -1268,10 +1510,7 @@ impl Computed<'_> {
                 format!("polygon({}{})", if *even_odd { "evenodd, " } else { "" }, points.join(", "))
             }
             Form::Path(path) if path.shape => shape_function(path),
-            Form::Path(path) => {
-                let commands: Vec<String> = path.commands.iter().map(path_command).collect();
-                format!("path({}{})", if path.even_odd { "evenodd, " } else { "" }, quoted(&commands.join(" ")))
-            }
+            Form::Path(path) => path_text(path, false, &|l: &LP| number(l.px)),
         };
         let area = match shape.area {
             ShapeBox::Margin => "margin-box",
@@ -1316,8 +1555,22 @@ impl Computed<'_> {
             if let Ok(c) = parser.parse_entirely(|i| parse_color(i).map_err(|_| i.new_custom_error::<(), ()>(()))) {
                 return (self.color)(&c);
             }
+            // The color after the reference to a paint server.
+            if let [url, color] = components(text)[..] {
+                if let Some(c) = crate::svg::style::parse_color(color) {
+                    return format!("{} {}", normal(url, Rules { zero: Zero::Number, names: false }), (self.color)(&c));
+                }
+            }
         }
-        normal(text, Rules { zero: Zero::Number, names: false })
+        let text = svg_words(prop.name(), &normal(text, Rules { zero: Zero::Number, names: false }));
+        let px = |text: &str| if text.parse::<f32>().is_ok() { format!("{text}px") } else { text.to_string() };
+        match prop {
+            Prop::FillOpacity | Prop::StrokeOpacity | Prop::StopOpacity | Prop::FloodOpacity => text.parse::<f32>().map_or(text, |v| number(v.clamp(0.0, 1.0))),
+            Prop::StrokeWidth | Prop::StrokeDashoffset | Prop::BaselineShift if text == "baseline" => "0px".to_string(),
+            Prop::StrokeWidth | Prop::StrokeDashoffset | Prop::BaselineShift => px(&text),
+            Prop::StrokeDasharray => items(&text).into_iter().map(px).collect::<Vec<_>>().join(", "),
+            _ => text,
+        }
     }
 
     /// The text of a longhand, or `None` if `computed_text` of the bindings gives it.
@@ -1387,7 +1640,7 @@ impl Computed<'_> {
             P::GridRowEnd => grid_line_text(&s.grid_row_end),
             P::GridColumnStart => grid_line_text(&s.grid_column_start),
             P::GridColumnEnd => grid_line_text(&s.grid_column_end),
-            P::OutlineStyle => kw(&s.outline_style),
+            P::OutlineStyle => if s.outline_style.auto { "auto".to_string() } else { kw(&s.outline_style.line) },
             P::ClipPath => self.shape(&s.clip_path, ShapeBox::Border),
             P::ShapeOutside => self.shape(&s.shape_outside, ShapeBox::Margin),
             P::ShapeMargin => lp(&s.shape_margin),
@@ -1409,9 +1662,9 @@ impl Computed<'_> {
             P::PositionTryOrder => AnchorValue::Order(s.anchor.order).text(),
             P::PositionVisibility => AnchorValue::Visibility(s.anchor.visibility).text(),
             P::ObjectFit => kw(&s.object_fit),
-            P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.ratio) {
+            P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.sides) {
                 (_, None) => "auto".to_string(),
-                (auto, Some(r)) => format!("{}{} / 1", if auto { "auto " } else { "" }, number(r)),
+                (auto, Some([w, h])) => format!("{}{} / {}", if auto { "auto " } else { "" }, number(w), number(h)),
             },
             P::TransitionProperty => list(&s.transition_property, |p| match p {
                 TransitionProperty::All => "all".to_string(),
@@ -1421,7 +1674,7 @@ impl Computed<'_> {
             P::TransitionDuration => list(&s.transition_duration, seconds),
             P::TransitionDelay => list(&s.transition_delay, seconds),
             P::TransitionTimingFunction => list(&s.transition_timing_function, Easing::text),
-            P::AnimationName => list(&s.animation_name, |n| n.as_ref().map_or("none".to_string(), |n| ident(n))),
+            P::AnimationName => list(&s.animation_name, |n| n.as_ref().map_or("none".to_string(), |n| animation_name_text(n))),
             P::AnimationDuration => list(&s.animation_duration, seconds),
             P::AnimationDelay => list(&s.animation_delay, seconds),
             P::AnimationTimingFunction => list(&s.animation_timing_function, Easing::text),

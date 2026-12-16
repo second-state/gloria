@@ -857,7 +857,8 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
     if list.is_empty() {
         return "none".to_string();
     }
-    let matrix = |m: &[f32; 6]| format!("matrix({})", m.map(|v| six_digits(v.into())).join(", "));
+    // A sine of `f32` that should be zero is smaller than this number.
+    let matrix = |m: &[f32; 6]| format!("matrix({})", m.map(|v| six_digits(if v.abs() < 5e-7 { 0.0 } else { v.into() })).join(", "));
     let matrix3 = |m: [f64; 16]| format!("matrix3d({})", m.map(six_digits).join(", "));
     if let Some((w, h)) = border_box {
         if list.iter().any(T::is_3d) {
@@ -956,6 +957,7 @@ fn side(edges: crate::geom::Edges, name: &str) -> f32 {
 /// The computed value of a property as text. The used value is given for the properties of `USED` when `of` has a box.
 pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -> Option<String> {
     let kw = |v: &dyn std::fmt::Debug| Some(kebab(&format!("{v:?}")));
+    let prefixed = |v: &dyn std::fmt::Debug| kw(v).map(|t| if t.starts_with("webkit-") { format!("-{t}") } else { t });
     let border = |style: crate::style::BorderStyle, width: f32| {
         if matches!(style, crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden) {
             0.0
@@ -1007,8 +1009,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "visibility" => return kw(&s.visibility),
         "overflow-x" => return kw(&s.overflow_x),
         "overflow-y" => return kw(&s.overflow_y),
-        "text-align" if s.text_align == crate::style::TextAlign::WebkitCenter => "-webkit-center".to_string(),
-        "text-align" => return kw(&s.text_align),
+        "text-align" => return prefixed(&s.text_align),
         "direction" => return kw(&s.direction),
         "writing-mode" => return kw(&s.writing_mode),
         "text-orientation" => return kw(&s.text_orientation),
@@ -1028,9 +1029,9 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "-webkit-touch-callout" => return kw(&s.inherited.text.touch_callout),
         "touch-action" => s.touch_action.text(),
         "appearance" => return kw(&s.appearance),
-        "image-rendering" => return kw(&s.image_rendering),
+        "image-rendering" => return prefixed(&s.image_rendering),
         "image-orientation" => return kw(&s.inherited.image_orientation),
-        "font-style" => return kw(&s.font_style),
+        "font-style" => s.font_style.text(),
         "flex-direction" => return kw(&s.flex_direction),
         "flex-wrap" => return kw(&s.flex_wrap),
         "justify-content" => return Some(s.justify_content.text()),
@@ -1066,7 +1067,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "border-left-color" => color(&s.border_left_color, s),
         "font-size" => px(s.font_size),
         "font-weight" => s.font_weight.to_string(),
-        "font-family" => s.font_family.join(", "),
+        "font-family" => crate::css::serialize::families_text(&s.font_family),
         "line-height" => match s.line_height {
             LineHeight::Normal => "normal".to_string(),
             LineHeight::Number(n) => px(n * s.font_size),
@@ -1086,8 +1087,9 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "column-width" => size(&s.column_width),
         "column-gap" if s.column_gap.is_normal() => "normal".to_string(),
         "column-gap" => lp_text(&s.column_gap),
-        "column-rule-width" => px(border(s.column_rule_style, s.column_rule_width)),
+        "column-rule-width" => px(s.column_rule_width),
         "column-rule-color" => color(&s.column_rule_color, s),
+        "letter-spacing" if s.letter_spacing == 0.0 => "normal".to_string(),
         "letter-spacing" => px(s.letter_spacing),
         "word-spacing" => px(s.word_spacing),
         "width" | "height" if boxes.first().is_none_or(|b| b.inline) => size(if name == "width" { &s.width } else { &s.height }),
@@ -1140,7 +1142,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "border-top-right-radius" => pair(&s.border_top_right_radius),
         "border-bottom-right-radius" => pair(&s.border_bottom_right_radius),
         "border-bottom-left-radius" => pair(&s.border_bottom_left_radius),
-        "outline-width" => px(border(s.outline_style, s.outline_width)),
+        "outline-width" => px(s.outline_width),
         "outline-color" => color(&s.outline_color, s),
         "outline-offset" => px(s.outline_offset),
         "ruby-position" => return kw(&s.ruby_position).map(|v| v.replace("alternate-under", "alternate under")),
@@ -1318,7 +1320,12 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
         computed_text(vm, owner, &style, physical.unwrap_or(name)).unwrap_or_default()
     };
     let Some(names) = longhand_names(name) else { return longhand(name) };
-    let values: Vec<String> = names.iter().map(|n| longhand(n)).collect();
+    let mut values: Vec<String> = names.iter().map(|n| longhand(n)).collect();
+    if name == "animation" {
+        // The text of the longhand for `auto` is `0s`, and the shorthand has no duration then.
+        let text = |v: &f32| if *v == 0.0 && v.is_sign_negative() { "auto".to_string() } else { format!("{}s", number_text(v / 1000.0)) };
+        values[0] = style.animation_duration.0.iter().map(text).collect::<Vec<_>>().join(", ");
+    }
     let values: Vec<&str> = values.iter().map(String::as_str).collect();
     crate::css::serialize::shorthand_text(name, &values, Some(&own_color(&style).1)).unwrap_or_default()
 }

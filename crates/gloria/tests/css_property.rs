@@ -48,7 +48,7 @@ const VALUES: &[(&str, &str, &str, &str, &str)] = &[
     (r##"<color>"##, r##"black"##, r##"transparent"##, r##"rgb(0, 0, 0)"##, r##"rgba(0, 0, 0, 0)"##),
     (r##"<color>"##, r##"black"##, r##"canvastext"##, r##"rgb(0, 0, 0)"##, r##"rgb(0, 0, 0)"##),
     (r##"<angle>"##, r##"0deg"##, r##"0.5turn"##, r##"0deg"##, r##"180deg"##),
-    (r##"<angle>"##, r##"0deg"##, r##"calc(1rad)"##, r##"0deg"##, r##"57.29578deg"##),
+    (r##"<angle>"##, r##"0deg"##, r##"calc(1rad)"##, r##"0deg"##, r##"57.2958deg"##),
     (r##"<angle>"##, r##"1deg"##, r##"0"##, r##"1deg"##, r##"1deg"##),
     (r##"<time>"##, r##"0s"##, r##"500ms"##, r##"0s"##, r##"0.5s"##),
     (r##"<time>"##, r##"1ms"##, r##"calc(1s + 20ms)"##, r##"0.001s"##, r##"1.02s"##),

@@ -354,9 +354,9 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
                 spec.set("transform-box", value);
             }
         }
-        if s.outline_style.is_visible() && s.outline_width > 0.0 {
+        if s.outline_style.line.is_visible() && s.outline_width > 0.0 {
             let color = s.outline_color.resolve(s.color);
-            spec.outline = Some(Box::new(Outline { width: s.outline_width * k, offset: s.outline_offset * k, color, style: s.outline_style }));
+            spec.outline = Some(Box::new(Outline { width: s.outline_width * k, offset: s.outline_offset * k, color, style: s.outline_style.line }));
         }
         let id = |url: &str| url.strip_prefix('#').filter(|id| id.len() <= 1024).map(Rc::from);
         if let Some(Form::Url(url)) = s.clip_path.as_ref().map(|c| &c.form) {
@@ -386,7 +386,7 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
         spec.text().weight = Some(Weight::Number(s.font_weight));
     }
     if differs(Prop::FontStyle, |a, b| a.font_style == b.font_style) {
-        spec.text().italic = Some(s.font_style == crate::style::FontStyle::Italic);
+        spec.text().italic = Some(s.font_style.is_slanted());
     }
     if differs(Prop::FontStretch, |a, b| a.inherited.font == b.inherited.font) {
         spec.text().font = Some(Rc::new((*s.inherited.font).clone()));

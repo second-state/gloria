@@ -290,8 +290,8 @@ pub(crate) fn block_state(dom: &Dom, host: NodeId, at: NodeId, command: &Command
             style.is_some_and(|s| {
                 let rtl = s.direction == Direction::Rtl;
                 let now = match s.text_align {
-                    TextAlign::Left => "left",
-                    TextAlign::Right => "right",
+                    TextAlign::Left | TextAlign::WebkitLeft => "left",
+                    TextAlign::Right | TextAlign::WebkitRight => "right",
                     TextAlign::Center | TextAlign::WebkitCenter => "center",
                     TextAlign::Justify => "justify",
                     TextAlign::Start => if rtl { "right" } else { "left" },

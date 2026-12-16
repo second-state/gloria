@@ -57,8 +57,10 @@ pub enum Sv {
     /// A property of CSS Anchor Positioning.
     Anchor(AnchorValue),
     Align(Alignment),
-    /// `aspect-ratio`: the `auto` keyword and the ratio.
-    Ratio(bool, Option<f32>),
+    /// `aspect-ratio`: the `auto` keyword, and the width and the height of the ratio.
+    Ratio(bool, Option<[f32; 2]>),
+    /// `font-style: oblique` with its angle in degrees.
+    Oblique(f32),
     /// `background-repeat` of one layer: the modes of the two axes.
     Repeat(RepeatMode, RepeatMode),
     /// The values of a background property for the layers, or the items of a transition or animation property.
@@ -73,6 +75,8 @@ pub enum ItemSyn {
     Time,
     /// A time that is not negative.
     TimeNN,
+    /// `auto`, or a time that is not negative.
+    Duration,
     Easing,
     /// `all`, `none`, or the name of a property.
     TransitionProperty,
@@ -235,6 +239,10 @@ pub enum Syn {
     Families,
     FontSize,
     FontWeight,
+    FontStyle,
+    Display,
+    /// `cursor`: images with commas, and a keyword.
+    Cursor,
     BorderWidth,
     Spacing,
     Image,
@@ -452,7 +460,7 @@ impl Prop {
 }
 
 properties! {
-    Display, "display", display, false, kw!(Display);
+    Display, "display", display, false, Syn::Display;
     Position, "position", position, false, kw!(Position);
     Float, "float", float, false, kw!(Float);
     Clear, "clear", clear, false, kw!(Clear);
@@ -619,7 +627,7 @@ properties! {
     TransitionTimingFunction, "transition-timing-function", transition_timing_function, false, Syn::Items(ItemSyn::Easing);
     TransitionBehavior, "transition-behavior", transition_behavior, false, Syn::Items(ItemSyn::Kw(|s| TransitionBehavior::from_kw(s).is_some()));
     AnimationName, "animation-name", animation_name, false, Syn::Items(ItemSyn::AnimationName);
-    AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::TimeNN);
+    AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::Duration);
     AnimationDelay, "animation-delay", animation_delay, false, Syn::Items(ItemSyn::Time);
     AnimationTimingFunction, "animation-timing-function", animation_timing_function, false, Syn::Items(ItemSyn::Easing);
     AnimationIterationCount, "animation-iteration-count", animation_iteration_count, false, Syn::Items(ItemSyn::Count);
@@ -631,7 +639,7 @@ properties! {
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
     FontWeight, "font-weight", font_weight, true, Syn::FontWeight;
-    FontStyle, "font-style", font_style, true, kw!(FontStyle);
+    FontStyle, "font-style", font_style, true, Syn::FontStyle;
     FontStretch, "font-stretch", inherited.font.stretch, true, Syn::FontStretch;
     FontVariantLigatures, "font-variant-ligatures", inherited.font.ligatures, true, Syn::Words(&["normal", "none"], LIGATURES);
     FontVariantCaps, "font-variant-caps", inherited.font.caps, true, Syn::Words(&["normal"], CAPS);
@@ -678,7 +686,7 @@ properties! {
     ListStylePosition, "list-style-position", list_style_position, true, kw!(ListStylePosition);
     ListStyleImage, "list-style-image", list_style_image, true, Syn::Image;
     Quotes, "quotes", quotes, true, Syn::Quotes;
-    Cursor, "cursor", cursor, true, kw!(Cursor);
+    Cursor, "cursor", cursor, true, Syn::Cursor;
     Visibility, "visibility", visibility, true, kw!(Visibility);
     BorderCollapse, "border-collapse", border_collapse, true, kw!(BorderCollapse);
     BorderSpacing, "border-spacing", border_spacing, true, Syn::BorderSpacing;
@@ -1110,13 +1118,13 @@ pub fn canonical_name(name: &str) -> &str {
         "font-width" => "font-stretch",
         // Not `line-clamp`: the two have different rules (`ComputedStyle::clamp`).
         "-webkit-line-clamp" => return name,
-        "-webkit-hyphens" | "-moz-hyphens" | "-ms-hyphens" => "hyphens",
+        "-webkit-hyphens" => "hyphens",
         "-webkit-line-break" => "line-break",
         "-webkit-text-emphasis" => "text-emphasis",
         "-webkit-text-emphasis-style" => "text-emphasis-style",
         "-webkit-text-emphasis-color" => "text-emphasis-color",
         "-webkit-text-emphasis-position" => "text-emphasis-position",
-        "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => "user-select",
+        "-webkit-user-select" => "user-select",
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",
@@ -1173,14 +1181,10 @@ pub fn canonical_name(name: &str) -> &str {
         "scroll-padding-block-end" => "scroll-padding-bottom",
         _ => name,
     };
-    for prefix in ["-webkit-", "-moz-", "-ms-"] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            if Prop::from_name(rest).is_some() || shorthand(rest).is_some() {
-                return rest;
-            }
-        }
+    match name.strip_prefix("-webkit-") {
+        Some(rest) if Prop::from_name(rest).is_some() || shorthand(rest).is_some() => rest,
+        _ => name,
     }
-    name
 }
 
 pub(super) fn ident_in(input: &mut Parser, ok: impl Fn(&str) -> bool) -> PR<String> {
@@ -1220,9 +1224,53 @@ fn parse_svg_math(name: &str, input: &mut Parser) -> PR<Sv> {
             if list.is_empty() { Err(()) } else { Ok(Sv::List(list)) }
         }
         "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" => parse_number_or_percent(input).map(|n| Sv::Num(n.clamp(0.0, 1.0))),
-        "stroke-miterlimit" => parse_number_in(input, 1.0, f32::INFINITY).map(Sv::Num),
+        "stroke-miterlimit" => parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num),
         _ => Err(()),
     }
+}
+
+/// Parses `display`. A value with more than one word gets the one word of CSS 2 for it, if there is one (CSS Display 3,
+/// section 2).
+fn parse_display(input: &mut Parser) -> PR<String> {
+    let first = parse_ident(input)?;
+    let mut words = vec![first];
+    while let Ok(word) = input.try_parse(parse_ident) {
+        words.push(word);
+    }
+    if let [word] = &words[..] {
+        // The boxes in a `ruby` box that the engine makes itself.
+        let internal = matches!(word.as_str(), "ruby-base" | "ruby-base-container" | "ruby-text-container");
+        return match word.as_str() {
+            "flow" => Ok("block".to_string()),
+            word if Display::from_kw(word).is_some() && !internal => Ok(word.to_string()),
+            _ => Err(()),
+        };
+    }
+    let mut take = |list: &[&str]| words.iter().position(|w| list.contains(&w.as_str())).map(|i| words.remove(i));
+    let item = take(&["list-item"]);
+    let outside = take(&["block", "inline"]);
+    let inside = take(&["flow", "flow-root", "table", "flex", "grid", "ruby"]);
+    if !words.is_empty() {
+        return Err(());
+    }
+    let inline = outside.as_deref() == Some("inline");
+    Ok(match (item.is_some(), inline, inside.as_deref().unwrap_or("flow")) {
+        (true, false, "flow") => "list-item",
+        (true, ..) => return Err(()),
+        (_, false, "flow") => "block",
+        (_, false, "flow-root") => "flow-root",
+        (_, false, "table") => "table",
+        (_, false, "flex") => "flex",
+        (_, false, "grid") => "grid",
+        (_, true, "flow") => "inline",
+        (_, true, "flow-root") => "inline-block",
+        (_, true, "table") => "inline-table",
+        (_, true, "flex") => "inline-flex",
+        (_, true, "grid") => "inline-grid",
+        (_, false, "ruby") if outside.is_some() => "block ruby",
+        _ => "ruby",
+    }
+    .to_string())
 }
 
 fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
@@ -1230,6 +1278,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         |input: &mut Parser, words: &[&str]| ident_in(input, |s| words.contains(&s)).map(Sv::Kw);
     match syn {
         Syn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
+        Syn::Display => parse_display(input).map(Sv::Kw),
         Syn::Svg(name) => {
             let (start, state) = (input.position(), input.state());
             while input.next().is_ok() {}
@@ -1284,7 +1333,6 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "-webkit-min-content",
                 "-webkit-max-content",
                 "-webkit-fit-content",
-                "-moz-fit-content",
                 "-webkit-fill-available",
                 "stretch",
             ],
@@ -1365,6 +1413,33 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 })
                 .map(Sv::Len)
         }),
+        Syn::FontStyle => kw(input, &["normal", "italic"]).or_else(|_| {
+            ident_in(input, |s| s == "oblique")?;
+            let Ok(angle) = input.try_parse(|i| if i.try_parse(|i| i.expect_number()).is_ok() { Err(()) } else { parse_angle(i) }) else {
+                return Ok(Sv::Oblique(FontStyle::OBLIQUE));
+            };
+            if (-90.0..=90.0).contains(&angle) { Ok(Sv::Oblique(angle)) } else { Err(()) }
+        }),
+        Syn::Cursor => {
+            // The images come first, each with the point that the user points with. A keyword is at the end.
+            let mut list = Vec::new();
+            while let Ok(image) = input.try_parse(parse_image) {
+                if !matches!(image, BgImage::Url(_) | BgImage::Set(_)) {
+                    return Err(());
+                }
+                list.push(Sv::Image(image));
+                if input.try_parse(parse_number).is_ok() {
+                    parse_number(input)?;
+                }
+                input.expect_comma().map_err(|_| ())?;
+            }
+            let word = ident_in(input, |s| Cursor::from_kw(s).is_some()).map(Sv::Kw)?;
+            if list.is_empty() {
+                return Ok(word);
+            }
+            list.push(word);
+            Ok(Sv::List(list))
+        }
         Syn::FontWeight => kw(input, &["normal", "bold", "bolder", "lighter"]).or_else(|_| {
             parse_number_in(input, 1.0, 1000.0).map(Sv::Num)
         }),
@@ -1516,6 +1591,10 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 i.try_parse(|i| -> PR<[f32; 3]> { Ok([parse_number(i)?, parse_number(i)?, parse_number(i)?]) })
             };
             let before = axis(input);
+            // A zero without a unit is not an angle here.
+            if input.try_parse(|i| i.expect_number()).is_ok() {
+                return Err(());
+            }
             let angle = parse_angle(input)?;
             let axis = before.or_else(|_| axis(input)).unwrap_or([0.0, 0.0, 1.0]);
             Ok(Sv::Transform(vec![TransformOp::Rotate3(axis, angle)]))
@@ -1573,11 +1652,11 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Quotes(pairs))
         }),
         Syn::Ratio => {
-            let ratio = |i: &mut Parser| -> PR<f32> {
+            let ratio = |i: &mut Parser| -> PR<[f32; 2]> {
                 let side = |i: &mut Parser| parse_number_in(i, 0.0, f32::INFINITY);
                 let w = side(i)?;
                 let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { side(i)? } else { 1.0 };
-                Ok(w / h)
+                Ok([w, h])
             };
             let mut auto = ident_in(input, |s| s == "auto").is_ok();
             let r = input.try_parse(ratio).ok();
@@ -1585,8 +1664,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 auto = ident_in(input, |s| s == "auto").is_ok();
             }
             match r {
-                // A ratio with a zero or with an infinite value behaves as `auto`.
-                Some(v) => Ok(Sv::Ratio(auto, Some(v).filter(|v| v.is_finite() && *v > 0.0))),
+                Some(v) => Ok(Sv::Ratio(auto, Some(v))),
                 None if auto => Ok(Sv::Ratio(true, None)),
                 None => Err(()),
             }
@@ -1614,9 +1692,13 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             while let Ok(s) = ident_in(input, |s| {
                 matches!(s, "underline" | "overline" | "line-through" | "blink")
             }) {
-                bits |= decor_bit(&s);
+                let bit = decor_bit(&s);
+                if bits & bit != 0 {
+                    return Err(());
+                }
+                bits |= bit;
             }
-            if bits == 0 && !input.is_exhausted() {
+            if bits == 0 {
                 return Err(());
             }
             Ok(Sv::DecorLines(bits))
@@ -1957,39 +2039,37 @@ fn decor_bit(s: &str) -> u8 {
         "underline" => DecorLines::UNDERLINE,
         "overline" => DecorLines::OVERLINE,
         "line-through" => DecorLines::LINE_THROUGH,
+        "blink" => DecorLines::BLINK,
         _ => 0,
     }
+}
+
+/// True for the name of a generic font family, in each case.
+fn is_generic(name: &str) -> bool {
+    const NAMES: [&str; 14] = [
+        "serif", "sans-serif", "monospace", "cursive", "fantasy", "math", "system-ui", "ui-sans-serif", "ui-serif", "ui-monospace", "ui-rounded",
+        "-apple-system", "blinkmacsystemfont", "-webkit-body",
+    ];
+    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 fn parse_families(input: &mut Parser) -> PR<Vec<String>> {
     let mut out = Vec::new();
     loop {
         if let Ok(s) = input.try_parse(|i| i.expect_string_cloned()) {
-            out.push(s.to_string());
+            // The quotation marks stay at the name of a generic family: it is the name of a font.
+            out.push(if is_generic(&s) { format!("\"{s}\"") } else { s.to_string() });
         } else {
             let mut name = input.expect_ident().map_err(|_| ())?.to_string();
             while let Ok(more) = input.try_parse(|i| i.expect_ident_cloned()) {
                 name.push(' ');
                 name.push_str(&more);
             }
+            if is_wide_keyword(&name) {
+                return Err(());
+            }
             // A generic name is in lower case, so that the host can compare it.
-            let lower = name.to_ascii_lowercase();
-            let generic = matches!(
-                lower.as_str(),
-                "serif"
-                    | "sans-serif"
-                    | "monospace"
-                    | "cursive"
-                    | "fantasy"
-                    | "system-ui"
-                    | "ui-sans-serif"
-                    | "ui-serif"
-                    | "ui-monospace"
-                    | "ui-rounded"
-                    | "-apple-system"
-                    | "blinkmacsystemfont"
-            );
-            out.push(if generic { lower } else { name });
+            out.push(if is_generic(&name) { name.to_ascii_lowercase() } else { name });
         }
         if input.try_parse(|i| i.expect_comma()).is_err() {
             break;
@@ -2419,7 +2499,9 @@ fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
             if let Ok(x) = input.try_parse(|i| parse_len(i, false, false)) {
                 lengths.push(x);
                 while lengths.len() < 4 {
-                    match input.try_parse(|i| parse_len(i, false, false)) {
+                    // The third length is the blur radius.
+                    let blur = lengths.len() == 2;
+                    match input.try_parse(|i| if blur { parse_len_nonneg(i, false) } else { parse_len(i, false, false) }) {
                         Ok(l) => lengths.push(l),
                         Err(()) => break,
                     }
@@ -2544,7 +2626,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                     Ok(match name.as_str() {
                         "translate" => {
                             let x = parse_len(i, true, false)?;
-                            let y = if comma(i) || !i.is_exhausted() {
+                            let y = if comma(i) {
                                 parse_len(i, true, false)?
                             } else {
                                 Len::ZERO
@@ -2567,7 +2649,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         "translatez" => TransformOp::Translate3(Len::ZERO, Len::ZERO, parse_len(i, false, false)?),
                         "scale" => {
                             let x = parse_number_or_percent(i)?;
-                            let y = if comma(i) || !i.is_exhausted() {
+                            let y = if comma(i) {
                                 parse_number_or_percent(i)?
                             } else {
                                 x
@@ -2611,7 +2693,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         }
                         "skew" => {
                             let x = parse_angle(i)?;
-                            let y = if comma(i) || !i.is_exhausted() {
+                            let y = if comma(i) {
                                 parse_angle(i)?
                             } else {
                                 0.0
@@ -2624,7 +2706,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                             let mut m = [0.0; 6];
                             for (k, slot) in m.iter_mut().enumerate() {
                                 if k > 0 {
-                                    comma(i);
+                                    i.expect_comma().map_err(|_| ())?;
                                 }
                                 *slot = parse_number(i)?;
                             }
@@ -2855,6 +2937,7 @@ fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
     match item {
         ItemSyn::Time => parse_time(input, f32::NEG_INFINITY).map(Sv::Num),
         ItemSyn::TimeNN => parse_time(input, 0.0).map(Sv::Num),
+        ItemSyn::Duration => ident_in(input, |s| s == "auto").map(|_| Sv::Num(AUTO_DURATION)).or_else(|_| parse_time(input, 0.0).map(Sv::Num)),
         ItemSyn::Easing => parse_easing(input).map(Sv::Easing),
         ItemSyn::TransitionProperty => {
             let name = input.expect_ident().map_err(|_| ())?.clone();
@@ -2990,7 +3073,7 @@ fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
             return Err(());
         }
         let defaults = [
-            Sv::Num(0.0),
+            Sv::Num(AUTO_DURATION),
             Sv::Easing(Easing::EASE),
             Sv::Num(0.0),
             Sv::Num(1.0),
@@ -3010,6 +3093,9 @@ fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
     out.extend(ANIMATION.into_iter().zip(lists.map(Sv::List)));
     Ok(())
 }
+
+/// The number of the keyword `auto` of `animation-duration`. It is zero, and only its sign is not the sign of `0s`.
+pub(super) const AUTO_DURATION: f32 = -0.0;
 
 type Out = Vec<(Prop, Sv)>;
 
@@ -3537,6 +3623,12 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             if !any {
                 return Err(());
             }
+            // One `none` is for the image if another word is the type.
+            if matches!(&ty, Some(Sv::Kw(k)) if k == "none") && image.is_none() {
+                if let Ok(v) = input.try_parse(|i| parse_longhand(P::ListStyleType.syntax(), i, false)) {
+                    ty = Some(v);
+                }
+            }
             out.push((P::ListStyleType, ty.unwrap_or(kwv("disc"))));
             out.push((P::ListStylePosition, pos.unwrap_or(kwv("outside"))));
             out.push((P::ListStyleImage, image.unwrap_or(Sv::Image(BgImage::None))));
@@ -3793,6 +3885,9 @@ pub fn parse_property(
     match prop {
         Some(p) => {
             let v = parse_longhand(p.syntax(), input, quirk)?;
+            if matches!(&v, Sv::Kw(k) if !takes_keyword(p, k)) {
+                return Err(());
+            }
             values.push((p, v));
         }
         None => parse_shorthand(name, input, quirk, &mut values)?,
@@ -3800,6 +3895,17 @@ pub fn parse_property(
     input.expect_exhausted().map_err(|_| ())?;
     out.extend(values.into_iter().map(|(p, v)| (p, PValue::Value(v))));
     Ok(())
+}
+
+/// False for a keyword of a size that is not a keyword of this property: the properties for sizes share one syntax.
+fn takes_keyword(p: Prop, k: &str) -> bool {
+    match p {
+        P::Width | P::Height | P::MinWidth | P::MinHeight => !matches!(k, "content" | "none"),
+        P::MaxWidth | P::MaxHeight => !matches!(k, "content" | "auto"),
+        P::FlexBasis => k != "none" && !k.starts_with("-webkit-"),
+        P::OutlineStyle => k != "hidden",
+        _ => true,
+    }
 }
 
 /// True if layout or paint reads the value of a declaration that parsed. `decls` is the result of the parser.
@@ -3820,6 +3926,8 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
         // Only an element of the document is a filter, a clip path, or a mask element.
         Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(u) if !u.starts_with('#'))),
         Decl::Longhand(P::ClipPath, PValue::Value(Sv::Shape(Some(shape)))) => !matches!(&shape.form, crate::shape::Form::Url(u) if !u.starts_with('#')),
+        // The host shows no image as the cursor: the keyword at the end has the effect.
+        Decl::Longhand(P::Cursor, PValue::Value(Sv::List(_))) => false,
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
@@ -3831,15 +3939,9 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
                 // The breaks have an effect only for columns.
                 | (
                     P::BreakBefore | P::BreakAfter,
-                    "avoid-page" | "avoid-region" | "page" | "left" | "right" | "recto" | "verso" | "region"
+                    "avoid-page" | "page" | "left" | "right" | "recto" | "verso"
                 )
-                | (P::BreakInside, "avoid-page" | "avoid-region")
-                | (
-                    P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
-                    "content"
-                )
-                | (P::Width | P::Height | P::MinWidth | P::MinHeight | P::FlexBasis, "none")
-                | (P::MaxWidth | P::MaxHeight, "auto")
+                | (P::BreakInside, "avoid-page")
         ),
         _ => true,
     })

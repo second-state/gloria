@@ -546,6 +546,14 @@ pub fn parse_angle(input: &mut Parser) -> PR<f32> {
     }
 }
 
+/// The degrees of a text that is one angle with a unit.
+pub(super) fn angle_of_text(text: &str) -> Option<f32> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = Parser::new(&mut input);
+    let angle = parse_angle(&mut parser).ok()?;
+    (parser.is_exhausted() && text != "0").then_some(angle)
+}
+
 /// Parses an identifier and returns it in lower case.
 pub fn parse_ident(input: &mut Parser) -> PR<String> {
     input

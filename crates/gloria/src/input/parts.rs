@@ -38,7 +38,7 @@ impl Page {
         Some(match (parts.part?, parts.axes) {
             (Part::Handle, (true, false)) => Cursor::ColResize,
             (Part::Handle, (false, true)) => Cursor::RowResize,
-            (Part::Handle, _) => Cursor::Other,
+            (Part::Handle, _) => Cursor::NwseResize,
             _ => Cursor::Default,
         })
     }

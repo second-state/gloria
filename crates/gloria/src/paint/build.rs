@@ -727,7 +727,7 @@ fn tints(f: &Fragment, style: &ComputedStyle) -> bool {
         && f.children.iter().all(|c| matches!(c.kind, FragKind::Line) && c.children.is_empty())
         && !border.iter().any(|b| b.is_visible())
         && style.border_image_source == BgImage::None
-        && !style.outline_style.is_visible()
+        && !style.outline_style.line.is_visible()
         && style.box_shadow.is_empty()
 }
 
@@ -1749,7 +1749,7 @@ impl<'a> Builder<'a> {
         if self.hit.is_some() {
             return;
         }
-        if !style.outline_style.is_visible() || style.outline_width <= 0.0 || style.visibility != Visibility::Visible {
+        if !style.outline_style.line.is_visible() || style.outline_width <= 0.0 || style.visibility != Visibility::Visible {
             return;
         }
         let w = style.outline_width;
@@ -1763,7 +1763,7 @@ impl<'a> Builder<'a> {
             rect,
             widths: Edges::new(w, w, w, w),
             colors: [color; 4],
-            styles: [style.outline_style; 4],
+            styles: [style.outline_style.line; 4],
             radii,
         });
     }

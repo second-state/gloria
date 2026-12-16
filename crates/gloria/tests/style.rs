@@ -252,7 +252,7 @@ fn a_source_element_gives_the_size_of_the_image() {
         <picture><source srcset=other.png><img id=j src=small.png width=25 height=25></picture>";
     let wide = styled(page, 800.0);
     assert_eq!((style(&wide, "i").width.clone(), style(&wide, "i").height.clone()), (Size::Lp(LP::px(84.0)), Size::Lp(LP::px(29.0))));
-    assert_eq!(style(&wide, "i").aspect_ratio.ratio, Some(84.0 / 29.0));
+    assert_eq!(style(&wide, "i").aspect_ratio.ratio(), Some(84.0 / 29.0));
     // A source without the attributes leaves the size of the `img`.
     assert_eq!(style(&wide, "j").width, Size::Lp(LP::px(25.0)));
     // The source does not match in a narrow viewport.
@@ -653,14 +653,14 @@ fn comparison_functions_and_ratios_parse_to_computed_values() {
     assert_eq!((max.resolve(1000.0), max.resolve(400.0)), (500.0, 300.0));
     let Size::Lp(min) = &a.min_width else { panic!("min-width is a length") };
     assert_eq!((min.resolve(1000.0), min.resolve(200.0)), (210.0, 110.0));
-    assert_eq!(a.aspect_ratio, AspectRatio { auto: false, ratio: Some(16.0 / 9.0) });
+    assert_eq!(a.aspect_ratio, AspectRatio { auto: false, sides: Some([16.0, 9.0]) });
     assert_eq!(a.object_position, [LP::percent(1.0), LP::px(10.0)]);
     let b = style(&dom, "b");
-    assert_eq!(b.aspect_ratio, AspectRatio { auto: true, ratio: Some(2.0) });
+    assert_eq!(b.aspect_ratio, AspectRatio { auto: true, sides: Some([2.0, 1.0]) });
     assert_eq!(b.object_position, [LP::percent(0.25), LP::percent(0.75)]);
-    assert_eq!(style(&dom, "c").aspect_ratio, AspectRatio { auto: true, ratio: None });
+    assert_eq!(style(&dom, "c").aspect_ratio, AspectRatio { auto: true, sides: None });
     // A ratio with a zero behaves as `auto`.
-    assert_eq!(style(&dom, "d").aspect_ratio.ratio, None);
+    assert_eq!(style(&dom, "d").aspect_ratio.ratio(), None);
 }
 
 #[test]

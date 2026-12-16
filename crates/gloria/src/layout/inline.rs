@@ -221,7 +221,7 @@ impl<'a> Collector<'a, '_> {
                         self.bytes += std::mem::size_of::<Run>();
                         (self.runs.len() - 1, 0)
                     });
-                    self.push(Unit::Newline(c.style.clear, mark));
+                    self.push(Unit::Newline(c.style.clear_side(), mark));
                     self.finder.boundary();
                     self.state = SegState { after_space: true, in_word: false, space_wraps: None };
                 }
@@ -987,8 +987,8 @@ pub fn layout_inline<'a>(
                             flow.max_line_width = flow.max_line_width.max(min);
                         } else {
                             // The floats are next to the content of the line.
-                            beside.clear(fb.style.clear);
-                            beside.add(fb.style.float, max);
+                            beside.clear(fb.style.clear_side());
+                            beside.add(fb.style.float_side(), max);
                             flow.max_line_width = flow.max_line_width.max(beside.width());
                         }
                     } else {
@@ -998,7 +998,7 @@ pub fn layout_inline<'a>(
                             let f = cx.layout_shrink(fb, cb, cb.width);
                             cx.end_measure();
                             let fw = f.rect.width + cx.dims(&fb.style, cb.width).margin.horizontal();
-                            fb.style.clear == Clear::None && w + fw <= avail + 0.01
+                            fb.style.clear_side() == Clear::None && w + fw <= avail + 0.01
                         };
                         if fits {
                             let frag = cx.layout_float(fb, cb, floats, origin, y);
@@ -1781,8 +1781,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     // Text 3, section 6.1): to the left in a paragraph from right to left.
     let over = if rtl && container_width.is_finite() { (avail - content_width).min(0.0) } else { 0.0 };
     let offset = over + match align {
-        TextAlign::Right => free,
-        TextAlign::Left => 0.0,
+        TextAlign::Right | TextAlign::WebkitRight => free,
+        TextAlign::Left | TextAlign::WebkitLeft => 0.0,
         TextAlign::Start => start_offset,
         TextAlign::End => free - start_offset,
         TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
