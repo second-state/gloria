@@ -663,6 +663,7 @@ properties! {
     ColorInterpolationFilters, "color-interpolation-filters", inherited.svg.color_interpolation_filters, true, Syn::Svg("color-interpolation-filters");
     VectorEffect, "vector-effect", rarer.svg.vector_effect, false, Syn::Svg("vector-effect");
     MaskType, "mask-type", rarer.svg.mask_type, false, Syn::Svg("mask-type");
+    TransformBox, "transform-box", rarer.svg.transform_box, false, Syn::Svg("transform-box");
     FloodColor, "flood-color", rarer.svg.flood_color, false, Syn::Svg("flood-color");
     FloodOpacity, "flood-opacity", rarer.svg.flood_opacity, false, Syn::Svg("flood-opacity");
     LightingColor, "lighting-color", rarer.svg.lighting_color, false, Syn::Svg("lighting-color");

@@ -1749,6 +1749,7 @@ impl<'a> Cx<'a> {
         };
         let mut style = ComputedStyle::inherit(plain);
         let propagates = self.compute_plain(&mut style, decls, plain, is_root, effects);
+        style.share_svg();
         let zoom = style.zoom.used(around);
         if zoom != 1.0 {
             style.apply_zoom(zoom);

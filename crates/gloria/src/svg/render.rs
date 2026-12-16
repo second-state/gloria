@@ -7,11 +7,12 @@ use super::path::{self, Seg, Sub};
 use super::filter::{Space, SvgFilter};
 use super::raster::{add_polygon, Edge, Gradient, GradientKind, Layer, Mask, Paint, Spread, Texture};
 use super::stroke::{stroke, Cap, Join, StrokeStyle};
-use super::style::{parse_len, parse_transform, Len, PaintSpec, Part, Spec};
+use super::style::{parse_len, parse_transform, Len, PaintSpec, Part, Spec, TransformSpec};
 use super::text::TextState;
 use super::{parse_view_box, Document, Env, Fonts, Node, Shared, Tf};
 use crate::geom::{Color, Point};
 use crate::host::TextHost;
+use crate::matrix::Matrix4;
 use crate::paint::{Filter, Image};
 use crate::style::{FilterFn, PointerEvents};
 use std::rc::Rc;
@@ -404,9 +405,33 @@ impl<'a> Renderer<'a> {
         shown && n.spec.hidden != Some(true) && self.permitted(n)
     }
 
-    /// The transform of an element.
-    pub(super) fn transform_of(&self, n: &Node) -> Tf {
-        n.attr("transform").map_or(Tf::IDENTITY, parse_transform)
+    /// The transform of an element: the attribute, or the properties of CSS. `parent` and `vp` are the ones of the
+    /// element around it.
+    pub(super) fn transform_of(&mut self, id: u32, parent: &State, vp: Viewport) -> Tf {
+        let n = &self.doc.tree.nodes[id as usize];
+        let attribute = || n.attr("transform").map_or(Tf::IDENTITY, parse_transform);
+        match &n.spec.transform {
+            None => attribute(),
+            Some(css) => self.css_transform(id, css, attribute, parent, vp),
+        }
+    }
+
+    #[inline(never)]
+    fn css_transform(&mut self, id: u32, css: &TransformSpec, attribute: impl Fn() -> Tf, parent: &State, vp: Viewport) -> Tf {
+        let [x, y, w, h] = match css.fill_box {
+            Some(true) => {
+                let st = parent.with(&self.doc.tree.nodes[id as usize].spec);
+                self.bounds(id, Tf::IDENTITY, &st, vp).unwrap_or_default()
+            }
+            _ => [0.0, 0.0, vp.w, vp.h],
+        };
+        let own = css.list.as_ref().map_or_else(attribute, |list| {
+            // The picture is flat: the depth of a function of three dimensions has no effect.
+            let m = Matrix4::of_list(list, (w, h)).0.map(|v| v as f32);
+            Tf { a: m[0], b: m[1], c: m[4], d: m[5], e: m[12], f: m[13] }
+        });
+        let [ox, oy] = css.origin.map_or([0.0, 0.0], |[ox, oy]| [x + ox.resolve(w), y + oy.resolve(h)]);
+        Tf::translate(ox, oy).then(&own).then(&Tf::translate(-ox, -oy))
     }
 
     /// Draws one element and its descendants. `tf` moves the coordinates of the parent to pixels.
@@ -422,7 +447,7 @@ impl<'a> Renderer<'a> {
         }
         let st = parent.with(&n.spec);
         // The outermost `svg` element has no transform of its own: the box of the image places it.
-        let tf = if root { tf } else { tf.then(&self.transform_of(n)) };
+        let tf = if root { tf } else { tf.then(&self.transform_of(id, parent, vp)) };
         let opacity = n.spec.opacity.unwrap_or(1.0);
         if opacity <= 0.0 {
             return;
@@ -897,7 +922,7 @@ impl<'a> Renderer<'a> {
         let n = &doc.tree.nodes[clip as usize];
         let st = State { color: st.color, ..self.inherited(clip) };
         let tf = self.units(n, "clipPathUnits", user, tf, &st, vp)?;
-        let tf = tf.then(&self.transform_of(n));
+        let tf = tf.then(&self.transform_of(clip, &st, vp));
         if !self.enter(clip) {
             return None;
         }
@@ -909,7 +934,7 @@ impl<'a> Renderer<'a> {
                 continue;
             }
             self.visits -= 1;
-            let mut shape_tf = tf.then(&self.transform_of(c));
+            let mut shape_tf = tf.then(&self.transform_of(child, &st, vp));
             let mut shape_st = st.with(&c.spec);
             // A `use` element in a clip path can name only a shape.
             if &*c.name == "use" {
@@ -919,7 +944,7 @@ impl<'a> Renderer<'a> {
                 index = target;
                 c = &doc.tree.nodes[target as usize];
                 shape_tf = shape_tf.then(&Tf::translate(x, y));
-                shape_tf = shape_tf.then(&self.transform_of(c));
+                shape_tf = shape_tf.then(&self.transform_of(index, &shape_st, vp));
                 shape_st = shape_st.with(&c.spec);
             }
             let mut edges = Vec::new();
@@ -1058,7 +1083,7 @@ impl<'a> Renderer<'a> {
         if n.spec.hidden == Some(true) || n.is_text() || (&*n.name == "symbol" && size.is_none()) {
             return None;
         }
-        let tf = tf.then(&self.transform_of(n));
+        let tf = tf.then(&self.transform_of(id, parent, vp));
         self.bounds_within(id, tf, &parent.with(&n.spec), vp, size)
     }
 }

@@ -478,8 +478,8 @@ impl Renderer<'_> {
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let &target = n.href().and_then(|h| doc.ids.get(h))?;
+        let tf = self.transform_of(target, st, vp);
         let target = &doc.tree.nodes[target as usize];
-        let tf = self.transform_of(target);
         let (subs, _) = self.lines(target, &tf, st, vp);
         let subs: Vec<Sub> = subs.into_iter().map(|s| Sub { pts: s.pts.into_iter().map(|(x, y)| tf.apply(x, y)).collect(), closed: s.closed }).collect();
         let measured = Measured::new(&subs);

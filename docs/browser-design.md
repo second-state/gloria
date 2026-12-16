@@ -1224,7 +1224,7 @@ border widths and colors, the radii, `background-color`, `color`, the outline, `
 `letter-spacing`, `word-spacing`, `text-indent`, `text-decoration-thickness`, `text-underline-offset`, the gaps, `column-count` (an integer), `column-width`, the width
 and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
 `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `perspective`, `perspective-origin`,
-`object-position`, `border-spacing`, `filter`, `backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
+`object-position`, `border-spacing`, `filter`, `backdrop-filter`, `visibility`, and the numbers and the colors of SVG (section 6, "SVG"). Two filter lists are interpolated function by function if their functions are
 the same in the same order; the shorter list (also `none`) gets the missing functions with their initial values
 (Filter Effects 1, section 14.1). Other lists, and a list with `url()`, change at the middle. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
@@ -2651,11 +2651,17 @@ interfaces did not change: the host draws an `Image` item.
    `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
    `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, `stop-opacity`, `text-anchor`, `dominant-baseline`,
    `alignment-baseline`, `baseline-shift`, `marker-start`, `marker-mid`, `marker-end`, `paint-order`,
-   `vector-effect`, `mask-type`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
+   `vector-effect`, `mask-type`, `transform-box`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
    `lighting-color`. A computed style keeps the text of their values. The font properties,
    `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
    is a number of pixels in their attributes. `clip-path`, `mask`, and `filter` are the properties of CSS. Of `clip-path` and
    `mask`, only the form `url(#id)` has an effect on an element in an `svg` element.
+   `transform`, `translate`, `rotate`, `scale`, and `transform-origin` apply to the elements in an `svg` element
+   (`Renderer::css_transform`): the result is flat, and the attribute `transform` gives the value if no declaration
+   does. The user agent style sheet gives the shapes the origin `0 0`, and these styles share one group of rare
+   properties (`ComputedStyle::share_svg`). The percentages use the size of the viewport (`transform-box: view-box`, the
+   initial value) or the bounding box of the element (`fill-box`, `content-box`). `border-box` and `stroke-box` are not done.
+   An SVG file has these properties in its style sheet too.
    A reference (`use`, a paint, a clip path, a mask, a marker, a filter) can name an element of another `svg` element of the same
    document, also one with `display: none`. The elements in an element with `display: none` have no style in the
    tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`), and it keeps
@@ -2721,7 +2727,7 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
 - `foreignObject`.
-- The CSS `transform` property on an element in an `svg` element. Only the `transform` attribute applies.
+- `transform: none` of CSS on an element with the attribute `transform`: the attribute applies.
 - A script in an SVG file, and each event handler attribute of a file: they never run.
 - A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
   An SVG image starts no request.
@@ -2754,6 +2760,11 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
   names an element of another `svg` element.
 
 The tests are `crates/gloria/tests/svg_animation.rs`.
+
+CSS animations and transitions apply to an `svg` element of a document, and not to an SVG file. `fill`, `stroke`, `stop-color`,
+the opacities, `stroke-width`, `stroke-miterlimit`, `stroke-dasharray`, and `stroke-dashoffset` have values between two
+values (`animate::svg_value`). Two lists of dashes need the same number of values and the same units. The geometry
+properties of CSS (`cx`, `r`, `d`, and the others) are not done.
 
 **The SVG DOM.** Each usual element has its interface (`js/mod.rs`, `SVG_ELEMENTS`), and `js/svg.js` has the members.
 
@@ -6345,7 +6356,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
-- Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF,
+- Images, not supported: the parts of SVG in the list of section 6, "SVG" (`foreignObject`, for example); animated images (a GIF,
   an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.

@@ -5,12 +5,13 @@
 //! is different from the value of the parent. An element that a `use` element shows thus inherits from the `use`
 //! element, as SVG says.
 
-use super::style::{parse_len, Len, Spec, Weight, PRESENTATION};
+use super::style::{parse_len, parse_transform, Len, Spec, TransformSpec, Weight, PRESENTATION};
 use super::smil::{Timeline, MAX_WORK};
 use super::{parse_view_box, xml, Document, Env, Fonts, Node, Picture, Tree};
 use crate::css::cascade::{RuleSet, Scopes};
 use crate::shape::Form;
-use crate::style::{BgImage, FilterFn};
+use crate::css::values::LP;
+use crate::style::{BgImage, FilterFn, TransformOp};
 use crate::zoom::Scale;
 use super::SvgFilter;
 use crate::dom::{Dom, DomTree, ElementData, NodeId};
@@ -173,6 +174,24 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
         }
         if s.display == Display::None {
             spec.hidden = Some(true);
+        }
+        let origin = [s.transform_origin[0], s.transform_origin[1]];
+        let attribute = el.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == "transform");
+        if s.has_transform() || (attribute.is_some() && origin != [LP::ZERO; 2]) {
+            // The attribute gives the value of `transform` if no declaration gives one.
+            let attribute = attribute.filter(|_| s.transform.is_empty()).map(|a| parse_transform(&a.value));
+            let k = 1.0 / s.used_zoom();
+            let mut list: Vec<TransformOp<LP>> = [&s.translate, &s.rotate, &s.scale, &s.transform].into_iter().flat_map(|l| l.iter().cloned()).collect();
+            list.iter_mut().for_each(|f| f.scale(k));
+            list.extend(attribute.map(|t| TransformOp::Matrix([t.a, t.b, t.c, t.d, t.e, t.f])));
+            let origin = origin.map(|mut l| {
+                l.scale(k);
+                l
+            });
+            spec.transform = Some(Box::new(TransformSpec { list: Some(list.into()), origin: Some(origin), fill_box: None }));
+            if let Some(value) = &s.rarer.svg.transform_box.0 {
+                spec.set("transform-box", value);
+            }
         }
         let id = |url: &str| url.strip_prefix('#').map(Rc::from);
         if let Some(Form::Url(url)) = s.clip_path.as_ref().map(|c| &c.form) {

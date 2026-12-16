@@ -660,3 +660,60 @@ fn filters_and_masks_of_many_boxes_have_a_limit() {
     let total: usize = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::PushEffect { mask: Some(m), .. } = i { Some(m) } else { None }).flat_map(|m| &m.layers).flat_map(|l| &l.items).filter_map(|i| if let DisplayItem::Image { image, .. } = i { h.page.image(*image) } else { None }).map(|i| i.rgba.len()).sum();
     assert!(total <= 4 * gloria::svg::MAX_PIXELS, "{total}");
 }
+
+#[test]
+fn the_transform_properties_of_css_move_the_elements_of_a_drawing() {
+    let mut h = load(
+        "<style>svg { display: block } .t { transform: translate(50%) } .b { transform-box: fill-box } .c { transform: scale(.5); transform-origin: center }</style>\
+         <svg id=a width=40 height=10><rect width=10 height=10 class=t /></svg><svg id=b width=40 height=10><rect width=10 height=10 class='t b' /></svg>\
+         <svg id=c width=40 height=10><g class=c><rect width=40 height=10 /></g></svg><svg id=d width=40 height=10><rect width=40 height=10 class='c b' transform='translate(20)' /></svg>\
+         <svg id=e width=40 height=10 style='zoom: 2'><rect width=10 height=10 transform='translate(10)' style='translate: 10px' /></svg>",
+        &[],
+    );
+    let full = |h: &Harness, id: &str| {
+        let i = drawing(h, id);
+        (0..i.width).filter(|x| px(i, *x, i.height / 2)[3] > 127).collect::<Vec<_>>()
+    };
+    for (id, range) in [("a", 20..30), ("b", 5..15), ("c", 10..30), ("d", 10..30), ("e", 40..60)] {
+        assert_eq!(full(&h, id), range.collect::<Vec<_>>(), "{id}");
+    }
+    let code = "const s = getComputedStyle(document.querySelector('.b')); return [s.transformOrigin, s.transformBox, getComputedStyle(document.querySelector('svg')).transformBox, CSS.supports('transform-box', 'stroke-box')];";
+    assert_eq!(eval(&mut h, code), "[\"0px 0px\",\"fill-box\",\"view-box\",false]");
+    // The functions of the DOM read the same transform.
+    assert_eq!(eval(&mut h, "const r = document.querySelector('#a rect'); return [r.getCTM().e, r.getBoundingClientRect().x, document.elementFromPoint(25, 5) === r];"), "[20,20,true]");
+    h.page.check_incremental().expect("the incremental update");
+    // A file has the same properties in its style sheet.
+    let file = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><style>.t { transform: translate(50%); transform-box: fill-box } .n { transform: none }</style><rect width='10' height='10' class='t'/><rect width='10' height='10' class='n' transform='translate(30)' fill='red'/></svg>";
+    let h = load("<img id=i src='/a.svg' alt=a>", &[("/a.svg", "image/svg+xml", file)]);
+    assert_eq!(full(&h, "i"), (0..15).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_effects_of_css_have_values_between_two_values_of_svg() {
+    let mut h = load(
+        "<style>@keyframes dash { from { stroke-dasharray: 0, 200; stroke-dashoffset: 0 } to { stroke-dasharray: 40px 200px; stroke-dashoffset: -20px } } @keyframes fill { to { fill: lime; fill-opacity: 0 } }\
+         path { stroke: red; stroke-width: 10; animation: dash 1s linear forwards } rect { animation: fill 1s linear; color: blue; fill: currentColor; stroke-width: 2; transition: stroke-width 1s linear }</style>\
+         <svg id=a width=100 height=10 style='display: block'><path d='M0 5H100' /></svg><svg id=b width=10 height=10 style='display: block'><rect width=10 height=10 /></svg>",
+        &[],
+    );
+    h.clock.advance(500.0);
+    h.settle();
+    let i = drawing(&h, "a");
+    assert_eq!([5, 15, 25, 35].map(|x| px(i, x, 5)[3]), [0, 255, 255, 0]);
+    let [r, g, b, a] = px(drawing(&h, "b"), 5, 5);
+    assert!(r == 0 && g.abs_diff(128) < 3 && b.abs_diff(128) < 3 && a.abs_diff(128) < 3, "{r} {g} {b} {a}");
+    eval(&mut h, "document.querySelector('rect').style.strokeWidth = '6px'; return 0;");
+    h.clock.advance(250.0);
+    h.settle();
+    assert_eq!(eval(&mut h, "return getComputedStyle(document.querySelector('rect')).strokeWidth;"), "\"3px\"");
+}
+
+#[test]
+fn the_boxes_of_transforms_in_transforms_have_a_limit() {
+    // The box of each group needs the boxes of the groups in it, with their transforms.
+    let start = std::time::Instant::now();
+    let groups = "<g>".repeat(400);
+    let h = load(&format!("<style>g, rect {{ transform-box: fill-box; transform-origin: center; rotate: 1deg }}</style><svg id=a width=20 height=20>{groups}{}</svg>", "<rect width=9 height=9 />".repeat(200)), &[]);
+    assert_eq!(px(drawing(&h, "a"), 19, 19)[3], 0);
+    assert!(start.elapsed() < std::time::Duration::from_secs(if cfg!(debug_assertions) { 40 } else { 5 }), "{:?}", start.elapsed());
+}

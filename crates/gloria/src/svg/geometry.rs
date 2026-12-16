@@ -52,7 +52,7 @@ pub(crate) struct Geometry<'a> {
 impl<'a> Geometry<'a> {
     /// `outer` is the size of the box of the outermost `svg` element in CSS pixels without the zoom.
     pub fn new(doc: &'a Document, env: Env<'a>, outer: [f32; 2], leaf: u32) -> Geometry<'a> {
-        let r = renderer(doc, env, (1, 1), Viewport { w: outer[0], h: outer[1] }, Tf::IDENTITY);
+        let mut r = renderer(doc, env, (1, 1), Viewport { w: outer[0], h: outer[1] }, Tf::IDENTITY);
         let spot = r.spot(leaf);
         Geometry { r, leaf, spot }
     }
@@ -156,7 +156,7 @@ impl<'a> Geometry<'a> {
 
 impl Renderer<'_> {
     /// Walks from the root to an element. Each element around it has one child in the document, or more.
-    fn spot(&self, leaf: u32) -> Spot {
+    fn spot(&mut self, leaf: u32) -> Spot {
         let mut chain = vec![leaf];
         while let Some(&parent) = chain.last().map(|n| &self.doc.parents[*n as usize]).filter(|p| **p != u32::MAX) {
             chain.push(parent);
@@ -167,9 +167,9 @@ impl Renderer<'_> {
         for &id in chain.iter().rev() {
             let n = &self.doc.tree.nodes[id as usize];
             shown &= self.shows(n, None) || matches!(&*n.name, "tspan" | "textPath");
-            st = st.with(&n.spec);
             let root = id == 0;
-            let own = if root && &*n.name == "svg" { Tf::IDENTITY } else { self.transform_of(n) };
+            let own = if root && &*n.name == "svg" { Tf::IDENTITY } else { self.transform_of(id, &st, vp) };
+            st = st.with(&n.spec);
             let mut inner = own;
             let mut inside = vp;
             let frame = matches!(&*n.name, "svg" | "symbol");
@@ -209,7 +209,7 @@ impl Renderer<'_> {
         let st = parent.with(&n.spec);
         // A `use` element can show the outermost element too.
         let root = id == 0 && size.is_none();
-        let tf = if root { tf } else { tf.then(&self.transform_of(n)) };
+        let tf = if root { tf } else { tf.then(&self.transform_of(id, parent, vp)) };
         if let Some(clip) = n.spec.clip_path.as_deref().and_then(|c| self.target(c, "clipPath")) {
             if !self.in_clip(clip, id, tf, &st, vp, at) {
                 return None;

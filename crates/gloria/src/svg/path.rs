@@ -173,6 +173,15 @@ pub(super) fn fill(template: &str, numbers: &[f32]) -> String {
     out
 }
 
+/// The text between two values of a property of CSS. `None`: the texts around their numbers are different.
+pub(crate) fn text_between(a: &str, b: &str, t: f32) -> Option<String> {
+    let ((text, x), (other, y)) = (template(a, false, 1000)?, template(b, false, 1000)?);
+    let numbers: Vec<f32> = x.iter().zip(&y).map(|(x, y)| x + (y - x) * t).collect();
+    // `template` takes the unit `px` away.
+    let unit = if a.contains("px") || b.contains("px") { text.replace(PLACE, "\u{1}px ") } else { text.clone() };
+    (text == other).then(|| fill(unit.trim_ascii(), &numbers))
+}
+
 /// Parses path data. An error ends the path: the result has the segments before the error (SVG 2, section 9.5.4).
 /// The result has at most `limit` segments.
 pub fn parse_path(d: &str, limit: usize) -> Vec<Seg> {

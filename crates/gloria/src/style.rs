@@ -1933,6 +1933,7 @@ pub struct SvgRare {
     pub baseline_shift: SvgValue,
     pub vector_effect: SvgValue,
     pub mask_type: SvgValue,
+    pub transform_box: SvgValue,
     pub flood_color: SvgValue,
     pub flood_opacity: SvgValue,
     pub lighting_color: SvgValue,
@@ -2204,6 +2205,12 @@ fn tracks_bytes(list: &[crate::css::grid::TrackEntry<LP>]) -> usize {
 
 thread_local! {
     static INITIAL: ComputedStyle = ComputedStyle::new_initial();
+    /// The rare properties of an SVG element without declarations of the page (`ComputedStyle::share_svg`).
+    static SVG_RARE: Shared<RareStyle> = {
+        let mut style = ComputedStyle::initial();
+        style.transform_origin = [LP::ZERO; 3];
+        style.rare.clone()
+    };
 }
 
 impl InheritedStyle {
@@ -2343,6 +2350,17 @@ impl ComputedStyle {
     /// thread: the function allocates nothing after the first call.
     pub fn initial() -> ComputedStyle {
         INITIAL.with(ComputedStyle::clone)
+    }
+
+    /// The user agent style sheet gives each shape of SVG a `transform-origin`. The shapes share one group for it.
+    pub(crate) fn share_svg(&mut self) {
+        if !self.has_initial_rare() && self.transform_origin == [LP::ZERO; 3] {
+            SVG_RARE.with(|shared| {
+                if self.rare == *shared {
+                    self.rare = shared.clone();
+                }
+            });
+        }
     }
 
     /// True if the style shares the initial group of the rare properties.

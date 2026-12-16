@@ -8,9 +8,9 @@
 use super::path::numbers;
 use super::stroke::{Cap, Join};
 use super::{Shared, Tf, Tree};
-use crate::style::{FilterFn, PointerEvents};
+use crate::style::{FilterFn, PointerEvents, TransformOp};
 use crate::css::properties::{Decl, PValue, Prop, Sv};
-use crate::css::values::{CssColor, Ctx};
+use crate::css::values::{CssColor, Ctx, LP};
 use crate::geom::Color;
 use crate::style::{ComputedStyle, Direction, FontProps, FontStyle};
 use std::rc::Rc;
@@ -276,6 +276,17 @@ pub struct Spec {
     /// The id of the `mask` element.
     pub mask: Option<Rc<str>>,
     pub filter: Option<Shared<FilterFn<f32>>>,
+    pub transform: Option<Box<TransformSpec>>,
+}
+
+/// The transform properties of CSS that an element specifies.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TransformSpec {
+    /// The functions. `None`: the attribute `transform` gives the transform.
+    pub list: Option<Shared<TransformOp<LP>>>,
+    pub origin: Option<[LP; 2]>,
+    /// The box of the percentages: the bounding box of the element (`fill-box`), or the viewport (`view-box`).
+    pub fill_box: Option<bool>,
 }
 
 /// The names of the presentation attributes that the engine reads.
@@ -555,6 +566,28 @@ impl Spec {
                     "non-scaling-stroke" => Some(true),
                     _ => self.fixed_stroke,
                 }
+            }
+            "transform" | "transform-origin" => {
+                let mut style = ComputedStyle::initial();
+                for d in crate::css::sheet::parse_declaration(name, value, false).unwrap_or_default() {
+                    if let Decl::Longhand(prop, PValue::Value(value)) = d.decl {
+                        prop.apply(&mut style, &value, &Ctx::new(16.0, 16.0, 0.0, 0.0));
+                        let own = self.transform.get_or_insert_default();
+                        if name == "transform" {
+                            own.list = Some(style.transform.clone());
+                        } else {
+                            own.origin = Some([style.transform_origin[0], style.transform_origin[1]]);
+                        }
+                    }
+                }
+            }
+            "transform-box" => {
+                let fill_box = match lower.as_str() {
+                    "fill-box" | "content-box" => true,
+                    "view-box" => false,
+                    _ => return,
+                };
+                self.transform.get_or_insert_default().fill_box = Some(fill_box);
             }
             "mask-type" => {
                 self.alpha_mask = match lower.as_str() {

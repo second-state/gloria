@@ -128,6 +128,8 @@ pub(crate) enum Value {
     /// values between them.
     Discrete(Whole),
     Custom(CustomValue),
+    /// The text of a property of SVG without a color (`svg_value`).
+    Svg(Rc<str>),
 }
 
 /// The computed value of a custom property.
@@ -348,6 +350,40 @@ impl Animate for Rc<[FilterFn<f32>]> {
     }
 }
 
+impl Animate for SvgValue {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Svg(self.0.clone().unwrap_or_default())
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        match v {
+            Value::Svg(text) => Some(SvgValue(Some(text.clone()))),
+            Value::Color(c) => Some(SvgValue(Some(format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, c.a as f32 / 255.0).into()))),
+            _ => None,
+        }
+    }
+}
+
+/// A property of SVG without a declaration gets its initial value, and a color is a `Value::Color`.
+fn svg_value(p: Prop, s: &ComputedStyle, v: Value) -> Value {
+    let Value::Svg(text) = v else { return v };
+    let text = match (&*text, p) {
+        ("", Prop::Fill | Prop::StopColor) => Rc::from("black"),
+        ("", Prop::Stroke | Prop::StrokeDasharray) => Rc::from("none"),
+        ("", Prop::StrokeDashoffset) => Rc::from("0"),
+        ("", Prop::StrokeMiterlimit) => Rc::from("4"),
+        ("", _) => Rc::from("1"),
+        _ => text,
+    };
+    if matches!(p, Prop::Fill | Prop::Stroke | Prop::StopColor) {
+        match crate::svg::style::parse_color(&text) {
+            Some(CssColor::Rgba(c)) => return Value::Color(c),
+            Some(CssColor::Current) => return Value::Color(s.color),
+            _ => {}
+        }
+    }
+    Value::Svg(text)
+}
+
 macro_rules! animatable {
     ($($prop:ident => $($field:ident).+,)*) => {
         /// The properties that have a `Value`. A transition is possible only for them.
@@ -359,7 +395,7 @@ macro_rules! animatable {
                 $(Prop::$prop => s.$($field).+.value(s),)*
                 _ => return None,
             };
-            Some(keyword_size(p, s, v))
+            Some(svg_value(p, s, keyword_size(p, s, v)))
         }
 
         fn set_field(p: Prop, s: &mut ComputedStyle, v: &Value) {
@@ -453,6 +489,16 @@ animatable! {
     TextUnderlineOffset => inherited.text.underline_offset,
     BorderSpacing => border_spacing,
     Visibility => visibility,
+    Fill => inherited.fill,
+    Stroke => inherited.stroke,
+    FillOpacity => inherited.fill_opacity,
+    StrokeOpacity => inherited.stroke_opacity,
+    StrokeWidth => inherited.stroke_width,
+    StrokeMiterlimit => inherited.stroke_miterlimit,
+    StrokeDasharray => inherited.stroke_dasharray,
+    StrokeDashoffset => inherited.stroke_dashoffset,
+    StopColor => stop_color,
+    StopOpacity => stop_opacity,
 }
 
 /// True for a property whose value is not negative. A timing function can give a value outside of the two ends.
@@ -532,6 +578,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
             let value = x.value.as_ref()?.mix(y.value.as_ref()?, t)?;
             Value::Custom(CustomValue { text: Some(value.text().into()), value: Some(value) })
         }
+        (Value::Svg(x), Value::Svg(y)) => Value::Svg(crate::svg::path::text_between(x, y, t)?.into()),
         // `visibility`: the box is visible for the full time when one end is `visible`.
         (Value::Visibility(x), Value::Visibility(y)) if *x == Visibility::Visible || *y == Visibility::Visible => {
             Value::Visibility(if t <= 0.0 {
@@ -1077,7 +1124,7 @@ fn damage_of(p: Prop) -> Damage {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
         | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::ColumnRuleWidth | P::BoxShadow | P::Transform | P::TransformOrigin
-        | P::Translate | P::Rotate | P::Scale | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
+        | P::StopColor | P::StopOpacity | P::Translate | P::Rotate | P::Scale | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
         _ => Damage::Layout,
     }
 }
