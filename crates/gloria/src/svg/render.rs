@@ -430,7 +430,7 @@ impl<'a> Renderer<'a> {
             let m = Matrix4::of_list(list, (w, h)).0.map(|v| v as f32);
             Tf { a: m[0], b: m[1], c: m[4], d: m[5], e: m[12], f: m[13] }
         });
-        let [ox, oy] = css.origin.map_or([0.0, 0.0], |[ox, oy]| [x + ox.resolve(w), y + oy.resolve(h)]);
+        let [ox, oy] = css.origin.clone().map_or([0.0, 0.0], |[ox, oy]| [x + ox.resolve(w), y + oy.resolve(h)]);
         Tf::translate(ox, oy).then(&own).then(&Tf::translate(-ox, -oy))
     }
 
