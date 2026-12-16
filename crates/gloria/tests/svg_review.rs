@@ -149,6 +149,9 @@ fn the_sheets_of_a_file_count_their_work() {
         ("many style elements", format!("{}{}", "<style>g{fill:red}</style>".repeat(45_000), g(45_000))),
         ("many style attributes", "<g style='fill:red;stroke:calc(1px + 2px)'/>".repeat(90_000)),
         ("an inherited list", format!("<style>g{{stroke-dasharray:{}calc(1px + 1em)}}</style>{}", "1 ".repeat(400_000), deep(400, &g(90_000)))),
+        ("many keyframes", format!("<style>@keyframes k{{{}}}g{{animation:k 1s infinite}}</style>{}", (0..5000).map(|i| format!("{}%{{fill:red;stroke:blue;--a:{i}}}", i as f32 / 50.0)).collect::<String>(), g(50_000))),
+        ("many animations", format!("<style>@keyframes k{{to{{fill:red}}}}g{{animation:{}}}</style>{}", ["k 1s infinite"; 500].join(","), g(50_000))),
+        ("large lists in keyframes", format!("<style>@keyframes k{{to{{stroke-dasharray:{}calc(1em)}}}}g{{animation:k 1s infinite}}</style>{}", "1em ".repeat(2000), g(50_000))),
         ("layers", format!("<style>{}</style>{}", (0..30_000).map(|i| format!("@layer a{i}.b{{g{{fill:red}}}}")).collect::<String>(), g(50_000))),
     ];
     for (name, content) in cases {
@@ -177,6 +180,32 @@ fn the_looks_of_a_file_share_the_limits_of_the_page() {
         wait(&mut h, 200.0);
         assert!(h.page.layout_memory().0 <= 256 << 20);
     });
+}
+
+/// Each frame of the CSS animations counts, also when no property of the drawing changes.
+#[test]
+fn the_css_animations_of_a_file_count_their_work() {
+    let many = "<g><rect width='9' height='9'/></g>".repeat(10_000);
+    let lists = format!("stroke-dasharray:{}calc(1em)", "1em 2em ".repeat(100));
+    for css in [
+        "@keyframes k { to { fill: red } } g { animation: k 1s infinite }".to_string(),
+        "@keyframes k { to { font-size: 90px } } svg { animation: k 1s infinite } g { stroke-width: calc(1em + 1px) }".to_string(),
+        "@keyframes k { to { --a: 1 } } svg { animation: k 10ms infinite } rect { x: var(--a) }".to_string(),
+        "@keyframes k { to { left: 9px } } * { animation: k 1s infinite }".to_string(),
+        format!("@keyframes k {{ from {{ {lists} }} to {{ {lists}; color: red }} }} g {{ animation: k 1s infinite }}"),
+        "@starting-style { * { fill: red } } * { transition: all 100s }".to_string(),
+    ] {
+        println!("{css:.80}");
+        let many = many.clone();
+        within(20, move || {
+            let images: String = (0..20).map(|i| format!("<img src=a.svg width={} height=20>", 20 + i)).collect();
+            let mut h = load(&images, &format!("<svg {NS} width='20' height='20'><style>@media (width > 1px) {{ {css} }}</style>{many}</svg>"));
+            for _ in 0..60 {
+                wait(&mut h, 16.0);
+            }
+            assert!(h.page.layout_memory().0 <= 256 << 20);
+        });
+    }
 }
 
 #[test]
@@ -428,6 +457,9 @@ const SHEETS: &[&str] = &[
     "* { transform-box: fill-box; transform-origin: 50% 1e30px; translate: 10% 1px; scale: -1; mix-blend-mode: screen }",
     ":root { transform: scale(0); display: none; width: 1px } svg svg { transform: none; overflow: visible }",
     "@scope (g) to (rect) { :scope > * { visibility: hidden } } text { text-transform: uppercase; font: 1e30px/2 serif }",
+    "@keyframes a { 10% { fill: lime; transform: rotate(1turn) } 50% { --p: 1e30px; stroke-dasharray: 1 2 3; opacity: 0 } } * { animation: a 70ms infinite alternate }",
+    "@keyframes b { from { color: red; font-size: 1px } to { transform: scale(1e30); display: none; visibility: hidden; d: none } } g, svg { animation: b 1s -300ms 2 both, a 1ms 3 }",
+    "@starting-style { * { fill: lime; opacity: 0 } } rect { transition: all 100ms }",
     "@property --p { syntax: '<length>'; inherits: true; initial-value: 4px } * { --p: 1em; stroke-dashoffset: var(--p) } * { font-size: 200% }",
 ];
 

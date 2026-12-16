@@ -88,3 +88,21 @@ text { fill: lime; text-anchor: initial } | <g text-anchor='end'><rect fill='lim
 g { stroke: red; stroke-width: 20 } line { stroke: initial } | R<g><line y1='10' x2='20' y2='10'/></g> | black
 rect { fill: url(#premium) } | <linearGradient id='premium'><stop stop-color='lime'/></linearGradient>R | lime
 :root { font-size: 10px } g { font-size: 1px } line { stroke: lime; stroke-width: 2rem } | <g><line y1='10' x2='20' y2='10'/></g> | lime
+@keyframes k { to { fill: lime } } rect { animation: k 1s -1s both paused; fill: red } | R | lime
+@keyframes k { from { fill: blue } to { fill: lime } } rect { animation: k 1s -.5s linear paused } | R | rgb(0,128,128)
+@keyframes k { to { transform: rotate(360deg) } } rect { animation: k 1s -.5s linear paused; transform-origin: 20px 20px; fill: lime } | <rect x='25' y='25' width='10' height='10'/> | lime
+@keyframes k { to { transform: rotate(1turn) } } rect { animation: k 1s -.25s linear paused; transform-box: fill-box; transform-origin: center; fill: lime } | <rect x='8' width='4' height='20'/> | lime
+@keyframes k { to { transform: rotate(1turn) } } rect { animation: k 1s -.25s linear paused; transform-box: fill-box; transform-origin: center; fill: lime } | <rect y='8' x='-11' width='42' height='4'/><rect x='8' y='0' fill-opacity='0' width='4' height='20'/> | lime
+@keyframes k { 50% { transform: translate(15px) } } rect { animation: k 1s -.5s linear paused } | <rect transform='translate(99)' width='20' height='20'/> | white
+@keyframes k { to { color: lime } } g { animation: k 1s -1s both paused } rect { fill: currentColor } | <g>R</g> | lime
+@keyframes k { to { fill: lime } } svg { animation: k 1s -1s both paused } | R | lime
+@keyframes k { to { background: lime } } svg { animation: k 1s -1s both paused } | <g/> | lime
+@keyframes k { to { stroke-dashoffset: 0 } } line { animation: k 1s -1s both paused; stroke: lime; stroke-width: 20; stroke-dasharray: 20; stroke-dashoffset: 20 } | <line y1='10' x2='20' y2='10'/> | lime
+@keyframes k { to { stop-color: lime } } stop { animation: k 1s -1s both paused } | <linearGradient id='g'><stop/></linearGradient><rect fill='url(#g)' width='20' height='20'/> | lime
+@keyframes k { to { fill: lime } } #s rect { animation: k 1s -1s both paused } | <defs><g id='s'>R</g></defs><use href='#s'/> | lime
+@property --c { syntax: "<color>"; inherits: true; initial-value: red } @keyframes k { to { --c: lime } } g { animation: k 1s -1s both paused } rect { fill: var(--c) } | <g>R</g> | lime
+@keyframes k { to { fill: red } } @media print { rect { animation: k 1s -1s both paused } } rect { fill: lime } | R | lime
+@keyframes k { to { opacity: .5 } } rect { fill: lime; animation: k 1s -1s both paused } | R | rgb(128,255,128)
+rect { fill: lime; transition: fill 100000s -50000s linear } @starting-style { rect { fill: blue } } | R | rgb(0,128,128)
+rect { fill: lime; transition: fill 100000s } g { fill: blue } | <g>R</g> | lime
+@keyframes k { from { fill: blue } to { fill: blue } } g { animation: k 1s infinite } rect { transition: fill 100000s -50000s linear } svg { fill: red } | <g>R</g> | rgb(0,0,255)

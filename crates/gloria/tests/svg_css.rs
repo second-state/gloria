@@ -61,7 +61,7 @@ fn color(text: &str) -> [u8; 3] {
 #[test]
 fn the_cases_have_the_colors_of_chrome() {
     let cases: Vec<Vec<&str>> = include_str!("svg_css/cases.txt").lines().filter(|l| !l.starts_with('#')).map(|l| l.rsplitn(3, " | ").collect()).collect();
-    assert!(cases.len() > 60);
+    assert!(cases.len() > 95);
     let files: Vec<(String, String)> = cases.iter().enumerate().map(|(i, c)| (format!("/{i}.svg"), file(c[2], c[1]))).collect();
     let html: String = files.iter().map(|(path, _)| format!("<img src='{path}' alt=''>")).collect();
     let h = load(&html, &files.iter().map(|(p, f)| (&**p, f.clone())).collect::<Vec<_>>());
@@ -128,4 +128,96 @@ fn text_transform_changes_the_text_of_a_file() {
     let text = |css: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><style>{css}</style><text y='15'>\u{df}</text></svg>");
     let h = load("<img src='/a.svg' alt=''><img src='/b.svg' alt=''>", &[("/a.svg", text("text { text-transform: uppercase }")), ("/b.svg", text("text { }"))]);
     assert_eq!(images(&h).into_iter().map(|i| px(i, 12, 10)).collect::<Vec<_>>(), [[0; 3], [255; 3]]);
+}
+
+// The animations.
+
+/// Moves the clock. Returns the time in milliseconds until the next frame that the page wants.
+fn wait(h: &mut Harness, ms: f64) -> Option<f64> {
+    use gloria::host::Clock;
+    h.clock.advance(ms);
+    let next = h.settle().next_timer;
+    next.map(|t| (t - h.clock.now()).round())
+}
+
+/// True for each image that is lime at the point.
+fn lime_at(h: &Harness, x: u32, y: u32) -> Vec<bool> {
+    images(h).into_iter().map(|i| px(i, x, y) == LIME).collect()
+}
+
+const SPIN: &str = "@keyframes spin { to { transform: rotate(360deg) } } rect { fill: lime; animation: spin 1s linear infinite; transform-origin: 10px 10px }";
+
+#[test]
+fn a_spinner_turns_in_each_place_for_an_image() {
+    let a = file(SPIN, "<rect x='8' width='4' height='10'/>");
+    let b = file(&SPIN.replace("10px 10px", "50% 100%; transform-box: fill-box"), "<rect x='8' width='4' height='10'/>");
+    let html = "<img src='/a.svg' alt=''><img src='/b.svg' alt=''><div style='width: 20px; height: 20px; background: url(/a.svg)'></div>";
+    let mut h = load(html, &[("/a.svg", a), ("/b.svg", b)]);
+    for (x, y) in [(10, 3), (16, 10), (10, 16), (3, 10), (10, 3)] {
+        assert_eq!(lime_at(&h, x, y), [true; 3], "{x} {y}");
+        assert!(lime_at(&h, 19 - x, 19 - y).iter().all(|l| !l));
+        assert_eq!(wait(&mut h, 250.0), Some(16.0));
+    }
+    // A long run keeps a small number of images.
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..100 {
+        wait(&mut h, 16.0);
+        ids.extend(h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Image { image, .. } = i { Some(*image) } else { None }));
+    }
+    assert!(ids.len() <= 10, "{} images", ids.len());
+    // The page sleeps when no image shows, and the animation is at the time of its clock after that.
+    let shown = |h: &mut Harness, display: &str| _ = h.page.eval(&format!("document.body.style.display = '{display}'; 0")).unwrap();
+    shown(&mut h, "none");
+    assert_eq!(wait(&mut h, 0.0), None);
+    assert_eq!(wait(&mut h, 10_150.0), None);
+    shown(&mut h, "");
+    // 1250 + 1600 + 10150 ms are 13 rounds.
+    assert_eq!(wait(&mut h, 0.0), Some(16.0));
+    assert_eq!(lime_at(&h, 10, 3), [true; 3]);
+}
+
+#[test]
+fn an_animation_that_ends_lets_the_page_sleep() {
+    let css = "@keyframes k { to { fill: lime } } rect { fill: red; animation: k 1s steps(2) 500ms forwards }";
+    let mut h = load("<img src='/a.svg' alt=''>", &[("/a.svg", file(css, "R"))]);
+    assert_eq!((centers(&h), wait(&mut h, 100.0)), (vec![RED], Some(400.0)));
+    assert_eq!((wait(&mut h, 1000.0), centers(&h)), (Some(16.0), vec![[128, 128, 0]]));
+    assert_eq!((wait(&mut h, 500.0), centers(&h)), (None, vec![LIME]));
+    assert!(!h.page.pump().needs_paint);
+}
+
+#[test]
+fn an_animation_follows_reduced_motion_and_the_size() {
+    let css = "@keyframes k { to { fill: lime } } rect { fill: red } @media (prefers-reduced-motion: no-preference) and (max-width: 50px) { rect { animation: k 1s steps(1, start) infinite } }";
+    let html = "<img src='/a.svg' alt=''><img src='/a.svg' alt='' width=80><img src='/a.svg' alt='' width=40>";
+    let mut h = load(html, &[("/a.svg", file(css, "R"))]);
+    assert_eq!(centers(&h), [LIME, RED, LIME]);
+    h.page.set_reduced_motion(true);
+    assert_eq!((wait(&mut h, 100.0), centers(&h)), (None, vec![RED; 3]));
+    h.page.set_reduced_motion(false);
+    assert!(wait(&mut h, 100.0).is_some());
+    assert_eq!(centers(&h), [LIME, RED, LIME]);
+}
+
+#[test]
+fn the_two_kinds_of_animations_run_in_one_file() {
+    let css = "@keyframes k { to { fill: lime } } rect { fill: red; animation: k 1s steps(1, end) forwards }";
+    let rect = "<rect height='20'><animate attributeName='width' from='0' to='20' dur='2s' fill='freeze'/></rect>";
+    let mut h = load("<img src='/a.svg' alt=''>", &[("/a.svg", file(css, rect))]);
+    wait(&mut h, 900.0);
+    assert_eq!([4, 14].map(|x| px(images(&h)[0], x, 5)), [RED, [255; 3]]);
+    wait(&mut h, 600.0);
+    assert_eq!([4, 17].map(|x| px(images(&h)[0], x, 5)), [LIME, [255; 3]]);
+    wait(&mut h, 600.0);
+    assert_eq!((centers(&h), wait(&mut h, 100.0)), (vec![LIME], None));
+}
+
+#[test]
+fn the_images_of_one_file_have_one_time() {
+    let mut h = load("<img src='/a.svg' alt=''><img id=b hidden src='/a.svg' alt='' width=40>", &[("/a.svg", file(SPIN, "<rect x='8' width='4' height='10'/>"))]);
+    wait(&mut h, 500.0);
+    h.page.eval("document.getElementById('b').hidden = false; 0").unwrap();
+    wait(&mut h, 0.0);
+    let all = images(&h);
+    assert_eq!((px(all[0], 10, 16), px(all[1], 20, 32)), (LIME, LIME));
 }

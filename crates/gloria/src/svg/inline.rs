@@ -5,6 +5,7 @@
 //! is different from the value of the parent. An element that a `use` element shows thus inherits from the `use`
 //! element, as SVG says.
 
+use super::sheet::{document_bytes, styler_bytes, Css, Styler};
 use super::style::{mixed_color, parse_len, parse_transform, Len, PaintSpec, Spec, TransformSpec, Weight, MAX_STYLE_WORK, PRESENTATION};
 use super::smil::{Timeline, MAX_WORK};
 use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Memory, Node, Picture, Tree};
@@ -727,6 +728,8 @@ struct File {
     /// and a file that a script draws into a canvas, has these styles.
     document: Rc<Document>,
     looks: Vec<Look>,
+    /// The time of the page at which the animations started: the first paint of the file.
+    start: Option<f64>,
 }
 
 /// An SVG file with the styles for another device: an image of another size, or an image in the dark color scheme.
@@ -734,6 +737,10 @@ struct Look {
     number: u32,
     device: Device,
     document: Rc<Document>,
+    /// The styles of a file with CSS animations, while one of them runs.
+    styler: Option<Box<Styler>>,
+    /// The time of the page that the document shows.
+    seen: f64,
     _held: Charge,
 }
 
@@ -857,7 +864,7 @@ impl Store {
 
     /// Keeps the document of an SVG file. `id` is the id of the image of the file.
     pub fn add_file(&mut self, id: u32, document: Document) {
-        self.files.insert(id, File { document: Rc::new(document), looks: Vec::new() });
+        self.files.insert(id, File { document: Rc::new(document), looks: Vec::new(), start: None });
     }
 
     /// The document of an SVG file.
@@ -998,7 +1005,11 @@ impl Store {
     fn frame(&mut self, clocked: Clocked, base: Rc<Document>, nodes: &[NodeId]) -> Rc<Document> {
         let now = self.now;
         let (mut spent, left) = (0.0, self.timeline_work);
-        let moving = self.moving.entry(clocked).or_insert_with(|| Moving::new(now));
+        let start = match clocked {
+            Clocked::File(id, _) => self.files.get_mut(&id).map(|f| *f.start.get_or_insert(now)),
+            Clocked::Element(_) => None,
+        };
+        let moving = self.moving.entry(clocked).or_insert_with(|| Moving { start: start.unwrap_or(now), ..Moving::new(now) });
         let frame = moving.step(base, |i| nodes.get(i as usize).map_or(i, |n| n.0), now, &mut self.timeline_work, &mut spent);
         self.load[usize::from(self.foreign)] += spent + (left - self.timeline_work) as f64;
         let wake = moving.wake(now);
@@ -1016,26 +1027,60 @@ impl Store {
         let Some(css) = base.css.0.clone() else { return Some((0, base)) };
         let dark = schemes.image_is_dark(around.device.schemes, around.device.color_scheme == ColorScheme::Dark);
         let device = css.device_of(&around.device, dark, width, height);
-        if device == css.device {
+        let moves = css.moves();
+        if device == css.device && !moves {
             return Some((0, base));
         }
-        if let Some(look) = file.looks.iter().find(|l| l.device == device) {
-            return Some((look.number, look.document.clone()));
+        if let Some(at) = file.looks.iter().position(|l| l.device == device) {
+            return self.look_now(id, at, &css);
         }
         // Without time or memory for other styles, the image shows the styles of the file.
         if self.must_wait() {
             return Some((0, base));
         }
-        let Some(held) = Charge::take(around.held, super::sheet::document_bytes(&base), around.foreign) else { return Some((0, base)) };
+        let bytes = document_bytes(&base) + if moves { styler_bytes(base.tree.nodes.len()) } else { 0 };
+        let Some(held) = Charge::take(around.held, bytes, around.foreign) else { return Some((0, base)) };
+        let (now, mut work) = (self.now, MAX_STYLE_WORK);
+        let start = *self.files.get_mut(&id)?.start.get_or_insert(now);
         let mut document = (*base).clone();
-        let mut work = MAX_STYLE_WORK;
-        css.style(&mut document, device, &mut work);
+        let styler = css.style(&mut document, device, moves.then_some((start, now)), &mut work);
         self.count((MAX_STYLE_WORK - work) as f64);
         self.looks = self.looks.wrapping_add(1).max(1);
-        let look = Look { number: self.looks, device, document: Rc::new(document), _held: held };
-        let found = (look.number, look.document.clone());
-        self.files.get_mut(&id)?.looks.push(look);
-        Some(found)
+        let look = Look { number: self.looks, device, document: Rc::new(document), styler, seen: now, _held: held };
+        let looks = &mut self.files.get_mut(&id)?.looks;
+        looks.push(look);
+        let at = looks.len() - 1;
+        self.look_now(id, at, &css)
+    }
+
+    /// The look of a file at the time of this paint.
+    fn look_now(&mut self, id: u32, at: usize, css: &Css) -> Option<(u32, Rc<Document>)> {
+        let now = self.now;
+        let due = |l: &Look| l.seen != now && l.styler.as_ref().is_some_and(|s| s.next().is_some_and(|t| t <= now));
+        let wait = due(self.files.get(&id)?.looks.get(at)?) && self.must_wait();
+        let look = self.files.get_mut(&id)?.looks.get_mut(at)?;
+        let (number, mut spent, mut changed) = (look.number, 0.0, false);
+        if let Some(styler) = look.styler.as_mut().filter(|s| !wait && look.seen != now && s.next().is_some_and(|t| t <= now)) {
+            let mut work = MAX_STYLE_WORK;
+            // An animation of SVG keeps the document of the last frame: this one is a copy then.
+            let copy = if Rc::strong_count(&look.document) > 1 { document_bytes(&look.document) } else { 0 };
+            changed = css.step(styler, Rc::make_mut(&mut look.document), now, &mut work);
+            spent = (MAX_STYLE_WORK - work + copy as u64 / 16) as f64;
+            look.seen = now;
+        }
+        let (document, next) = (look.document.clone(), look.styler.as_ref().and_then(|s| s.next()));
+        if next.is_none() {
+            // The animations are at their end.
+            look.styler = None;
+        }
+        self.count(spent);
+        if changed {
+            self.drawings.retain(|key, _| key.1 != number || key.0.file() != Some(id));
+        }
+        if let Some(next) = next.filter(|_| !wait) {
+            self.wake_at(next.max(now + crate::animate::FRAME_MS));
+        }
+        Some((number, document))
     }
 
     /// The document of an SVG file at the time of this paint.

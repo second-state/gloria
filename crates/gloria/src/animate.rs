@@ -1846,6 +1846,10 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64) {
     }
 }
 
+/// The steps for an animation of an SVG file, and for the style that a keyframe holds (`select::use_steps`).
+const STEPS_PER_ANIMATION: u64 = 2000;
+const STEPS_PER_KEYFRAME: u64 = 8000;
+
 impl Animator {
     pub(crate) fn has(&self, node: Who) -> bool {
         self.elements.contains_key(&node) || self.targets.contains_key(&node)
@@ -2188,7 +2192,12 @@ impl Animator {
         e.frames.clear();
         e.props.clear();
         let add = |offset: f64, easing: Option<Easing>, composite: Option<Composite>, decls: &[Declaration], frames: &mut Vec<Frame>, all: &mut Vec<Prop>| {
+            // An SVG file has a limit for this work: an animation without keyframes has no effect.
+            if !crate::css::select::use_steps(STEPS_PER_KEYFRAME + 64 * decls.len() as u64) {
+                return;
+            }
             let (style, props) = source.keyframe_style(decls, base, parent);
+            crate::css::select::use_steps(2 * style.list_bytes() as u64);
             let props: Vec<Prop> = props.into_iter().filter(|p| animated(*p)).collect();
             for p in &props {
                 if !all.contains(p) {
@@ -2483,7 +2492,7 @@ impl Animator {
         let mut old: Vec<AnimId> = self.owned.get(&node).into_iter().flatten().copied().filter(|id| is_css(self.anims.get(id))).collect();
         for (i, name) in base.animation_name.0.iter().enumerate() {
             let Some(name) = name.as_ref().filter(|_| !hidden) else { continue };
-            if source.keyframes(name).is_none() {
+            if source.keyframes(name).is_none() || !crate::css::select::use_steps(STEPS_PER_ANIMATION) {
                 continue;
             }
             let paused_now = *base.animation_play_state.get(i) == AnimationPlayState::Paused;
@@ -2815,6 +2824,12 @@ impl Animator {
         }
         let t = self.time();
         self.anims.values().filter_map(|a| a.wake(t)).reduce(f64::min).map(|w| self.now + (w - t))
+    }
+
+    /// The work of one frame in steps of the drawings of SVG (`svg::sheet`): the effects read the lists in the keyframes.
+    pub(crate) fn frame_steps(&self) -> u64 {
+        let effects = self.anims.values().filter_map(|a| a.effect.as_ref());
+        effects.map(|e| STEPS_PER_ANIMATION + 64 * e.props.len() as u64 + e.frames.iter().map(|f| 8 + f.style.list_bytes() as u64 / 8).sum::<u64>()).sum()
     }
 
     pub(crate) fn take_events(&mut self) -> Vec<EffectEvent> {

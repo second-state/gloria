@@ -2853,7 +2853,7 @@ a new feature of CSS needs no code for files.
 - Only a file with CSS has this document: a `style` element, a `style` attribute, or a presentation attribute with a
   function (`calc()`, `var()`, `light-dark()`, and the others; not `url()`, `rgb()`, and `hsl()`). For the other files, `style::apply_attributes`
   reads the attributes. The document of a file costs 0.5 ms and 400 KB, and 1000 elements cost 2 ms more. The old small parser of
-  selectors needed less, but it had 4 kinds of selectors and no at-rule. The document goes away after the cascade.
+  selectors needed less, but it had 4 kinds of selectors and no at-rule. The document goes away after the cascade if the file has no animation.
 - The user agent style sheet of a file has only the rules for SVG (`ua::svg_sheet`).
 - The viewport of the media queries and of `vw` is the box of the image in CSS pixels, as in Chrome. `prefers-color-scheme` is the used
   color scheme of the element that shows the image; if `color-scheme` is `normal` for it and for the page, it is the
@@ -2866,6 +2866,19 @@ a new feature of CSS needs no code for files.
 - The natural size comes from the attributes only. `display` has no effect on the root element. `background-color` of the root fills the
   image, and `transform` of the root moves the content, as in Chrome. Not done: `background-image`, the border, and `clip-path` of the root.
 - Not done: a `foreignObject`, and the geometry properties (see below).
+
+*Animations in a file.* A file with `@keyframes` or `@starting-style` keeps the document of its styles (`sheet::Styler`) in its look
+while an animation runs. The document has an `Animator` of its own (section 5, "Transitions and animations").
+
+- The time starts at the first paint of the file, and all images of the file share it, as in Chrome. The animations of SVG
+  (`animate`) have the same time, and they run on the result of CSS.
+- `Store::look` moves the animations at a paint (`Css::step`). Only the nodes whose style changed get new properties.
+  The store asks for the next frame only for a file that the display list shows. An image that shows again continues at the
+  time of the file.
+- `prefers-reduced-motion` has the value of the page.
+- The document of the styles is in the `Charge` of its look. A new animation, a keyframe, and each frame of an effect cost steps
+  (`Animator::frame_steps`). A frame is in "The work of a page": a heavy file gets fewer frames.
+- A canvas and a file in a file show the file without its CSS animations.
 
 The tests are `crates/gloria/tests/svg_css.rs`. The colors of `svg_css/cases.txt` are the ones of Chrome.
 
@@ -2930,7 +2943,6 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 
 - `foreignObject`.
 - `shape-rendering`: each edge is soft.
-- In an SVG file: `@keyframes`.
 - A script in an SVG file, and each event handler attribute of a file: they never run.
 - A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
   An SVG image starts no request.

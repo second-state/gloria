@@ -858,7 +858,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Chrome, not the sizes of CSS Sizing 3, section 5.1 (`LayoutCx::ratio_only`). The display list has no item for SVG.
   The cascade of the page gives the styles of a file too, in a document of its own without scripts (`svg/sheet.rs`;
   the design, "The styles of a file"; tests: `tests/svg_css.rs`). Its work has a limit: a new loop of the cascade over
-  rules, declarations, or text calls `select::use_steps`.
+  rules, declarations, or text calls `select::use_steps`. A file with `@keyframes` has an `Animator` of its own in its
+  look (`sheet::Styler`), and only a paint that shows the file moves it.
   `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
   does not show. The text of SVG (`svg/text.rs`) has the outlines of `TextHost::outline`; an SVG file gets the fonts
   of the host only (`PageText::plain`). Patterns, markers, and `image` are in `svg/server.rs` and `svg/marker.rs`; a

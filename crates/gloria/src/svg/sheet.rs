@@ -13,7 +13,8 @@ use crate::css::container::Containers;
 use crate::css::select::{use_steps, with_steps};
 use crate::css::sheet::{parse_stylesheet, ColorScheme, Contrast, Device, MediaList, Stylesheet};
 use crate::css::ua;
-use crate::dom::{new_dom, Attr, Dom, DomTree, NodeId};
+use crate::animate::Animator;
+use crate::dom::{new_dom, take_changes, Attr, Change, Dom, DomTree, NodeId};
 use crate::geom::Color;
 use crate::layout::meter;
 use crate::layout::tree::transform_text;
@@ -148,30 +149,65 @@ impl Css {
         d
     }
 
+    /// True if the styles can change with the time. Without a script, only a starting style starts a transition.
+    pub fn moves(&self) -> bool {
+        self.sheets.iter().any(|(_, s)| !s.keyframes.is_empty() || s.rules.iter().any(|r| r.starting))
+    }
+
     /// Gives the nodes of a document their properties for a device. `work` is the number of steps that the matcher can
-    /// still use.
-    pub fn style(&self, document: &mut Document, device: Device, work: &mut u64) {
+    /// still use. `times` has the time of the page at which the animations of the file started, and the time now. Without
+    /// it no animation runs. The result is there while an animation runs.
+    pub fn style(&self, document: &mut Document, device: Device, times: Option<(f64, f64)>, work: &mut u64) -> Option<Box<Styler>> {
         let mut sheets: Sheets = vec![(Origin::UserAgent, ua::svg_sheet(), None)];
         sheets.extend(self.sheets.iter().filter(|s| s.0.matches(&device)).map(|s| (Origin::Author, s.1.clone(), None)));
         let fixed = STEPS_PER_DOCUMENT + 16 * self.size as u64 + STEPS_PER_STYLE * document.tree.nodes.len() as u64;
         if fixed >= *work {
             // Too many files with CSS in this file: the attributes give the properties.
             apply_attributes(&mut document.tree);
-            return;
+            return None;
         }
-        let (mut styler, left) = with_steps((*work - fixed) / self.per_match, || Styler::new(&document.tree, &sheets, device));
+        let (mut styler, left) = with_steps((*work - fixed) / self.per_match, || {
+            let mut styler = Styler::new(&document.tree, &sheets, device, times.map(|t| t.0));
+            if let Some((_, now)) = times {
+                styler.tick(now);
+            }
+            styler
+        });
         *work = left * self.per_match;
-        styler.write(document, &self.texts);
+        styler.write(document);
+        for (i, text) in &self.texts {
+            if let Some(style) = styler.style(styler.parents[*i as usize]) {
+                document.tree.nodes[*i as usize].text = transform_text(text, style.text_transform);
+            }
+        }
+        styler.next().is_some().then(|| Box::new(styler))
+    }
+
+    /// Moves the animations of a document to the time `now`. Returns true if a property changed.
+    pub fn step(&self, styler: &mut Styler, document: &mut Document, now: f64, work: &mut u64) -> bool {
+        let fixed = styler.animator.frame_steps() + styler.nodes.len() as u64;
+        let (_, left) = with_steps(work.saturating_sub(fixed) / self.per_match, || styler.tick(now));
+        *work = left * self.per_match;
+        let written = styler.write(document);
+        *work = work.saturating_sub(STEPS_PER_STYLE * written);
+        written > 0
     }
 }
 
-/// The document of a file for the cascade.
-struct Styler {
+/// The document of a file for the cascade. A file with animations keeps it.
+pub(super) struct Styler {
     dom: Dom,
     /// The node of the DOM tree for each node of the tree of the file.
     nodes: Vec<NodeId>,
     parents: Vec<u32>,
     hidden: Hidden,
+    rules: RuleSet,
+    scopes: Scopes,
+    containers: Containers,
+    animator: Animator,
+    /// The style of each node at the last call of `write`.
+    written: Vec<Option<Rc<ComputedStyle>>>,
+    first: bool,
 }
 
 /// The name of an element or of an attribute. A prefix that is not a prefix of SVG gives a namespace of its own.
@@ -192,8 +228,8 @@ fn qual_name(name: &str, element: bool) -> QualName {
 }
 
 impl Styler {
-    /// Makes the DOM tree and runs the cascade.
-    fn new(tree: &Tree, sheets: &Sheets, device: Device) -> Styler {
+    /// Makes the DOM tree and runs the cascade. `start` is the time at which the animations start.
+    fn new(tree: &Tree, sheets: &Sheets, device: Device, start: Option<f64>) -> Styler {
         let mut dom = new_dom();
         let mut nodes: Vec<NodeId> = Vec::with_capacity(tree.nodes.len());
         let mut parents = vec![u32::MAX; tree.nodes.len()];
@@ -212,24 +248,60 @@ impl Styler {
                 parents[child as usize] = i as u32;
             }
         }
-        let (scopes, mut hidden) = (Scopes::default(), Hidden::default());
+        let written = vec![None; nodes.len()];
         let rules = RuleSet::new(sheets, device, &[]);
+        let mut styler = Styler { dom, nodes, parents, hidden: Hidden::default(), rules, scopes: Scopes::default(), containers: Containers::default(), animator: Animator::default(), written, first: true };
         meter::within(MAX_STYLE_BYTES, || {
-            rules.style_document(&mut dom, &scopes, None, None, &mut Containers::default());
-            // An element in an element without a box has no style yet.
-            for &node in nodes.iter().filter(|n| dom.is_element(**n)) {
-                let room = MAX_HIDDEN.saturating_sub(hidden.styles.len());
-                if room == 0 || meter::over() || !use_steps(0) {
-                    break;
-                }
-                if dom.style(node).is_none() && !hidden.styles.contains_key(&node) {
-                    // The pass starts with the elements around this one.
-                    use_steps(256 + 8 * super::xml::MAX_DEPTH as u64);
-                    rules.hidden_styles(&dom, &scopes, node, &mut hidden.styles, room);
-                }
+            if let Some(start) = start {
+                styler.animator.sync(start, start);
             }
+            styler.rules.style_document(&mut styler.dom, &styler.scopes, None, start.is_some().then_some(&mut styler.animator), &mut styler.containers);
+            styler.hide();
         });
-        Styler { dom, nodes, parents, hidden }
+        take_changes(&mut styler.dom);
+        styler
+    }
+
+    /// Computes the styles of the elements in an element without a box: they have no style yet.
+    fn hide(&mut self) {
+        self.hidden = Hidden::default();
+        for &node in self.nodes.iter().filter(|n| self.dom.is_element(**n)) {
+            let room = MAX_HIDDEN.saturating_sub(self.hidden.styles.len());
+            if room == 0 || meter::over() || !use_steps(0) {
+                break;
+            }
+            if self.dom.style(node).is_none() && !self.hidden.styles.contains_key(&node) {
+                // The pass starts with the elements around this one.
+                use_steps(256 + 8 * super::xml::MAX_DEPTH as u64);
+                self.rules.hidden_styles(&self.dom, &self.scopes, node, &mut self.hidden.styles, room);
+            }
+        }
+    }
+
+    /// Moves the animations to a time of the page. The styles of the descendants follow.
+    fn tick(&mut self, now: f64) {
+        self.animator.tick(now, &mut self.dom, false);
+        let roots: Vec<(NodeId, bool)> = match take_changes(&mut self.dom) {
+            None => vec![(self.nodes[0], true)],
+            Some(changes) => changes.iter().filter_map(|c| if let Change::Restyle(n) = c { Some((*n, true)) } else { None }).collect(),
+        };
+        if !roots.is_empty() {
+            meter::within(MAX_STYLE_BYTES, || {
+                self.rules.restyle(&mut self.dom, &self.scopes, None, &roots, Some(&mut self.animator), &mut self.containers);
+                if !self.hidden.styles.is_empty() {
+                    self.hide();
+                }
+            });
+            take_changes(&mut self.dom);
+        }
+        // No script listens.
+        self.animator.take_events();
+        self.animator.take_notes();
+    }
+
+    /// The time of the page at which a style changes again.
+    pub fn next(&self) -> Option<f64> {
+        self.animator.next_wake()
     }
 
     /// The style of a node of the tree of the file. A text node has the style of its parent.
@@ -237,21 +309,27 @@ impl Styler {
         self.hidden.style(&self.dom, *self.nodes.get(index as usize)?)
     }
 
-    /// Gives the nodes of a document the properties of their styles.
-    fn write(&mut self, document: &mut Document, texts: &[(u32, String)]) {
+    /// Gives the nodes of a document the properties of their styles. Returns the number of nodes that changed.
+    fn write(&mut self, document: &mut Document) -> u64 {
+        // The first call writes each node.
+        let first = std::mem::take(&mut self.first);
+        let mut changed = vec![false; self.nodes.len()];
+        let mut count = 0;
         for (i, node) in document.tree.nodes.iter_mut().enumerate() {
-            if let Some(el) = self.dom.element(self.nodes[i]) {
+            let Some(el) = self.dom.element(self.nodes[i]) else { continue };
+            let style = self.style(i as u32).cloned();
+            changed[i] = style.as_ref().map(Rc::as_ptr) != self.written[i].as_ref().map(Rc::as_ptr);
+            // The properties are the differences from the parent.
+            if first || changed[i] || changed.get(self.parents[i] as usize) == Some(&true) {
                 node.spec = spec_of(&self.dom, &self.hidden, self.nodes[i], el, false);
+                count += 1;
             }
-        }
-        for (i, text) in texts {
-            if let Some(style) = self.style(self.parents[*i as usize]) {
-                document.tree.nodes[*i as usize].text = transform_text(text, style.text_transform);
-            }
+            self.written[i] = style;
         }
         // `display: none` has no effect on the root of an image. Its background covers the full image.
         document.tree.nodes[0].spec.hidden = None;
         document.background = self.style(0).map_or(Color::TRANSPARENT, |s| s.background_color.resolve(s.color));
+        count
     }
 }
 
@@ -260,7 +338,7 @@ pub(super) fn apply(document: &mut Document, work: &mut u64) {
     match Css::read(&document.tree, document.natural()) {
         None => apply_attributes(&mut document.tree),
         Some(css) => {
-            css.style(document, css.device, work);
+            css.style(document, css.device, None, work);
             document.css = Sheet(Some(Rc::new(css)));
         }
     }
@@ -269,6 +347,11 @@ pub(super) fn apply(document: &mut Document, work: &mut u64) {
 /// The memory of the nodes of a document in bytes.
 pub(super) fn document_bytes(document: &Document) -> usize {
     document.tree.nodes.iter().map(|n| bytes_of(n) + n.children.len() * 4 + 16).sum()
+}
+
+/// The memory of the styles of a file with animations in bytes, for `count` nodes.
+pub(super) const fn styler_bytes(count: usize) -> usize {
+    400 * 1024 + count * (meter::STYLE + 256)
 }
 
 /// The style sheets of a document. Two copies of a document have the same sheets.
