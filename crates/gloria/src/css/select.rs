@@ -537,6 +537,31 @@ fn host_context_as_host(text: &str) -> Option<String> {
     Some(out)
 }
 
+thread_local! {
+    /// The steps that the matcher can use (`with_steps`). The cascade has no limit.
+    static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// Runs `f` with `steps` steps for the matcher. Returns the result and the steps that `f` did not use. With 0 steps
+/// left, the result has no meaning: the caller ends the task.
+pub(crate) fn with_steps<T>(steps: u64, f: impl FnOnce() -> T) -> (T, u64) {
+    let before = STEPS.replace(steps);
+    let out = f();
+    (out, STEPS.replace(before))
+}
+
+/// Uses `n` steps. Returns false if there are not so many.
+pub(crate) fn use_steps(n: u64) -> bool {
+    let left = STEPS.get();
+    STEPS.set(left.saturating_sub(n));
+    left > n
+}
+
+/// The matcher goes to the next element. One step of the engine is about one move.
+fn walk() -> bool {
+    !crate::guard::stack_low() && use_steps(1)
+}
+
 /// One element of the DOM tree, for selector matching.
 #[derive(Clone, Copy)]
 pub struct El<'a> {
@@ -587,9 +612,10 @@ impl<'a> selectors::Element for El<'a> {
     }
     // The crate `selectors` recurses for each combinator of a selector and for each level of the tree below
     // `:has()`. It asks for the next element at each step. When the stack is low (`gloria_js::guard`), the four
-    // functions that give the next element give none: the selector does not match.
+    // functions that give the next element give none: the selector does not match. They do the same when the work of
+    // a call of a script has no more steps (`with_steps`).
     fn parent_element(&self) -> Option<Self> {
-        if crate::guard::stack_low() {
+        if !walk() {
             return None;
         }
         self.dom.parent_element(self.id).map(|n| self.el(n))
@@ -608,7 +634,7 @@ impl<'a> selectors::Element for El<'a> {
         false
     }
     fn prev_sibling_element(&self) -> Option<Self> {
-        if crate::guard::stack_low() {
+        if !walk() {
             return None;
         }
         let mut n = self.dom.prev_sibling(self.id);
@@ -621,7 +647,7 @@ impl<'a> selectors::Element for El<'a> {
         None
     }
     fn next_sibling_element(&self) -> Option<Self> {
-        if crate::guard::stack_low() {
+        if !walk() {
             return None;
         }
         let mut n = self.dom.next_sibling(self.id);
@@ -634,7 +660,7 @@ impl<'a> selectors::Element for El<'a> {
         None
     }
     fn first_element_child(&self) -> Option<Self> {
-        if crate::guard::stack_low() {
+        if !walk() {
             return None;
         }
         self.dom

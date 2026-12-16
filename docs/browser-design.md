@@ -533,7 +533,9 @@ Chrome).
   rule that has more than 8 levels does not match the host of a shadow tree.
 
 In `querySelector`, `querySelectorAll`, `matches`, and `closest`, `:scope` is the element of the call
-(`Matcher::set_scope`).
+(`Matcher::set_scope`). The work of the matcher counts as steps of the task (`node::select`, `select::with_steps`): one
+step for 16 bytes of the selectors for each element, and one step for each move from one element to another. When no
+step is left, the matcher finds no more elements and the task ends. The cascade does not count steps.
 
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
 sheet changes or a media query has a new answer (`RuleSet::set_device`). Each selector is in a list of the rule set: the list of the

@@ -2,7 +2,7 @@
 
 use super::collections::{self, Kind};
 use super::{arg, define, dom_err, hook, js, node_arg, nv, opt_node_arg, opt_str, string, string_or_empty, this_el, this_node, R};
-use crate::css::select::{parse_selectors, Impl, Matcher};
+use crate::css::select::{parse_selectors, use_steps, with_steps, Impl, Matcher};
 use crate::dom::{self, Attr, DomTree, NodeId, NodeKind, QuirksMode, ReadyState};
 use gloria_js::heap::WEC;
 use gloria_js::{JsResult, ObjId, Value, Vm};
@@ -965,66 +965,67 @@ fn selectors_of(vm: &mut Vm, text: &str) -> JsResult<SelectorList<Impl>> {
     }
 }
 
-fn matches_any(vm: &Vm, matcher: &mut Matcher, list: &SelectorList<Impl>, n: NodeId) -> bool {
-    list.slice().iter().any(|s| matcher.matches(s, vm, n, None))
+/// Gives `f` a function that tells if an element matches the selectors `text`, with the scope `scope`. The work counts
+/// as steps: the text for each element, and each move of the matcher from one element to another (`:has()` goes to
+/// each descendant).
+fn select<T>(vm: &mut Vm, scope: NodeId, text: &str, f: impl FnOnce(&Vm, &mut dyn FnMut(NodeId) -> bool) -> T) -> JsResult<T> {
+    let list = selectors_of(vm, text)?;
+    let mut matcher = Matcher::new();
+    matcher.set_scope(Some(scope));
+    let steps = if vm.step_limit() == 0 { u64::MAX } else { vm.step_limit().saturating_sub(vm.steps) };
+    let each = text.len() as u64 / 16 + 1;
+    let (out, left) = with_steps(steps, || {
+        let dom = &*vm;
+        f(dom, &mut |n| use_steps(each) && list.slice().iter().any(|s| matcher.matches(s, dom, n, None)))
+    });
+    // One more step than the task has ends it.
+    vm.tick(steps - left + (left == 0) as u64)?;
+    Ok(out)
 }
 
 fn query_selector(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let root = this_node(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    let list = selectors_of(vm, &text)?;
-    let mut matcher = Matcher::new();
-    matcher.set_scope(Some(root));
-    // The walk stops at the first element that matches.
-    let mut cur = vm.first_child(root);
-    while let Some(n) = cur {
-        if vm.is_element(n) && matches_any(vm, &mut matcher, &list, n) {
-            break;
+    let found = select(vm, root, &text, |vm, matches| {
+        // The walk stops at the first element that matches.
+        let mut cur = vm.first_child(root);
+        while let Some(n) = cur {
+            if vm.is_element(n) && matches(n) {
+                break;
+            }
+            cur = vm.next_in_tree(root, n, false);
         }
-        cur = vm.next_in_tree(root, n, false);
-    }
-    Ok(nv(cur))
+        cur
+    })?;
+    Ok(nv(found))
 }
 
 fn query_selector_all(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let root = this_node(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    let list = selectors_of(vm, &text)?;
-    let mut matcher = Matcher::new();
-    matcher.set_scope(Some(root));
-    let found: Vec<Value> = vm
-        .descendants(root)
-        .into_iter()
-        .filter(|n| vm.is_element(*n) && matches_any(vm, &mut matcher, &list, *n))
-        .map(NodeId::value)
-        .collect();
+    let found: Vec<Value> = select(vm, root, &text, |vm, matches| {
+        vm.descendants(root).into_iter().filter(|n| vm.is_element(*n) && matches(*n)).map(NodeId::value).collect()
+    })?;
     Ok(collections::new(vm, this, Kind::Static(found)))
 }
 
 fn matches(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    let list = selectors_of(vm, &text)?;
-    let mut matcher = Matcher::new();
-    matcher.set_scope(Some(el));
-    Ok(Value::bool(matches_any(vm, &mut matcher, &list, el)))
+    Ok(Value::bool(select(vm, el, &text, |_, matches| matches(el))?))
 }
 
 fn closest(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    let list = selectors_of(vm, &text)?;
-    let mut matcher = Matcher::new();
-    matcher.set_scope(Some(el));
-    count_ancestors(vm, el)?;
-    let mut cur = Some(el);
-    while let Some(e) = cur {
-        if matches_any(vm, &mut matcher, &list, e) {
-            return Ok(e.value());
+    let found = select(vm, el, &text, |vm, matches| {
+        let mut cur = Some(el);
+        while let Some(e) = cur.filter(|e| !matches(*e)) {
+            cur = vm.parent_element(e);
         }
-        cur = vm.parent_element(e);
-    }
-    Ok(Value::NULL)
+        cur
+    })?;
+    Ok(nv(found))
 }
 
 fn get_element_by_id(vm: &mut Vm, this: Value, args: &[Value]) -> R {

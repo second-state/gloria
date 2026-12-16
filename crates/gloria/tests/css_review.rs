@@ -241,3 +241,25 @@ fn random_changes_give_the_result_of_a_full_update() {
         }
     }
 }
+
+/// Only the parse of the selectors counted as steps. A call that matches a long list with many elements, or that walks
+/// over the tree again for each element, ran for minutes in one step.
+#[test]
+fn the_work_of_a_selector_counts() {
+    for (what, call) in [
+        ("a long list", "document.querySelectorAll(Array.from({length: 60000}, (_, i) => ':not(i, b' + i + ') > u').join())"),
+        ("a list in :is", "document.querySelectorAll(':is(' + Array.from({length: 60000}, (_, i) => '[a' + i + ']').join() + ')')"),
+        ("a walk", "document.querySelectorAll('p:has(~ u), p:has(~ p ~ b), p:has(~ i)')"),
+        ("the first", "document.querySelector(':is(p ~ p ~ p ~ p) ~ :has(~ u)')"),
+        ("closest", "const s = Array.from({length: 60000}, (_, i) => '[a' + i + '] i').join(); for (;;) document.querySelector('p').closest(s)"),
+        ("matches", "const s = Array.from({length: 60000}, (_, i) => '[a' + i + '] i').join(); for (;;) document.querySelector('p').matches(s)"),
+    ] {
+        let (mut h, _) = styled("", &"<p>x</p>".repeat(20_000));
+        let start = Instant::now();
+        let out = h.page.eval(&format!("{{ {call}; }} 'done'"));
+        let time = start.elapsed();
+        assert!(out.is_err(), "{what}");
+        assert!(time < Duration::from_secs(20), "{what}: {time:?} {out:?}");
+        assert_eq!(eval(&mut h, "document.querySelectorAll('p + p').length + ' ' + document.querySelector('body > p').matches(':first-child')"), "19999 true", "{what}");
+    }
+}

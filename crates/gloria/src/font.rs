@@ -540,6 +540,9 @@ pub(crate) struct PageText {
 }
 
 const ADJUSTED: u32 = 1 << 31;
+/// The largest number of entries of `PageText::adjusted`: each text with the property searches the list. With a full
+/// list, a font gets its entry with the nearest factor, or its own size.
+const MAX_ADJUSTED: usize = 1024;
 
 /// The font of a style.
 pub(crate) fn font_of(host: &mut dyn TextHost, style: &ComputedStyle) -> FontId {
@@ -660,11 +663,18 @@ impl TextHost for PageText {
     fn adjusted(&mut self, font: FontId, ex_height: f32) -> FontId {
         const SIZE: f32 = 100.0;
         let factor = ex_height * SIZE / self.host.metrics(font, SIZE).x_height.max(1.0);
-        let entry = (font, factor);
-        let index = self.adjusted.iter().position(|a| *a == entry).unwrap_or_else(|| {
-            self.adjusted.push(entry);
-            self.adjusted.len() - 1
-        });
+        let same = self.adjusted.iter().position(|a| *a == (font, factor));
+        let index = if same.is_none() && self.adjusted.len() >= MAX_ADJUSTED {
+            let far = |i: &usize| (self.adjusted[*i].1 - factor).abs();
+            let nearest = (0..self.adjusted.len()).filter(|i| self.adjusted[*i].0 == font).min_by(|a, b| far(a).total_cmp(&far(b)));
+            let Some(nearest) = nearest else { return font };
+            nearest
+        } else {
+            same.unwrap_or_else(|| {
+                self.adjusted.push((font, factor));
+                self.adjusted.len() - 1
+            })
+        };
         FontId(ADJUSTED + index as u32)
     }
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {

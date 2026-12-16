@@ -159,6 +159,19 @@ fn the_x_height_changes_the_size_of_the_text() {
     h.page.check_incremental().unwrap();
 }
 
+/// A script can give the property a new value for each frame: the list of the fonts has a limit, and the sizes stay near.
+#[test]
+fn many_values_of_the_x_height_need_little_memory() {
+    let mut h = harness("<!doctype html><style>body{margin:0;font-size:20px}</style><span id=a>ab</span>");
+    js(&mut h, "for (let i = 0; i < 3000; i++) { a.style.fontSizeAdjust = 0.25 + i / 6000; a.getBoundingClientRect().width; } a.style.fontSizeAdjust = 0.251");
+    h.settle();
+    let width: f32 = js(&mut h, "a.getBoundingClientRect().width").parse().unwrap();
+    assert!((width - 10.04).abs() < 0.02, "{width}");
+    js(&mut h, "a.style.fontSizeAdjust = 'none'");
+    h.settle();
+    assert_eq!(js(&mut h, "a.getBoundingClientRect().width"), "20");
+}
+
 #[test]
 fn the_width_selects_a_face_of_the_page() {
     let (mut h, _) = start(FixedText::with_web_fonts(), FontAbilities::NONE);
