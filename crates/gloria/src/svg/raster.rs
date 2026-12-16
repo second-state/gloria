@@ -5,6 +5,7 @@
 //! exact for vertical sides, and it has `SUB` + 1 values for horizontal sides.
 
 use super::Tf;
+use crate::canvas::paint::{compose, Op};
 
 /// The number of scan lines for each row of pixels.
 pub const SUB: usize = 16;
@@ -435,12 +436,14 @@ impl Layer {
     }
 
     /// Draws a layer of the same size on top of this layer. The mask and the opacity make the top layer weaker.
-    pub fn composite(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>, work: &mut u64) {
+    /// `mode` is a blend mode.
+    pub fn composite(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>, mode: Option<Op>, work: &mut u64) {
         let d = top.dirty;
         if d.x1 <= d.x0 || top.w != self.w || top.h != self.h {
             return;
         }
-        *work = work.saturating_sub(((d.x1 - d.x0) * (d.y1 - d.y0)) as u64);
+        let cost = if mode.is_some() { 8 } else { 1 };
+        *work = work.saturating_sub((cost * (d.x1 - d.x0) * (d.y1 - d.y0)) as u64);
         for y in d.y0..d.y1 {
             for x in d.x0..d.x1 {
                 let i = y * self.w + x;
@@ -451,7 +454,17 @@ impl Layer {
                 let k = opacity * mask.map_or(1.0, |m| m.a[i] as f32 / 255.0);
                 if k > 0.0 {
                     let src = [s[0] as f32 / 255.0, s[1] as f32 / 255.0, s[2] as f32 / 255.0, s[3] as f32 / 255.0];
-                    blend(&mut self.px[i * 4..i * 4 + 4], &src, k);
+                    let p = &mut self.px[i * 4..i * 4 + 4];
+                    match mode {
+                        None => blend(p, &src, k),
+                        Some(mode) => {
+                            let below = std::array::from_fn(|j| p[j] as f32 / 255.0);
+                            let c = compose(mode, src.map(|v| v * k), below);
+                            for j in 0..4 {
+                                p[j] = (c[j] * 255.0 + 0.5) as u8;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -661,7 +674,7 @@ mod tests {
         add_polygon(&mut edges, &square(0.0, 0.0, 1.0, 1.0), &Tf::IDENTITY);
         mask.add(&mut edges, false, &mut { u64::MAX });
         assert_eq!(mask.a, [255, 0]);
-        base.composite(&top, 0.5, Some(&mask), &mut 1000);
+        base.composite(&top, 0.5, Some(&mask), None, &mut 1000);
         assert_eq!(px(&base, 0, 0), [128, 0, 0, 128]);
         assert_eq!(px(&base, 1, 0), [0, 0, 0, 0]);
         // The union of two shapes, and the luminance of a white layer.

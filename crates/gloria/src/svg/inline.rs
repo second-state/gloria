@@ -18,8 +18,9 @@ use super::SvgFilter;
 use crate::dom::{Dom, DomTree, ElementData, NodeId};
 use crate::font::{LoadedFace, PageText};
 use crate::layout::tree::{transform_text, ImageInfo};
-use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
-use crate::style::{ComputedStyle, Display, Visibility};
+use crate::canvas::paint::Op;
+use crate::paint::{BlendMode, DisplayItem, DisplayList, Image, ImageId};
+use crate::style::{ComputedStyle, Display, Isolation, Visibility};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -213,6 +214,12 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
     if !root {
         if s.opacity < 1.0 {
             spec.opacity = Some(s.opacity.max(0.0));
+        }
+        if s.mix_blend_mode != BlendMode::Normal {
+            spec.blend = Op::parse(s.mix_blend_mode.name());
+        }
+        if s.isolation == Isolation::Isolate {
+            spec.isolate = Some(true);
         }
         if s.display == Display::None {
             spec.hidden = Some(true);

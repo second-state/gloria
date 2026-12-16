@@ -10,6 +10,7 @@ use super::stroke::{stroke, Cap, Join, StrokeStyle};
 use super::style::{parse_len, parse_transform, Len, PaintSpec, Part, Spec, TransformSpec};
 use super::text::TextState;
 use super::{parse_view_box, Document, Env, Fonts, Node, Shared, Tf};
+use crate::canvas::paint::Op;
 use crate::geom::{Color, Point};
 use crate::host::TextHost;
 use crate::matrix::Matrix4;
@@ -373,9 +374,9 @@ impl<'a> Renderer<'a> {
         self.layers.pop()
     }
 
-    fn put(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>) {
+    fn put(&mut self, top: &Layer, opacity: f32, mask: Option<&Mask>, mode: Option<Op>) {
         if let Some(below) = self.layers.last_mut() {
-            below.composite(top, opacity, mask, &mut self.work);
+            below.composite(top, opacity, mask, mode, &mut self.work);
         }
     }
 
@@ -389,7 +390,7 @@ impl<'a> Renderer<'a> {
         let mut edges = Vec::new();
         add_polygon(&mut edges, &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], &tf);
         mask.add(&mut edges, false, &mut self.work);
-        self.put(&top, 1.0, Some(&mask));
+        self.put(&top, 1.0, Some(&mask), None);
     }
 
     /// Draws the children of an element that makes a viewport at the rectangle `area` of the coordinates of `tf`.
@@ -494,7 +495,8 @@ impl<'a> Renderer<'a> {
         let clip = n.spec.clip_path.as_deref().and_then(|c| self.target(c, "clipPath"));
         let mask = n.spec.mask.as_deref().and_then(|m| self.target(m, "mask"));
         let filters = n.spec.filter.as_ref().filter(|f| !f.is_empty());
-        if opacity >= 1.0 && clip.is_none() && mask.is_none() {
+        let alone = n.spec.blend.is_some() || n.spec.isolate == Some(true);
+        if opacity >= 1.0 && clip.is_none() && mask.is_none() && !alone {
             match filters {
                 Some(filters) => self.filtered(id, tf, &st, vp, size, root, filters),
                 None => self.content(id, tf, &st, vp, size, root),
@@ -502,7 +504,7 @@ impl<'a> Renderer<'a> {
             return;
         }
         // A group: the element goes to its own layer, and the layer goes to the layer below with the opacity,
-        // the clip path, and the mask.
+        // the clip path, the mask, and the blend mode.
         let mut shape = None;
         if let Some(clip) = clip {
             match self.clip_mask(clip, id, tf, &st, vp) {
@@ -525,7 +527,7 @@ impl<'a> Renderer<'a> {
             None => r.content(id, tf, &st, vp, size, root),
         };
         let Some(top) = self.layered(draw) else { return };
-        self.put(&top, opacity.min(1.0), shape.as_ref());
+        self.put(&top, opacity.min(1.0), shape.as_ref(), n.spec.blend);
     }
 
     /// Draws an element with its filters. The element goes into a buffer with the axes of its user space, the filters

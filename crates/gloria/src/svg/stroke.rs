@@ -89,7 +89,8 @@ pub fn dash(subs: &[Sub], dashes: &[f32], offset: f32, budget: &mut usize) -> Ve
     // The place in the pattern at the start of each subpath.
     let mut phase = offset.rem_euclid(total);
     let mut first = 0;
-    while phase >= dashes[first] {
+    // A dash without a length at the start is a dot.
+    while phase > 0.0 && phase >= dashes[first] {
         phase -= dashes[first];
         first = (first + 1) % dashes.len();
     }
@@ -308,6 +309,11 @@ mod tests {
         let dashes = dash(&line(&[(0.0, 0.0), (10.0, 0.0)], false), &[3.0, 2.0], 4.0, &mut 1000);
         let spans: Vec<(f32, f32)> = dashes.iter().map(|s| (s.pts[0].0, s.pts.last().unwrap().0)).collect();
         assert_eq!(spans, [(1.0, 4.0), (6.0, 9.0)]);
+        // A dash without a length at the start of the line, also after an offset.
+        for offset in [0.0, 4.0, 8.0] {
+            let dashes = dash(&line(&[(0.0, 0.0), (10.0, 0.0)], false), &[0.0, 4.0], offset, &mut 1000);
+            assert_eq!(dashes.iter().map(|s| s.pts[0].0).collect::<Vec<_>>(), [0.0, 4.0, 8.0]);
+        }
         // A dash goes around a corner.
         let dashes = dash(&line(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0)], false), &[3.0, 10.0], 0.0, &mut 1000);
         assert_eq!(dashes[0].pts, [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)]);

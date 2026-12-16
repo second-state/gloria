@@ -527,8 +527,10 @@ impl Step {
             }
             Op::Shadow { dx, dy, blur, color: c } => {
                 let top = input(0);
-                let mut shadow = shifted(&top, w, h, dx * space.sx, dy * space.sy);
+                // The blur comes first: the part of the copy outside of the buffer has an effect on the part in it.
+                let mut shadow = top.to_vec();
                 blur_pixels(&mut shadow, w, h, blur.0 * space.sx, blur.1 * space.sy);
+                let mut shadow = shifted(&shadow, w, h, dx * space.sx, dy * space.sy);
                 let c = color(*c);
                 for p in shadow.as_chunks_mut::<4>().0 {
                     let a = p[3] as f32 / 255.0;
@@ -546,7 +548,8 @@ impl Step {
                 let (kx, ky) = (1.0 / space.sx, 1.0 / space.sy);
                 for y in region[1]..region[3] {
                     for x in region[0]..region[2] {
-                        let point = ((x as f32 + 0.5 - space.ox) * kx, (y as f32 + 0.5 - space.oy) * ky);
+                        // The half of a unit is in no specification. The other browsers have it.
+                        let point = ((x as f32 + 0.5 - space.ox) * kx + 0.5, (y as f32 + 0.5 - space.oy) * ky + 0.5);
                         let c = noise.color(point, *frequency, *octaves, *fractal, *stitch);
                         let a = c[3];
                         out[(y * w + x) * 4..][..4].copy_from_slice(&bytes([c[0] * a, c[1] * a, c[2] * a, a]));

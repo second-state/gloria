@@ -8,6 +8,7 @@
 use super::path::numbers;
 use super::stroke::{Cap, Join};
 use super::{Shared, Tf, Tree};
+use crate::canvas::paint::Op;
 use crate::style::{FilterFn, PointerEvents, TransformOp};
 use crate::css::properties::{Decl, PValue, Prop, Sv};
 use crate::css::values::{CssColor, Ctx, LP};
@@ -267,6 +268,10 @@ pub struct Spec {
     pub flood_opacity: Option<f32>,
     pub lighting_color: Option<CssColor>,
     pub opacity: Option<f32>,
+    /// The operator of `mix-blend-mode`.
+    pub blend: Option<Op>,
+    /// True for `isolation: isolate`.
+    pub isolate: Option<bool>,
     /// True for `display: none`.
     pub hidden: Option<bool>,
     pub stop_color: Option<CssColor>,
@@ -468,6 +473,9 @@ impl Spec {
             "fill-opacity" => self.fill_opacity = parse_opacity(value).or(self.fill_opacity),
             "stroke-opacity" => self.stroke_opacity = parse_opacity(value).or(self.stroke_opacity),
             "opacity" => self.opacity = parse_opacity(value).or(self.opacity),
+            "mix-blend-mode" if lower == "normal" => self.blend = None,
+            "mix-blend-mode" => self.blend = Op::parse(&lower).filter(|o| o.blends()).or(self.blend),
+            "isolation" if matches!(&*lower, "auto" | "isolate") => self.isolate = Some(lower == "isolate"),
             "stop-opacity" => self.stop_opacity = parse_opacity(value).or(self.stop_opacity),
             "stroke-width" => self.stroke_width = parse_len(value).or(self.stroke_width),
             "stroke-dashoffset" => self.dash_offset = parse_len(value).or(self.dash_offset),

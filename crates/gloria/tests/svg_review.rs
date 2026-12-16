@@ -496,3 +496,49 @@ fn a_file_starts_no_request_and_runs_no_script() {
     assert_eq!(urls, [format!("{ORIGIN}/page"), format!("{ORIGIN}/a.svg")]);
     assert_eq!(eval(&mut h, "return window.ran"), "undefined");
 }
+
+// The pictures of Chrome.
+
+/// The pixels of a drawing of 100 by 100 units in an `svg` element and in an SVG file.
+fn pixels(content: &str, points: &[(usize, usize)]) -> Vec<Vec<[u8; 4]>> {
+    let h = load(&format!("<svg width=100 height=100>{content}</svg>\n<img src=a.svg>"), &format!("<svg {NS} width='100' height='100'>{content}</svg>"));
+    let images = images(&h);
+    assert_eq!(images.len(), 2, "{content}");
+    images.iter().map(|i| points.iter().map(|&(x, y)| { let at = (y * i.width as usize + x) * 4; i.rgba[at..at + 4].try_into().unwrap() }).collect()).collect()
+}
+
+/// The content of an element mixes with what is below it in its group.
+#[test]
+fn a_blend_mode_mixes_the_colors() {
+    let yellow = "<rect width='60' height='60' fill='#ff0'/>";
+    let red = [255, 0, 0, 255];
+    for (content, at) in [
+        ("<rect width='100' height='100' fill='#f0f' style='mix-blend-mode:multiply'/>", red),
+        ("<style>g { mix-blend-mode: multiply }</style><g><rect width='100' height='100' fill='#f0f'/></g>", red),
+        ("<g><rect width='100' height='100' fill='#f0f' style='mix-blend-mode:multiply'/></g>", red),
+        // A group with an opacity or with `isolation` is alone.
+        ("<g style='isolation:isolate'><rect width='100' height='100' fill='#f0f' style='mix-blend-mode:multiply'/></g>", [255, 0, 255, 255]),
+        ("<g style='mix-blend-mode:normal'><rect width='100' height='100' fill='#f0f' style='mix-blend-mode:difference'/></g>", [0, 255, 255, 255]),
+    ] {
+        for found in pixels(&format!("{yellow}{content}"), &[(30, 30), (80, 80)]) {
+            assert_eq!(found, [at, [255, 0, 255, 255]], "{content}");
+        }
+    }
+}
+
+/// The shadow has the part of the element whose copy is outside of the filter region.
+#[test]
+fn the_edge_of_the_region_does_not_weaken_a_shadow() {
+    let content = "<filter id='f' x='0' y='0' width='100' height='60' filterUnits='userSpaceOnUse'><feDropShadow dx='0' dy='30' stdDeviation='4' flood-color='red'/></filter><rect x='10' y='10' width='80' height='40' filter='url(#f)'/>";
+    for found in pixels(content, &[(50, 58), (50, 65)]) {
+        assert!(found[0][3] > 250 && found[0][0] > 250 && found[1] == [0; 4], "{found:?}");
+    }
+}
+
+/// `stroke-dasharray: 0 12` with round caps is a row of dots. The first dot is at the start of the line.
+#[test]
+fn a_dotted_line_starts_with_a_dot() {
+    for found in pixels("<path d='M10 50H90' stroke='#000' stroke-width='8' stroke-dasharray='0 20' stroke-linecap='round'/>", &[(10, 50), (20, 50), (30, 50)]) {
+        assert_eq!(found.iter().map(|p| p[3]).collect::<Vec<_>>(), [255, 0, 255]);
+    }
+}
