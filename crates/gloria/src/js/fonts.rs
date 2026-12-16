@@ -238,8 +238,7 @@ fn font_match(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let Some(style) = crate::css::cascade::canvas_font(&font, &parent, ctx) else { return Ok(Value::NULL) };
     current(vm);
     let Some(c) = core(vm) else { return Ok(Value::obj(vm.new_array(Vec::new()))) };
-    let italic = style.font_style != crate::style::FontStyle::Normal;
-    let ids = c.fonts.matching(&style.font_family, style.font_weight, italic, &text);
+    let ids = c.fonts.matching(&style.font_family, &crate::font::Wanted::of(&style), &text);
     let out: Vec<Value> = ids.into_iter().map(|id| Value::num(id as f64)).collect();
     Ok(Value::obj(vm.new_array(out)))
 }

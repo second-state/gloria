@@ -232,7 +232,11 @@ impl Page {
                 .unwrap_or(false);
         match self.touch.gesture {
             Gesture::Slider(slider) if slider == id => {
-                self.in_document(finger.frame, finger.doc, |page| page.slider_pointer_move(local.x));
+                self.in_document(finger.frame, finger.doc, |page| {
+                    if !page.part_pointer_move(local.x, local.y) {
+                        page.slider_pointer_move(local.x);
+                    }
+                });
             }
             Gesture::Undecided if finger.no_default => self.touch.gesture = Gesture::Page,
             Gesture::Undecided if go => self.decide(finger, d),
@@ -259,6 +263,10 @@ impl Page {
             let allowed = self.in_document(f.frame, f.doc, |page| {
                 page.update_layout();
                 let target = page.pointer_state(f.pointer).target;
+                if page.handle_pointer_down(local.x, local.y) {
+                    page.touch.gesture = Gesture::Slider(f.id);
+                    return false;
+                }
                 // The drag along a slider moves its thumb.
                 if let Some(n) = target.filter(|n| horizontal && page.dom.is_connected(*n)) {
                     if page.slider_pointer_down(n, to.x) {
@@ -431,6 +439,7 @@ impl Page {
                 page.dom.document_data_mut().pointers.retain(|p| p.id != f.pointer.id);
             }
             if slider {
+                page.input.part = None;
                 page.slider_release();
             }
             go

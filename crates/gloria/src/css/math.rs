@@ -944,7 +944,7 @@ impl Calc {
         let kind = Kind::of(ty).filter(|k| kinds.contains(k)).ok_or(())?;
         if node.has_percent() {
             // The form of a value does not depend on the element, if no unit is zero.
-            node.value(&Ctx { em: 16.0, rem: 17.0, lh: 18.0, rlh: 19.0, vw: 1700.0, vh: 1300.0, cqw: 1100.0, cqh: 900.0, vertical: false }, 0.0).ok_or(())?;
+            node.value(&Ctx { em: 16.0, rem: 17.0, lh: 18.0, rlh: 19.0, vw: 1700.0, vh: 1300.0, cqw: 1100.0, cqh: 900.0, vertical: false, dark: false }, 0.0).ok_or(())?;
         }
         Ok((Calc { node, non_negative: false }, kind))
     }

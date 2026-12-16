@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod boxes;
+mod clamp;
 mod fieldset;
 pub mod flex;
 pub mod flip;
@@ -9,6 +10,7 @@ pub mod float;
 pub mod fragment;
 pub mod grid;
 pub mod inline;
+mod kana;
 pub mod linebreak;
 pub(crate) mod meter;
 pub mod multicol;
@@ -18,7 +20,7 @@ pub mod table;
 pub mod tree;
 
 use crate::geom::{Edges, Point, Rect, Size as GSize};
-use crate::host::{FontId, FontMetrics, FontQuery, TextHost};
+use crate::host::{FontId, FontMetrics, TextHost};
 use crate::style::*;
 use float::{FloatCtx, FloatRun};
 use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
@@ -148,7 +150,7 @@ pub struct AbsPending<'a> {
 pub struct LayoutCx<'a> {
     pub text: &'a mut dyn TextHost,
     pub viewport: GSize,
-    fonts: HashMap<(usize, u16, bool), FontId>,
+    fonts: HashMap<(usize, u16, bool, usize), FontId>,
     metrics: HashMap<(FontId, u32), FontMetrics>,
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
     /// The bytes of `widths` that the layout pass counts (`meter`).
@@ -296,11 +298,11 @@ pub(super) fn parallel(b: &LayoutBox) -> bool {
 impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
         let italic = style.font_style == FontStyle::Italic;
-        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic);
+        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic, style.inherited.font.address());
         if let Some(f) = self.fonts.get(&key) {
             return *f;
         }
-        let id = self.text.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic, web_fonts: &[] });
+        let id = crate::font::font_of(self.text, style);
         self.fonts.insert(key, id);
         id
     }
@@ -771,7 +773,7 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let line = self.line_height(style);
         match &b.control {
-            Some(Control::TextInput { cols }) => (Some(*cols as f32 * self.measure(style, "0")), Some(line)),
+            Some(Control::TextInput { cols }) => (cols.map(|cols| cols as f32 * self.measure(style, "0")), Some(line)),
             Some(Control::TextArea { cols, rows }) => {
                 (Some(*cols as f32 * self.measure(style, "0")), Some(*rows as f32 * line))
             }
@@ -784,7 +786,7 @@ impl<'a> LayoutCx<'a> {
                 let pad = if *rows > 1 { 4.0 } else { 0.0 };
                 (Some(w.ceil() + pad), Some(*rows as f32 * line))
             }
-            Some(Control::Button) => (None, None),
+            Some(Control::Button | Control::Content) => (None, None),
             None => (None, None),
         }
     }
@@ -813,7 +815,11 @@ impl<'a> LayoutCx<'a> {
         if let Some(v) = self.intrinsic.get(&key) {
             return *v;
         }
-        let v = self.compute_intrinsic(b, height);
+        let mut v = self.compute_intrinsic(b, height);
+        if matches!(b.control, Some(Control::Content | Control::TextInput { cols: None })) {
+            // An empty control has room for the caret.
+            v = (v.0.max(1.0), v.1.max(1.0));
+        }
         self.intrinsic.insert(key, v);
         v
     }

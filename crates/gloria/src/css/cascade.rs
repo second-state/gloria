@@ -6,10 +6,11 @@ use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv
 use super::invalidate::Features;
 use super::registered::{self, Registration, Registry};
 use super::select::{Impl, Matcher};
-use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
+use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{CssColor, Ctx, NORMAL_LINE_HEIGHT};
 use crate::animate::{Animator, CustomValue, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
+use crate::geom::Color;
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector, SelectorList};
 use std::borrow::Cow;
@@ -1705,6 +1706,7 @@ impl<'a> Cx<'a> {
                 Rc::new(map)
             };
             if !self.rules.registry.is_empty() {
+                customs.ctx.dark = self.early_scheme(&customs, decls, parent, is_root, &values);
                 cycle = self.font_units(&mut customs, decls, parent, is_root, &values);
             }
             style.custom = values(&customs);
@@ -1713,7 +1715,10 @@ impl<'a> Cx<'a> {
         self.apply_declarations(&mut style, decls, parent, is_root, None, cycle);
 
         // Step 5: the values that depend on other properties.
-        let own = style.text_decoration_line;
+        match style.display {
+            Display::WebkitBox | Display::WebkitInlineBox => old_flexible_box(&mut style),
+            _ => {}
+        }
         let propagates = !(style.is_floating()
             || style.is_out_of_flow()
             || matches!(
@@ -1729,18 +1734,43 @@ impl<'a> Cx<'a> {
                 other => other,
             };
         }
-        if own.0 != 0 {
-            style.decor_color = style.text_decoration_color.resolve(style.color);
-            style.decor_lines =
-                DecorLines(own.0 | if propagates { parent.decor_lines.0 } else { 0 });
-        } else if !propagates {
-            style.decor_lines = DecorLines(0);
-        }
+        style.decorate(propagates);
         if style.is_out_of_flow() {
             style.float = Float::None;
         }
         style.opacity = style.opacity.clamp(0.0, 1.0);
         style
+    }
+
+    /// The used color scheme of the element is dark: a registered custom property with a color needs it before the
+    /// other properties.
+    #[inline(never)]
+    fn early_scheme(
+        &self,
+        customs: &Customs,
+        decls: &[(Key, Found<Declaration>)],
+        parent: &ComputedStyle,
+        is_root: bool,
+        values: &dyn Fn(&Customs) -> Rc<HashMap<String, String>>,
+    ) -> bool {
+        let schemes: Vec<(Key, Found<Declaration>)> = decls
+            .iter()
+            .filter(|(_, d)| match &d.decl {
+                Decl::Longhand(p, _) => *p == Prop::ColorScheme,
+                Decl::WithVar(n, ..) => n == "color-scheme",
+                Decl::Custom(..) => false,
+            })
+            .cloned()
+            .collect();
+        if schemes.is_empty() && !is_root {
+            return parent.inherited.dark;
+        }
+        let mut style = ComputedStyle::inherit(parent);
+        if schemes.iter().any(|(_, d)| matches!(d.decl, Decl::WithVar(..))) {
+            style.custom = values(customs);
+        }
+        self.apply_declarations(&mut style, &schemes, parent, is_root, None, Cycle::default());
+        style.inherited.dark
     }
 
     /// Gives the custom properties the units of the font of the element. A registered property with a length in `em` needs
@@ -1859,15 +1889,16 @@ impl<'a> Cx<'a> {
         // The rollback of the properties that step 3 reads. The rollback of the other properties is after the
         // change of the flow-relative longhands: a `revert` of `margin-left` finds a declaration of
         // `margin-inline-start` only if that is the left side for the element.
-        let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode);
+        let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme);
         let reverts = longhands.iter().any(|l| matches!(*l.value, PValue::Revert | PValue::RevertLayer));
         let key = |l: &Longhand| decls[l.from as usize].key().copied();
         if reverts {
             roll_back_longhands(&mut longhands, key, first);
         }
 
-        // Step 3: the font size, the font weight, the direction, and the writing mode first. Other lengths in
-        // `em` need the font size, and the flow-relative longhands need the direction and the writing mode.
+        // Step 3: the font size, the font weight, the direction, the writing mode, and the color scheme first.
+        // Other lengths in `em` need the font size, the flow-relative longhands need the direction and the writing
+        // mode, and the colors need the color scheme.
         let mut ctx = self.ctx;
         (ctx.em, ctx.lh) = (parent.font_size, line_height(parent));
         ctx.vertical = crate::writing::Mode::of(style.writing_mode).is_vertical();
@@ -1886,12 +1917,24 @@ impl<'a> Cx<'a> {
                 (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "lighter" => {
                     style.font_weight = lighter(parent.font_weight)
                 }
-                (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode, v) => {
+                (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme, v) => {
                     self.apply(style, l.prop, v, parent, &ctx)
                 }
                 _ => {}
             }
         }
+        // Most elements have the color scheme of their parent, and they share its group.
+        if is_root || style.inherited.color_scheme != parent.inherited.color_scheme {
+            let device = &self.rules.device;
+            let dark = style.inherited.color_scheme.is_dark(device.schemes, device.color_scheme == ColorScheme::Dark);
+            if style.inherited.dark != dark {
+                style.inherited.dark = dark;
+                if is_root {
+                    style.color = canvas_text(dark);
+                }
+            }
+        }
+        ctx.dark = style.inherited.dark;
         // The flow-relative longhands, for the writing mode and the direction of the element.
         let mode = crate::writing::Mode::of(style.writing_mode);
         ctx.vertical = mode.is_vertical();
@@ -1952,7 +1995,8 @@ impl<'a> Cx<'a> {
             let from = match v {
                 PValue::Value(Sv::Color(c)) => {
                     // `currentColor` in the value of `color` is the inherited color.
-                    let wide = match c {
+                    let c = c.in_scheme(ctx.dark);
+                    let wide = match &c {
                         CssColor::Current => parent.inherited.color_wide,
                         CssColor::Rgba(_) => None,
                         CssColor::Abs(c) => Some(*c),
@@ -1963,7 +2007,10 @@ impl<'a> Cx<'a> {
                     return;
                 }
                 PValue::Value(_) => return,
-                PValue::Initial => &self.initial,
+                PValue::Initial => {
+                    style.color = canvas_text(ctx.dark);
+                    return set_wide(style, None);
+                }
                 PValue::Inherit | PValue::Unset | PValue::Revert | PValue::RevertLayer => parent,
             };
             style.color = from.color;
@@ -1985,6 +2032,11 @@ impl<'a> Cx<'a> {
             }
         }
     }
+}
+
+/// The system color `CanvasText`: the initial value of `color`.
+fn canvas_text(dark: bool) -> Color {
+    if dark { Color::WHITE } else { Color::BLACK }
 }
 
 impl KeyframeSource for Cx<'_> {
@@ -2020,6 +2072,7 @@ impl KeyframeSource for Cx<'_> {
         names.sort_unstable();
         let mut ctx = self.ctx;
         (ctx.em, ctx.lh) = (base.font_size, line_height(base));
+        ctx.dark = base.inherited.dark;
         let customs = Customs { declared, others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[] };
         names.into_iter().map(|name| (Rc::from(name), self.custom_value(name, customs.value(name)))).collect()
     }
@@ -2154,6 +2207,21 @@ fn top_position(style: &mut ComputedStyle) {
     }
     if style.display == Display::Contents {
         style.display = Display::Block;
+    }
+}
+
+/// Replaces `display: -webkit-box` and `-webkit-inline-box`. With a vertical axis and `-webkit-line-clamp`, the box is
+/// a block container that ends after the lines. Else it is a flex container with the axis of the box.
+fn old_flexible_box(style: &mut ComputedStyle) {
+    let inline = style.display == Display::WebkitInlineBox;
+    let vertical = style.webkit_box_orient == BoxOrient::Vertical;
+    if vertical && style.webkit_line_clamp.0 > 0 {
+        style.display = if inline { Display::InlineBlock } else { Display::FlowRoot };
+        style.legacy_clamp = true;
+    } else {
+        style.display = if inline { Display::InlineFlex } else { Display::Flex };
+        style.legacy_box = true;
+        style.flex_direction = if vertical { FlexDirection::Column } else { FlexDirection::Row };
     }
 }
 

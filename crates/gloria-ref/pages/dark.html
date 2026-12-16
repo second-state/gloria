@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>The color scheme</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 24px; }
+  section { border: 1px solid light-dark(#cccccc, #555555); border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .box { height: 60px; overflow: scroll; border: 1px solid ButtonBorder; }
+</style>
+<h1>The color scheme</h1>
+<p>The page supports the two color schemes. <a href="#x">A link</a> has the color of the scheme.</p>
+<section>
+  <p><input value="A text field"> <input disabled value="Disabled"> <button>Button</button></p>
+  <p><label><input type="checkbox"> One</label> <label><input type="checkbox" checked> Two</label>
+    <label><input type="radio" name="r" checked> Three</label> <select><option>A list</select></p>
+  <p><input type="range"> <progress value="0.4"></progress> <meter value="0.7"></meter></p>
+  <p><textarea placeholder="A placeholder"></textarea></p>
+</section>
+<section style="color-scheme: light; background: Canvas; color: CanvasText">This section is always light. <input value="Text"></section>
+<section style="color-scheme: dark; background: Canvas; color: CanvasText">This section is always dark. <input value="Text"></section>
+<div class="box"><div style="height: 200px">A scroll container.</div></div>

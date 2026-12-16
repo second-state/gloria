@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use cosmic_text::fontdb;
 use cosmic_text::{
     Attrs, AttrsList, BufferLine, CacheKey, CacheKeyFlags, Command, Ellipsize, Family, FamilyOwned, FontSystem,
-    Hinting, LayoutGlyph, LineEnding, Shaping, Style, SwashCache, SwashContent, SwashImage, Weight, Wrap,
+    FeatureTag, FontFeatures, Hinting, LayoutGlyph, LineEnding, Shaping, Stretch, Style, SwashCache, SwashContent, SwashImage, Weight, Wrap,
 };
 use gloria::geom::{Color, Point};
-use gloria::host::{FontError, FontFormats, FontId, FontMetrics, FontQuery, OutlineCommand, TextHost, WebFontFace, WebFontId};
+use gloria::host::{FontAbilities, FontError, FontFormats, FontId, FontMetrics, FontQuery, FontSettings, OutlineCommand, TextHost, WebFontFace, WebFontId};
 use tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, Transform};
 
 /// The families that are the user interface font of an operating system. The first one that the database has is used.
@@ -40,6 +40,10 @@ struct Selection {
     italic: bool,
     /// The fonts of the page that the selection uses. The first one that has a character draws it.
     web: Vec<WebFontId>,
+    settings: FontSettings,
+    /// For the two features of the small capitals (`smcp`, `c2sc`): true if the text asks for it, the font does not have
+    /// it, and the host makes the letters.
+    small_caps: [bool; 2],
 }
 
 /// A font of a page (`TextHost::add_font`).
@@ -51,6 +55,7 @@ struct WebFont {
     private: String,
     weight: Weight,
     style: Style,
+    stretch: Stretch,
     ranges: Vec<(u32, u32)>,
 }
 
@@ -62,14 +67,39 @@ impl WebFont {
 
 impl Selection {
     fn attrs(&self) -> Attrs<'_> {
+        let mut features = FontFeatures::new();
+        for (tag, value) in &self.settings.features {
+            features.set(FeatureTag::new(tag), *value);
+        }
         Attrs::new()
             .family(self.family.as_family())
             .weight(Weight(self.weight))
+            .stretch(width_class(self.settings.width).1)
+            .font_features(features)
             .style(if self.italic { Style::Italic } else { Style::Normal })
             // Hinting moves the outlines to the pixel grid. Then the glyphs do not agree with the advances of layout.
             .cache_key_flags(CacheKeyFlags::DISABLE_HINTING)
     }
 }
+
+/// The width class that is nearest to a width in percent, and its width.
+fn width_class(width: f32) -> (f32, Stretch) {
+    const WIDTHS: [(f32, Stretch); 9] = [
+        (50.0, Stretch::UltraCondensed),
+        (62.5, Stretch::ExtraCondensed),
+        (75.0, Stretch::Condensed),
+        (87.5, Stretch::SemiCondensed),
+        (100.0, Stretch::Normal),
+        (112.5, Stretch::SemiExpanded),
+        (125.0, Stretch::Expanded),
+        (150.0, Stretch::ExtraExpanded),
+        (200.0, Stretch::UltraExpanded),
+    ];
+    WIDTHS.iter().min_by(|a, b| (a.0 - width).abs().total_cmp(&(b.0 - width).abs())).map_or((100.0, Stretch::Normal), |w| *w)
+}
+
+/// The size of a small capital that the host makes, as a part of the font size.
+const SMALL_CAP: f32 = 0.7;
 
 /// One run of text to draw. All lengths are CSS pixels.
 #[derive(Clone, Copy, Debug)]
@@ -88,12 +118,17 @@ pub struct TextRun<'a> {
     pub rtl: bool,
 }
 
+/// A query: the families, the weight, `italic`, the web fonts, and the index of the settings.
+type FontKey = (Vec<String>, u16, bool, Vec<WebFontId>, usize);
+
 /// A `TextHost` that uses the fonts of the system. cosmic-text does the fallback for each character.
 pub struct CosmicText {
     fonts: FontSystem,
     swash: SwashCache,
     selections: Vec<Selection>,
-    ids: HashMap<(Vec<String>, u16, bool, Vec<WebFontId>), FontId>,
+    ids: HashMap<FontKey, FontId>,
+    /// The settings of the queries. Their index is the last part of a `FontKey`.
+    settings: Vec<FontSettings>,
     /// The fonts of the pages. The key is the number of the `WebFontId`.
     web: HashMap<u32, WebFont>,
     next_web: u32,
@@ -113,6 +148,7 @@ impl CosmicText {
             swash: SwashCache::new(),
             selections: Vec::new(),
             ids: HashMap::new(),
+            settings: Vec::new(),
             web: HashMap::new(),
             next_web: 0,
             widths: HashMap::new(),
@@ -181,6 +217,7 @@ impl CosmicText {
             swash: SwashCache::new(),
             selections: Vec::new(),
             ids: HashMap::new(),
+            settings: Vec::new(),
             web: HashMap::new(),
             next_web: 0,
             widths: HashMap::new(),
@@ -312,7 +349,8 @@ impl CosmicText {
     fn layout(&mut self, font: FontId, size: f32, text: &str, rtl: bool) -> (Vec<LayoutGlyph>, f32) {
         const MARK: &str = "\u{202E}";
         if !rtl || text.is_empty() {
-            return self.layout_line(font, size, text);
+            let small = self.selections.get(font.0 as usize).map_or([false; 2], |s| s.small_caps);
+            return if small == [false; 2] { self.layout_line(font, size, text) } else { self.layout_small_caps(font, size, text, small) };
         }
         let (glyphs, width) = self.layout_line(font, size, &format!("{MARK}{text}"));
         let mut mark_width = 0.0;
@@ -331,6 +369,87 @@ impl CosmicText {
         (glyphs, width - mark_width)
     }
 
+    /// Shapes a text with small capitals that the font does not have: a letter in lower case is a smaller capital
+    /// (`small[0]`), and each other character is smaller too (`small[1]`), as in Chrome.
+    fn layout_small_caps(&mut self, font: FontId, size: f32, text: &str, small: [bool; 2]) -> (Vec<LayoutGlyph>, f32) {
+        let mut runs: Vec<(usize, bool, String)> = Vec::new();
+        for (at, c) in text.char_indices() {
+            // The places of the glyphs are places in `text`, so a capital must have the length of its letter.
+            let mut upper = gloria_js::unicode::uppercase(c);
+            let capital = upper.next().filter(|u| *u != c && u.len_utf8() == c.len_utf8() && upper.next().is_none());
+            let is_small = small[usize::from(capital.is_none())];
+            let shown = capital.filter(|_| small[0]).unwrap_or(c);
+            match runs.last_mut() {
+                Some((_, last, run)) if *last == is_small => run.push(shown),
+                _ => runs.push((at, is_small, shown.to_string())),
+            }
+        }
+        let (mut glyphs, mut width) = (Vec::new(), 0.0);
+        for (at, is_small, run) in runs {
+            let (part, advance) = self.layout_line(font, if is_small { size * SMALL_CAP } else { size }, &run);
+            glyphs.extend(part.into_iter().map(|mut g| {
+                g.start += at;
+                g.end += at;
+                g.x += width;
+                g
+            }));
+            width += advance;
+        }
+        (glyphs, width)
+    }
+
+    /// The face that gives the metrics of a selection, and its weight: the first font of the page that has the
+    /// space, or the first font of the system.
+    fn first_face(&self, selection: &Selection) -> Option<(fontdb::ID, Weight)> {
+        let web = selection.web.iter().filter_map(|id| self.web.get(&id.0)).find(|f| f.in_range(' '));
+        if let Some(font) = web {
+            return Some((font.face, font.weight));
+        }
+        let weight = Weight(selection.weight);
+        let query = fontdb::Query {
+            families: &[selection.family.as_family()],
+            weight,
+            stretch: width_class(selection.settings.width).1,
+            style: if selection.italic { Style::Italic } else { Style::Normal },
+        };
+        self.fonts.db().query(&query).map(|id| (id, weight))
+    }
+
+    /// `TextHost::font`: the selection for a query with settings.
+    fn select(&mut self, query: &FontQuery, settings: &FontSettings) -> FontId {
+        // Settings that are different only in a part that this host does not read are the same settings.
+        let settings = &FontSettings { width: width_class(settings.width).0, variations: Vec::new(), optical_size: true, ..settings.clone() };
+        let index = self.settings.iter().position(|s| s == settings).unwrap_or_else(|| {
+            self.settings.push(settings.clone());
+            self.settings.len() - 1
+        });
+        let key = (query.families.to_vec(), query.weight, query.italic, query.web_fonts.to_vec(), index);
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        let id = FontId(self.selections.len() as u32);
+        let family = self.resolve(query.families);
+        let web = self.web_fonts_of(query.families, query.web_fonts);
+        // cosmic-text slants the glyphs of a family without an italic face. A query for the normal style prevents it.
+        let slanted = |f: &fontdb::FaceInfo| f.style != Style::Normal;
+        let name = self.fonts.db().family_name(&family.as_family()).to_string();
+        let has_italic = || self.fonts.db().faces().any(|f| slanted(f) && f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)));
+        let italic = query.italic && (settings.synthesis.style || has_italic());
+        let mut selection = Selection { family, weight: query.weight.clamp(1, 1000), italic, web, settings: settings.clone(), small_caps: [false; 2] };
+        if settings.synthesis.small_caps {
+            let on = |tag: &[u8; 4]| settings.features.iter().rev().find(|f| f.0 == *tag).is_some_and(|f| f.1 != 0);
+            let wanted = [on(b"smcp"), on(b"c2sc")];
+            if wanted != [false; 2] {
+                let face = self.first_face(&selection).and_then(|(id, weight)| self.fonts.get_font(id, weight));
+                let has = |tag: &[u8; 4]| face.as_ref().is_some_and(|f| f.as_swash().features().any(|x| x.tag() == u32::from_be_bytes(*tag)));
+                selection.small_caps = [wanted[0] && !has(b"smcp"), wanted[1] && !has(b"c2sc")];
+            }
+        }
+        self.selections.push(selection);
+        self.ids.insert(key, id);
+        id
+    }
+
     /// Shapes the text on one line without wrapping. Returns the glyphs in visual order and the width of the line.
     fn layout_line(&mut self, font: FontId, size: f32, text: &str) -> (Vec<LayoutGlyph>, f32) {
         let Some(selection) = self.selections.get(font.0 as usize) else {
@@ -340,7 +459,7 @@ impl CosmicText {
             return (Vec::new(), 0.0);
         }
         let weight = self.nearest_weight(selection.family.as_family(), selection.weight);
-        let selection = Selection { family: selection.family.clone(), weight, italic: selection.italic, web: selection.web.clone() };
+        let selection = Selection { family: selection.family.clone(), weight, web: selection.web.clone(), settings: selection.settings.clone(), ..*selection };
         let attrs = selection.attrs();
         let mut list = AttrsList::new(&attrs);
         // The fallback of cosmic-text selects a font for each character and prefers an exact weight. Thus bold Chinese
@@ -380,7 +499,7 @@ impl CosmicText {
                 }
                 if let Some((from, id)) = run {
                     if let Some(face) = self.web.get(&id.0) {
-                        list.add_span(from..i, &attrs.clone().family(Family::Name(&face.private)).weight(face.weight).style(face.style));
+                        list.add_span(from..i, &attrs.clone().family(Family::Name(&face.private)).weight(face.weight).style(face.style).stretch(face.stretch));
                     }
                 }
                 run = font.map(|id| (i, id));
@@ -459,16 +578,16 @@ impl Default for CosmicText {
 
 impl TextHost for CosmicText {
     fn font(&mut self, query: &FontQuery) -> FontId {
-        let key = (query.families.to_vec(), query.weight, query.italic, query.web_fonts.to_vec());
-        if let Some(id) = self.ids.get(&key) {
-            return *id;
-        }
-        let id = FontId(self.selections.len() as u32);
-        let family = self.resolve(query.families);
-        let web = self.web_fonts_of(query.families, query.web_fonts);
-        self.selections.push(Selection { family, weight: query.weight.clamp(1, 1000), italic: query.italic, web });
-        self.ids.insert(key, id);
-        id
+        self.select(query, &FontSettings::default())
+    }
+
+    fn font_with(&mut self, query: &FontQuery, settings: &FontSettings) -> FontId {
+        self.select(query, settings)
+    }
+
+    /// cosmic-text has no interface for the axes of a variable font, except the weight.
+    fn font_abilities(&self) -> FontAbilities {
+        FontAbilities::WIDTH.with(FontAbilities::FEATURES).with(FontAbilities::SYNTHESIS)
     }
 
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {
@@ -476,24 +595,7 @@ impl TextHost for CosmicText {
         let Some(selection) = self.selections.get(font.0 as usize) else {
             return fallback;
         };
-        let mut weight = Weight(selection.weight);
-        let query = fontdb::Query {
-            families: &[selection.family.as_family()],
-            weight,
-            stretch: fontdb::Stretch::Normal,
-            style: if selection.italic { Style::Italic } else { Style::Normal },
-        };
-        // The first font of the page that has the space gives the metrics of the line, as the first font of the
-        // system does.
-        let web = selection.web.iter().filter_map(|id| self.web.get(&id.0)).find(|f| f.in_range(' ')).map(|f| (f.face, f.weight));
-        let id = match web {
-            Some((face, face_weight)) => {
-                weight = face_weight;
-                Some(face)
-            }
-            None => self.fonts.db().query(&query),
-        };
-        let Some(id) = id else {
+        let Some((id, weight)) = self.first_face(selection) else {
             return fallback;
         };
         let Some(face) = self.fonts.get_font(id, weight) else {
@@ -545,14 +647,14 @@ impl TextHost for CosmicText {
         self.next_web += 1;
         let private = format!("{WEB_PREFIX}{}", self.next_web);
         info.families = vec![(private.clone(), fontdb::Language::English_UnitedStates)];
-        let (weight, style) = (info.weight, info.style);
+        let (weight, style, stretch) = (info.weight, info.style, info.stretch);
         let id = self.fonts.db_mut().push_face_info(info);
         // The face must have glyphs that the shaper can read.
         if self.fonts.get_font(id, weight).is_none() {
             self.fonts.db_mut().remove_face(id);
             return Err(FontError::Invalid);
         }
-        self.web.insert(self.next_web, WebFont { face: id, family: face.family.to_string(), private, weight, style, ranges: face.unicode_ranges.to_vec() });
+        self.web.insert(self.next_web, WebFont { face: id, family: face.family.to_string(), private, weight, style, stretch, ranges: face.unicode_ranges.to_vec() });
         Ok(WebFontId(self.next_web))
     }
 

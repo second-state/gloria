@@ -382,17 +382,16 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 
 ### Parsing
 
-- A media query reads the width, the height, the aspect ratio, the resolution, the orientation, and
-  `prefers-reduced-motion`; other features have a fixed answer. A length and a number can be a math function
-  ("The math functions"). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
+- A media query reads the width, the height, the aspect ratio, the resolution, the orientation,
+  `prefers-reduced-motion`, `prefers-color-scheme`, and `prefers-contrast`; other features have a fixed answer. A
+  length and a number can be a math function ("The math functions"). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
   nested parentheses are read (Media Queries 4, section 3).
 - A `MediaQueryList` gives `change` (`MediaQueryListEvent`) when its answer is not the answer of the last frame
   (CSSOM View, section 4.2; `Page::media_events`, `hooks.mediaUpdate` in `js/dom.js`). The step runs only after a
-  change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`, or
-  `Page::set_touch_points`. It is after the scroll events and before the animation frame callbacks, in the order in
-  which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away. The
-  color scheme is always `light`: the host has no setting for it. The tests are
-  `crates/gloria/tests/media_query_list.rs`.
+  change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`,
+  `Page::set_color_scheme`, `Page::set_contrast`, or `Page::set_touch_points`. It is after the scroll events and before the animation frame callbacks, in the order in
+  which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away.
+  The tests are `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
   `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), `@property` (the section
@@ -649,7 +648,7 @@ the effects of an element only when the element has no box or is not in the docu
 
 **Layout or not.** `ComputedStyle::same_layout` compares the old and the new style. The styles have the same layout
 if they are different only in: `color`, the border colors, the radii, the background properties, `opacity`,
-`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, `text-decoration-line`, `text-decoration-color`,
+`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, the text decorations,
 `clip-path`, the transform properties, `object-position`, `cursor`, `pointer-events`, and the transition and
 animation properties. Each other property counts as a layout property. If all new styles of a pass have the same
 layout, the fragment tree stays. `tree::patch_styles` gives each fragment of an element its new style, and makes
@@ -713,14 +712,14 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 | Form | State |
 |---|---|
 | Names, hex numbers, `transparent`, `currentColor` | done |
-| The system colors of CSS Color 4 and the old names of CSS 2 | done, with fixed values of a light color scheme |
+| The system colors of CSS Color 4 and the old names of CSS 2 | done, with one value for a light and one for a dark color scheme |
 | `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
 | `lab()`, `lch()`, `oklab()`, `oklch()` | done |
 | `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
 | `none` as a component; the math functions in a component | done |
 | `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
 | The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
-| `light-dark()` | the first color: the engine has only the light color scheme |
+| `light-dark()` | done; only with two colors, not with two images |
 | `color-mix()` with more than two colors, `display-p3-linear`, `color-contrast()`, `contrast-color()`, `device-cmyk()`, `@color-profile` | do not parse |
 
 - The conversions follow the sample code of CSS Color 4 (`conversions.js`). The matrices in `css/color.rs` are copies
@@ -733,6 +732,8 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   parse. An expression with `currentColor` stays as a tree (`color::Node`), and each use calculates it with the color of
   the element. Thus the value follows a change of `color`, and it inherits as an expression. For the `color` property,
   `currentColor` is the inherited color, and the cascade calculates the expression.
+- `light-dark()` and a system color are nodes of the specified value only. `CssColor::in_scheme` replaces them in the
+  cascade with the color for the used color scheme of the element (see "The color scheme").
 - A component expression of a relative color is a list of steps in postfix order, not a tree: a long `calc()` makes no
   deep recursion. One component has at most 256 steps. The nesting of color functions has the limit of each
   declaration value (`css::MAX_NESTING`).
@@ -756,6 +757,28 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   expression; `fill: color-mix(in srgb, currentColor, red)` does not parse. A canvas takes all forms, and it
   serializes `fillStyle` as an sRGB color.
 
+### The color scheme
+
+CSS Color Adjustment 1. The tests are `crates/gloria/tests/color_scheme.rs`; their values are the ones of Chrome.
+
+- The host states the preference of the user with `Page::set_color_scheme`. The start value is `Light`. The answer of
+  `prefers-color-scheme` is this value (`css::sheet::Device`).
+- `color-scheme` is inherited. `ColorSchemes::is_dark` gives the used color scheme of an element: the preference of the
+  user if the list has it, else the one scheme that the list has. `normal` is the list of the first
+  `<meta name=color-scheme>` element of the document, or `light` without one. Thus a page that does not know the dark
+  color scheme is light for each user. The computed value keeps `light`, `dark`, and `only`; it drops other names.
+- `ComputedStyle::inherited.dark` is the used color scheme. The cascade calculates it before the other properties
+  (step 3 of `apply_declarations`), because `light-dark()` and the system colors need it. It is a property of paint.
+- The text of the root element is white in the dark scheme: the initial value of `color` is `CanvasText`. An element
+  with another color scheme than its parent keeps the color that it inherits, as in Chrome.
+- The style sheet of the engine gives the controls and the links their colors with `light-dark()`. The page paints
+  the track of a slider and of a gauge, the list of a `select`, the validation message, and the thumbs of the scroll
+  bars in the color scheme of their element. Code that paints a control with a color of its own reads `inherited.dark`.
+- The canvas has the color scheme of the root element: white, or `#121212` (`paint::build::canvas_color`).
+- The document of a frame prefers the used color scheme of its `iframe` element (`frames::prefs_of`). Its canvas is
+  transparent if the two color schemes are the same, else it is opaque.
+- `prefers-contrast` is only an answer for a style sheet (`Page::set_contrast`): the page changes no color.
+
 ### Properties
 
 Round 1 (this round):
@@ -764,7 +787,10 @@ Round 1 (this round):
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
-`font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
+`font-weight`, `font-style`, `font-stretch` (also with the name `font-width`), the six `font-variant-*` properties, `font-kerning`, `font-feature-settings`,
+`font-variation-settings`, `font-optical-sizing`, `font-size-adjust`, the three `font-synthesis-*` properties, `line-height`, `text-align`, `text-align-last`, `text-justify`, `text-decoration-line`, `text-decoration-style`,
+`text-decoration-color`, `text-decoration-thickness`, `text-decoration-skip-ink`, `text-underline-offset`, `text-transform`, `tab-size`, `hyphenate-character`,
+`line-clamp`, `-webkit-line-clamp`, `-webkit-box-orient`,
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
@@ -773,7 +799,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `-webkit-text-fill-color`, `accent-color`, `caret-color`, `appearance`, `resize`, `field-sizing`, `scrollbar-width`, `scrollbar-color`, `scrollbar-gutter`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -818,7 +844,7 @@ hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
-`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
+`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
 `outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`.
@@ -895,13 +921,12 @@ The tests are `crates/gloria/tests/cssom_style.rs`.
 `css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
-`supports` is false for them. The list now: `display: -webkit-box`,
-`hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
-a gradient in `list-style-image`, the style of a line in
-`text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
+`supports` is false for them. The list now: `hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
+a gradient in `list-style-image`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
 regions).
 `text-combine-upright: digits` does not parse.
+For the font properties, the answer depends on the host (section 6, "Font properties").
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
@@ -1086,7 +1111,7 @@ is a transition or an animation.
 `steps()`, `step-start`, `step-end`, or `linear()` with stops (CSS Easing 2; at most 4096 stops). The properties with values that the
 engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
-`letter-spacing`, `word-spacing`, `text-indent`, the gaps, `column-count` (an integer), `column-width`, the width
+`letter-spacing`, `word-spacing`, `text-indent`, `text-decoration-thickness`, `text-underline-offset`, the gaps, `column-count` (an integer), `column-width`, the width
 and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
 `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, `filter`,
 `backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
@@ -1491,13 +1516,12 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   - The content language is the nearest `lang` attribute in the flat tree. It is Chinese or Japanese if the value
     starts with `zh` or `ja`. The box tree reads it only for a text with a character that depends on it.
 - `hyphens: manual` (and `auto`): U+00AD is a break opportunity (class BA). It is never drawn. If a line ends after
-  it, the word shows U+002D at its end, and the hyphen must fit on the line if the line has another place to end.
+  it, the word shows the text of `hyphenate-character` at its end (`auto` is U+002D), and the hyphen must fit on the line if the line has another place to end.
   The min-content width has the hyphen. `hyphens: none`: U+00AD is not an opportunity.
 - `overflow-wrap: anywhere` and `break-word` permit a break between two typographic character units when a word is
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
-- Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
-  `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
+- Not done: `white-space-trim`, `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
 - A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
   each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
   `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line and hang.
@@ -1505,6 +1529,33 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   than the box breaks between two clusters. A line of a text control is a byte range of the value, so the
   caret, the selection, and the hit test read the same lines. The place after the last character of a line
   that ends at an opportunity is the start of the next line: the End key stops before that character.
+
+**Tabs, alignment, and the indent.**
+
+- A preserved tab is a unit and a text fragment of its own (`linebreak::TAB`). The line that it is on gives it its
+  width (`inline::tab_width`): it ends at the next tab stop. The stops start at the start edge of the content of the
+  block container, and their distance is `tab-size`: a length, or a number of spaces with their `letter-spacing` and
+  `word-spacing`. A tab that would be narrower than one half of a `0` goes to the stop after that. No text item
+  has a tab. A tab has the level of its paragraph (UAX 9, rule L1).
+- `text-align-last` aligns the last line and each line before a forced line break.
+- `text-justify`: `auto` gives space to the spaces and to each ideograph, kana, and hangul character, `inter-word`
+  only to the spaces, and `inter-character` to each character. The space after a character is `TextFrag::spread`,
+  and the display list has it in `letter_spacing`. The content before a tab keeps its width.
+- `text-indent` has `hanging` (the indent is on all other lines) and `each-line` (also after a forced line break).
+- `text-transform` has `full-width` and `full-size-kana` (`layout/kana.rs`).
+- Not done: the tab stops of a text control (a tab has the width that the font gives it), `hanging-punctuation`,
+  `text-box-trim`, and `text-align: justify-all`. They do not parse.
+
+**`line-clamp`** (`layout/clamp.rs`; CSS Overflow 4, section 5). `display: -webkit-box` with
+`-webkit-box-orient: vertical` and a `-webkit-line-clamp` is a block container that makes a formatting context (the
+cascade gives it `flow-root`, as Chrome does). The standard `line-clamp` does the same for each block container.
+After the layout of the content, `clamp::apply` finds the line with the number, also in the blocks that share the
+formatting context. If content with a height is after the line, the boxes end after the line, and the line gets an
+ellipsis (`inline::put_ellipsis`). The margins after the line go away, and a float does not make the box higher.
+The lines after the clamp stay for `-webkit-line-clamp`: they overflow the box, and `overflow: hidden` hides them.
+`line-clamp` removes them. Without a clamp, `-webkit-box` is a flex container with one axis.
+A line in a float, a flex container, a table, or another formatting context does not count.
+`line-clamp` with a string or with `no-ellipsis` does not parse. The tests are `crates/gloria/tests/text_props.rs`.
   A text control does not read `white-space`: its lines wrap always, and a soft hyphen shows no hyphen.
   The tests are in `crates/gloria/tests/interaction_edit.rs`.
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
@@ -1538,7 +1589,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   order. An inline box gets one fragment for each sequence of its leaves that are next to each other in visual order.
   The start edge (margin, border, padding) of a box is on the fragment with its first content in logical order, and
   the end edge on the fragment with its last. The start edge of a box with `direction: rtl` is its right edge.
-- `text-align: start` and `end`, the last line of `justify`, and `text-indent` follow the direction of the paragraph.
+- `text-align: start` and `end`, `text-align-last: auto` with `justify`, and `text-indent` follow the direction of the paragraph.
 - A text fragment and a text item have one level. `rtl` is true for an odd level: the text is in logical order, and the
   host draws it from right to left (section 7, "The display list").
 - A text control lays out its value with the same algorithm (`input::text::visual_runs`), and its alignment
@@ -1887,7 +1938,7 @@ The limits:
 - `Selection.modify` with `left` and `right` moves along the line in a vertical line, and with `line` it moves
   to the next line of the block.
 - A wheel event keeps its axes: a vertical wheel does not scroll a `vertical-rl` document on the horizontal axis.
-- The flow-relative values of `float`, `clear`, `caption-side`, and `resize` are not done. `text-align` has
+- The flow-relative values of `float`, `clear`, and `caption-side` are not done. `text-align` has
   `start` and `end`; `left` is the top end of a vertical line, and the bottom end for `sideways-lr`.
 - `glyph-orientation-vertical` is not done.
 
@@ -1967,7 +2018,7 @@ The limits:
   line does not break between the bases that it spans.
 - `writing-mode` of a `ruby` or `rb` element has no effect. An `rt` element with another writing mode is an
   orthogonal flow.
-- `text-underline-position: from-font` and `text-decoration-skip-ink` are not done.
+- `text-underline-position: from-font` is not done.
 - A string of `text-emphasis-style` draws its first typographic character unit only.
 
 The tests are `crates/gloria/tests/ruby.rs`, the pages `tests/pages/ruby-*.html` and `emphasis.html`, the cases
@@ -2116,7 +2167,7 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
   `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. The move has no
   animation (`behavior` is read and not used), and a box with `position: fixed` gets no special case.
-- The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
+- The display list has the scroll bars (`Builder::bars` in `paint/build/parts.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
   and `clip` have no bar. The viewport has the bars of `auto`, or of the `overflow` of the root element (of `body` if
@@ -2126,7 +2177,21 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
   the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
   host that draws its own.
-- The bars do not take pointer events: a drag of the thumb is not implemented.
+- `scrollbar-color` gives the colors of the thumb and of the track. The track then shows also for `overflow: auto`. The
+  bars take no space, so `scrollbar-gutter` has no effect on the layout.
+- The user drags the thumb, and a press on the track scrolls by 0.875 of the scrollport, as in Chrome
+  (`input/parts.rs`). The margins of a bar are a part of it. The press gives `pointerdown` and `mousedown` to the
+  element, and no `click`. It moves no focus and no selection, and a listener that cancels `mousedown` does not stop
+  it. A finger does not hit a bar: it scrolls the content. A press that stays on the track does not repeat.
+- A scroll container with `resize` has a handle of 15 by 15 pixels in the corner at the bottom side and at the end
+  side (`Builder::parts`). A `textarea` has `resize: both`, and an `input` has no handle. A drag with the mouse or with a
+  finger writes `width` and `height` into the `style` attribute, as Chrome does. The border box does not get smaller than
+  the handle. The limits of the style (`min-width` and the others) apply in the layout and not to the new value.
+- `paint::build::parts::find_parts` finds a part with the hit test of the paint order, so a transform, a clip, and a box
+  above the part apply. During a drag, the document that has the part gets the pointer events, also when the
+  pointer is over another frame (`Page::part_frame`). A new part that the user drags is a variant of `Part` and of
+  `PartDrag`.
+- The tests are `crates/gloria/tests/ui_props.rs`.
 
 ### Replaced elements
 
@@ -2252,6 +2317,30 @@ place of the attributes of the `img` (`srcset::dimension_source`).
 `image-rendering` is an inherited property. `pixelated` and `crisp-edges` give `Sampling::Nearest` in the `Image`
 item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
 list marker images, and to the images of `content`.
+
+### Font properties
+
+A `FontQuery` has the families, the weight, and the style. The other font properties are in the group
+`inherited.font` (`style/font.rs`). If one of them does not have its initial value, `font::font_of` gives the host a
+`FontSettings` (`TextHost::font_with`): the width, the OpenType features, the axes, the optical size, and the synthesis.
+A page that does not use them makes no settings, and a host that does not implement `font_with` ignores them.
+
+- `font-kerning` and the `font-variant-*` properties become features. `font-feature-settings` is last in the list, so
+  it has priority.
+- `TextHost::font_abilities` says which parts the host reads. `CSS.supports` is false for a property whose part the host
+  does not read (`properties::FONT_ABILITIES`). The abilities are those of the last page that the thread made.
+- `font-stretch` selects a face of the page (`@font-face` with `font-stretch`) before the style and the weight
+  (`font::rank`), so it has an effect also if the host does not read the width of its own fonts.
+- `font-size-adjust` is in the page: the x-height of `TextHost::metrics` gives a factor for the size. `PageText` gives
+  such text a font id of its own (from 2^31), and `PageText::finish` writes the font and the size of the host into
+  the display list. The computed `font-size` stays. `from-font` has no effect on the first font.
+- `font-synthesis` is not a longhand of `font`. The other properties are: `font` gives them their initial values.
+- The font of a 2D context of a canvas uses only the families, the weight, and the style.
+
+The reference backend reads the width, the features, and the synthesis. cosmic-text has no interface for the axes, and
+it makes no bold glyphs. The backend makes small capitals with 0.7 of the size for a font without `smcp` or `c2sc`.
+The tests are `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/tests/render.rs`, and the page
+`crates/gloria-ref/pages/text.html`.
 
 ### Web fonts
 
@@ -3114,6 +3203,26 @@ text. The tests are `crates/gloria/tests/text_clip.rs`, and `a_text_clip_has_the
 decoration lines, the shadows, the emphasis marks, and the caret use `color`. A `webkit`-cased name of a style object
 (`webkitTextFillColor`) is the name with `-webkit-`.
 
+### Text decorations
+
+`ComputedStyle::decorations` has one `Decoration` for each box with a decoration around the text (at most 8): the
+lines, the style, the color, the thickness, the offset, and the font size of that box. Thus the line of a box has one
+place and one thickness across its children. `paint/decoration.rs` makes the items:
+
+- The thickness is a whole number of pixels: `auto` and `from-font` are one tenth of the font size. A percentage is a
+  part of the font size.
+- The underline starts one half of its thickness below the baseline, or at `text-underline-offset`. The overline ends
+  at the top of the text. The middle of the line through the text is one third of the ascent above the baseline.
+- The underline and the overline are below the text in the paint order, and the line through the text is above it.
+- `solid`, `double`, `dotted`, and `dashed` are `Line` items (`double` is two of them). `wavy` is a `Rect` item in a
+  `PushClipPolygon` with the shape of the wave. A wave with more than 4096 steps is a straight line.
+- `text-decoration-skip-ink`: the underline has gaps where a glyph crosses it. The page reads the glyphs from
+  `TextHost::outline`, so a host without outlines gets a line without gaps. `auto` has no gaps below text with
+  ideographs, kana, or hangul. `Core::ink` keeps the gaps of 1024 texts. Upright text and an overline have no gaps.
+- The shape of a wave is not in the clip of `background-clip: text`.
+
+The sizes are the ones of Chrome. The tests are in `crates/gloria/tests/text_props.rs`.
+
 ### Border images
 
 `border-image` has no display item of its own. `paint/border_image.rs` calculates the pieces: a part of the image and
@@ -3751,6 +3860,8 @@ impl Page {
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
     pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
     pub fn set_reduced_motion(&mut self, reduce: bool);          // the answer of `(prefers-reduced-motion: reduce)`
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme);     // the answer of `prefers-color-scheme`; `Light` at the start
+    pub fn set_contrast(&mut self, contrast: Contrast);          // the answer of `prefers-contrast`
     pub fn set_touch_points(&mut self, points: u32);             // the fingers that the touch screen sees; 0 at the start
     pub fn touch_scrolls(&self) -> bool;                         // a finger scrolls now
     pub fn content_size(&self) -> Size;
@@ -3881,6 +3992,11 @@ pub enum PageEvent {
   for the caret, the selection, and the hit test, and the text scrolls in the control. The layout tree keeps one text child
   in the control only for the baseline. The display list builder does not paint the children of such a control; it puts
   the items of the page into the clip of the padding box.
+- `field-sizing: content` gives a text control the size of its value, or of its placeholder if the value is empty, and at
+  least 1 pixel for the caret. The text child then has the full text (`Control::Content` of `layout/tree.rs`). A drop-down
+  list has the width of its selected option, and a list box has all its rows. The attributes `size`, `cols`, and `rows` have
+  no effect.
+- A form control with `display: block` and `width: auto` has its own width, not the width of its container.
 - The drop-down list of a `select` and the message of the validation are items that the page adds at the end of the
   display list, in viewport coordinates. The host draws nothing of its own for them.
 - `navigate::decode_bytes` is the only function that makes text from the bytes of a document. It has UTF-8, UTF-16, and
@@ -5659,12 +5775,11 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - For vertical writing modes, the parts that are not done are in section 6, "Vertical writing". For bidirectional
   text, the parts of `direction: rtl` that are not done are in section 6, "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
   and Myanmar text without spaces.
-- For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
-  "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
-  a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
+- For fonts: `font-variant-emoji`, `font-palette`, `font-language-override`, the functions of `font-variant-alternates`, and the
+  metrics of `font-size-adjust` other than `ex-height`. Font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
+  "Web fonts", the descriptors `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
+  a text control (section 6, "Web fonts").
 - A generic `monospace` family does not make the default font size 13px.
-- `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
-- Tab characters in `white-space: pre` are spaces.
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
   grid, and a table do not break between columns; `orphans` and `widows`).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
@@ -5679,8 +5794,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- A drag of the thumb of a scroll bar, and a press on the track. `scrollbar-color`, `scrollbar-gutter`, and the
-  other `::-webkit-scrollbar` pseudo-elements. A positioned box in a scroll container that has no stacking context
+- The other `::-webkit-scrollbar` pseudo-elements, the scroll bars of a `textarea`, `caret-shape`, and `resize` of an `iframe`.
+  `caret-color` and `scrollbar-color` have no transition. A positioned box in a scroll container that has no stacking context
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.

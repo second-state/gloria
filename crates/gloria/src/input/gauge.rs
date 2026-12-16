@@ -4,7 +4,7 @@
 //! The style sheet of the engine gives the box its size. The page makes the track and the value part in the
 //! content box (`Page::paint_controls`), so the author CSS of the box applies.
 
-use super::slider::{ACCENT, EDGE, TRACK_COLOR};
+use super::slider::{track_color, ACCENT};
 use super::BoxGeom;
 use crate::css::values::CssColor;
 use crate::dom::{DomTree, NodeId};
@@ -40,7 +40,9 @@ fn accent(style: &ComputedStyle) -> Color {
 /// `appearance: none`, the box has the look of a box that is not checked. The colors of the author stay.
 pub(crate) fn checked_look(style: &ComputedStyle) -> Option<ComputedStyle> {
     let (fill, edge) = match style.appearance {
-        Appearance::None => (Color::WHITE, EDGE),
+        // The colors of the style sheet of the engine for a box that is not checked.
+        Appearance::None if style.inherited.dark => (Color::rgb(0x3b, 0x3b, 0x3b), Color::rgb(0x85, 0x85, 0x85)),
+        Appearance::None => (Color::WHITE, Color::rgb(0x76, 0x76, 0x76)),
         _ => (accent(style), accent(style)),
     };
     let own = CssColor::Rgba(ACCENT);
@@ -141,7 +143,7 @@ impl Page {
         };
         let mut items = Vec::new();
         if !own_track {
-            items.push(DisplayItem::Rect { rect: bar, color: TRACK_COLOR, radii });
+            items.push(DisplayItem::Rect { rect: bar, color: track_color(style), radii });
         }
         match gauge.part {
             Some(part) if part > 0.0 => items.push(DisplayItem::Rect { rect: cut(bar, 0.0, part), color: gauge.color, radii }),

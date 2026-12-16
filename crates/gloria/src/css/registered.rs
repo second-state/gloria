@@ -217,7 +217,8 @@ fn item(part: &Part, input: &mut Parser, ctx: &Ctx) -> Option<Item> {
             _ => return None,
         },
         Type::Color => {
-            let color = parse_color(input).ok()?;
+            // The system colors and `light-dark()` have the values of the color scheme.
+            let color = parse_color(input).ok()?.in_scheme(ctx.dark);
             let text = match &color {
                 CssColor::Rgba(c) => super::color::legacy_text(*c),
                 CssColor::Abs(c) => c.text(),

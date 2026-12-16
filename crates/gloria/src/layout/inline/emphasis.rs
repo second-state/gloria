@@ -40,7 +40,7 @@ pub(super) fn cell_mark(cx: &mut LayoutCx, b: &LayoutBox) -> Option<Mark> {
 
 /// The mark that a style asks for.
 pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark> {
-    let text = match &style.inherited.text_emphasis_style {
+    let text = match &style.inherited.text.emphasis_style {
         TextEmphasisStyle::None => return None,
         TextEmphasisStyle::Shape { open, shape } => {
             let c = match (TextEmphasisStyle::used_shape(*shape, style.writing_mode), *open) {
@@ -69,11 +69,13 @@ pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark>
     let physical = style.physical.as_ref().unwrap_or(style);
     let mut s = ComputedStyle::anonymous(physical, Display::Inline);
     s.font_size = physical.font_size / 2.0;
-    s.color = physical.inherited.text_emphasis_color.resolve(physical.color);
+    s.color = physical.inherited.text.emphasis_color.resolve(physical.color);
     s.inherited.color_wide = None;
     s.inherited.text_fill_color = crate::css::values::CssColor::Current;
-    s.inherited.text_emphasis_style = TextEmphasisStyle::None;
-    s.decor_lines = Default::default();
+    s.inherited.text.emphasis_style = TextEmphasisStyle::None;
+    if !s.decorations.is_empty() {
+        s.decorations = Rc::from([]);
+    }
     s.letter_spacing = 0.0;
     s.word_spacing = 0.0;
     let s = crate::writing::logical_style(&Rc::new(s), style.space);
@@ -111,6 +113,7 @@ impl Mark {
                 font: self.font,
                 ascent: self.metrics.ascent,
                 justify: 0.0,
+                spread: 0.0,
                 rtl: false,
                 flow: self.flow,
                 src: (0, 0),
@@ -133,7 +136,7 @@ impl Mark {
     /// and the annotations of its ruby pair. `top` is the distance from the baseline of the line up to the top
     /// of the text fragment.
     #[allow(clippy::too_many_arguments)]
-    pub fn fragments(&self, cx: &mut LayoutCx, style: &ComputedStyle, text: &str, width: f32, justify: f32, rtl: bool, extent: Extent, top: f32) -> Vec<Fragment> {
+    pub fn fragments(&self, cx: &mut LayoutCx, style: &ComputedStyle, text: &str, width: f32, justify: (f32, f32), rtl: bool, extent: Extent, top: f32) -> Vec<Fragment> {
         let y = self.y(extent, top);
         // The clusters of the text with their widths.
         let mut parts: Vec<(usize, usize, f32)> = Vec::new();
@@ -149,7 +152,7 @@ impl Mark {
         let mut sum = 0.0;
         for part in &mut parts {
             let cluster = &text[part.0..part.1];
-            part.2 = cx.measure(style, cluster) + if cluster == " " { justify } else { 0.0 };
+            part.2 = cx.measure(style, cluster) + if cluster == " " { justify.0 } else { justify.1 };
             sum += part.2;
         }
         // The shaping of the full text can give another width than its clusters.
@@ -162,7 +165,7 @@ impl Mark {
             }
             let w = w * scale;
             if text[from..].chars().next().is_some_and(has_mark) {
-                let center = x + (w - style.letter_spacing) / 2.0;
+                let center = x + (w - style.letter_spacing - justify.1) / 2.0;
                 let center = if rtl { width - center } else { center };
                 out.push(self.fragment(center, y));
             }

@@ -120,6 +120,8 @@ pub struct Ctx {
     pub cqh: f32,
     /// The writing mode of the element is vertical: `cqi` is a part of the height.
     pub vertical: bool,
+    /// True if the used color scheme of the element is dark: for `light-dark()` and the system colors.
+    pub dark: bool,
 }
 
 /// A unit of the size of a container (CSS Conditional 5, section 5.5).
@@ -165,7 +167,7 @@ pub const NORMAL_LINE_HEIGHT: f32 = 1.2;
 impl Ctx {
     /// The numbers without an element: the line height is `normal`.
     pub const fn new(em: f32, rem: f32, vw: f32, vh: f32) -> Ctx {
-        Ctx { em, rem, lh: em * NORMAL_LINE_HEIGHT, rlh: rem * NORMAL_LINE_HEIGHT, vw, vh, cqw: vw, cqh: vh, vertical: false }
+        Ctx { em, rem, lh: em * NORMAL_LINE_HEIGHT, rlh: rem * NORMAL_LINE_HEIGHT, vw, vh, cqw: vw, cqh: vh, vertical: false, dark: false }
     }
 }
 

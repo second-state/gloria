@@ -62,7 +62,7 @@ bdo, bdo[dir] { unicode-bidi: isolate-override; }
 input[dir=auto i]:is([type=search i], [type=tel i], [type=url i], [type=email i]), textarea[dir=auto i],
 pre[dir=auto i] { unicode-bidi: plaintext; }
 
-a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
+a:link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; cursor: pointer; }
 a:link:active { color: #ff0000; }
 
 h1 { font-size: 2em; margin-block: 0.67em; font-weight: bold; }
@@ -114,7 +114,7 @@ table[rules] { border-collapse: collapse; }
 
 input, select, textarea, button {
   display: inline-block; font-family: system-ui, sans-serif; font-size: 13.3333px; font-weight: normal; font-style: normal;
-  line-height: normal; color: #000000; text-align: start; text-transform: none; text-indent: 0; letter-spacing: normal;
+  line-height: normal; color: light-dark(#000000, #ffffff); text-align: start; text-transform: none; text-indent: 0; letter-spacing: normal;
   word-spacing: normal; white-space: nowrap; margin: 0; cursor: default; box-sizing: border-box;
   writing-mode: horizontal-tb !important; text-combine-upright: none;
 }
@@ -122,32 +122,34 @@ input, select, textarea, button, progress, meter { appearance: auto; }
 progress, meter { display: inline-block; box-sizing: border-box; block-size: 1em; vertical-align: -0.2em; }
 progress { inline-size: 10em; }
 meter { inline-size: 5em; }
-input, textarea, select { background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; }
+input, textarea, select { background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); border-radius: 2px; }
 input { padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden; }
 input[type=hidden i] { display: none; }
 textarea { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; font-family: monospace; cursor: text;
-  overflow: auto; vertical-align: text-bottom; box-sizing: content-box; }
+  overflow: auto; vertical-align: text-bottom; box-sizing: content-box; resize: both; }
 select { padding: 1px 20px 1px 4px; border-radius: 4px; overflow: hidden; }
 select[multiple], select[size]:not([size="1"], [size="0"]) { padding: 0; border-radius: 2px; overflow-y: auto; white-space: nowrap; }
-select[multiple] option:checked, select[size] option:checked { background-color: #cecece; }
+select[multiple] option:checked, select[size] option:checked { background-color: light-dark(#cecece, #5f5f5f); }
 select[multiple]:focus option:checked, select[size]:focus option:checked { background-color: #1a73e8; color: #ffffff; }
 option:disabled { color: #9a9a9a; }
 button, input:is([type=button i], [type=submit i], [type=reset i]) {
-  padding: 1px 6px; background-color: #efefef; border: 1px solid #767676; border-radius: 3px; text-align: center;
+  padding: 1px 6px; background-color: light-dark(#efefef, #6b6b6b); border: 1px solid light-dark(#767676, #858585); border-radius: 3px; text-align: center;
   cursor: default; box-sizing: border-box; overflow: visible;
 }
-button:hover, input:is([type=button i], [type=submit i], [type=reset i]):hover { background-color: #e5e5e5; }
-button:active, input:is([type=button i], [type=submit i], [type=reset i]):active { background-color: #d6d6d6; }
+button:hover, input:is([type=button i], [type=submit i], [type=reset i]):hover { background-color: light-dark(#e5e5e5, #7b7b7b); }
+button:active, input:is([type=button i], [type=submit i], [type=reset i]):active { background-color: light-dark(#d6d6d6, #616161); }
 input:is([type=checkbox i], [type=radio i]) {
-  width: 13px; height: 13px; padding: 0; margin: 3px 3px 3px 4px; border: 1px solid #767676; background-color: #ffffff;
+  width: 13px; height: 13px; padding: 0; margin: 3px 3px 3px 4px; border: 1px solid light-dark(#767676, #858585);
+  background-color: light-dark(#ffffff, #3b3b3b);
   cursor: default; box-sizing: border-box; vertical-align: -2px;
 }
 input[type=radio i] { border-radius: 50%; }
 input:is([type=checkbox i], [type=radio i]):checked { background-color: #0075ff; border-color: #0075ff; }
 input[type=range i], input[type=color i], input[type=file i], input[type=image i] { border: none; padding: 0; }
-input:disabled, select:disabled, textarea:disabled, button:disabled { color: #808080; background-color: #f4f4f4;
-  border-color: #c4c4c4; }
-input:is([type=checkbox i], [type=radio i]):disabled { background-color: #e6e6e6; }
+input[type=range i] { background-color: transparent; }
+input:disabled, select:disabled, textarea:disabled, button:disabled { color: light-dark(#808080, #aaaaaa); background-color: light-dark(#f4f4f4, #2b2b2b);
+  border-color: light-dark(#c4c4c4, #4f4f4f); }
+input:is([type=checkbox i], [type=radio i]):disabled { background-color: light-dark(#e6e6e6, #4f4f4f); }
 input[type=file i] { background-color: transparent; }
 input:is([type=range i], [type=color i]) { cursor: default; }
 input:is([type=range i], [type=color i]):disabled { background-color: transparent; }

@@ -1,7 +1,7 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
 use super::text_clip::Contours;
-use super::{BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
+use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
@@ -9,6 +9,8 @@ use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag}
 use crate::layout::tree::ImageInfo;
 use crate::style::*;
 use std::collections::HashMap;
+
+pub(crate) mod parts;
 
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
@@ -24,6 +26,8 @@ pub struct PaintInput<'a> {
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
     pub outline: &'a dyn Fn(&DisplayItem, &mut usize) -> Option<Contours>,
+    /// The gaps of a text item for a decoration line between two distances from its baseline (`decoration::gaps`).
+    pub ink: &'a dyn Fn(&DisplayItem, (f32, f32)) -> super::decoration::Gaps,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
@@ -138,6 +142,8 @@ struct HitState<'a> {
     found: Option<*const Fragment>,
     /// The viewport fragment, if the document can have inert elements: the search does not find them.
     root: Option<&'a Fragment>,
+    /// The search for a scroll bar or for a resize handle. `None`: the hit test does not look for them.
+    parts: Option<parts::PartSearch>,
 }
 
 impl HitState<'_> {
@@ -155,7 +161,7 @@ impl HitState<'_> {
 /// A box takes the point in its border box (with the border radii) if it has `visibility: visible` and
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> Vec<&'f Fragment> {
-    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root) };
+    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), parts: None };
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
@@ -388,9 +394,16 @@ pub(crate) fn has_canvas_color(root: &Fragment, dom: &Dom) -> bool {
         .is_some_and(|s| !s.background_color.resolve(s.color).is_transparent())
 }
 
+/// True if the used color scheme of the document is dark: the color scheme of the root element.
+pub(crate) fn is_dark(dom: &Dom) -> bool {
+    dom.root_element().and_then(|r| dom.style(r)).is_some_and(|s| s.inherited.dark)
+}
+
 /// The background of the canvas: the background color of the root element, or of `body` if the root has none.
+/// Without a color, the canvas has the color of the color scheme.
 fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
-    let Some(html) = root.children.first().and_then(|f| f.as_box()) else { return Color::WHITE };
+    let base = if is_dark(dom) { crate::css::color::DARK_CANVAS } else { Color::WHITE };
+    let Some(html) = root.children.first().and_then(|f| f.as_box()) else { return base };
     let color = html.style.background_color.resolve(html.style.color);
     if !color.is_transparent() {
         return color;
@@ -402,7 +415,7 @@ fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
         .map(|s| s.background_color.resolve(s.color));
     match body {
         Some(c) if !c.is_transparent() => c,
-        _ => Color::WHITE,
+        _ => base,
     }
 }
 
@@ -639,6 +652,9 @@ impl<'a> Builder<'a> {
                 return;
             }
             h.found = Some(f as *const Fragment);
+            if let Some(search) = &mut h.parts {
+                search.cover();
+            }
         }
     }
 
@@ -729,7 +745,7 @@ impl<'a> Builder<'a> {
             self.entry(e);
         }
 
-        self.scrollbars(f, pos);
+        self.parts(f, pos);
         if has_opacity {
             self.items.push(DisplayItem::PopOpacity);
         }
@@ -890,114 +906,11 @@ impl<'a> Builder<'a> {
                         self.children(c, cpos, phase);
                         if phase == Phase::Inline {
                             self.outline(c, cpos);
-                            self.scrollbars(c, cpos);
+                            self.parts(c, cpos);
                         }
                     }
                 }
             }
-        }
-    }
-
-    /// Paints the scroll bars of a scroll container or of the viewport. `pos` is the page position of `f`.
-    ///
-    /// A scroll bar is above the content of its box and takes no space in layout. An axis with `overflow: scroll`
-    /// always has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box.
-    /// The length of the thumb is the part of the content that shows, and its place is the scroll offset.
-    fn scrollbars(&mut self, f: &Fragment, pos: Point) {
-        let Some(b) = f.as_box() else { return };
-        if !self.input.scrollbars || self.hit.is_some() || b.inline {
-            return;
-        }
-        let dom = self.input.dom;
-        // The elements that give the properties of the scroll bars. For the viewport: the root element and `body`.
-        let (owners, client, range): (Vec<NodeId>, Rect, ScrollRange) = if b.role == "viewport" {
-            let root = dom.root_element();
-            let body = root.and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body")));
-            let view = self.input.viewport;
-            (root.into_iter().chain(body).collect(), Rect::new(0.0, 0.0, view.width, view.height), viewport_range(f, view))
-        } else {
-            let Some(range) = scroll_range(f) else { return };
-            // The viewport shows the `overflow` of the root element, or of `body` if the root has `visible`.
-            let root = dom.root_element();
-            let root_visible = root.and_then(|r| dom.style(r)).is_some_and(|s| !s.clips_overflow());
-            let to_viewport = b.node.is_some_and(|n| Some(n) == root || (root_visible && dom.is_html(n, "body")));
-            if to_viewport {
-                return;
-            }
-            let p = f.padding_box();
-            (b.node.into_iter().collect(), p.translate(pos.x, pos.y), range)
-        };
-        // The place of the thumb is the distance from the smallest offset.
-        let max = range.size();
-        if client.is_empty() {
-            return;
-        }
-        let (mut overflow_x, mut overflow_y) = (b.style.overflow_x, b.style.overflow_y);
-        let mut thickness = 6.0f32;
-        let (mut hide_x, mut hide_y) = (false, false);
-        for (i, n) in owners.iter().enumerate() {
-            if let Some(s) = dom.style(*n) {
-                if b.role == "viewport" && (i == 0 || overflow_x == Overflow::Visible && overflow_y == Overflow::Visible) {
-                    // The viewport takes `overflow` from the root element, or from `body` if the root has `visible`.
-                    (overflow_x, overflow_y) = (s.overflow_x, s.overflow_y);
-                }
-                match s.scrollbar_width {
-                    ScrollbarWidth::None => (hide_x, hide_y) = (true, true),
-                    ScrollbarWidth::Thin => thickness = 4.0,
-                    ScrollbarWidth::Auto => {}
-                }
-            }
-            if let Some(s) = dom.pseudo_style(*n, Pseudo::Scrollbar) {
-                let none = s.display == Display::None;
-                hide_y |= none || s.width == Size::ZERO;
-                hide_x |= none || s.height == Size::ZERO;
-            }
-        }
-        if b.role == "viewport" {
-            let auto = |o: Overflow| if o == Overflow::Visible { Overflow::Auto } else { o };
-            (overflow_x, overflow_y) = (auto(overflow_x), auto(overflow_y));
-        }
-        let scroll = self.scroll_of(f);
-        let scroll = Point::new(scroll.x - range.min.x, scroll.y - range.min.y);
-        let shows = |o: Overflow, max: f32, hide: bool| !hide && (o == Overflow::Scroll || (o == Overflow::Auto && max > 0.5));
-        let show_x = shows(overflow_x, max.x, hide_x);
-        let show_y = shows(overflow_y, max.y, hide_y);
-        const MARGIN: f32 = 2.0;
-        const MIN_THUMB: f32 = 20.0;
-        let track_color = Color::rgba(128, 128, 128, 40);
-        let thumb_color = Color::rgba(96, 96, 96, 170);
-        let radii = Radii([(thickness / 2.0, thickness / 2.0); 4]);
-        // The two bars do not overlap in the corner.
-        let corner = if show_x && show_y { thickness + MARGIN } else { 0.0 };
-        let mut bar = |vertical: bool, overflow: Overflow| {
-            let (start, length, view, max, offset) = if vertical {
-                (client.y, client.height, client.height, max.y, scroll.y)
-            } else {
-                (client.x, client.width, client.width, max.x, scroll.x)
-            };
-            let track = length - 2.0 * MARGIN - corner;
-            if track <= 0.0 {
-                return;
-            }
-            let thumb = (track * view / (view + max)).max(MIN_THUMB).min(track);
-            let at = if max > 0.0 { (track - thumb) * (offset / max).clamp(0.0, 1.0) } else { 0.0 };
-            let rect = |from: f32, len: f32| {
-                if vertical {
-                    Rect::new(client.right() - MARGIN - thickness, start + MARGIN + from, thickness, len)
-                } else {
-                    Rect::new(start + MARGIN + from, client.bottom() - MARGIN - thickness, len, thickness)
-                }
-            };
-            if overflow == Overflow::Scroll {
-                self.items.push(DisplayItem::Rect { rect: rect(0.0, track), color: track_color, radii });
-            }
-            self.items.push(DisplayItem::Rect { rect: rect(at, thumb), color: thumb_color, radii });
-        };
-        if show_y {
-            bar(true, overflow_y);
-        }
-        if show_x {
-            bar(false, overflow_x);
         }
     }
 
@@ -1130,71 +1043,33 @@ impl<'a> Builder<'a> {
             TextFlow::SidewaysLeft => (Point::new(pos.x + t.ascent, pos.y + h), pos.x + t.ascent),
             TextFlow::Upright => (Point::new(pos.x + w / 2.0, pos.y), pos.x + w / 2.0),
         };
-        if !t.text.chars().all(|c| c == ' ') {
-            self.items.push(DisplayItem::Text {
-                origin,
-                text: t.text.clone(),
-                font: t.font,
-                size: style.font_size,
-                color: shadow.unwrap_or_else(|| style.glyph_color()),
-                letter_spacing: style.letter_spacing,
-                word_spacing: style.word_spacing + t.justify,
-                width: if t.flow.is_vertical() { h } else { w },
-                rtl: t.rtl,
-                flow: t.flow,
-            });
+        let blank = t.text.chars().all(|c| matches!(c, ' ' | '\t'));
+        if blank && style.decorations.is_empty() {
+            return;
         }
-        let lines = style.decor_lines.0;
-        if lines != 0 {
-            let thickness = (style.font_size / 16.0).max(1.0).round();
-            let vertical = t.flow.is_vertical();
-            // `at` is the place of the line on the axis across the line of text.
-            let mut line = |at: f32| {
-                let (from, to) = if vertical { (Point::new(at, pos.y), Point::new(at, pos.y + h)) } else { (Point::new(pos.x, at), Point::new(pos.x + w, at)) };
-                self.items.push(DisplayItem::Line { from, to, width: thickness, color: shadow.unwrap_or(style.decor_color), style: BorderStyle::Solid });
-            };
-            // The places of the lines under the text, above the text, and through the text. The side under
-            // vertical text is the left side; the side under text that goes up is the right side.
-            let size = style.font_size;
-            let (under, over, through) = match t.flow {
-                TextFlow::Horizontal => ((baseline + size * 0.12).round() + thickness / 2.0, pos.y + thickness / 2.0, (baseline - size * 0.28).round() + thickness / 2.0),
-                TextFlow::Sideways => ((baseline - size * 0.12).round() - thickness / 2.0, pos.x + w - thickness / 2.0, (baseline + size * 0.28).round() - thickness / 2.0),
-                TextFlow::SidewaysLeft => ((baseline + size * 0.12).round() + thickness / 2.0, pos.x + thickness / 2.0, (baseline - size * 0.28).round() + thickness / 2.0),
-                TextFlow::Upright => ((baseline - size * 0.5).round() + thickness / 2.0, (baseline + size * 0.5).round() - thickness / 2.0, baseline.round()),
-            };
-            use TextUnderlinePosition as U;
-            let position = style.text_underline_position;
-            let (under, over) = if matches!(style.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr) && vertical {
-                // The two sides of the characters of vertical text. A line under the text at the right side moves
-                // the line above the text to the left side.
-                let middle = pos.x + w / 2.0;
-                let (left, right) = ((middle - size * 0.5).round() + thickness / 2.0, (middle + size * 0.5).round() - thickness / 2.0);
-                match position {
-                    U::Auto => (under, over),
-                    U::Right | U::UnderRight => (right, left),
-                    _ => (left, right),
-                }
-            } else if matches!(position, U::Under | U::UnderLeft | U::UnderRight) {
-                // The line is below the descenders.
-                let under = match t.flow {
-                    TextFlow::Horizontal => (pos.y + h).round() + thickness / 2.0,
-                    TextFlow::SidewaysLeft => (pos.x + w).round() + thickness / 2.0,
-                    _ => pos.x.round() - thickness / 2.0,
-                };
-                (under, over)
-            } else {
-                (under, over)
-            };
-            if lines & DecorLines::UNDERLINE != 0 {
-                line(under);
-            }
-            if lines & DecorLines::OVERLINE != 0 {
-                line(over);
-            }
-            if lines & DecorLines::LINE_THROUGH != 0 {
-                line(through);
-            }
+        let item = DisplayItem::Text {
+            origin,
+            text: t.text.clone(),
+            font: t.font,
+            size: style.font_size,
+            color: shadow.unwrap_or_else(|| style.glyph_color()),
+            letter_spacing: style.letter_spacing + t.spread,
+            word_spacing: style.word_spacing + t.justify,
+            width: if t.flow.is_vertical() { h } else { w },
+            rtl: t.rtl,
+            flow: t.flow,
+        };
+        // The lines under and above the text are below it, and the line through the text is above it.
+        let mut lines = decoration::Items::default();
+        if !style.decorations.is_empty() {
+            let gaps = |band: (f32, f32)| (self.input.ink)(&item, band);
+            lines = decoration::items(t, Rect::new(pos.x, pos.y, w, h), baseline, shadow, &gaps);
         }
+        self.items.append(&mut lines.below);
+        if !blank {
+            self.items.push(item);
+        }
+        self.items.append(&mut lines.above);
     }
 
     fn outline(&mut self, f: &Fragment, pos: Point) {

@@ -814,7 +814,7 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
 /// The computed value of `text-emphasis-style` as text. `filled` is the default, so it is not in the text.
 fn emphasis_text(s: &ComputedStyle) -> String {
     use crate::style::TextEmphasisStyle as T;
-    match &s.inherited.text_emphasis_style {
+    match &s.inherited.text.emphasis_style {
         T::None => "none".to_string(),
         T::Shape { open, shape } => {
             let shape = kebab(&format!("{:?}", T::used_shape(*shape, s.writing_mode)));
@@ -858,6 +858,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
     let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };
     Some(match name {
         "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
+        "display" if s.legacy_box => if s.display == crate::style::Display::Flex { "-webkit-box" } else { "-webkit-inline-box" }.to_string(),
         "display" => return kw(&s.display),
         "transition-behavior" => s.transition_behavior.0.iter().map(|b| kebab(&format!("{b:?}"))).collect::<Vec<_>>().join(", "),
         "position" => return kw(&s.position),
@@ -874,7 +875,6 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "text-orientation" => return kw(&s.text_orientation),
         "text-combine-upright" => return kw(&s.text_combine_upright),
         "unicode-bidi" => return kw(&s.unicode_bidi),
-        "text-transform" => return kw(&s.text_transform),
         "white-space-collapse" => return kw(&s.white_space_collapse),
         "text-wrap-mode" => return kw(&s.text_wrap_mode),
         "text-wrap-style" => return kw(&s.text_wrap_style),
@@ -1001,8 +1001,10 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "ruby-align" => return kw(&s.ruby_align),
         "text-emphasis-style" => emphasis_text(s),
         "-webkit-text-fill-color" => color(&s.inherited.text_fill_color, s),
-        "text-emphasis-color" => color(&s.inherited.text_emphasis_color, s),
+        "text-emphasis-color" => color(&s.inherited.text.emphasis_color, s),
         "accent-color" => s.inherited.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
+        "caret-color" => color(s.inherited.text.caret_color.as_ref().unwrap_or(&crate::css::values::CssColor::Current), s),
+        "scrollbar-color" => s.inherited.text.scrollbar_color.0.as_ref().map_or("auto".to_string(), |c| format!("{} {}", color(&c[0], s), color(&c[1], s))),
         "text-emphasis-position" => {
             use crate::style::TextEmphasisPosition as T;
             match s.text_emphasis_position {
@@ -1015,7 +1017,6 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         }
         "text-underline-position" => return kw(&s.text_underline_position).map(|v| v.replace('-', " ")),
         "text-decoration-color" => color(&s.text_decoration_color, s),
-        "text-indent" => lp_text(s.text_indent),
         "row-gap" if s.row_gap.is_normal() => "normal".to_string(),
         "row-gap" => lp_text(s.row_gap),
         "flex-basis" => size(s.flex_basis),
@@ -1045,7 +1046,8 @@ fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
     let core = dom::state(vm).page.as_deref();
     let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
     let (vw, vh) = core.map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
-    let ctx = crate::css::values::Ctx::new(s.font_size, rem, vw, vh);
+    let mut ctx = crate::css::values::Ctx::new(s.font_size, rem, vw, vh);
+    ctx.dark = s.inherited.dark;
     let url = |url: &str| match core {
         Some(c) if !url.starts_with('#') => crate::navigate::resolve(&c.base_url, url),
         _ => url.to_string(),

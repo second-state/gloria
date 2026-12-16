@@ -165,7 +165,8 @@ fn context_color(vm: &mut Vm, this: Value, text: &str) -> Option<Color> {
             if canvas.is_some() {
                 with_core(vm, |vm, core| core.update_layout(vm));
             }
-            color.resolve(canvas.and_then(|n| vm.style(n)).map_or(Color::BLACK, |s| s.color))
+            let style = canvas.and_then(|n| vm.style(n));
+            color.in_scheme(style.is_some_and(|s| s.inherited.dark)).resolve(style.map_or(Color::BLACK, |s| s.color))
         }
         color => color.resolve(Color::BLACK),
     })
@@ -750,7 +751,9 @@ fn length_context(vm: &mut Vm, this: Value) -> (crate::css::values::Ctx, Rc<crat
     let style = canvas.filter(|n| vm.is_connected(*n)).and_then(|n| vm.style(n)).cloned().unwrap_or_else(|| Rc::new(detached_style(10.0, 400)));
     let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
     let (vw, vh) = core(vm).map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
-    (crate::css::values::Ctx::new(style.font_size, rem, vw, vh), style)
+    let mut ctx = crate::css::values::Ctx::new(style.font_size, rem, vw, vh);
+    ctx.dark = style.inherited.dark;
+    (ctx, style)
 }
 
 /// The style of a `canvas` element that has no style: the default font of a context.

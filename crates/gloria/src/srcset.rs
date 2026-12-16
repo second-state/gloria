@@ -230,7 +230,7 @@ mod tests {
     use super::*;
 
     fn device(width: f32, ratio: f32) -> Device {
-        Device { width, height: 600.0, device_pixel_ratio: ratio, reduced_motion: false, touch: false }
+        Device { width, height: 600.0, device_pixel_ratio: ratio, ..Default::default() }
     }
 
     fn parsed(text: &str) -> Vec<(String, Option<f32>, Option<f32>)> {

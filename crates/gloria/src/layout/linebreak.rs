@@ -344,6 +344,9 @@ pub fn plain_breaks(text: &str, tailor: &Tailor) -> Vec<Break> {
     breaks
 }
 
+/// The text of a preserved tab.
+pub const TAB: &str = "\t";
+
 /// Splits text into words, spaces, and forced breaks, and gives each character that is not white space to
 /// the finder. A word has no white space; it can have break opportunities.
 pub fn segments(text: &str, mode: SpaceMode, tailor: &Tailor, state: &mut SegState, finder: &mut Finder) -> Vec<Seg> {
@@ -394,10 +397,10 @@ pub fn segments(text: &str, mode: SpaceMode, tailor: &Tailor, state: &mut SegSta
                     state.space_wraps = Some(mode.wrap);
                 }
             } else {
-                // Preserved white space. A tab is eight spaces: tab stops are not implemented.
-                let piece = if c == '\t' { "        " } else { " " };
+                // Preserved white space. Each tab is a segment: its width comes from its place in the line.
+                let piece = if c == '\t' { TAB } else { " " };
                 match out.last_mut() {
-                    Some(s) if s.kind == SegKind::Space && !mode.break_spaces => {
+                    Some(s) if s.kind == SegKind::Space && !mode.break_spaces && s.text != TAB && piece != TAB => {
                         s.text.push_str(piece);
                         s.at.1 = here.1;
                     }

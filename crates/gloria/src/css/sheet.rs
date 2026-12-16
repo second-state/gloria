@@ -13,12 +13,12 @@ use cssparser::{
 };
 use selectors::SelectorList;
 use crate::host::FontFormats;
-use crate::style::Easing;
+use crate::style::{ColorSchemes, Easing};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The numbers that media queries read.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Device {
     /// The width of the viewport in CSS pixels.
     pub width: f32,
@@ -28,6 +28,31 @@ pub struct Device {
     pub reduced_motion: bool,
     /// The device has a touch screen (`Page::set_touch_points`).
     pub touch: bool,
+    /// The color scheme that the user prefers (`prefers-color-scheme`).
+    pub color_scheme: ColorScheme,
+    pub contrast: Contrast,
+    /// The color schemes that `<meta name=color-scheme>` gives the document. No media query reads them: they are
+    /// the meaning of `color-scheme: normal`.
+    pub schemes: ColorSchemes,
+}
+
+/// A color scheme that the user prefers (`Page::set_color_scheme`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorScheme {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// The contrast that the user prefers (`Page::set_contrast`): the value of the media feature `prefers-contrast`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Contrast {
+    #[default]
+    NoPreference,
+    More,
+    Less,
+    /// The user selected colors, and their contrast is not more and not less.
+    Custom,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +64,9 @@ enum Feature {
     Orientation(bool),
     /// `prefers-reduced-motion`: true for the value `reduce`.
     ReducedMotion(bool),
+    /// `prefers-color-scheme`: true for the value `dark`.
+    Dark(bool),
+    Contrast(Contrast),
     /// The answer is true for a device with a touch screen (`true`), or for a device without one (`false`).
     Touch(bool),
     /// A feature with a fixed answer.
@@ -143,6 +171,8 @@ impl Feature {
             Feature::Resolution(c, v) => c.eval(d.device_pixel_ratio, *v),
             Feature::Orientation(portrait) => (d.height >= d.width) == *portrait,
             Feature::ReducedMotion(reduce) => d.reduced_motion == *reduce,
+            Feature::Dark(dark) => (d.color_scheme == ColorScheme::Dark) == *dark,
+            Feature::Contrast(contrast) => d.contrast == *contrast,
             Feature::Touch(touch) => d.touch == *touch,
             Feature::Const(b) => *b,
             Feature::All(list) => list.iter().all(|f| f.eval(d)),
@@ -299,6 +329,9 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
         if name == "prefers-reduced-motion" {
             return Ok(Feature::ReducedMotion(true));
         }
+        if name == "prefers-contrast" {
+            return Ok(Feature::Not(Box::new(Feature::Contrast(Contrast::NoPreference))));
+        }
         if matches!(name.as_str(), "hover" | "any-hover") {
             return Ok(Feature::Touch(false));
         }
@@ -313,6 +346,7 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
                     | "any-pointer"
                     | "grid"
                     | "resolution"
+                    | "prefers-color-scheme"
             ) && name != "grid",
         ));
     }
@@ -332,10 +366,14 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
             return Ok(match (base, word.as_str()) {
                 ("orientation", "portrait") => Feature::Orientation(true),
                 ("orientation", "landscape") => Feature::Orientation(false),
-                ("prefers-color-scheme", w) => Feature::Const(w == "light"),
+                ("prefers-color-scheme", "light") => Feature::Dark(false),
+                ("prefers-color-scheme", "dark") => Feature::Dark(true),
                 ("prefers-reduced-motion", "reduce") => Feature::ReducedMotion(true),
                 ("prefers-reduced-motion", "no-preference") => Feature::ReducedMotion(false),
-                ("prefers-contrast", w) => Feature::Const(w == "no-preference"),
+                ("prefers-contrast", "no-preference") => Feature::Contrast(Contrast::NoPreference),
+                ("prefers-contrast", "more") => Feature::Contrast(Contrast::More),
+                ("prefers-contrast", "less") => Feature::Contrast(Contrast::Less),
+                ("prefers-contrast", "custom") => Feature::Contrast(Contrast::Custom),
                 // A touch screen is the only pointer of a device that has one (`Page::set_touch_points`).
                 ("hover" | "any-hover", "hover") | ("pointer" | "any-pointer", "fine") => Feature::Touch(false),
                 ("hover" | "any-hover", "none") | ("pointer" | "any-pointer", "coarse") => Feature::Touch(true),
@@ -855,7 +893,7 @@ impl<'i> RuleBodyItemParser<'i, (), ()> for RuleParser<'_> {
 
 /// True if the engine implements the declaration: the parser accepts it, and layout or paint reads the value.
 pub fn supports_declaration(name: &str, value: &str) -> bool {
-    parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(name, value, &d))
+    parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(&d))
 }
 
 /// Evaluates the text of a condition of `@supports`.

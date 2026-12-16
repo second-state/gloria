@@ -7,11 +7,12 @@
 use super::edit;
 use gloria_js::unicode;
 use crate::geom::{Color, Point, Radii, Rect};
-use crate::host::{FontId, FontQuery, TextHost};
+use crate::font::font_of;
+use crate::host::{FontId, TextHost};
 use crate::layout::linebreak::{plain_breaks, Tailor};
 use crate::linebreak::Break;
 use crate::paint::{BorderStyle, DisplayItem, Gradient, GradientShape};
-use crate::style::{ComputedStyle, Direction, FontStyle, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
+use crate::style::{ComputedStyle, Direction, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
@@ -152,11 +153,6 @@ pub struct TextLayout {
     /// The range of the composition in the shown text.
     pub preedit: Option<(usize, usize)>,
     multiline: bool,
-}
-
-/// The font of a style.
-pub(crate) fn font_of(host: &mut dyn TextHost, style: &ComputedStyle) -> FontId {
-    host.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic: style.font_style == FontStyle::Italic, web_fonts: &[] })
 }
 
 impl TextLayout {
@@ -466,6 +462,7 @@ pub struct TextPaint {
     pub selection: Option<(usize, usize)>,
     /// The offset of the caret in the shown text, if the caret shows now.
     pub caret: Option<usize>,
+    pub caret_color: Color,
     pub focused: bool,
     /// The colors of `::selection`, if a style sheet gives them: the background and the text.
     pub selection_background: Option<Color>,
@@ -572,8 +569,9 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
         let (i, x) = layout.place(host, caret);
         let line = layout.lines[i];
         out.push(DisplayItem::Rect {
-            rect: Rect::new((x - p.scroll.x).round(), line.y - p.scroll.y + half_leading, 1.0, layout.ascent + layout.descent),
-            color: p.color,
+            // The caret after a text that fills the box is in the box.
+            rect: Rect::new((x - p.scroll.x).min(p.width - 1.0).max(0.0).round(), line.y - p.scroll.y + half_leading, 1.0, layout.ascent + layout.descent),
+            color: p.caret_color,
             radii: Radii::ZERO,
         });
     }
@@ -595,8 +593,8 @@ pub fn clamp_scroll(scroll: Point, text: (f32, f32), bx: (f32, f32), caret: Opti
             s.y = y + line_height - bx.1;
         }
     }
-    // One more pixel of width has the place of a caret at the end of the text.
-    s.x = s.x.clamp(0.0, (text.0 + 1.0 - bx.0).max(0.0));
+    // One more pixel of width has the place of a caret at the end of a text that is wider than the box.
+    s.x = s.x.clamp(0.0, if text.0 > bx.0 { text.0 + 1.0 - bx.0 } else { 0.0 });
     s.y = s.y.clamp(0.0, (text.1 - bx.1).max(0.0));
     s
 }

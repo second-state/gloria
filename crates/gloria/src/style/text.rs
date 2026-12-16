@@ -1,0 +1,288 @@
+//! The properties of text that few pages set: `TextStyle`, the group of the inherited ones, and the types of the
+//! text decorations.
+
+use super::{keywords, DecorLines, FromSv, ScrollbarColor, Size, TextEmphasisStyle};
+use crate::css::color::CssColor;
+use crate::css::properties::Sv;
+use crate::css::values::{Ctx, LP};
+use crate::geom::Color;
+use std::rc::Rc;
+
+/// The inherited properties of text, of the caret, and of the scroll bars that few pages set. `InheritedStyle` shares the group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextStyle {
+    pub tab_size: TabSize,
+    pub text_align_last: TextAlignLast,
+    pub text_justify: TextJustify,
+    /// `hyphenate-character`. `auto` is `None`.
+    pub hyphenate_character: Hyphen,
+    /// `text-underline-offset`: `auto` or a length. A percentage is a part of the font size.
+    pub underline_offset: Size,
+    pub skip_ink: SkipInk,
+    pub emphasis_style: TextEmphasisStyle,
+    pub emphasis_color: CssColor,
+    /// `caret-color`. `auto` is `None`.
+    pub caret_color: Option<CssColor>,
+    pub scrollbar_color: ScrollbarColor,
+}
+
+impl TextStyle {
+    pub(super) fn new_initial() -> TextStyle {
+        TextStyle {
+            tab_size: TabSize::Number(8.0),
+            text_align_last: TextAlignLast::Auto,
+            text_justify: TextJustify::Auto,
+            hyphenate_character: Hyphen(None),
+            underline_offset: Size::Auto,
+            skip_ink: SkipInk::Auto,
+            emphasis_style: TextEmphasisStyle::None,
+            emphasis_color: CssColor::Current,
+            caret_color: None,
+            scrollbar_color: ScrollbarColor(None),
+        }
+    }
+
+    pub(super) fn list_bytes(&self) -> usize {
+        let emphasis = match &self.emphasis_style {
+            TextEmphasisStyle::Str(s) => super::part(s, s.len()),
+            _ => 0,
+        };
+        emphasis + self.hyphenate_character.0.as_ref().map_or(0, |s| super::part(s, s.len()))
+    }
+
+    /// True if the layout is the same with the two groups.
+    pub(super) fn same_layout(&self, new: &TextStyle) -> bool {
+        let mut s = self.clone();
+        s.underline_offset = new.underline_offset;
+        s.skip_ink = new.skip_ink;
+        s.emphasis_color = new.emphasis_color.clone();
+        s.caret_color = new.caret_color.clone();
+        s.scrollbar_color = new.scrollbar_color.clone();
+        s == *new
+    }
+}
+
+keywords!(TextAlignLast {
+    Auto = "auto", Start = "start", End = "end", Left = "left", Right = "right", Center = "center", Justify = "justify",
+});
+keywords!(TextJustify { Auto = "auto", None = "none", InterWord = "inter-word", InterCharacter = "inter-character" | "distribute" });
+keywords!(SkipInk { Auto = "auto", None = "none", All = "all" });
+keywords!(DecorStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });
+keywords!(BoxOrient { Horizontal = "horizontal" | "inline-axis", Vertical = "vertical" | "block-axis" });
+
+/// `tab-size`: the distance between two tab stops, as a number of spaces or as a length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TabSize {
+    Number(f32),
+    Px(f32),
+}
+
+impl FromSv for TabSize {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<TabSize> {
+        match sv {
+            Sv::Num(n) => Some(TabSize::Number(*n)),
+            Sv::Len(l) => Some(TabSize::Px(l.to_px(ctx, 0.0).max(0.0))),
+            _ => None,
+        }
+    }
+}
+
+/// The characters that a line shows at the place of a hyphenation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hyphen(pub Option<Rc<str>>);
+
+impl Hyphen {
+    pub fn text(&self) -> &str {
+        self.0.as_deref().unwrap_or("-")
+    }
+}
+
+impl FromSv for Hyphen {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Hyphen> {
+        match sv {
+            Sv::Kw(_) => Some(Hyphen(None)),
+            Sv::Str(s) => Some(Hyphen(Some(Rc::from(s.as_str())))),
+            _ => None,
+        }
+    }
+}
+
+/// `text-indent`: a length, and the lines that have it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextIndent {
+    pub length: LP,
+    /// The indent is on each line that has none without this keyword.
+    pub hanging: bool,
+    /// The indent is also on a line after a forced line break.
+    pub each_line: bool,
+}
+
+impl TextIndent {
+    pub const ZERO: TextIndent = TextIndent { length: LP::ZERO, hanging: false, each_line: false };
+}
+
+impl FromSv for TextIndent {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<TextIndent> {
+        let list = match sv {
+            Sv::List(list) => list.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        let has = |word: &str| list.iter().any(|v| matches!(v, Sv::Kw(k) if k == word));
+        let length = list.iter().find_map(|v| if let Sv::Len(l) = v { Some(l.to_lp(ctx)) } else { None })?;
+        Some(TextIndent { length, hanging: has("hanging"), each_line: has("each-line") })
+    }
+}
+
+keywords!(TextCase { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
+
+/// `text-transform`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextTransform {
+    pub case: TextCase,
+    pub full_width: bool,
+    pub full_size_kana: bool,
+}
+
+impl TextTransform {
+    pub const NONE: TextTransform = TextTransform { case: TextCase::None, full_width: false, full_size_kana: false };
+
+    pub fn text(self) -> String {
+        let case = match self.case {
+            TextCase::None => "",
+            TextCase::Uppercase => "uppercase",
+            TextCase::Lowercase => "lowercase",
+            TextCase::Capitalize => "capitalize",
+        };
+        let words = [case, if self.full_width { "full-width" } else { "" }, if self.full_size_kana { "full-size-kana" } else { "" }];
+        let text = words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        if text.is_empty() { "none".to_string() } else { text }
+    }
+}
+
+impl FromSv for TextTransform {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TextTransform> {
+        let Sv::Kw(words) = sv else { return None };
+        let mut t = TextTransform::NONE;
+        for word in words.split(' ') {
+            match word {
+                "full-width" => t.full_width = true,
+                "full-size-kana" => t.full_size_kana = true,
+                word => t.case = TextCase::from_kw(word)?,
+            }
+        }
+        Some(t)
+    }
+}
+
+/// `line-clamp` and `-webkit-line-clamp`: the number of lines. Zero is `none`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineClamp(pub u32);
+
+impl FromSv for LineClamp {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<LineClamp> {
+        match sv {
+            Sv::Kw(_) => Some(LineClamp(0)),
+            Sv::Num(n) => Some(LineClamp(*n as u32)),
+            _ => None,
+        }
+    }
+}
+
+/// `text-decoration-thickness`. A percentage is a part of the font size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DecorThickness {
+    Auto,
+    /// The Text interface has no thickness for a font: the used value is the one of `auto`.
+    FromFont,
+    Lp(LP),
+}
+
+impl FromSv for DecorThickness {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<DecorThickness> {
+        match sv {
+            Sv::Kw(k) if k == "from-font" => Some(DecorThickness::FromFont),
+            Sv::Kw(_) => Some(DecorThickness::Auto),
+            Sv::Len(l) => Some(DecorThickness::Lp(l.to_lp(ctx))),
+            _ => None,
+        }
+    }
+}
+
+/// The text decoration of one box. The text of its descendants has it too (CSS Text Decoration 3, section 2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decoration {
+    pub lines: DecorLines,
+    pub style: DecorStyle,
+    pub color: Color,
+    /// The thickness of a line in pixels.
+    pub thickness: f32,
+    /// The distance from the baseline to the underline. `None` is `auto`.
+    pub offset: Option<f32>,
+    /// The font size of the box.
+    pub size: f32,
+}
+
+/// The largest number of decorations that a text has. A page that nests more boxes with a decoration shows the
+/// innermost ones.
+const MAX_DECORATIONS: usize = 8;
+
+impl super::ComputedStyle {
+    /// The decoration that the box itself has.
+    fn own_decoration(&self) -> Option<Decoration> {
+        if self.text_decoration_line.0 == 0 {
+            return None;
+        }
+        let size = self.font_size;
+        // The thickness that Chrome uses: a part of the font size without its fraction, or a length that is rounded.
+        let thickness = match self.text_decoration_thickness {
+            DecorThickness::Auto | DecorThickness::FromFont => (size / 10.0).floor(),
+            DecorThickness::Lp(l) => l.resolve(size).round(),
+        };
+        Some(Decoration {
+            lines: self.text_decoration_line,
+            style: self.text_decoration_style,
+            color: self.text_decoration_color.resolve(self.color),
+            thickness: thickness.max(1.0),
+            offset: match self.inherited.text.underline_offset {
+                Size::Lp(l) => Some(l.resolve(size)),
+                _ => None,
+            },
+            size,
+        })
+    }
+
+    /// Calculates the decorations of the text of the box. `decorations` has the ones of the parent, and `propagates`
+    /// is false for a box that does not take them.
+    pub(crate) fn decorate(&mut self, propagates: bool) {
+        let own = self.own_decoration();
+        if own.is_none() && (propagates || self.decorations.is_empty()) {
+            return;
+        }
+        let parent = if propagates { &self.decorations[..] } else { &[] };
+        let skip = (parent.len() + 1).saturating_sub(MAX_DECORATIONS);
+        self.decorations = parent.iter().skip(skip).copied().chain(own).collect();
+    }
+
+    /// Calculates the decoration of the box again after an effect changed a property of the style.
+    pub(crate) fn decorate_again(&mut self) {
+        if let Some(own) = self.own_decoration().filter(|own| self.decorations.last() != Some(own)) {
+            let kept = self.decorations.len().saturating_sub(1);
+            self.decorations = self.decorations[..kept].iter().copied().chain([own]).collect();
+        }
+    }
+
+    /// The lines that the text of the box has.
+    pub fn decoration_lines(&self) -> DecorLines {
+        DecorLines(self.decorations.iter().fold(0, |bits, d| bits | d.lines.0))
+    }
+
+    /// The number of lines after which a block container ends, and true if the content after them does not show
+    /// (`line-clamp`). `display: -webkit-box` with `-webkit-line-clamp` shows it, if the box does not clip.
+    pub fn clamp(&self) -> Option<(usize, bool)> {
+        match (self.line_clamp.0, self.webkit_line_clamp.0) {
+            (0, 0) => None,
+            (0, n) => self.legacy_clamp.then_some((n as usize, false)),
+            (n, _) => Some((n as usize, true)),
+        }
+    }
+}

@@ -64,14 +64,16 @@ pub enum Replaced {
 /// A form control that is a block container with a special size.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Control {
-    /// A one-line text field. `cols` is the width in characters.
+    /// A one-line text field. `cols` is the width in characters. `None`: the width of its text (`field-sizing`).
     TextInput {
-        cols: u32,
+        cols: Option<u32>,
     },
     TextArea {
         cols: u32,
         rows: u32,
     },
+    /// A `textarea` with the size of its text (`field-sizing: content`).
+    Content,
     /// A drop-down list (`rows` is 1) or a list box. `options` has the labels of all options: the widest one gives
     /// the width.
     Select {
@@ -365,11 +367,11 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
             cell.text_align = TextAlign::Center;
             cell.text_wrap_mode = crate::style::TextWrapMode::Nowrap;
             cell.letter_spacing = 0.0;
-            cell.text_indent = LP::ZERO;
+            cell.text_indent = TextIndent::ZERO;
             cell.writing_mode = WritingMode::HorizontalTb;
             // The cell gets one mark from the line (`layout::inline::emphasis`).
-            if cell.inherited.text_emphasis_style != TextEmphasisStyle::None {
-                cell.inherited.text_emphasis_style = TextEmphasisStyle::None;
+            if cell.inherited.text.emphasis_style != TextEmphasisStyle::None {
+                cell.inherited.text.emphasis_style = TextEmphasisStyle::None;
             }
             let cell = Rc::new(cell);
             super::meter::add(3 * super::meter::STYLE + cell.group_bytes());
@@ -525,11 +527,19 @@ struct Builder<'a> {
 }
 
 fn transform_text(text: &str, transform: TextTransform) -> String {
-    match transform {
-        TextTransform::None => text.to_string(),
-        TextTransform::Uppercase => unicode::uppercase_text(text),
-        TextTransform::Lowercase => unicode::lowercase_text(text),
-        TextTransform::Capitalize => {
+    if transform.full_width || transform.full_size_kana {
+        let cased = transform_text(text, TextTransform { case: transform.case, ..TextTransform::NONE });
+        return cased
+            .chars()
+            .map(|c| if transform.full_size_kana { super::kana::full_size_kana(c) } else { c })
+            .map(|c| if transform.full_width { super::kana::full_width(c) } else { c })
+            .collect();
+    }
+    match transform.case {
+        TextCase::None => text.to_string(),
+        TextCase::Uppercase => unicode::uppercase_text(text),
+        TextCase::Lowercase => unicode::lowercase_text(text),
+        TextCase::Capitalize => {
             let mut out = String::with_capacity(text.len());
             let mut start = true;
             for c in text.chars() {
@@ -1379,13 +1389,20 @@ impl Builder<'_> {
                         } else {
                             shown.to_string()
                         };
-                        block_with_text(&shown, Control::TextInput { cols }, style)
+                        let content = style.field_sizing == FieldSizing::Content;
+                        block_with_text(&shown, Control::TextInput { cols: (!content).then_some(cols) }, style)
                     }
                 }
             }
             "textarea" => {
                 // The page paints the text. The box has the height of its rows and the baseline of its first line:
                 // a zero-width space gives it that line.
+                if style.field_sizing == FieldSizing::Content {
+                    let value = dom.control_value(node);
+                    let value = if value.is_empty() { dom.attr(node, "placeholder").unwrap_or("").to_string() } else { value };
+                    // The last line has a height, also if it is empty.
+                    return block_with_text(&format!("{value}\u{200B}"), Control::Content, style);
+                }
                 let control =
                     Control::TextArea { cols: self.attr_u32(node, "cols", 20), rows: self.attr_u32(node, "rows", 2) };
                 block_with_text("\u{200B}", control, style)
@@ -1402,13 +1419,18 @@ impl Builder<'_> {
                 let size = self.attr_u32(node, "size", 0);
                 if dom.has_attr(node, "multiple") || size > 1 {
                     // A list box: the options are its children. It shows `size` rows.
-                    let rows = if size > 1 { size } else { 4 };
+                    let rows = match style.field_sizing {
+                        FieldSizing::Content => options.len() as u32,
+                        FieldSizing::Fixed if size > 1 => size,
+                        FieldSizing::Fixed => 4,
+                    };
                     let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
                     b.control = Some(Control::Select { options, rows });
                     b.children = self.children(node, style);
                     return Some(b);
                 }
                 let shown = dom.selected_index(node).and_then(|i| options.get(i).cloned()).unwrap_or_default();
+                let options = if style.field_sizing == FieldSizing::Content { vec![shown.clone()] } else { options };
                 block_with_text(&shown, Control::Select { options, rows: 1 }, style)
             }
             _ => None,

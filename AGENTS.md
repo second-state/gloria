@@ -510,6 +510,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`CssColor::Expr`) and each use calculates it, so `CssColor` is not `Copy`. The display list has sRGB colors with
   8 bits: `CssColor::resolve` maps a color into the gamut (CSS Color 4, section 13.2). The tests are the unit tests
   of the module and `crates/gloria/tests/css_color.rs`.
+- The color scheme is done (`docs/browser-design.md`, section 5, "The color scheme"; tests:
+  `crates/gloria/tests/color_scheme.rs`): `Page::set_color_scheme`, `Page::set_contrast`, `color-scheme`, `light-dark()`,
+  `<meta name=color-scheme>`, and the dark look of the canvas, the controls, and the scroll bars. The used color scheme
+  of an element is `style.inherited.dark`. A new color of the style sheet of the engine (`css/ua.rs`) uses
+  `light-dark()`, and code that paints with a color of its own reads `inherited.dark`. A computed value that holds a
+  color comes from `CssColor::in_scheme`. A new setting of the user is a field of `page::Prefs`: the frames get it too.
 - Bidirectional text is done (`crates/gloria/src/bidi/`, `direction.rs`, `layout/inline.rs`; `docs/browser-design.md`,
   section 6, "Inline layout", has the rules and what is not done for `direction: rtl`). `bidi` is UAX 9 of Unicode
   17.0.0; `scripts/gen-bidi-tables.py` writes `bidi/tables.rs`, and `tests/bidi_conformance.rs` runs the two test files
@@ -547,6 +553,23 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   has its static position from the alignment (`AbsPending::anchor`). After a change of this code, run
   `crates/gloria-ref/tests/flex_grid.rs`: it compares 297 cases with the rectangles of Chrome.
   To add a case, use `flex_grid.py` of that directory.
+- The text properties are done: tab stops, `text-align-last`, `text-justify`, `hanging` and `each-line` of
+  `text-indent`, `hyphenate-character`, `full-width`, `line-clamp` (`layout/clamp.rs`), and the thickness, the offset,
+  the style, and the gaps of the decorations (`paint/decoration.rs`; `docs/browser-design.md`, section 6, "Inline
+  layout", and section 7, "Text decorations"; tests: `crates/gloria/tests/text_props.rs`). The rare inherited properties
+  are in the group `inherited.text` (`style/text.rs`). A tab is a unit of its own (`linebreak::TAB`), and its width
+  comes from its place in the line: a new loop that adds the widths of units calls `tab_width`. The place of a
+  character in a text fragment has `TextFrag::justify` and `TextFrag::spread`.
+- The font properties of CSS Fonts 4 are done (`style/font.rs`, `docs/browser-design.md`, section 6, "Font properties"; tests:
+  `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/pages/text.html`). They go to the host as `FontSettings`
+  (`TextHost::font_with`), and only if one is not initial. `TextHost::font_abilities` says what the host reads, and
+  `CSS.supports` follows it. Code that needs the font of a style calls `font::font_of`, never `TextHost::font`. The page applies
+  `font-size-adjust` itself (`PageText::adjusted`): a new display list item with a font must be in `PageText::finish`.
+- The scroll bars and the resize handle are parts of a box that the user drags (`paint/build/parts.rs`,
+  `input/parts.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests: `crates/gloria/tests/ui_props.rs`).
+  `find_parts` finds them in the paint order, also under a transform. `caret-color`, `scrollbar-color`, `scrollbar-gutter` (no
+  effect: the bars take no space), `resize`, and `field-sizing` are done (`style/ui.rs`). A new place that paints a caret uses
+  `ComputedStyle::caret_color`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
