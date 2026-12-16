@@ -430,14 +430,17 @@ fn a_loop_over_a_long_attribute_has_an_end() {
 #[test]
 fn a_list_with_many_points_is_usable() {
     let mut h = load("<svg id=s width=100 height=100><polyline id=p /></svg>", "");
+    // A collection at each safepoint needs a small list.
+    let n = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 300 } else { 3000 };
     let code = "const s = document.getElementById('s'), list = document.getElementById('p').points;
-        for (let i = 0; i < 3000; i++) { const p = s.createSVGPoint(); p.x = i; p.y = 1; list.appendItem(p); }
-        for (let i = 0; i < 3000; i++) list.getItem(i).y = 2;
-        for (let i = 0; i < 1000; i++) list.removeItem(0);
+        for (let i = 0; i < N; i++) { const p = s.createSVGPoint(); p.x = i; p.y = 1; list.appendItem(p); }
+        for (let i = 0; i < N; i++) list.getItem(i).y = 2;
+        for (let i = 0; i < N / 3; i++) list.removeItem(0);
         list.insertItemBefore(list.getItem(5), 1); list.replaceItem(list.getItem(0), 2);
         const text = document.getElementById('p').getAttribute('points').split(' ');
-        return [list.length, text.length, text.slice(0, 8).join(' '), list[2000].x, list[2001], list[1] === list.getItem(1), text.slice(-2).join(' ')]";
-    assert_eq!(eval(&mut h, code), "2001,4002,1000 2 1005 2 1000 2 1002 2,2999,,true,2999 2");
+        return [list.length, text.length, text.slice(0, 8).join(' '), list[N * 2 / 3].x, list[N * 2 / 3 + 1], list[1] === list.getItem(1), text.slice(-2).join(' ')]";
+    let (a, last) = (n / 3, n - 1);
+    assert_eq!(eval(&mut h, &format!("const N = {n}; {code}")), format!("{},{},{a} 2 {} 2 {a} 2 {} 2,{last},,true,{last} 2", n * 2 / 3 + 1, n * 4 / 3 + 2, a + 5, a + 2));
 }
 
 /// A wrong `this`, a proxy, and a prototype of a script.
