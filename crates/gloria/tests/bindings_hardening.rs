@@ -1141,6 +1141,22 @@ try {
   own(nestRule.cssRules[0]).selectorText = '+ b';
   say('own nested rules ' + [nestRule.cssRules.length, nestedPart.parentRule === nestRule, nestedPart.parentStyleSheet === rsh, lineOf(nestRule.cssText)].join('|'));
   nestRule.deleteRule(0);
+  const impStyle = document.createElement('style');
+  impStyle.textContent = '@import "data:text/css,h6{top:0}" screen; @page { top: 0; @top-left { left: 1px } }';
+  document.head.append(impStyle);
+  const impSheet = own(impStyle.sheet), impList = own(impSheet.cssRules), impRule = own(impList.item(0)), impOf = own(impRule.styleSheet);
+  impOf.insertRule('h6 { left: 0 }', 1);
+  own(impOf.cssRules[0]).style.top = '5px';
+  impRule.media = 'all';
+  own(impSheet.media).appendMedium('tv');
+  own(impSheet.media).appendMedium('screen');
+  const marginRule = own(own(impList[1]).cssRules[0]);
+  marginRule.style.right = '2px';
+  marginRule.style = 'left: 4px';
+  impList[1].insertRule('@top-right { top: 0 }', 1);
+  impList[1].deleteRule(1);
+  say('own import ' + [impOf.ownerRule === impRule, impOf.parentStyleSheet === impSheet, impOf.ownerNode, impOf.media.mediaText, impOf.href, impSheet.ownerRule, impSheet.media.mediaText, impList.length, [...impList].length, marginRule.name, lineOf(impList[1].cssText), impOf.cssRules.length].join('|'));
+  impStyle.remove();
   const ac3 = new AbortController();
   let listened = '';
   od.addEventListener('lone', P(() => { listened += 'l'; }), D({ signal: own(ac3.signal) }));
@@ -1677,6 +1693,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own style rule2 border: 1px solid red; 1px solid red ", "own computed true -webkit-box-orient -webkit-line-clamp 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
+        "own import true|true||all|data:text/css,h6{top:0}||tv, screen|2|2|top-left|@page { top: 0px; @top-left { left: 4px; } }|2",
         "own byob 104 105 false", "own byob2 33 1", "own byob3 true 0", "own auto 107 1", "own byte tee ab", "own byte tee2 97",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",

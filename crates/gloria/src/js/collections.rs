@@ -50,6 +50,8 @@ pub(crate) enum Kind {
     Dataset,
     /// `element.style`.
     Style,
+    /// `cssRules`. The root is the array of the bindings with the rules: no script gets the array.
+    Rules,
     /// `style` of a style rule. The root is the rule: the bindings keep its text (`hooks.ruleBlock`).
     RuleStyle(BlockKind),
     /// The result of `getComputedStyle`.
@@ -216,6 +218,7 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
+        Kind::Rules => "CSSRuleList",
         Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_) => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
@@ -402,6 +405,14 @@ fn node_at(vm: &mut Vm, o: ObjId, i: usize) -> Option<Value> {
     match data(vm, o)? {
         Collection { kind: Kind::Static(list), .. } => list.get(i).copied(),
         c => c.cache.list.get(i).copied(),
+    }
+}
+
+/// The rules of a `CSSRuleList`.
+fn rules<'a>(vm: &'a Vm, c: &Collection) -> &'a [Value] {
+    match c.root.as_obj().map(|o| &vm.heap.obj(o).kind) {
+        Some(gloria_js::heap::ObjectKind::Array(a)) => &a.elems,
+        _ => &[],
     }
 }
 
@@ -1339,6 +1350,10 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             read_only(vm.str(&v))
         }
         (Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_), _) => None,
+        (Kind::Rules, PropKey::Index(i)) => {
+            let rule = rules(vm, c).get(i as usize).copied()?;
+            read_only(rule)
+        }
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
         (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
@@ -1425,6 +1440,7 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
         }
         Kind::Style | Kind::RuleStyle(_) => block(vm, o).ok().flatten().map_or(0, |b| b.len()),
         Kind::Computed(_) => computed_names(c).len(),
+        Kind::Rules => rules(vm, c).len(),
         _ => count(vm, o),
     };
     (0..count as u32).map(PropKey::Index).collect()
@@ -1510,6 +1526,7 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         Kind::Attrs => attr_count(vm, c),
         Kind::Style | Kind::RuleStyle(_) => block(vm, o)?.map_or(0, |b| b.len()),
         Kind::Computed(_) => computed_names(c).len(),
+        Kind::Rules => rules(vm, c).len(),
         Kind::Dataset => 0,
         _ => count(vm, o),
     };
@@ -1572,6 +1589,9 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if string(vm, arg(args, 1))? == "ruleStyle" {
         let kind = BlockKind::of_rule(&string(vm, arg(args, 2))?);
         return Ok(new(vm, arg(args, 0), Kind::RuleStyle(kind)));
+    }
+    if string(vm, arg(args, 1))? == "rules" {
+        return Ok(new(vm, arg(args, 0), Kind::Rules));
     }
     this_el(vm, arg(args, 0))?;
     let kind = match string(vm, arg(args, 1))?.as_str() {
@@ -1852,7 +1872,7 @@ fn set_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
-    for name in ["NodeList", "HTMLCollection", "DOMTokenList", "NamedNodeMap"] {
+    for name in ["NodeList", "HTMLCollection", "DOMTokenList", "NamedNodeMap", "CSSRuleList"] {
         define(vm, protos[name], &[("item", 1, item)], &[("length", length, None)]);
     }
     define(vm, protos["HTMLCollection"], &[("namedItem", 1, named_item)], &[]);

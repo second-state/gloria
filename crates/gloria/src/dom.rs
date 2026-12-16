@@ -187,9 +187,10 @@ pub struct ElementData {
     /// The parser reads it from the `is` attribute, and `createElement` from its options. It does not change
     /// when the attribute changes.
     is_value: Option<Box<str>>,
-    /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
-    /// that the rules started from, and the rules now.
-    sheet_rules: Option<(String, SharedRules)>,
+    /// What a script changed in the sheet of a `style` element or of a `link` element.
+    sheet_edit: Option<Box<SheetEdit>>,
+    /// The number of changes of the content of a `style` element, and of its moves. Each one makes a new sheet.
+    sheet_number: u32,
     /// The selected files of a file control.
     files: Vec<ControlFile>,
     /// The scroll offset of a scroll container.
@@ -199,6 +200,26 @@ pub struct ElementData {
     source_line: u32,
     /// The facts for the security policies of the document.
     pub(crate) policy: ElementPolicy,
+}
+
+/// The changes of a script in the sheet of an element (`js/globals.js`, `CSSStyleSheet`).
+#[derive(Debug, Default)]
+pub(crate) struct SheetEdit {
+    /// The sheet at the time of the change: the number of a `style` element (`sheet_number`), or the number of the load
+    /// of a `link` element (`page::LinkSheet`).
+    source: String,
+    /// The rules, or `None` for the rules of the source.
+    pub rules: Option<SharedRules>,
+    /// The media queries in the place of the `media` attribute.
+    pub media: Option<String>,
+    /// The rules of the sheets that the sheet imports. The path has the index of each `@import` rule.
+    pub imports: Vec<(Vec<u32>, SharedRules)>,
+}
+
+impl SheetEdit {
+    pub(crate) fn new(source: String, rules: Option<SharedRules>, media: Option<String>, imports: Vec<(Vec<u32>, SharedRules)>) -> SheetEdit {
+        SheetEdit { source, rules, media, imports }
+    }
 }
 
 /// A selected file of a file control. The bytes are only in the buffer, which the `File` object uses too. No script
@@ -845,7 +866,7 @@ impl Node {
                     + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
                     + e.is_value.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
-                    + e.sheet_rules.as_ref().map_or(0, |(source, _)| text(source))
+                    + e.sheet_edit.as_ref().map_or(0, |edit| std::mem::size_of::<SheetEdit>() + text(&edit.source))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
                     + e.files.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.capacity() + f.content_type.capacity()).sum::<usize>()
             }
@@ -1316,20 +1337,37 @@ pub(crate) fn set_adopted_sheets(vm: &mut Vm, root: NodeId, sheets: Vec<AdoptedS
     }
 }
 
-/// The rules that a script gave to the sheet of an element, if `source` is the source at the time of the change.
-pub(crate) fn edited_rules<'a>(vm: &'a Vm, n: NodeId, source: &str) -> Option<&'a SharedRules> {
-    let (from, rules) = vm.element(n)?.sheet_rules.as_ref()?;
-    (from == source).then_some(rules)
+/// What a script changed in the sheet of an element, if `source` is the source at the time of the change.
+pub(crate) fn sheet_edit<'a>(vm: &'a Vm, n: NodeId, source: &str) -> Option<&'a SheetEdit> {
+    vm.element(n)?.sheet_edit.as_deref().filter(|e| e.source == source)
 }
 
-/// Sets the rules of a `style` element or of a `link` element that a script changed. `source` is the text
-/// content of a `style` element, or the number of the load of a `link` element (`page::LinkSheet`). `None` gives
-/// the element the rules of its source again.
-pub(crate) fn set_sheet_rules(vm: &mut Vm, n: NodeId, source: &str, rules: Option<SharedRules>) {
+/// The change of the sheet of a `style` element.
+pub(crate) fn style_edit(vm: &Vm, n: NodeId) -> Option<&SheetEdit> {
+    vm.element(n)?.sheet_edit.as_deref()
+}
+
+/// The number of the sheet of a `style` element (`Element::sheet_number`).
+pub(crate) fn sheet_number(vm: &Vm, n: NodeId) -> u32 {
+    vm.element(n).map_or(0, |e| e.sheet_number)
+}
+
+/// Records the change that a script made in the sheet of a `style` element or of a `link` element.
+pub(crate) fn set_sheet_edit(vm: &mut Vm, n: NodeId, edit: SheetEdit) {
     if let Some(e) = vm.element_mut(n) {
-        e.sheet_rules = rules.map(|r| (source.to_string(), r));
+        e.sheet_edit = Some(Box::new(edit));
         // The rules of the document are different now: all styles are unknown.
         touch(vm, n);
+    }
+}
+
+/// The content of `n` changed, or `n` came into a document: a `style` element gets a new sheet (HTML, section 4.2.6).
+fn new_style_sheet(vm: &mut Vm, n: NodeId) {
+    if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+        if &*e.name.local == "style" {
+            e.sheet_number = e.sheet_number.wrapping_add(1);
+            e.sheet_edit = None;
+        }
     }
 }
 
@@ -1345,6 +1383,23 @@ fn touch(vm: &mut Vm, n: NodeId) {
 /// Records a change.
 fn note(vm: &mut Vm, change: Change) {
     state_mut(vm).version += 1;
+    match change {
+        Change::Insert { parent, .. } | Change::Remove { parent, .. } => new_style_sheet(vm, parent),
+        Change::Text(text) => {
+            if let Some(parent) = node(vm, text).parent {
+                new_style_sheet(vm, parent);
+            }
+        }
+        // A new value of the attribute takes the place of the media queries of a script.
+        Change::Attr { node: n, ref name, .. } if &**name == "media" => {
+            if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+                if let Some(edit) = &mut e.sheet_edit {
+                    edit.media = None;
+                }
+            }
+        }
+        _ => {}
+    }
     push_change(vm, change);
 }
 
@@ -1378,6 +1433,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
     let checked = state(vm).has_checked;
     // The `meta` elements that came into the document, and the elements with a nonce.
     let (mut metas, mut nonces) = (Vec::new(), Vec::new());
+    let mut styles = Vec::new();
     // The open dialogs that came into the document or went out of it.
     let mut dialogs = Vec::new();
     let mut top = Vec::new();
@@ -1392,6 +1448,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
         if let NodeData::Element(e) = &node.data {
             if comes && &*e.name.local == "meta" {
                 metas.push(x);
+            }
+            if comes && &*e.name.local == "style" {
+                styles.push(x);
             }
             if comes && e.policy.nonce.is_some() {
                 nonces.push(x);
@@ -1429,6 +1488,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
     }
     for (document, id) in ids {
         radios_after_id(vm, document, &id);
+    }
+    for style in styles {
+        new_style_sheet(vm, style);
     }
     for meta in metas {
         meta_policy(vm, meta);
@@ -2706,11 +2768,10 @@ pub trait DomTree {
         }
     }
 
-    /// The CSS text of a `style` element: its text content, or the rules that a script changed, if the text
-    /// content is the same as at the time of the change.
+    /// The CSS text of a `style` element: its text content, or the rules that a script changed.
     fn sheet_text(&self, n: NodeId) -> String {
         let text = self.text_content(n);
-        match edited_rules(self.vm(), n, &text) {
+        match style_edit(self.vm(), n).and_then(|e| e.rules.as_ref()) {
             Some(rules) => rules.text().to_string(),
             None => text,
         }
@@ -2860,7 +2921,8 @@ pub trait DomTree {
             custom_validity: String::new(),
             custom: None,
             is_value,
-            sheet_rules: None,
+            sheet_edit: None,
+            sheet_number: 0,
             files: Vec::new(),
             scroll: Point::default(),
             source_line: 0,

@@ -1,0 +1,57 @@
+@import url("data:text/css,p{color:red}q{top:0}") screen;
+@import url("data:text/css,u{}") print;
+a { color: red; }
+@media all {
+  b { top: 0px; }
+}
+@page :first { margin: 1cm; padding: 2px; @top-left { content: "x"; color: red; } @bottom-right-corner { } }
+@keyframes k { 
+  0% { top: 0px; }
+}
+list [object CSSRuleList] 6 true  true true undefined  6 6 true function CSSRuleList() { [native code] } constructor,item,length
+group [object CSSRuleList] true b { top: 0px; } [object CSSRuleList] 1
+write TypeError
+illegal TypeError
+construct TypeError
+live 7 z { top: 0px; } 6
+live 6 
+page @page :first { margin: 1cm; padding: 2px; @top-left { content: "x"; color: red; } @bottom-right-corner { } } [object CSSRuleList] 2 margin: 1cm; padding: 2px;
+margin [object CSSMarginRule] top-left 9 @top-left { content: "x"; color: red; } content: "x"; color: red; true true true
+margin [object CSSMarginRule] bottom-right-corner 9 @bottom-right-corner { }  true true true
+margin @top-left { content: "x"; color: blue; margin-top: 1px; } @page :first { margin: 1cm; padding: 2px; @top-left { content: "x"; color: blue; margin-top: 1px; } @bottom-right-corner { } }
+margin @top-left { top: 3px; }
+margin name top-left
+insert margin 1
+insert style SyntaxError
+insert bad SyntaxError
+insert @page :first { margin: 1cm; padding: 2px; @top-left { top: 3px; } @top-right { content: "y"; } @bottom-right-corner { } }
+delete @page :first { margin: 1cm; padding: 2px; @top-right { content: "y"; } @bottom-right-corner { } }
+delete IndexSizeError
+margin in the sheet SyntaxError
+media [object MediaList] screen 1 screen true   text/css
+color rgb(255, 0, 0)
+media print screen rgb(0, 0, 0) true
+media print, screen 2 rgb(255, 0, 0)
+media print, (min-width: 1px) 2 rgb(255, 0, 0)
+media print true rgb(0, 0, 0)
+media  0 true rgb(255, 0, 0)
+constructed screen, print    [object CSSRuleList] true
+replaced 2 true
+adopted rgb(0, 255, 0)
+adopted rgb(255, 0, 0)
+adopted rgb(0, 255, 0)
+import [object CSSStyleSheet] data:text/css,p{color:red}q{top:0} true  true 2 p { color: red; } screen true  false true
+import 2 [object CSSStyleSheet] print
+import rgb(255, 0, 0)
+import rgb(1, 2, 3) true 3
+import rgb(4, 5, 6)
+import rgb(0, 0, 0) print
+import rgb(4, 5, 6)
+import rgb(0, 0, 0) [object CSSImportRule] true 3
+detached 
+new rgb(9, 9, 9)
+new false 1 2  rgb(0, 0, 0)
+new false
+new false
+comment false
+moved false rgb(0, 0, 0)

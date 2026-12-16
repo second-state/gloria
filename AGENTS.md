@@ -736,7 +736,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   The text of each rule of a changed sheet is in a list of Rust (`js/sheets.rs`) at the index of its rule object: a
   new operation that changes the rules goes through `#splice` or `ruleChanged` of `js/globals.js`. The slots of the
   sheets are used again (`Core::free_unused_slots`): a new place that keeps the number of a slot must be a root of that
-  function (tests: `crates/gloria/tests/sheet_rules.rs`, the unit tests of `page.rs`).
+  function (tests: `crates/gloria/tests/sheet_rules.rs`, the unit tests of `page.rs`). A `style` element has
+  a number for its sheet (`dom::sheet_number`): `note` of `dom.rs` makes a new one for each change of the content. The
+  changes of a script in a sheet, in its media queries, and in the sheets that it imports are one `dom::SheetEdit`.
 - Border images are done (`crates/gloria/src/paint/border_image.rs`; `docs/browser-design.md`, section 7, "Border
   images"). The paint makes `Image` and `Gradient` items, with a limit for the number of tiles. The shorthand `border`
   resets `border-image`. The tests are `crates/gloria/tests/border_image.rs`.

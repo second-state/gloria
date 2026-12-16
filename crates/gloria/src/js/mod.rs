@@ -178,6 +178,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("DOMTokenList", ""),
     ("NamedNodeMap", ""),
     ("DOMStringMap", ""),
+    ("CSSRuleList", ""),
     ("CSSStyleDeclaration", ""),
     ("Attr", "Node"),
     ("CanvasRenderingContext2D", ""),

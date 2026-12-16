@@ -1735,15 +1735,56 @@ fn internal_set_slot(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.setSheetRules(el, source, rules)`: a script changed the rules of the sheet of a `style` element or of a
-/// `link` element. `source` is the text of a `style` element, or the number that `$.linkSheet` gave. `rules` is a list of
-/// `$.ruleTexts`. With `null` for the rules, the sheet has the rules of its source again.
+/// `$.setSheetRules(el, source, rules, media, imports)`: a script changed the sheet of a `style` element or of a `link`
+/// element. `source` is the number that `$.styleSheetNumber` or `$.linkSheet` gave. `rules` is a list of
+/// `$.ruleTexts`, or `null` for the rules of the source. `media` is the text in the place of the attribute, or `null`.
+/// `imports` has the path and the rules of each imported sheet that a script changed: a path is the indexes of the
+/// `@import` rules with a space between them.
 fn internal_set_sheet_rules(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let source = string(vm, arg(args, 1))?;
     let rules = super::sheets::rules_of(vm, arg(args, 2));
-    dom::set_sheet_rules(vm, el, &source, rules);
+    let media = if arg(args, 3).is_nullish() { None } else { Some(string(vm, arg(args, 3))?) };
+    let mut imports = Vec::new();
+    if arg(args, 4).is_object() {
+        let list = vm.array_elems(arg(args, 4));
+        for pair in list.as_chunks::<2>().0 {
+            let path = import_path(vm, pair[0])?;
+            imports.extend(super::sheets::rules_of(vm, pair[1]).map(|rules| (path, rules)));
+        }
+    }
+    dom::set_sheet_edit(vm, el, dom::SheetEdit::new(source, rules, media, imports));
     Ok(Value::UNDEFINED)
+}
+
+fn import_path(vm: &mut Vm, v: Value) -> Result<Vec<u32>, Value> {
+    let text = string(vm, v)?;
+    Ok(text.split_ascii_whitespace().filter_map(|n| n.parse().ok()).collect())
+}
+
+/// `$.styleSheetNumber(style)`: the number of the sheet of a `style` element. A new content makes a new number.
+fn internal_style_sheet_number(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let number = dom::sheet_number(vm, el).to_string();
+    Ok(vm.str(&number))
+}
+
+/// `$.importSheet(el, path)`: what `$.linkSheet` gives, for a sheet that the sheet of an element imports, or `null` if
+/// the file is not there.
+fn internal_import_sheet(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let path = import_path(vm, arg(args, 1))?;
+    if !vm.is_connected(el) {
+        return Ok(Value::NULL);
+    }
+    let sheet = super::with_core(vm, |vm, c| c.import_sheet(vm, el, &path)).flatten();
+    Ok(sheet_entry(vm, sheet))
+}
+
+fn sheet_entry(vm: &mut Vm, sheet: Option<crate::page::LinkSheet>) -> Value {
+    let Some(sheet) = sheet else { return Value::NULL };
+    let (id, href) = (vm.str(&sheet.id.to_string()), vm.str(&sheet.href));
+    Value::obj(vm.new_array(vec![id, href, Value::bool(sheet.readable)]))
 }
 
 /// `$.linkSheet(link)`: the number of the load, the URL, and the readability of the sheet of a `link` element, or
@@ -1753,9 +1794,8 @@ fn internal_link_sheet(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if !vm.is_html(el, "link") || !vm.is_connected(el) {
         return Ok(Value::NULL);
     }
-    let Some(sheet) = super::with_core(vm, |vm, c| c.link_sheet(vm, el)).flatten() else { return Ok(Value::NULL) };
-    let (id, href) = (vm.str(&sheet.id.to_string()), vm.str(&sheet.href));
-    Ok(Value::obj(vm.new_array(vec![id, href, Value::bool(sheet.readable)])))
+    let sheet = super::with_core(vm, |vm, c| c.link_sheet(vm, el)).flatten();
+    Ok(sheet_entry(vm, sheet))
 }
 
 /// `$.linkSheetText(id)`: the text of the sheet with the number that `$.linkSheet` gave, or `null` if the document
@@ -2009,7 +2049,9 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("parseNumber", 2, internal_parse_number),
         ("slot", 2, internal_slot),
         ("setSlot", 3, internal_set_slot),
-        ("setSheetRules", 3, internal_set_sheet_rules),
+        ("setSheetRules", 5, internal_set_sheet_rules),
+        ("styleSheetNumber", 1, internal_style_sheet_number),
+        ("importSheet", 2, internal_import_sheet),
         ("linkSheet", 1, internal_link_sheet),
         ("linkSheetText", 1, internal_link_sheet_text),
         ("control", 2, internal_control),
