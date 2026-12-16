@@ -46,7 +46,7 @@ const POPUP_PAD: f32 = 8.0;
 /// The distance that the label of an option of an option group starts to the right in the open list.
 const GROUP_INDENT: f32 = 12.0;
 
-fn is_list_box(page: &Page, select: NodeId) -> bool {
+pub(crate) fn is_list_box(page: &Page, select: NodeId) -> bool {
     let dom = &page.dom;
     dom.has_attr(select, "multiple") || dom.attr(select, "size").and_then(crate::microsyntax::parse_non_negative_integer).is_some_and(|s| s > 1)
 }
@@ -185,7 +185,7 @@ impl Page {
         }
     }
 
-    fn open_popup(&mut self, select: NodeId) {
+    pub(crate) fn open_popup(&mut self, select: NodeId) {
         if self.dom.select_options(select).is_empty() {
             return;
         }

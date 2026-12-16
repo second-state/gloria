@@ -604,6 +604,8 @@ pub(crate) struct Timer {
 pub(crate) enum Action {
     /// The activation behavior of an element that got a `click` event that no listener canceled.
     Activate(NodeId),
+    /// `showPicker()` of a control. The call used the action of the user.
+    ShowPicker(NodeId),
     /// `form.submit()` (`request` is false) and `form.requestSubmit()`.
     Submit { form: NodeId, submitter: Option<NodeId>, request: bool },
     /// `location.href = url`, `location.assign(url)`, and `location.replace(url)`. `hash`: `location.hash = text`,
@@ -856,6 +858,7 @@ frame_core! {
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
     clipboard_writes: u32 = 0,
+    constructing: Vec<(NodeId, u64)> = Vec::new(),
     task_number: u64 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
@@ -1169,6 +1172,8 @@ pub(crate) struct Core {
     pub(crate) max_frames: usize,
     /// The messages of `postMessage` to a window of another origin that wait for their task.
     pub(crate) messages: Vec<CrossMessage>,
+    /// The last action of the user opened a picker already (`crate::input::picker`). All frames share it.
+    pub(crate) picker_spent: bool,
     /// The workers of the page, as the native functions see them (`crate::worker`).
     pub(crate) workers: crate::worker::Hub,
     /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
@@ -1203,6 +1208,8 @@ pub(crate) struct Core {
     pub(crate) activated: f64,
     /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
     pub(crate) clipboard_writes: u32,
+    /// The forms whose `formdata` event runs now, with the number of the task (`js::net::constructing`).
+    pub(crate) constructing: Vec<(NodeId, u64)>,
     /// The number of the tasks of this global scope until now. A task in slices is one task.
     pub(crate) task_number: u64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
@@ -3416,8 +3423,6 @@ pub struct Page {
     pub(crate) sides: HashMap<u32, (InputState, NavState)>,
     /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
     pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
-    /// The last action of the user opened a picker already.
-    pub(crate) picker_spent: bool,
     /// The drag and drop operation that runs now (`crate::input::drag`).
     pub(crate) dnd: Option<crate::input::drag::Operation>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
@@ -3484,6 +3489,8 @@ impl Page {
             revalidate: false,
             activated: f64::NEG_INFINITY,
             clipboard_writes: 0,
+            constructing: Vec::new(),
+            picker_spent: false,
             task_number: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
@@ -3651,7 +3658,6 @@ impl Page {
             frame: 0,
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
-            picker_spent: false,
             dnd: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
@@ -4009,6 +4015,7 @@ impl Page {
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
                 Action::Activate(n) => self.activate(n),
+                Action::ShowPicker(n) => self.show_picker(n),
                 Action::Submit { form, submitter, request: true } => self.submit_form(form, submitter),
                 Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
                 Action::Navigate { url, replace, hash } => {
@@ -4073,7 +4080,7 @@ impl Page {
         let (mut at, mut older) = (0, waiting);
         self.c.actions.retain(|a| {
             let keep = match a {
-                Action::Activate(n) => !gone(n) || loose(n),
+                Action::Activate(n) | Action::ShowPicker(n) => !gone(n) || loose(n),
                 Action::ReportValidity(n, _) => !gone(n),
                 Action::Submit { form, .. } => !gone(form),
                 _ => true,
@@ -6087,7 +6094,7 @@ pub(crate) fn held_nodes(
     held.extend(resource_events.iter().map(|(n, _)| *n));
     for action in actions {
         match action {
-            Action::Activate(n) | Action::ReportValidity(n, _) => held.push(*n),
+            Action::Activate(n) | Action::ShowPicker(n) | Action::ReportValidity(n, _) => held.push(*n),
             Action::Submit { form, submitter, .. } => {
                 held.push(*form);
                 held.extend(*submitter);

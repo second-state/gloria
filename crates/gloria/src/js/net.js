@@ -485,9 +485,12 @@
     constructor(form, submitter) {
       if (form === undefined) return;
       if (!isNode(form) || !$.isHtml(form, 'form')) throw new TypeError('The argument is not a form');
-      for (const e of $.formEntries(form, submitter === undefined ? null : submitter)) {
-        this.#list.push(e.length === 2 ? e : [e[0], makeFile([copyBytes(e[3])], e[1], e[2])]);
-      }
+      if (submitter === undefined) submitter = null;
+      S.checkSubmitter(form, submitter);
+      const data = constructList(form, submitter, 0, 0);
+      if (data === null) fail('InvalidStateError', 'The form constructs its entry list now');
+      // A copy: the object of the event stays with its listeners.
+      this.#list = formList(data).map((e) => [e[0], e[1]]);
     }
     append(name, value, fileName) { this.#list.push([usv(name), entryValue(value, fileName)]); }
     delete(name) { name = usv(name); this.#list = this.#list.filter((e) => e[0] !== name); }
@@ -531,6 +534,43 @@
     for (const e of entries) formList(data).push(e.length === 2 ? e : [e[0], makeFile([copyBytes(e[3])], e[1], e[2])]);
     return data;
   };
+
+  // ---- FormDataEvent ----
+
+  // HTML Standard, "constructing the entry list": the FormData after the listeners of `formdata`, or null if the form
+  // constructs a list already.
+  let constructList;
+  if (dom) {
+    class FormDataEvent extends Event {
+      #data;
+      constructor(type, init) {
+        const t = eventType(arguments.length, type);
+        if (arguments.length < 2) throw new TypeError('The constructor needs 2 arguments');
+        const base = eventInit(init), data = member(init, 'formData');
+        if (!isFormData(data)) throw new TypeError("The member 'formData' is not a FormData");
+        super(t, base);
+        this.#data = data;
+      }
+      get formData() { return this.#data; }
+    }
+    S.exposeEvents({ FormDataEvent });
+    constructList = (form, submitter, x, y) => {
+      const entries = $.formEntries(form, submitter, x, y);
+      if (entries === null) return null;
+      const data = formDataFrom(entries);
+      try {
+        dispatch.call(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: data }));
+      } finally {
+        $.formEntriesDone(form);
+      }
+      return data;
+    };
+    // For the submission (`Page::submit_now`). Rust reads the bytes of a File from the heap.
+    hooks.formEntries = (form, submitter, x, y) => {
+      const data = constructList(form, submitter, x, y);
+      return data === null ? null : nativeEntries(data).map((e, i) => (e.length === 2 ? e : [...e, formList(data)[i][1]]));
+    };
+  }
 
   // ---- Headers ----
 

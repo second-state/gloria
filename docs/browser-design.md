@@ -6951,6 +6951,7 @@ Not implemented:
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
+- `HTMLScriptElement.supports` is true for `classic`, `module`, and `importmap`. There are no speculation rules.
 - An import map (`<script type="importmap">` with its text in the document) gives the URL of a module specifier
   (`ModuleFiles::resolve` in `page.rs`; the tests are `tests/dom_modules.rs`). `imports` and `scopes` are
   implemented, with the keys that end with `/` and with the entries that block a specifier (a value that is not
@@ -7055,7 +7056,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
@@ -7360,7 +7361,12 @@ Implemented:
   value sanitization algorithm, sets the value, and fires `input` and `change`. The function changes nothing and
   returns false for a control that went away, that is disabled, or that is `readonly`, and for a value that is not
   a value of the type. The request needs a user activation of the document in the last 5 seconds, so `click()`
-  of a script alone opens no picker. `showPicker()` is not implemented.
+  of a script alone opens no picker.
+- `showPicker()` of `input` and `select` (tests: `crates/gloria/tests/show_picker.rs`). Rust makes the checks of the standard in their
+  order (`js::window::show_picker`): a control that the user can change, the origin, the action of the user, and the box of a `select`.
+  In a document whose origin is not the origin of the page, only the file type and the color type have a picker.
+  The call uses the action of the user (`Core::picker_spent`), also for a control without a picker. The page opens the picker after the
+  task (`Page::show_picker`): a date field without a box opens none, and a `select` opens its list.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
   - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
     children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
@@ -7425,6 +7431,10 @@ Implemented:
   `alpha` and `colorspace` attributes are not implemented.
 - Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
   `form` attribute, image buttons, reset.
+- The event `formdata` (`FormDataEvent`; tests: `crates/gloria/tests/form_data_event.rs`). `new FormData(form)` and each submission construct
+  the entry list in Rust, put it into a `FormData`, and dispatch the event (`constructList` in `js/net.js`). The submission sends the
+  list after the listeners. While the event runs, the form submits nothing, and `new FormData(form)` gives `InvalidStateError`
+  (`js::net::constructing`; the state ends with the task). The method `dialog` gives the event too, as the standard says; Chrome gives none.
 - Form-associated custom elements take part in the entry list, in validation, and in reset (section 12, "Scripts and
   the DOM bindings").
 - Navigation: links, fragments with `:target`, cookies on documents and sub-resources, redirects (301, 302, 303, 307, 308),
@@ -7453,7 +7463,7 @@ Not implemented:
 
 - The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
   of the document, so `input.click()` opens a picker only in or after an event of the user. One action of the user gives
-  one request, for each kind of picker (`Page::picker_spent`). The control can be hidden, or it can be out of the tree:
+  one request, for each kind of picker (`Core::picker_spent`). The control can be hidden, or it can be out of the tree:
   then `rect` is empty.
 - **A late answer.** `Page::file_requests` has the last 16 requests. The collector keeps their nodes, so no other node
   gets the id of a control that asked. An answer goes only to the document that asked: a control that moved to another
@@ -7465,7 +7475,7 @@ Not implemented:
   `input.value` is `C:\fakepath\name`, and `webkitRelativePath` is empty.
 - **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
   `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
-  makes the only copy: the body of the request. The entry list names the control and the index of the file
+  makes the only copy: the body of the request. The entry list names the `File` object and its buffer
   (`FormFile::selected`). Many controls can have the same files, so the body has a limit: it counts in the budget of the
   messages (`NavRequest::held`) until the response comes.
 - **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
@@ -7474,7 +7484,9 @@ Not implemented:
   empty text. These changes give no event.
 - The control shows a button and the name of the file, or the number of the files.
 
-Not implemented: `capture`, `webkitdirectory`, `webkitEntries`, `showPicker()`, and the event `formdata`.
+The attributes `capture` and `webkitdirectory` are only properties (`input.capture`): the host gets files, not a directory.
+
+Not implemented: `webkitEntries`.
 
 ## 13. Open choices
 

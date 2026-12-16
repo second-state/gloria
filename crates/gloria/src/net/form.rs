@@ -32,9 +32,9 @@ pub struct FormFile {
     /// The MIME type of the file. If it is empty, the encoder writes `application/octet-stream`.
     pub content_type: String,
     pub bytes: Vec<u8>,
-    /// The file is a selected file of a file control: the control and the index. Then `bytes` is empty, so that the
-    /// entry list makes no copy of a large file.
-    pub(crate) selected: Option<(crate::dom::NodeId, usize)>,
+    /// The file is a `File` object of the heap: the object, and the ArrayBuffer with its bytes. Then `bytes` is empty,
+    /// so that the entry list makes no copy of a large file.
+    pub(crate) selected: Option<(gloria_js::ObjId, gloria_js::ObjId)>,
 }
 
 /// The value of an entry.

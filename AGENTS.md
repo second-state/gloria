@@ -470,7 +470,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
     A new kind of picker must need the user activation, as `request_picker` does, and one action of the user opens one
-    picker (`Page::picker_spent`: each place that sets `Core::activated` clears it).
+    picker (`Core::picker_spent`: each place that sets `Core::activated` clears it). `showPicker()` makes its checks in
+    `js/window.rs` (tests: `tests/show_picker.rs`).
+  - The entry list of `new FormData(form)` and of a submission goes through the event `formdata` (`constructList` in `js/net.js`,
+    `js::net::construct_entries`; tests: `tests/form_data_event.rs`).
   - `input type=file` takes the files that the host gives (`Page::set_picked_files`; `docs/browser-design.md`,
     section 12, "The files of a file control"; `docs/embedding.md`, section 4.6; tests: `tests/file_control.rs`). A script
     must never read a path: a new way for a file into the page goes through `picker::host_files`, which keeps only the

@@ -407,6 +407,36 @@ fn check_visibility(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::bool(visible))
 }
 
+/// `$.showPicker(el)`: `showPicker()` of an `input` or a `select` element. Rust makes the checks (HTML Standard, section
+/// 4.10.5.4) and uses the action of the user. The page opens the picker after the task (`Page::show_picker`).
+fn show_picker(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let select = vm.is_html(el, "select");
+    if !select && !vm.is_html(el, "input") {
+        return vm.type_err("Illegal invocation");
+    }
+    if !crate::forms::is_mutable(vm, el) {
+        return super::dom_err(vm, "InvalidStateError", "The user cannot change the control");
+    }
+    // The file type and the color type open their picker with a click in each frame.
+    if crate::frames::foreign_document(vm) && (select || !matches!(crate::forms::input_type(vm, el).as_str(), "file" | "color")) {
+        return super::dom_err(vm, "SecurityError", "A frame of another origin cannot show this picker");
+    }
+    let active = core(vm).is_some_and(|c| !c.picker_spent && c.hosts.clock.now() - c.activated <= crate::page::ACTIVATION_MS);
+    if !active {
+        return super::dom_err(vm, "NotAllowedError", "A picker needs an action of the user");
+    }
+    if select && check_visibility(vm, Value::UNDEFINED, &[el.value()])? != Value::TRUE {
+        return super::dom_err(vm, "NotSupportedError", "The select element has no box");
+    }
+    vm.document_data_mut().pinned.push(el);
+    if let Some(c) = core(vm) {
+        c.picker_spent = true;
+        c.actions.push_back(crate::page::Action::ShowPicker(el));
+    }
+    Ok(Value::UNDEFINED)
+}
+
 /// `$.scroll(el)` and `$.setScroll(el, x, y)`: the scroll offset of a scroll container.
 fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -839,6 +869,9 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "submit" => {
             let form = super::this_el(vm, arg(args, 1))?;
             let submitter = super::opt_node_arg(vm, arg(args, 2))?;
+            if super::net::constructing(vm, form) {
+                return Ok(Value::UNDEFINED);
+            }
             // The page holds the nodes of an action until the end of the task. The GC must keep them until then.
             vm.document_data_mut().pinned.extend(submitter.into_iter().chain([form]));
             Action::Submit { form, submitter, request: vm.to_boolean(arg(args, 3)) }
@@ -878,6 +911,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("rects", 1, rects),
         ("containsFixed", 1, contains_fixed),
         ("checkVisibility", 3, check_visibility),
+        ("showPicker", 1, show_picker),
         ("scroll", 1, scroll),
         ("setScroll", 3, set_scroll),
         ("scrollArea", 1, scroll_area),

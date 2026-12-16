@@ -19,7 +19,8 @@ fn eval(h: &mut Harness, code: &str) -> String {
 /// Expressions that must have the type `function`.
 const FUNCTIONS: &str = "
     Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent CompositionEvent PointerEvent WheelEvent
-    MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent SecurityPolicyViolationEvent
+    MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent FormDataEvent SecurityPolicyViolationEvent
+    HTMLInputElement.prototype.showPicker HTMLSelectElement.prototype.showPicker HTMLScriptElement.supports
     TransitionEvent AnimationEvent ClipboardEvent DragEvent DataTransfer DataTransferItem DataTransferItemList
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
     document.body.setPointerCapture document.body.releasePointerCapture document.body.hasPointerCapture

@@ -1567,6 +1567,16 @@ try {
   const entries = [];
   for (const [k, v] of new FormData(f)) entries[entries.length] = L(k, v);
   const input = f.querySelector('input');
+  // The event `formdata` and `showPicker`.
+  f.addEventListener('formdata', P((e) => { e.formData.append('later', new File(L('abc'), 'n')); }));
+  const madeList = new FormData(f, f.querySelector('button'));
+  say('formdata ' + [...madeList.keys()].length + ' ' + madeList.get('later').size + ' ' + (new FormDataEvent('formdata', D({ formData: madeList })).formData === madeList));
+  for (const el of L(input, f.querySelector('select'))) {
+    let name = '';
+    try { el.showPicker(); } catch (e) { name = e.name; }
+    say('picker ' + name);
+  }
+  say('supports ' + HTMLScriptElement.supports('module') + HTMLScriptElement.supports('x'));
   say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + f.reportValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(L(...entries)).toString());
   say('controls ' + input.labels.length + ' ' + (f.querySelector('label').control === input) + ' ' + input.validity.valid + ' ' + input.validationMessage.length + ' ' + input.value + ' ' +
     f.querySelector('select').value + ' ' + f.querySelector('option').selected + ' ' + f.querySelector('option').index + ' ' + f.querySelector('textarea').textLength + ' ' + input.form.localName);
@@ -1782,7 +1792,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     for line in ["violation base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none'", "violation event u3report", "nonce n", "built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "socket true hi 3 4 3000 bye true one 4 3 ws://a.test/live", "socket error 3", "close event 4rtrue",
         "points true true true", "aria 1truetruetruearia labeltrue1truenull", "xpath 2BODY7falsetruenull truestring2truetrue",
         "source open1 one3http://a.test two open1 one3http://a.test two 2 http://a.test/events", "fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
-        "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
+        "face form form", "face form true true missing false false true on 1 0 null label 1 false", "formdata 5 3 true", "picker NotAllowedError", "supports truefalse", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "numbers 7 2024-02-27 2024-W09 false true true datalist true true", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
         "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed,6,9,0 IndexSizeError IndexSizeError",
         "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 5 true -1 false 1 true U",

@@ -1340,7 +1340,7 @@ impl Page {
         // triggering input event"). A finger has its own rule (`Page::activate_frames`).
         if matches!(&event, InputEvent::PointerDown { .. }) || matches!(&event, InputEvent::KeyDown { key, .. } if *key != crate::page::Key::Escape) {
             self.c.activated = self.c.hosts.clock.now();
-            self.picker_spent = false;
+            self.c.picker_spent = false;
         }
         match event {
             InputEvent::Touch { id, x, y, phase } => {

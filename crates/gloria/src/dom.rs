@@ -527,6 +527,8 @@ pub struct DocumentData {
     pub parser_nodes: Vec<NodeId>,
     /// The nodes that Rust code of the page holds during a call into the engine. They are roots.
     pub pinned: Vec<NodeId>,
+    /// The ArrayBuffers with the files of the form that the page submits now. They are roots.
+    pub(crate) form_files: Vec<ObjId>,
     /// The changes since the last `take_changes`. `None` means: all of the document can be different.
     /// The nodes of the changes are roots.
     changes: Option<Vec<Change>>,
@@ -958,6 +960,9 @@ impl HostObject for Node {
                 for n in d.parser_nodes.iter().chain(&d.pinned) {
                     tracer.mark(n.value());
                 }
+                for f in &d.form_files {
+                    tracer.mark(Value::obj(*f));
+                }
                 for n in d.changes.iter().flatten().flat_map(Change::nodes).flatten() {
                     tracer.mark(n.value());
                 }
@@ -1093,6 +1098,7 @@ impl DocumentData {
             current_script: None,
             parser_nodes: Vec::new(),
             pinned: Vec::new(),
+            form_files: Vec::new(),
             changes: None,
             tree_changes: 0,
             slot_signals: Vec::new(),
