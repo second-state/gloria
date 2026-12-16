@@ -52,7 +52,7 @@ fn used_gap(style: &ComputedStyle, available: f32) -> f32 {
 /// (section 3, the pseudo-algorithm).
 pub fn columns(style: &ComputedStyle, available: f32) -> (usize, f32, f32) {
     let gap = used_gap(style, available);
-    let width = match style.column_width {
+    let width = match &style.column_width {
         Size::Lp(lp) => Some(lp.px.max(1.0)),
         _ => None,
     };
@@ -75,7 +75,7 @@ pub fn columns(style: &ComputedStyle, available: f32) -> (usize, f32, f32) {
 pub(super) fn intrinsic(style: &ComputedStyle, content: (f32, f32)) -> (f32, f32) {
     // A percentage of a width that is not known is zero.
     let gap = used_gap(style, 0.0);
-    let (min, max) = match style.column_width {
+    let (min, max) = match &style.column_width {
         Size::Lp(lp) => (content.0.min(lp.px), content.1.max(lp.px)),
         _ => content,
     };
@@ -705,7 +705,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     let ratio_h = if box_height.value().is_none() { cx.ratio_height(style, content_w, cb.height, &dims) } else { None };
     let inner_h = cx.known_height(style, box_height, cb.height, &dims).or(ratio_h.map(|h| cx.clamp_height(style, h, cb.height, &dims)));
     // The largest height of a column: the height of the container, or its `max-height`.
-    let limit = inner_h.or_else(|| LayoutCx::height_of(style, style.max_height, cb.height, &dims).map(|v| v.max(0.0)));
+    let limit = inner_h.or_else(|| LayoutCx::height_of(style, &style.max_height, cb.height, &dims).map(|v| v.max(0.0)));
 
     // The strip. A box with `column-span: all` in it only records its place.
     let outer = cx.spanners.replace(Vec::new());

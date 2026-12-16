@@ -166,11 +166,11 @@ pub fn mix(a: &ShapeValue<LP>, b: &ShapeValue<LP>, t: f32, lp: &dyn Fn(&LP, &LP)
     // The lengths of `b` in the order of `Form::map`. The structure of `a` with those lengths must be `b`.
     let mut lengths = Vec::new();
     b.form.map(&mut |l| {
-        lengths.push(*l);
+        lengths.push(l.clone());
         Some(())
     });
     let mut from = lengths.iter();
-    let same = a.form.map(&mut |_| from.next().copied())?;
+    let same = a.form.map(&mut |_| from.next().cloned())?;
     if from.next().is_some() {
         return None;
     }

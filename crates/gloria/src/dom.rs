@@ -903,7 +903,7 @@ impl Node {
             NodeData::Fragment(None) => 0,
         };
         // Many nodes can have the same computed style: each node counts its part.
-        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.group_bytes()) / Rc::strong_count(s));
+        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.length_bytes() + s.group_bytes()) / Rc::strong_count(s));
         let styles = style(&self.style) + self.pseudo_styles.as_ref().map_or(0, |p| std::mem::size_of::<PseudoStyles>() + BLOCK + p.iter().map(style).sum::<usize>());
         let js = self.js.as_ref().map_or(0, |js| {
             std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + (js.slots.capacity() + js.attrs.capacity()) * 8

@@ -316,7 +316,7 @@ fn identifier(name: &str) -> String {
 impl Item {
     fn text(&self) -> String {
         match self {
-            Item::Length(l) => lp(*l),
+            Item::Length(l) => lp(l),
             Item::Num(v, unit) => match unit {
                 Unit::None => number(*v),
                 Unit::Percent => format!("{}%", number((f64::from(*v) * 1.0e6).round() as f32 / 1.0e4)),

@@ -622,7 +622,7 @@ properties! {
     TextWrapStyle, "text-wrap-style", text_wrap_style, true, kw!(TextWrapStyle);
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;
     WordSpacing, "word-spacing", word_spacing, true, Syn::Spacing;
-    TextIndent, "text-indent", text_indent, true, Syn::Indent;
+    TextIndent, "text-indent", inherited.text.indent, true, Syn::Indent;
     TabSize, "tab-size", inherited.text.tab_size, true, Syn::TabSize;
     TextAlignLast, "text-align-last", inherited.text.text_align_last, true, kw!(TextAlignLast);
     TextJustify, "text-justify", inherited.text.text_justify, true, kw!(TextJustify);

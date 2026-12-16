@@ -6,18 +6,17 @@
 //! The parser calculates nothing: the specified value needs the units. `Calc::text` simplifies the tree.
 //!
 //! A computed length is `LP`. It can hold a linear function of the percentage base, one lower and one upper limit, or
-//! one step. Each other function of the base is a formula: a tree in a table of the thread (`Formulas`).
+//! one step. Each other function of the base is a formula: a tree that the length owns (`Formula`).
 
 use super::values::{Cq, Ctx, Len, LP, PR};
 use cssparser::{Parser, Token};
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// The step of `round()`, `mod()`, and `rem()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    Nearest = 1,
+    Nearest,
     Up,
     Down,
     ToZero,
@@ -26,10 +25,6 @@ pub enum Step {
 }
 
 impl Step {
-    pub fn from_code(code: u32) -> Option<Step> {
-        [Step::Nearest, Step::Up, Step::Down, Step::ToZero, Step::Mod, Step::Rem].into_iter().find(|s| *s as u32 == code)
-    }
-
     /// The start of the text of the function, up to its first calculation.
     pub fn text(self) -> &'static str {
         match self {
@@ -900,6 +895,16 @@ impl Node {
         }
     }
 
+    /// The number of levels.
+    fn depth(&self) -> usize {
+        1 + match self {
+            Node::Leaf(..) | Node::Size => 0,
+            Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().map(Node::depth).max().unwrap_or(0),
+            Node::Negate(a) | Node::Invert(a) => a.depth(),
+            Node::Anchor(a) => a.fallback.as_ref().map_or(0, Node::depth),
+        }
+    }
+
     /// The same calculation with only pixels, percentages, and numbers. `scale` multiplies each length.
     fn resolved(&self, ctx: &Ctx, scale: f64) -> Node {
         let all = |items: &[Node]| items.iter().map(|i| i.resolved(ctx, scale)).collect();
@@ -1179,147 +1184,104 @@ fn finite(v: f64, most: f64) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(-most, most) as f32 }
 }
 
-/// The largest number of parts of a formula, and of all formulas in the table of a thread.
+/// The largest number of parts of a formula.
 const FORMULA_PARTS: usize = 256;
-const TABLE_PARTS: usize = 1 << 16;
 
-/// A formula in the table.
-struct Formula {
-    node: Rc<Node>,
-    key: Rc<str>,
+/// The largest number of levels of a formula. Each function that reads a formula calls itself for each level, and it can
+/// run when the stack has only its reserve.
+const FORMULA_DEPTH: usize = 48;
+
+/// True for a calculation that a formula can have.
+fn fits(node: &Node) -> bool {
+    node.count() <= FORMULA_PARTS && node.depth() <= FORMULA_DEPTH
+}
+
+/// A function of the percentage base that `LP` cannot hold in its numbers. Each length owns its formula: there is no
+/// table that the documents share.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Formula {
+    node: Node,
     parts: usize,
-    /// The number of the last use.
-    used: u64,
+    /// The formula has `anchor()` or `anchor-size()`.
+    anchor: bool,
 }
 
-/// The formulas of a thread. An `LP` has the id of its formula. Two formulas with one text have one id. A full table
-/// removes the formula with the oldest use, and a length without its formula is zero.
-#[derive(Default)]
-struct Formulas {
-    list: HashMap<u32, Formula>,
-    ids: HashMap<Rc<str>, u32>,
-    parts: usize,
-    next: u32,
-    uses: u64,
-}
-
-thread_local! {
-    static FORMULAS: RefCell<Formulas> = RefCell::default();
-}
-
-impl Formulas {
-    fn add(&mut self, node: Node) -> Option<u32> {
-        let parts = node.count();
-        if parts > FORMULA_PARTS {
-            return None;
-        }
-        self.uses += 1;
-        let key: Rc<str> = format!("{node:?}").into();
-        if let Some(id) = self.ids.get(&key) {
-            if let Some(f) = self.list.get_mut(id) {
-                f.used = self.uses;
-            }
-            return Some(*id);
-        }
-        while self.parts + parts > TABLE_PARTS {
-            let old = self.list.iter().min_by_key(|f| f.1.used).map(|f| *f.0)?;
-            let old = self.list.remove(&old)?;
-            self.ids.remove(&old.key);
-            self.parts -= old.parts;
-        }
-        let id = self.next;
-        self.next = (id + 1) & LP::MAX_FORMULA;
-        // After a full turn of the ids, the oldest formula with the same id goes away.
-        if let Some(old) = self.list.remove(&id) {
-            self.ids.remove(&old.key);
-            self.parts -= old.parts;
-        }
-        self.parts += parts;
-        self.ids.insert(key.clone(), id);
-        self.list.insert(id, Formula { node: Rc::new(node), key, parts, used: self.uses });
-        Some(id)
-    }
-
-    fn get(&mut self, id: u32) -> Option<Rc<Node>> {
-        self.uses += 1;
-        let f = self.list.get_mut(&id)?;
-        f.used = self.uses;
-        Some(f.node.clone())
-    }
-}
-
-/// The length with a formula.
+/// The length with a formula. `None`: the formula has too many parts or too many levels.
 fn formula(node: Node) -> Option<LP> {
+    let parts = node.count();
     let anchor = node.has_anchor();
-    let id = FORMULAS.with_borrow_mut(|f| f.add(node))?;
-    Some(LP { hi: if anchor { f32::NEG_INFINITY } else { f32::INFINITY }, ..LP::formula(id) })
+    fits(&node).then(|| LP::formula(Formula { node, parts, anchor }))
 }
 
-fn formula_node(id: u32) -> Option<Rc<Node>> {
-    FORMULAS.with_borrow_mut(|f| f.get(id))
+impl Formula {
+    /// The value in pixels.
+    pub(super) fn at(&self, base: f32) -> f32 {
+        finite(self.node.at(f64::from(base)), MAX_LENGTH)
+    }
+
+    pub(super) fn text(&self) -> String {
+        function_text(&self.node)
+    }
+
+    /// The length with each length of the formula multiplied by a factor.
+    pub(super) fn scaled(&self, factor: f32) -> LP {
+        formula(self.node.resolved(&Ctx::new(16.0, 16.0, 0.0, 0.0), f64::from(factor))).unwrap_or(LP::ZERO_PERCENT)
+    }
+
+    /// An estimate of the bytes outside of the formula itself.
+    pub(super) fn bytes(&self) -> usize {
+        let part = std::mem::size_of::<Node>() + std::mem::size_of::<usize>() + if self.anchor { std::mem::size_of::<AnchorFn>() } else { 0 };
+        self.parts * part
+    }
 }
 
-/// The value of a formula in pixels.
-pub(super) fn formula_at(id: u32, base: f32) -> f32 {
-    formula_node(id).map_or(0.0, |n| finite(n.at(f64::from(base)), MAX_LENGTH))
-}
-
-/// The text of a formula.
-pub(super) fn formula_text(id: u32) -> String {
-    formula_node(id).map_or_else(|| "0px".to_string(), |n| function_text(&n))
-}
-
-/// A formula with each length multiplied by a factor.
-pub(crate) fn scale_formula(id: u32, factor: f32) -> LP {
-    let node = formula_node(id).map(|n| n.resolved(&Ctx::new(16.0, 16.0, 0.0, 0.0), f64::from(factor)));
-    node.and_then(formula).unwrap_or(LP::ZERO_PERCENT)
-}
-
-/// `a * x + b * y`, for two lengths that have limits, steps, or formulas.
+/// `a * x + b * y`, for two lengths that have limits, steps, or formulas. `None`: the formula of the result has too many
+/// parts. A transition that starts again and again makes such a formula.
 pub(crate) fn combine(a: &LP, x: f32, b: &LP, y: f32) -> Option<LP> {
-    let part = |l: &LP, n: f32| Some(Node::Product(vec![l.node()?, Node::Leaf(f64::from(n), &NUMBER)]));
-    let node = match (part(a, x)?, part(b, y)?) {
+    let part = |l: &LP, n: f32| Node::Product(vec![l.node(), Node::Leaf(f64::from(n), &NUMBER)]);
+    let node = match (part(a, x), part(b, y)) {
         (a, _) if y == 0.0 || *b == LP::ZERO => a,
         (_, b) if x == 0.0 || *a == LP::ZERO => b,
         (a, b) => Node::Sum(vec![a, b]),
     };
     let calc = Calc { node: node.simplify(), non_negative: false };
-    Some(calc.length(&Ctx::new(16.0, 16.0, 0.0, 0.0), 0.0))
+    calc.checked_length(&Ctx::new(16.0, 16.0, 0.0, 0.0), 0.0)
 }
 
 impl LP {
     /// True for a length with `anchor()` or `anchor-size()`.
     pub fn has_anchor(&self) -> bool {
-        self.hi == f32::NEG_INFINITY && self.formula_id().is_some()
+        self.as_formula().is_some_and(|f| f.anchor)
     }
 
     /// The length with a number of pixels in the place of each anchor function. `None`: a function has no anchor and no
     /// fallback.
     pub fn place_anchors(&self, find: &mut dyn FnMut(&AnchorFn) -> Option<f32>) -> Option<LP> {
-        let node = formula_node(self.formula_id()?)?.place_anchors(find)?;
+        let node = self.as_formula()?.node.place_anchors(find)?;
         Some(Calc { node: node.simplify(), non_negative: false }.length(&Ctx::new(16.0, 16.0, 0.0, 0.0), 0.0))
     }
 
-    /// The calculation of the length. `None`: the formula is not in the table.
-    fn node(&self) -> Option<Node> {
-        if let Some(id) = self.formula_id() {
-            return formula_node(id).map(|n| (*n).clone());
+    /// The calculation of the length.
+    fn node(&self) -> Node {
+        if let Some(f) = self.as_formula() {
+            return f.node.clone();
         }
         let px = |v: f32| Node::Leaf(f64::from(v), &PX);
         let linear = match (self.has_percent(), self.px) {
-            (false, v) => return Some(px(v)),
+            (false, v) => return px(v),
             (true, 0.0) => Node::Leaf(f64::from(self.percent), &PERCENT),
             (true, v) => Node::Sum(vec![Node::Leaf(f64::from(self.percent), &PERCENT), px(v)]),
         };
         if let Some((step, by)) = self.step() {
-            return Some(Node::Call(Fun::Step(step), vec![linear, px(by)]));
+            return Node::Call(Fun::Step(step), vec![linear, px(by)]);
         }
-        Some(match (self.lo.is_finite(), self.hi.is_finite()) {
+        let (lo, hi) = self.limits();
+        match (lo.is_finite(), hi.is_finite()) {
             (false, false) => linear,
-            (true, false) => Node::Call(Fun::Max, vec![linear, px(self.lo)]),
-            (false, true) => Node::Call(Fun::Min, vec![linear, px(self.hi)]),
-            (true, true) => Node::Call(Fun::Clamp, vec![px(self.lo), linear, px(self.hi)]),
-        })
+            (true, false) => Node::Call(Fun::Max, vec![linear, px(lo)]),
+            (false, true) => Node::Call(Fun::Min, vec![linear, px(hi)]),
+            (true, true) => Node::Call(Fun::Clamp, vec![px(lo), linear, px(hi)]),
+        }
     }
 }
 
@@ -1348,7 +1310,7 @@ impl Calc {
         if node.has_percent() {
             // The form of a value does not depend on the element, if no unit is zero.
             let value = node.value(&Ctx { lh: 18.0, rlh: 19.0, cqw: 1100.0, cqh: 900.0, ..Ctx::new(16.0, 17.0, 1700.0, 1300.0) }, 0.0);
-            if value.is_none() && (kind != Kind::Length || node.count() > FORMULA_PARTS) {
+            if value.is_none() && (kind != Kind::Length || !fits(&node)) {
                 return Err(());
             }
         }
@@ -1396,20 +1358,26 @@ impl Calc {
 
     /// The length with the keyword `size` as `size` pixels.
     pub fn length(&self, ctx: &Ctx, size: f32) -> LP {
+        // The parser rejects a formula with too many parts.
+        self.checked_length(ctx, size).unwrap_or(LP::ZERO_PERCENT)
+    }
+
+    /// The same, or `None` if the formula has too many parts.
+    fn checked_length(&self, ctx: &Ctx, size: f32) -> Option<LP> {
         let Some(val) = self.node.value(ctx, f64::from(size)) else {
-            return formula(self.node.resolved(ctx, 1.0).simplify()).unwrap_or(LP::ZERO_PERCENT);
+            return formula(self.node.resolved(ctx, 1.0).simplify());
         };
         let px = finite(val.v, MAX_LENGTH);
         if !val.based {
-            return LP::px(if self.non_negative { px.max(0.0) } else { px });
+            return Some(LP::px(if self.non_negative { px.max(0.0) } else { px }));
         }
         let percent = finite(val.percent, f64::from(f32::MAX));
-        let lp = if percent == 0.0 { LP { px, ..LP::ZERO_PERCENT } } else { LP::new(px, percent) };
-        match val.limit {
+        let lp = LP::based(px, percent);
+        Some(match val.limit {
             Limit::None => lp,
             Limit::Range(lo, hi) => lp.limited(lo as f32, hi as f32),
             Limit::Step(step, by) => lp.stepped(step, by as f32),
-        }
+        })
     }
 }
 

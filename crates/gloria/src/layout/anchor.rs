@@ -886,7 +886,7 @@ impl<'a> LayoutCx<'a> {
                 if let Some(axis) = order.axis(Mode::of(base.writing_mode)) {
                     let room = |c: &Choice| {
                         let size = if axis == 0 { c.cell.width } else { c.cell.height };
-                        let insets = if axis == 0 { [c.style.left, c.style.right] } else { [c.style.top, c.style.bottom] };
+                        let insets = if axis == 0 { [&c.style.left, &c.style.right] } else { [&c.style.top, &c.style.bottom] };
                         insets.iter().fold(size, |s, i| s - i.resolve(Some(size)).unwrap_or(0.0))
                     };
                     options.sort_by(|a, b| room(&b.1).total_cmp(&room(&a.1)));

@@ -26,7 +26,7 @@ struct Grid<'a> {
     groups: Vec<&'a LayoutBox>,
     captions: Vec<&'a LayoutBox>,
     /// The `width` of each column from the `col` elements.
-    col_styles: Vec<Size>,
+    col_styles: Vec<&'a Size>,
     ncols: usize,
 }
 
@@ -41,19 +41,19 @@ fn build_grid(table: &LayoutBox) -> Grid<'_> {
             BoxKind::Caption => grid.captions.push(c),
             BoxKind::Column => {
                 for _ in 0..c.span.0 {
-                    grid.col_styles.push(c.style.width);
+                    grid.col_styles.push(&c.style.width);
                 }
             }
             BoxKind::ColumnGroup => {
                 if c.children.iter().any(|k| k.kind == BoxKind::Column) {
                     for k in c.children.iter().filter(|k| k.kind == BoxKind::Column) {
                         for _ in 0..k.span.0 {
-                            grid.col_styles.push(k.style.width);
+                            grid.col_styles.push(&k.style.width);
                         }
                     }
                 } else {
                     for _ in 0..c.span.0 {
-                        grid.col_styles.push(c.style.width);
+                        grid.col_styles.push(&c.style.width);
                     }
                 }
             }
@@ -170,7 +170,7 @@ fn measure_columns<'a>(cx: &mut LayoutCx<'a>, grid: &Grid<'a>, h_spacing: f32) -
         if let Size::Lp(lp) = w {
             if lp.has_percent() {
                 // A column with a formula of the width is an `auto` column.
-                cols.percent[i] = lp.formula_id().is_none().then_some(lp.percent);
+                cols.percent[i] = lp.as_formula().is_none().then_some(lp.percent);
             } else {
                 cols.min[i] = lp.px;
                 cols.max[i] = lp.px;
@@ -183,9 +183,9 @@ fn measure_columns<'a>(cx: &mut LayoutCx<'a>, grid: &Grid<'a>, h_spacing: f32) -
             let (min, max) = cx.outer_intrinsic(cell.b);
             cols.min[cell.col] = cols.min[cell.col].max(min);
             cols.max[cell.col] = cols.max[cell.col].max(max);
-            if let Size::Lp(lp) = cell.b.style.width {
+            if let Size::Lp(lp) = &cell.b.style.width {
                 if lp.has_percent() {
-                    if lp.formula_id().is_none() {
+                    if lp.as_formula().is_none() {
                         cols.percent[cell.col] = Some(cols.percent[cell.col].unwrap_or(0.0).max(lp.percent));
                     }
                 } else {
@@ -305,7 +305,7 @@ fn fixed_widths(grid: &Grid, available: f32, h_spacing: f32) -> Vec<f32> {
     }
     if let Some(row) = grid.rows.first() {
         for cell in &row.cells {
-            if let Size::Lp(lp) = cell.b.style.width {
+            if let Size::Lp(lp) = &cell.b.style.width {
                 let dims_extra = if cell.b.style.box_sizing == BoxSizing::ContentBox {
                     cell.b.style.border_widths().horizontal() + cell.b.style.padding(available).horizontal()
                 } else {

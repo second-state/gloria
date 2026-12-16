@@ -547,8 +547,8 @@ impl AxisGeom {
     /// of the subgrid take space from the tracks at its edges: an area ends at the content box. If the subgrid
     /// has its own gap, each side of a track that has a gutter moves by one half of the difference between the
     /// gap of the tracks and the gap of the subgrid (Level 2, section 9.2).
-    fn of_subgrid(sa: &SubAxis, own_gap: LP, size: f32) -> AxisGeom {
-        let gap = if own_gap.is_normal() { sa.gap } else { own_gap.resolve(size) };
+    fn of_subgrid(sa: &SubAxis, own_gap: &LP, size: f32) -> AxisGeom {
+        let gap = if own_gap.is_normal() { sa.gap } else { own_gap.resolve_positive(size) };
         let half = (sa.track_gap - gap) / 2.0;
         let last = sa.tracks.len().saturating_sub(1);
         let pos = sa
@@ -630,7 +630,7 @@ impl Map {
     }
 
     /// The map of a subgrid that covers `span`. `before` and `after` are its margin, border, and padding.
-    fn child(&self, span: (usize, usize), before: f32, after: f32, own_gap: LP) -> Map {
+    fn child(&self, span: (usize, usize), before: f32, after: f32, own_gap: &LP) -> Map {
         let (start, end) = self.extras(span);
         Map {
             base: self.base + span.0,
@@ -638,7 +638,7 @@ impl Map {
             edge: [start + before, end + after],
             track_gap: self.track_gap,
             // A percentage needs the size of the subgrid, which is not known here: it is zero.
-            gap: if own_gap.is_normal() { self.gap } else { own_gap.resolve(0.0) },
+            gap: if own_gap.is_normal() { self.gap } else { own_gap.resolve_positive(0.0) },
         }
     }
 }
@@ -1198,20 +1198,20 @@ fn column_span<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, tracks: &[Track], (st
             }
         }
     };
-    let definite = |v: Size| match v {
+    let definite = |v: &Size| match v {
         Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(s, lp.px.max(0.0), dims.bp_h()) + mbp),
         _ => None,
     };
-    let mut minimum = if definite(s.width).is_some() {
+    let mut minimum = if definite(&s.width).is_some() {
         min_content
-    } else if let Some(m) = definite(s.min_width) {
+    } else if let Some(m) = definite(&s.min_width) {
         m
     } else if s.min_width.needs_base() || s.scrolls() || !has_content_minimum(tracks, start, end) {
         mbp
     } else {
         min_content
     };
-    if let (Size::Auto, Some(limit)) = (s.min_width, fixed_max(tracks, start, end)) {
+    if let (Size::Auto, Some(limit)) = (&s.min_width, fixed_max(tracks, start, end)) {
         minimum = minimum.min(limit.max(mbp));
     }
     Span { start, end, minimum, min_content, max_content }
@@ -1236,14 +1236,14 @@ fn column_spans<'a>(cx: &mut LayoutCx<'a>, grid: &Grid<'a>, tracks: &[Track], ma
             continue;
         }
         let inner = place(item.b, [None, None], [0.0, 0.0], &child_info(grid, item, [None, None]));
-        column_spans(cx, &inner, tracks, map.child(item.span[COL], left, right, style.column_gap), out);
+        column_spans(cx, &inner, tracks, map.child(item.span[COL], left, right, &style.column_gap), out);
     }
 }
 
 /// The columns that a grid sizes: the tracks with their positions in a content box of the width `content_w`.
 fn own_columns<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, content_w: f32) -> AxisGeom {
     let style = &b.style;
-    let gap = style.column_gap.resolve(content_w);
+    let gap = style.column_gap.resolve_positive(content_w);
     let (distribution, stretch) = distribution_of_columns(style.justify_content);
     let defs = grid.defs(style, COL);
     let mut cols = make_tracks(&defs, &grid.collapsed[COL], Some(content_w), gap);
@@ -1256,7 +1256,7 @@ fn own_columns<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, con
 /// The columns of a grid: the columns of the parent for a subgrid, or the columns that the grid sizes.
 fn columns<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, content_w: f32, sub: &SubInfo) -> AxisGeom {
     match &sub[COL] {
-        Some(sa) => AxisGeom::of_subgrid(sa, b.style.column_gap, content_w),
+        Some(sa) => AxisGeom::of_subgrid(sa, &b.style.column_gap, content_w),
         None => own_columns(cx, b, grid, content_w),
     }
 }
@@ -1280,7 +1280,7 @@ fn set_area_heights<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, grid: 
     let mut any = false;
     for item in grid.items.iter_mut().filter(|i| i.sub == [false, false]) {
         let s = &item.b.style;
-        let percent = [s.height, s.min_height, s.max_height].iter().any(Size::needs_base);
+        let percent = [&s.height, &s.min_height, &s.max_height].into_iter().any(Size::needs_base);
         let ratio = cx.ratio(item.b).is_some();
         let stretches = s.height.is_auto()
             && !s.margin_top.is_auto()
@@ -1322,10 +1322,10 @@ fn row_spans<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, cols:
         }
         let info = child_info(grid, item, [Some((cols, ax + dims.margin.left + dims.content_x())), None]);
         let content_w = item_width(cx, &b.style, item, Cb { width: aw, height: None }, &dims);
-        let mut inner = place(child, [Some(content_w), None], [style.column_gap.resolve(content_w), 0.0], &info);
+        let mut inner = place(child, [Some(content_w), None], [style.column_gap.resolve_positive(content_w), 0.0], &info);
         let inner_cols = columns(cx, child, &inner, content_w, &info);
         first_layouts(cx, child, &mut inner, &inner_cols);
-        row_spans(cx, child, &inner, &inner_cols, tracks, map.child(item.span[ROW], top, bottom, style.row_gap), out);
+        row_spans(cx, child, &inner, &inner_cols, tracks, map.child(item.span[ROW], top, bottom, &style.row_gap), out);
     }
 }
 
@@ -1335,20 +1335,20 @@ fn row_span(item: &Item, tracks: &[Track], (start, end): (usize, usize)) -> Span
     let dims = &item.dims;
     let mbp = dims.bp_v() + dims.margin.vertical();
     let height = item.frag.as_ref().map_or(0.0, |f| f.rect.height) + dims.margin.vertical() + item.shim;
-    let definite = |v: Size| match v {
+    let definite = |v: &Size| match v {
         Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(s, lp.px.max(0.0), dims.bp_v()) + mbp),
         _ => None,
     };
-    let mut minimum = if definite(s.height).is_some() {
+    let mut minimum = if definite(&s.height).is_some() {
         height
-    } else if let Some(m) = definite(s.min_height) {
+    } else if let Some(m) = definite(&s.min_height) {
         m
     } else if s.min_height.needs_base() || s.scrolls() || !has_content_minimum(tracks, start, end) {
         mbp
     } else {
         height
     };
-    if let (Size::Auto, Some(limit)) = (s.min_height, fixed_max(tracks, start, end)) {
+    if let (Size::Auto, Some(limit)) = (&s.min_height, fixed_max(tracks, start, end)) {
         minimum = minimum.min(limit.max(mbp));
     }
     Span { start, end, minimum, min_content: height, max_content: height }
@@ -1404,7 +1404,7 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
         // The second layout is necessary only if the height of the area changes the result.
         let same = forced.is_none_or(|h| (frag.rect.height - dims.bp_v() - h).abs() < 0.01);
         let same = same && (frag.rect.width - dims.bp_h() - width).abs() < 0.01;
-        if same && ![s.height, s.min_height, s.max_height].iter().any(Size::needs_base) && !(forced.is_some() && cx.reads_height(b)) {
+        if same && ![&s.height, &s.min_height, &s.max_height].into_iter().any(Size::needs_base) && !(forced.is_some() && cx.reads_height(b)) {
             return;
         }
     }
@@ -1443,7 +1443,7 @@ fn distribution_of_rows(v: AlignContent) -> (Distribution, bool) {
 pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
     let style = &b.style;
     // A gap with a percentage of an unknown width is zero.
-    let gap = style.column_gap.resolve(0.0);
+    let gap = style.column_gap.resolve_positive(0.0);
     let grid = place(b, [None, None], [gap, 0.0], &SubInfo::default());
     let defs = grid.defs(style, COL);
     let mut run = |avail: Avail| {
@@ -1460,11 +1460,11 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
 
 /// The limits of the content-box height of a grid whose height the caller did not decide.
 fn height_limits(style: &ComputedStyle, cb: Cb, height: BoxHeight, dims: &Dims) -> (Option<f32>, Option<f32>) {
-    let limit = |v: Size| match height.value() {
+    let limit = |v: &Size| match height.value() {
         Some(_) => None,
         None => LayoutCx::height_of(style, v, cb.height, dims),
     };
-    (limit(style.min_height), limit(style.max_height))
+    (limit(&style.min_height), limit(&style.max_height))
 }
 
 /// The rows that a grid sizes, and the content-box height of the grid. Each item gets its fragment at the width of
@@ -1474,7 +1474,7 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
     let dims = cx.dims(style, cb.width);
     let definite_h = cx.known_height(style, height, cb.height, &dims);
     let (min_h, max_h) = height_limits(style, cb, height, &dims);
-    let row_gap = style.row_gap.resolve(height.base(definite_h).unwrap_or(0.0));
+    let row_gap = style.row_gap.resolve_positive(height.base(definite_h).unwrap_or(0.0));
     // Each item gets its fragment at the width of its columns. The height of the fragment sizes the rows.
     first_layouts(cx, b, grid, cols);
     // The items of one row with `baseline` alignment move down to the baseline that is the lowest.
@@ -1526,7 +1526,7 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
     let mut row_gap = row_gap;
     let content_h = definite_h.unwrap_or_else(|| cx.content_height(b, height, total(&rows), cb.height, &dims));
     if height.base(definite_h).is_none() && percent {
-        row_gap = style.row_gap.resolve(content_h);
+        row_gap = style.row_gap.resolve_positive(content_h);
         rows = make_tracks(&row_defs, &grid.collapsed[ROW], Some(content_h), row_gap);
         size_tracks(&mut rows, &spans, Avail::Definite(content_h), row_stretch);
     }
@@ -1545,8 +1545,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     }
     let definite_h = cx.known_height(style, height, cb.height, &dims);
     let max_h = height_limits(style, cb, height, &dims).1;
-    let col_gap = style.column_gap.resolve(content_w);
-    let row_gap = style.row_gap.resolve(height.base(definite_h).unwrap_or(0.0));
+    let col_gap = style.column_gap.resolve_positive(content_w);
+    let row_gap = style.row_gap.resolve_positive(height.base(definite_h).unwrap_or(0.0));
     let mut grid = place(b, [Some(content_w), definite_h.or(max_h)], [col_gap, row_gap], &sub);
 
     // The columns.
@@ -1555,7 +1555,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let (rows, content_h) = if let Some(sa) = &sub[ROW] {
         // The rows of the parent. The parent gave the height.
         let content_h = height.value().unwrap_or_else(|| sa.tracks.last().map_or(0.0, |t| (t.0 + t.1).max(0.0)));
-        let rows = AxisGeom::of_subgrid(sa, style.row_gap, content_h);
+        let rows = AxisGeom::of_subgrid(sa, &style.row_gap, content_h);
         (rows, content_h)
     } else {
         let mut result = own_rows(cx, b, &mut grid, &cols, cb, height);

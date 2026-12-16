@@ -230,8 +230,8 @@ impl Areas {
 
 /// The distances of `scroll-padding` for a scrollport: top, right, bottom, left.
 pub(crate) fn padding(style: &ComputedStyle, width: f32, height: f32) -> [f32; 4] {
-    let of = |s: Size, base: f32| if let Size::Lp(l) = s { l.resolve(base) } else { 0.0 };
-    [of(style.scroll_padding_top, height), of(style.scroll_padding_right, width), of(style.scroll_padding_bottom, height), of(style.scroll_padding_left, width)]
+    let of = |s: &Size, base: f32| if let Size::Lp(l) = s { l.resolve_positive(base) } else { 0.0 };
+    [of(&style.scroll_padding_top, height), of(&style.scroll_padding_right, width), of(&style.scroll_padding_bottom, height), of(&style.scroll_padding_left, width)]
 }
 
 /// A rectangle with `scroll-margin` around it.

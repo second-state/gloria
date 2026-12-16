@@ -1762,10 +1762,10 @@ impl<'a> Cx<'a> {
                 style.text_decoration_color = from.text_decoration_color.clone();
             }
             if !names(Prop::TextDecorationThickness, "text-decoration") {
-                style.text_decoration_thickness = from.text_decoration_thickness;
+                style.text_decoration_thickness = from.text_decoration_thickness.clone();
             }
             if !names(Prop::TextUnderlineOffset, "text-underline-offset") {
-                style.inherited.text.underline_offset = from.inherited.text.underline_offset;
+                style.inherited.text.underline_offset = from.inherited.text.underline_offset.clone();
             }
         }
         style.opacity = 1.0;

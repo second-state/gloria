@@ -1,7 +1,8 @@
 //! CSS values: lengths, percentages, `calc()`, and colors.
 
-use super::math::{is_math, Calc, Kind, Percent, Step};
+use super::math::{is_math, Calc, Formula, Kind, Percent, Step};
 use cssparser::{Parser, Token};
+use std::rc::Rc;
 
 pub use super::math::{dimension, AnchorUse};
 
@@ -9,24 +10,35 @@ pub use super::math::{dimension, AnchorUse};
 pub type PR<T> = Result<T, ()>;
 
 /// A computed length with a percentage part: `px + percent * base`. `percent` is a fraction (50% is 0.5).
-/// `lo` and `hi` are limits in pixels. They hold a `min()`, a `max()`, or a `clamp()` that compares a percentage
-/// with lengths: `min(100%, 600px)` is 100% with `hi` 600. If `lo` is NaN, the length has a step: the low bits of
-/// `lo` are the code of the `Step`, and `hi` is the size of the step in pixels (`round(down, 100%, 1px)`). Each other
-/// function of the base is a formula: the code is 7, and the bits after it are the id of the formula (`math`).
-#[derive(Clone, Copy, Debug)]
+/// A `min()`, a `max()`, or a `clamp()` of a percentage and lengths has limits (`min(100%, 600px)`), a `round()` has a
+/// step, and each other function of the base is a formula (`math::Formula`). These parts are in `more`. The length owns
+/// them, so no other style and no other document can change or remove them, and most lengths have none.
+#[derive(Clone, Debug)]
 pub struct LP {
     pub px: f32,
     pub percent: f32,
-    pub lo: f32,
-    pub hi: f32,
+    more: Option<Rc<More>>,
+}
+
+/// The part of a length that two numbers cannot hold.
+#[derive(Debug, PartialEq)]
+enum More {
+    /// The limits in pixels.
+    Range(f32, f32),
+    /// The function and the size of its step in pixels.
+    Step(Step, f32),
+    Formula(Formula),
 }
 
 /// `0px` and `0%` are different values: a percentage of an unknown size is `auto`.
 impl PartialEq for LP {
     fn eq(&self, other: &LP) -> bool {
-        (self.px, self.percent, self.hi) == (other.px, other.percent, other.hi)
-            && (self.lo == other.lo || self.lo.to_bits() == other.lo.to_bits())
-            && self.has_percent() == other.has_percent()
+        let same = match (&self.more, &other.more) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        (self.px, self.percent) == (other.px, other.percent) && same && self.has_percent() == other.has_percent() && self.is_normal() == other.is_normal()
     }
 }
 
@@ -44,19 +56,19 @@ pub(crate) fn limit_px(v: f32) -> f32 {
 
 impl LP {
     pub const ZERO: LP = LP::new(0.0, 0.0);
-    /// The value `normal` of `row-gap` and `column-gap`: a length of zero that `is_normal` knows. Its lower
-    /// limit is zero, which no other length without a percentage has (see `limited`).
-    pub const NORMAL: LP = LP { px: 0.0, percent: 0.0, lo: 0.0, hi: f32::INFINITY };
+    /// The value `normal` of `row-gap` and `column-gap`: a length of zero that `is_normal` knows. The sign of the zero
+    /// shows it: no other length has this number (see `new`).
+    pub const NORMAL: LP = LP { px: -0.0, percent: 0.0, more: None };
     /// `0%`. The sign of the percentage shows that the zero is a percentage.
-    pub const ZERO_PERCENT: LP = LP { px: 0.0, percent: -0.0, lo: f32::NEG_INFINITY, hi: f32::INFINITY };
+    pub const ZERO_PERCENT: LP = LP { px: 0.0, percent: -0.0, more: None };
     /// True for the value `normal` of a gap.
     pub fn is_normal(&self) -> bool {
-        *self == LP::NORMAL
+        self.px == 0.0 && self.px.is_sign_negative() && !self.has_percent()
     }
     pub const fn new(px: f32, percent: f32) -> LP {
         // `calc(-1 * 10px)` gives a percentage of -0 here: it is not a percentage.
         let percent = if percent == 0.0 { 0.0 } else { percent };
-        LP { px, percent, lo: f32::NEG_INFINITY, hi: f32::INFINITY }
+        LP { px: if px == 0.0 { 0.0 } else { px }, percent, more: None }
     }
     pub const fn px(px: f32) -> LP {
         LP::new(px, 0.0)
@@ -67,51 +79,64 @@ impl LP {
         }
         LP::new(0.0, percent)
     }
+    /// A length that depends on the base, also if the percentage is zero.
+    pub(super) fn based(px: f32, percent: f32) -> LP {
+        if percent == 0.0 { LP { px, ..LP::ZERO_PERCENT } } else { LP::new(px, percent) }
+    }
     pub fn resolve(&self, base: f32) -> f32 {
-        let v = self.px + self.percent * base;
+        // A length without a percentage does not read the base: 0 times an infinite base is not a number.
+        let v = if self.percent == 0.0 { self.px } else { self.px + self.percent * base };
         // A large percentage makes a length that is not finite, and the layout then has sums without a value.
         let v = if base.is_finite() { limit_px(v) } else { v };
-        if self.lo.is_nan() {
-            return self.resolve_function(v, base);
+        match &self.more {
+            None => v,
+            Some(more) => more.apply(v, base),
         }
-        v.min(self.hi).max(self.lo)
     }
-    #[cold]
-    fn resolve_function(&self, v: f32, base: f32) -> f32 {
-        if let Some(id) = self.formula_id() {
-            return super::math::formula_at(id, base);
-        }
-        let Some((step, by)) = self.step() else { return v };
-        let v = step.apply(f64::from(v), f64::from(by)) as f32;
-        if v.is_finite() { v } else { 0.0 }
+    /// The value for a property without negative lengths: a calculation with a percentage can give one.
+    pub fn resolve_positive(&self, base: f32) -> f32 {
+        self.resolve(base).max(0.0)
     }
-    /// The largest id of a formula.
-    pub(super) const MAX_FORMULA: u32 = (1 << 19) - 1;
     /// A length with a formula.
-    pub(super) fn formula(id: u32) -> LP {
-        LP { px: 0.0, percent: 1.0, lo: f32::from_bits(f32::NAN.to_bits() | id << 3 | 7), hi: f32::INFINITY }
+    pub(super) fn formula(formula: Formula) -> LP {
+        LP { px: 0.0, percent: 1.0, more: Some(Rc::new(More::Formula(formula))) }
     }
-    pub(crate) fn formula_id(&self) -> Option<u32> {
-        (self.lo.is_nan() && self.lo.to_bits() & 7 == 7).then(|| self.lo.to_bits() >> 3 & LP::MAX_FORMULA)
+    /// The formula of the length, if it has one.
+    pub(crate) fn as_formula(&self) -> Option<&Formula> {
+        match self.more.as_deref() {
+            Some(More::Formula(f)) => Some(f),
+            _ => None,
+        }
     }
     /// The length with a step: `round()`, `mod()`, or `rem()` of a percentage.
     pub fn stepped(self, step: Step, by: f32) -> LP {
-        LP { lo: f32::from_bits(f32::NAN.to_bits() | step as u32), hi: by, ..self }
+        LP { more: Some(Rc::new(More::Step(step, by))), ..self }
     }
     /// The function and the size of the step.
     pub fn step(&self) -> Option<(Step, f32)> {
-        if !self.lo.is_nan() {
-            return None;
+        match self.more.as_deref() {
+            Some(More::Step(step, by)) => Some((*step, *by)),
+            _ => None,
         }
-        Step::from_code(self.lo.to_bits() & 7).map(|s| (s, self.hi))
     }
     /// The same length with other limits. A length without a percentage has no limits: it is one number.
     pub fn limited(self, lo: f32, hi: f32) -> LP {
-        if self.percent == 0.0 && !self.lo.is_nan() {
+        if self.percent == 0.0 && !matches!(self.more.as_deref(), Some(More::Step(..) | More::Formula(_))) {
             LP::px(self.px.min(hi).max(lo))
         } else {
-            LP { lo, hi, ..self }
+            LP { more: (lo > f32::NEG_INFINITY || hi < f32::INFINITY).then(|| Rc::new(More::Range(lo, hi))), ..self }
         }
+    }
+    /// The limits in pixels. A length without limits has infinite ones.
+    pub fn limits(&self) -> (f32, f32) {
+        match self.more.as_deref() {
+            Some(More::Range(lo, hi)) => (*lo, *hi),
+            _ => (f32::NEG_INFINITY, f32::INFINITY),
+        }
+    }
+    /// True for a length that is only `px + percent * base`.
+    pub fn is_linear(&self) -> bool {
+        self.more.is_none() && !self.is_normal()
     }
     /// True for a length with a percentage, also for `0%`.
     pub fn has_percent(&self) -> bool {
@@ -123,6 +148,37 @@ impl LP {
             Some(b) => Some(self.resolve(b)),
             None if self.has_percent() => None,
             None => Some(self.px),
+        }
+    }
+    /// The length with each number of pixels multiplied by a factor.
+    pub(crate) fn scaled(&self, f: f32) -> LP {
+        let more = match self.more.as_deref() {
+            Some(More::Formula(formula)) => return formula.scaled(f),
+            Some(More::Range(lo, hi)) => Some(Rc::new(More::Range(lo * f, hi * f))),
+            Some(More::Step(step, by)) => Some(Rc::new(More::Step(*step, by * f))),
+            None => None,
+        };
+        LP { px: self.px * f, percent: self.percent, more }
+    }
+    /// The bytes of the limits, of the step, or of the formula that this length owns. Lengths that share them have one
+    /// part each (`ComputedStyle::list_bytes`).
+    pub(crate) fn bytes(&self) -> usize {
+        let Some(more) = &self.more else { return 0 };
+        let formula = if let More::Formula(f) = &**more { f.bytes() } else { 0 };
+        (std::mem::size_of::<More>() + 2 * std::mem::size_of::<usize>() + formula) / Rc::strong_count(more)
+    }
+}
+
+impl More {
+    #[cold]
+    fn apply(&self, v: f32, base: f32) -> f32 {
+        match self {
+            More::Range(lo, hi) => v.min(*hi).max(*lo),
+            More::Step(step, by) => {
+                let v = step.apply(f64::from(v), f64::from(*by)) as f32;
+                if v.is_finite() { v } else { 0.0 }
+            }
+            More::Formula(f) => f.at(base),
         }
     }
 }

@@ -320,7 +320,7 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
 
 fn size_one(s: &Size) -> String {
     match s {
-        Size::Lp(l) => lp(*l),
+        Size::Lp(l) => lp(l),
         _ => "auto".to_string(),
     }
 }
@@ -767,22 +767,22 @@ fn path_command(command: &PathCommand<LP>) -> String {
 
 fn shape_function(path: &ShapePath<LP>) -> String {
     use PathCommand as C;
-    let two = |p: &[LP; 2]| format!("{} {}", lp(p[0]), lp(p[1]));
+    let two = |p: &[LP; 2]| format!("{} {}", lp(&p[0]), lp(&p[1]));
     let by = |relative: &bool| if *relative { "by" } else { "to" };
     let commands = path.commands.iter().enumerate().map(|(i, command)| match command {
         C::Move(_, p) if i == 0 => format!("from {}", two(p)),
         C::Move(r, p) => format!("move {} {}", by(r), two(p)),
         C::Line(r, p) => format!("line {} {}", by(r), two(p)),
-        C::Horizontal(r, x) => format!("hline {} {}", by(r), lp(*x)),
-        C::Vertical(r, y) => format!("vline {} {}", by(r), lp(*y)),
+        C::Horizontal(r, x) => format!("hline {} {}", by(r), lp(x)),
+        C::Vertical(r, y) => format!("vline {} {}", by(r), lp(y)),
         C::Cubic(r, p, a, b) => format!("curve {} {} with {} / {}", by(r), two(p), two(a), two(b)),
         C::SmoothCubic(r, p, b) => format!("smooth {} {} with {}", by(r), two(p), two(b)),
         C::Quadratic(r, p, a) => format!("curve {} {} with {}", by(r), two(p), two(a)),
         C::SmoothQuadratic(r, p) => format!("smooth {} {}", by(r), two(p)),
         C::Arc { relative, to, radii, angle, large, sweep } => {
-            let mut text = format!("arc {} {} of {}", by(relative), two(to), lp(radii[0]));
+            let mut text = format!("arc {} {} of {}", by(relative), two(to), lp(&radii[0]));
             if radii[0] != radii[1] {
-                text = format!("{text} {}", lp(radii[1]));
+                text = format!("{text} {}", lp(&radii[1]));
             }
             if *sweep {
                 text.push_str(" cw");
@@ -1065,10 +1065,10 @@ fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String 
 // ---- Computed values ----
 
 /// A computed length with a percentage.
-pub fn lp(v: LP) -> String {
+pub fn lp(v: &LP) -> String {
     let px = |v: f32| format!("{}px", number((v * 1000.0).round() / 1000.0));
-    if let Some(id) = v.formula_id() {
-        return super::math::formula_text(id);
+    if let Some(f) = v.as_formula() {
+        return f.text();
     }
     if v.percent == 0.0 {
         return if v.percent.is_sign_negative() && v.px == 0.0 { "0%".to_string() } else { px(v.px) };
@@ -1082,12 +1082,13 @@ pub fn lp(v: LP) -> String {
         return format!("{}{linear}, {})", step.text(), px(by));
     }
     // The limits are those of `min()`, `max()`, and `clamp()`.
-    match (v.lo.is_finite(), v.hi.is_finite()) {
+    let (lo, hi) = v.limits();
+    match (lo.is_finite(), hi.is_finite()) {
         (false, false) if v.px == 0.0 => linear,
         (false, false) => format!("calc({linear})"),
-        (true, false) => format!("max({linear}, {})", px(v.lo)),
-        (false, true) => format!("min({linear}, {})", px(v.hi)),
-        (true, true) => format!("clamp({}, {linear}, {})", px(v.lo), px(v.hi)),
+        (true, false) => format!("max({linear}, {})", px(lo)),
+        (false, true) => format!("min({linear}, {})", px(hi)),
+        (true, true) => format!("clamp({}, {linear}, {})", px(lo), px(hi)),
     }
 }
 
@@ -1120,7 +1121,7 @@ fn kw(v: &dyn std::fmt::Debug) -> String {
 
 impl Computed<'_> {
     fn len(&self, l: &Len) -> String {
-        lp(l.to_lp(&self.ctx))
+        lp(&l.to_lp(&self.ctx))
     }
 
     fn at(&self, at: &[Len; 2]) -> String {
@@ -1217,18 +1218,18 @@ impl Computed<'_> {
 
     fn shape(&self, shape: &ShapeValue<LP>, default: ShapeBox) -> String {
         let Some(shape) = shape else { return "none".to_string() };
-        let point = |p: &[LP; 2]| format!("{} {}", lp(p[0]), lp(p[1]));
+        let point = |p: &[LP; 2]| format!("{} {}", lp(&p[0]), lp(&p[1]));
         let radius = |r: &ShapeRadius<LP>| match r {
             ShapeRadius::ClosestSide => "closest-side".to_string(),
             ShapeRadius::FarthestSide => "farthest-side".to_string(),
-            ShapeRadius::Length(l) => lp(*l),
+            ShapeRadius::Length(l) => lp(l),
         };
         let function = |name: &str, radii: &[&ShapeRadius<LP>], at: &[LP; 2]| {
             let mut parts = Vec::new();
             if radii.iter().any(|r| **r != ShapeRadius::ClosestSide) {
                 parts.extend(radii.iter().map(|r| radius(r)));
             }
-            if *at != [LP::percent(0.5); 2] {
+            if at.iter().any(|l| *l != LP::percent(0.5)) {
                 parts.push(format!("at {}", point(at)));
             }
             format!("{name}({})", parts.join(" "))
@@ -1238,16 +1239,16 @@ impl Computed<'_> {
             Form::Url(url) => format!("url({})", quoted(url)),
             Form::Inset(edges, radii) => {
                 let text = |v: [LP; 4]| {
-                    let v = v.map(lp);
+                    let v = v.map(|l| lp(&l));
                     sides(&v.each_ref().map(String::as_str))
                 };
-                let (x, y) = (text(radii.map(|r| r[0])), text(radii.map(|r| r[1])));
+                let (x, y) = (text(radii.clone().map(|r| r[0].clone())), text(radii.clone().map(|r| r[1].clone())));
                 let round = match () {
                     _ if x != y => format!(" round {x} / {y}"),
                     _ if x != "0px" => format!(" round {x}"),
                     _ => String::new(),
                 };
-                format!("inset({}{round})", text(*edges))
+                format!("inset({}{round})", text(edges.clone()))
             }
             Form::Circle(r, at) => function("circle", &[r], at),
             Form::Ellipse(x, y, at) => function("ellipse", &[x, y], at),
@@ -1313,8 +1314,8 @@ impl Computed<'_> {
         use Prop as P;
         let s = self.style;
         let seconds = |ms: &f32| format!("{}s", number(ms / 1000.0));
-        let position = |p: &[LP; 2]| format!("{} {}", lp(p[0]), lp(p[1]));
-        let tracks = |t: &[TrackSize<LP>]| t.iter().map(|t| track_text(t, &|l| lp(*l))).collect::<Vec<_>>().join(" ");
+        let position = |p: &[LP; 2]| format!("{} {}", lp(&p[0]), lp(&p[1]));
+        let tracks = |t: &[TrackSize<LP>]| t.iter().map(|t| track_text(t, &|l| lp(l))).collect::<Vec<_>>().join(" ");
         Some(match prop {
             P::BackgroundImage => list(&s.background_image, |i| self.image(i)),
             P::BackgroundPosition => list(&s.background_position, position),
@@ -1333,9 +1334,9 @@ impl Computed<'_> {
             P::MaskComposite => list(&s.mask_composite, |v| kw(v)),
             P::MaskMode => list(&s.mask_mode, |v| kw(v)),
             P::TextDecorationLine => decor_text(s.text_decoration_line),
-            P::VerticalAlign => match s.vertical_align {
+            P::VerticalAlign => match &s.vertical_align {
                 VerticalAlign::Length(l) => lp(l),
-                other => kw(&other),
+                other => kw(other),
             },
             P::TextOverflow => kw(&s.text_overflow),
             P::ScrollbarWidth => kw(&s.scrollbar_width),
@@ -1365,8 +1366,8 @@ impl Computed<'_> {
             P::Widows => s.inherited.text.widows.0.to_string(),
             P::JustifyItems => kw(&s.justify_items),
             P::JustifySelf => kw(&s.justify_self),
-            P::GridTemplateColumns => tracks_text(&s.grid_template_columns, &|l| lp(*l)),
-            P::GridTemplateRows => tracks_text(&s.grid_template_rows, &|l| lp(*l)),
+            P::GridTemplateColumns => tracks_text(&s.grid_template_columns, &|l| lp(l)),
+            P::GridTemplateRows => tracks_text(&s.grid_template_rows, &|l| lp(l)),
             P::GridTemplateAreas => areas_text(&s.grid_template_areas),
             P::GridAutoColumns => tracks(&s.grid_auto_columns),
             P::GridAutoRows => tracks(&s.grid_auto_rows),
@@ -1378,7 +1379,7 @@ impl Computed<'_> {
             P::OutlineStyle => kw(&s.outline_style),
             P::ClipPath => self.shape(&s.clip_path, ShapeBox::Border),
             P::ShapeOutside => self.shape(&s.shape_outside, ShapeBox::Margin),
-            P::ShapeMargin => lp(s.shape_margin),
+            P::ShapeMargin => lp(&s.shape_margin),
             P::Content => match &s.content {
                 Content::Normal => "normal".to_string(),
                 Content::None => "none".to_string(),
@@ -1426,7 +1427,7 @@ impl Computed<'_> {
             },
             P::CaptionSide => kw(&s.caption_side),
             P::TextDecorationStyle => kw(&s.text_decoration_style),
-            P::TextDecorationThickness => match s.text_decoration_thickness {
+            P::TextDecorationThickness => match &s.text_decoration_thickness {
                 DecorThickness::Auto => "auto".to_string(),
                 DecorThickness::FromFont => "from-font".to_string(),
                 DecorThickness::Lp(l) => lp(l),
@@ -1442,8 +1443,8 @@ impl Computed<'_> {
             P::HyphenateCharacter => s.inherited.text.hyphenate_character.0.as_ref().map_or("auto".to_string(), |t| quoted(t)),
             P::TextTransform => s.text_transform.text(),
             P::TextIndent => {
-                let i = s.text_indent;
-                format!("{}{}{}", lp(i.length), if i.hanging { " hanging" } else { "" }, if i.each_line { " each-line" } else { "" })
+                let i = &s.inherited.text.indent;
+                format!("{}{}{}", lp(&i.length), if i.hanging { " hanging" } else { "" }, if i.each_line { " each-line" } else { "" })
             }
             P::LineClamp | P::WebkitLineClamp => match if prop == P::LineClamp { s.line_clamp } else { s.webkit_line_clamp } {
                 LineClamp(0) => "none".to_string(),

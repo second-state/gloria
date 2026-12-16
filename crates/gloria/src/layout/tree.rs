@@ -528,7 +528,9 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
             cell.text_align = TextAlign::Center;
             cell.text_wrap_mode = crate::style::TextWrapMode::Nowrap;
             cell.letter_spacing = 0.0;
-            cell.text_indent = TextIndent::ZERO;
+            if cell.inherited.text.indent != TextIndent::ZERO {
+                cell.inherited.text.indent = TextIndent::ZERO;
+            }
             cell.writing_mode = WritingMode::HorizontalTb;
             // The cell gets one mark from the line (`layout::inline::emphasis`).
             if cell.inherited.text.emphasis_style != TextEmphasisStyle::None {
