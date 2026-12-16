@@ -1,0 +1,64 @@
+<!doctype html><meta charset=utf-8><!-- tests/aria.rs: the page writes one line for each case. elements.txt has the lines of Chrome. --><html><body>
+<div id=t></div><p id=a>a</p><p id=b>b</p><p id=c>c</p><section id=host></section><section id=host2></section>
+<pre id=out></pre>
+<script>
+const L=[],t=document.getElementById('t'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');
+const show=(v)=>v===undefined?'undefined':v===null?'null':v instanceof Node?(v.id||v.nodeName):Array.isArray(v)?'['+v.map(show)+']':String(v);
+const f=(name,g)=>{let v;try{v=g()}catch(e){v='!'+e.name}L.push(name+' => '+show(v))};
+const lists=['ariaControlsElements','ariaDescribedByElements','ariaDetailsElements','ariaErrorMessageElements','ariaFlowToElements','ariaLabelledByElements','ariaOwnsElements'];
+for(const k of [...lists,'ariaActiveDescendantElement'])f('member '+k,()=>{const d=Object.getOwnPropertyDescriptor(Element.prototype,k);const i=Object.getOwnPropertyDescriptor(ElementInternals.prototype,k);const one=!k.endsWith('s');
+  t[k]=one?a:[a,b];const attr=[...t.attributes].filter(x=>x.name!=='id').map(x=>x.name+'='+x.value).join();const r=show(t[k]);t[k]=null;return [!!d.set,!!i.set,attr,r,t.attributes.length,show(t[k])].join(' ')});
+f('attribute',()=>{t.setAttribute('aria-labelledby',' b  none a b ');return t.ariaLabelledByElements});
+f('tab and line',()=>{t.setAttribute('aria-labelledby','b\ta\nc a');return t.ariaLabelledByElements});
+f('empty',()=>{t.setAttribute('aria-labelledby','');return t.ariaLabelledByElements});
+f('same object',()=>{t.setAttribute('aria-labelledby','a b');const x=t.ariaLabelledByElements;return [x===t.ariaLabelledByElements,Object.isFrozen(x)].join()});
+f('same object after the same',()=>{const x=t.ariaLabelledByElements;t.setAttribute('aria-labelledby','a  b');return x===t.ariaLabelledByElements});
+f('same object after a change',()=>{const x=t.ariaLabelledByElements;b.id='bb';const y=t.ariaLabelledByElements;b.id='b';return [x===y,x===t.ariaLabelledByElements,show(y)].join()});
+f('set keeps the array',()=>{const l=[c];t.ariaLabelledByElements=l;return [t.ariaLabelledByElements===l,show(t.ariaLabelledByElements),t.getAttribute('aria-labelledby')].join()});
+f('set empty',()=>{t.ariaLabelledByElements=[];return [show(t.ariaLabelledByElements),t.getAttribute('aria-labelledby')].join()});
+f('set twice one',()=>{t.ariaLabelledByElements=[a,a];return t.ariaLabelledByElements});
+f('set undefined',()=>{t.ariaLabelledByElements=undefined;return [show(t.ariaLabelledByElements),t.hasAttribute('aria-labelledby')].join()});
+f('set a string',()=>{t.ariaLabelledByElements='a'});f('set a number',()=>{t.ariaLabelledByElements=1});f('set text nodes',()=>{t.ariaLabelledByElements=[a.firstChild]});f('set an element',()=>{t.ariaLabelledByElements=a});f('set a set',()=>{t.ariaLabelledByElements=new Set([b]);return t.ariaLabelledByElements});
+f('set null in a list',()=>{t.ariaLabelledByElements=[null]});f('after a failure',()=>t.ariaLabelledByElements);
+f('one string',()=>{t.ariaActiveDescendantElement='a'});f('one undefined',()=>{t.ariaActiveDescendantElement=a;t.ariaActiveDescendantElement=undefined;return [show(t.ariaActiveDescendantElement),t.hasAttribute('aria-activedescendant')].join()});
+f('one attribute',()=>{t.setAttribute('aria-activedescendant','a');return t.ariaActiveDescendantElement});f('one attribute with two',()=>{t.setAttribute('aria-activedescendant','a b');return t.ariaActiveDescendantElement});f('one attribute with a space',()=>{t.setAttribute('aria-activedescendant',' a');return t.ariaActiveDescendantElement});f('one empty',()=>{t.setAttribute('aria-activedescendant','');return t.ariaActiveDescendantElement});
+f('the attribute after the property',()=>{t.ariaActiveDescendantElement=a;t.setAttribute('aria-activedescendant','b');return t.ariaActiveDescendantElement});
+f('the empty attribute after the property',()=>{t.ariaActiveDescendantElement=a;t.setAttribute('aria-activedescendant','');return t.ariaActiveDescendantElement});
+f('the attribute went away and came back',()=>{t.ariaActiveDescendantElement=a;t.removeAttribute('aria-activedescendant');const x=show(t.ariaActiveDescendantElement);t.setAttribute('aria-activedescendant','');return x+show(t.ariaActiveDescendantElement)});
+f('the attribute in a namespace',()=>{t.ariaActiveDescendantElement=a;t.setAttributeNS('urn:x','aria-activedescendant','b');const x=t.ariaActiveDescendantElement;t.removeAttributeNS('urn:x','aria-activedescendant');return x});
+f('the id of the element does not matter',()=>{t.ariaActiveDescendantElement=a;a.id='z';const x=t.ariaActiveDescendantElement===a;a.id='a';return x});
+f('a removed element',()=>{t.ariaActiveDescendantElement=c;c.remove();const x=show(t.ariaActiveDescendantElement);document.body.append(c);return x+' '+show(t.ariaActiveDescendantElement)+' '+t.getAttribute('aria-activedescendant')});
+f('a removed element of a list',()=>{t.ariaOwnsElements=[a,c];c.remove();const x=show(t.ariaOwnsElements);document.body.append(c);return x+' '+show(t.ariaOwnsElements)});
+f('a detached pair',()=>{const x=document.createElement('i'),y=document.createElement('b');x.ariaActiveDescendantElement=y;const r=show(x.ariaActiveDescendantElement);x.append(y);return r+' '+show(x.ariaActiveDescendantElement)});
+f('a clone',()=>{t.ariaActiveDescendantElement=a;const x=t.cloneNode();document.body.append(x);const r=show(x.ariaActiveDescendantElement)+x.getAttribute('aria-activedescendant');x.remove();return r});
+const root=document.getElementById('host').attachShadow({mode:'open'});root.innerHTML='<i id=i1></i><i id=i2></i><i id=a></i><div id=host3></div>';const i1=root.getElementById('i1'),i2=root.getElementById('i2');
+const root2=document.getElementById('host2').attachShadow({mode:'closed'});root2.innerHTML='<u id=u1></u>';const u1=root2.getElementById('u1');
+const root3=root.getElementById('host3').attachShadow({mode:'open'});root3.innerHTML='<s id=s1></s>';const s1=root3.getElementById('s1');
+f('from a shadow tree to the document',()=>{i1.ariaActiveDescendantElement=a;return i1.ariaActiveDescendantElement===a});
+f('from a nested shadow tree',()=>{s1.ariaLabelledByElements=[a,i1,s1,u1];return s1.ariaLabelledByElements});
+f('from the document into a shadow tree',()=>{t.ariaLabelledByElements=[i1,a,u1];return show(t.ariaLabelledByElements)+show(t.getAttribute('aria-labelledby'))});
+f('one into a shadow tree',()=>{t.ariaActiveDescendantElement=i1;return show(t.ariaActiveDescendantElement)+show(t.getAttribute('aria-activedescendant'))});
+f('into a sibling shadow tree',()=>{i1.ariaLabelledByElements=[u1,i2];return i1.ariaLabelledByElements});
+f('an id in a shadow tree',()=>{i1.setAttribute('aria-labelledby','a b i2');const x=i1.ariaLabelledByElements;return [x.length,x[0]===root.getElementById('a'),show(x)].join()});
+f('it comes into the scope later',()=>{const x=document.createElement('i');root.append(x);t.ariaActiveDescendantElement=x;const r=show(t.ariaActiveDescendantElement);document.body.append(x);const q=show(t.ariaActiveDescendantElement);x.remove();return r+' '+q});
+f('the element of the attribute moves',()=>{const x=document.createElement('i');root.append(x);x.ariaLabelledByElements=[i2,a];const r=show(x.ariaLabelledByElements);document.body.append(x);const q=show(x.ariaLabelledByElements);x.remove();return r+q});
+const other=document.implementation.createHTMLDocument('');const o=other.createElement('i');o.id='o';other.body.append(o);
+f('another document',()=>{t.ariaActiveDescendantElement=o;const r=show(t.ariaActiveDescendantElement);document.body.append(o);const q=show(t.ariaActiveDescendantElement);o.remove();return r+' '+q});
+class X extends HTMLElement{constructor(){super();this.i=this.attachInternals();this.r=this.attachShadow({mode:'closed'});this.r.innerHTML='<em id=in></em>'}}customElements.define('x-x',X);
+const x=document.createElement('x-x');x.id='x';document.body.append(x);const n=x.r.getElementById('in');
+f('internals',()=>{x.i.ariaLabelledByElements=[a,b];x.i.ariaActiveDescendantElement=c;return [show(x.i.ariaLabelledByElements),show(x.i.ariaActiveDescendantElement),x.attributes.length,show(x.ariaLabelledByElements)].join(' ')});
+f('internals same object',()=>x.i.ariaLabelledByElements===x.i.ariaLabelledByElements);f('internals frozen',()=>Object.isFrozen(x.i.ariaLabelledByElements));
+f('internals into the shadow tree',()=>{x.i.ariaLabelledByElements=[n,a];x.i.ariaActiveDescendantElement=n;return show(x.i.ariaLabelledByElements)+show(x.i.ariaActiveDescendantElement)});
+f('internals null',()=>{x.i.ariaLabelledByElements=null;x.i.ariaActiveDescendantElement=null;return show(x.i.ariaLabelledByElements)+show(x.i.ariaActiveDescendantElement)});
+f('internals unset',()=>show(x.i.ariaOwnsElements));f('internals type',()=>{x.i.ariaOwnsElements=[1]});f('internals and the attribute',()=>{x.setAttribute('aria-owns','a');return show(x.i.ariaOwnsElements)+show(x.ariaOwnsElements)});
+f('internals removed',()=>{x.i.ariaActiveDescendantElement=c;c.remove();const r=show(x.i.ariaActiveDescendantElement);document.body.append(c);return r+show(x.i.ariaActiveDescendantElement)});
+f('a mutation observer',()=>{const m=new MutationObserver(()=>{});m.observe(t,{attributes:true,attributeOldValue:true});t.setAttribute('aria-owns','q');t.ariaOwnsElements=[a];t.ariaOwnsElements=[b];t.ariaOwnsElements=null;t.ariaOwnsElements=null;return m.takeRecords().map(r=>r.attributeName+':'+r.oldValue).join()});
+f('getter on a wrong object',()=>Object.getOwnPropertyDescriptor(Element.prototype,'ariaOwnsElements').get.call({}));
+f('svg',()=>{const s=document.createElementNS('http://www.w3.org/2000/svg','g');document.body.append(s);s.setAttribute('aria-owns','a');const r=s.ariaOwnsElements;s.remove();return r});
+// The string members of Element.
+f('string',()=>{t.ariaLabel='x';const r=t.getAttribute('aria-label')+t.ariaLabel;t.ariaLabel=null;return [r,t.hasAttribute('aria-label'),show(t.ariaLabel)].join()});
+f('role',()=>{t.role='button';const r=t.getAttribute('role');t.role=undefined;return r+t.getAttribute('role')+t.hasAttribute('role')});
+f('names',()=>Object.getOwnPropertyNames(Element.prototype).filter(k=>k.startsWith('aria')).sort().join());
+f('popover target',()=>{const p=document.createElement('button');document.body.append(p);p.popoverTargetElement=a;const r=show(p.popoverTargetElement);p.setAttribute('popovertarget','');const q=show(p.popoverTargetElement);p.remove();return r+q});
+document.getElementById('out').textContent=L.join('\n');
+</script>

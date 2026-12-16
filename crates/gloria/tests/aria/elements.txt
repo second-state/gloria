@@ -1,0 +1,65 @@
+member ariaControlsElements => true true aria-controls= [a,b] 1 null
+member ariaDescribedByElements => true true aria-describedby= [a,b] 1 null
+member ariaDetailsElements => true true aria-details= [a,b] 1 null
+member ariaErrorMessageElements => true true aria-errormessage= [a,b] 1 null
+member ariaFlowToElements => true true aria-flowto= [a,b] 1 null
+member ariaLabelledByElements => true true aria-labelledby= [a,b] 1 null
+member ariaOwnsElements => !TypeError
+member ariaActiveDescendantElement => true true aria-activedescendant= a 1 null
+attribute => [b,a,b]
+tab and line => [b,a]
+empty => []
+same object => true,true
+same object after the same => true
+same object after a change => false,false,[a]
+set keeps the array => false,[c],
+set empty => [],
+set twice one => [a]
+set undefined => null,false
+set a string => !TypeError
+set a number => !TypeError
+set text nodes => !TypeError
+set an element => !TypeError
+set a set => [b]
+set null in a list => !TypeError
+after a failure => [b]
+one string => !TypeError
+one undefined => null,false
+one attribute => a
+one attribute with two => null
+one attribute with a space => null
+one empty => null
+the attribute after the property => b
+the empty attribute after the property => null
+the attribute went away and came back => nullnull
+the attribute in a namespace => a
+the id of the element does not matter => true
+a removed element => null c 
+a removed element of a list => [a,c] [a,c]
+a detached pair => null B
+a clone => null
+from a shadow tree to the document => true
+from a nested shadow tree => [a,i1,s1]
+from the document into a shadow tree => [a]
+one into a shadow tree => null
+into a sibling shadow tree => [i2]
+an id in a shadow tree => 2,true,[a,i2]
+it comes into the scope later => null I
+the element of the attribute moves => [i2,a][a]
+another document => null o
+internals => [a,b] c 1 null
+internals same object => true
+internals frozen => true
+internals into the shadow tree => [in,a]in
+internals null => nullnull
+internals unset => undefined
+internals type => undefined
+internals and the attribute => [1]undefined
+internals removed => cc
+a mutation observer => aria-owns:null
+getter on a wrong object => !TypeError
+svg => undefined
+string => xx,false,null
+role => buttonnullfalse
+names => ariaActionsElements,ariaActiveDescendantElement,ariaAtomic,ariaAutoComplete,ariaBrailleLabel,ariaBrailleRoleDescription,ariaBusy,ariaChecked,ariaColCount,ariaColIndex,ariaColIndexText,ariaColSpan,ariaControlsElements,ariaCurrent,ariaDescribedByElements,ariaDescription,ariaDetailsElements,ariaDisabled,ariaErrorMessageElements,ariaExpanded,ariaFlowToElements,ariaHasPopup,ariaHidden,ariaInvalid,ariaKeyShortcuts,ariaLabel,ariaLabelledByElements,ariaLevel,ariaLive,ariaModal,ariaMultiLine,ariaMultiSelectable,ariaNotify,ariaOrientation,ariaPlaceholder,ariaPosInSet,ariaPressed,ariaReadOnly,ariaRelevant,ariaRequired,ariaRoleDescription,ariaRowCount,ariaRowIndex,ariaRowIndexText,ariaRowSpan,ariaSelected,ariaSetSize,ariaSort,ariaValueMax,ariaValueMin,ariaValueNow,ariaValueText
+popover target => anull

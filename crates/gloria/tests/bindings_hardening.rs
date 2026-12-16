@@ -731,6 +731,18 @@ try {
   face.i.setValidity(D({ valueMissing: true }), 'missing', undefined);
   face.i.states.add('on');
   face.i.ariaLabel = 'label';
+  face.i.ariaOwnsElements = L(face);
+  const arp = own(document.createElement('p')), arb = own(document.createElement('b'));
+  arb.id = 'arb';
+  document.body.append(arp, arb);
+  arp.ariaOwnsElements = L(arb, face);
+  arp.ariaActiveDescendantElement = arb;
+  arp.ariaLabel = 'aria label';
+  arp.setAttribute('aria-details', 'arb none');
+  say('aria ' + arp.ariaOwnsElements.length + (arp.ariaOwnsElements[0] === arb) + (arp.ariaOwnsElements === arp.ariaOwnsElements) + (arp.ariaActiveDescendantElement === arb) + arp.getAttribute('aria-label') + (arp.ariaDetailsElements[0] === arb) +
+    face.i.ariaOwnsElements.length + (face.i.ariaOwnsElements === face.i.ariaOwnsElements) + arp.ariaControlsElements);
+  arp.remove();
+  arb.remove();
   let faceStates = '';
   face.i.states.forEach(P((v) => { faceStates += v; }));
   say('face ' + face.i.form.localName + ' ' + face.i.willValidate + ' ' + face.i.validity.valueMissing + ' ' + face.i.validationMessage + ' ' +
@@ -1768,7 +1780,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
     for line in ["violation base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none'", "violation event u3report", "nonce n", "built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "socket true hi 3 4 3000 bye true one 4 3 ws://a.test/live", "socket error 3", "close event 4rtrue",
-        "points true true true", "xpath 2BODY7falsetruenull truestring2truetrue",
+        "points true true true", "aria 1truetruetruearia labeltrue1truenull", "xpath 2BODY7falsetruenull truestring2truetrue",
         "source open1 one3http://a.test two open1 one3http://a.test two 2 http://a.test/events", "fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "numbers 7 2024-02-27 2024-W09 false true true datalist true true", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",

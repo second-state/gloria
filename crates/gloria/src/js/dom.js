@@ -665,6 +665,8 @@
       get() { const a = $.attr(this, attr); if (a === null) return null; const l = asciiLower(a); return l === 'use-credentials' ? l : 'anonymous'; },
       set(v) { $.setAttr(this, attr, v === null ? null : str(v)); },
     }),
+    // A string or null: null for no attribute. An assignment of null removes the attribute.
+    maybe: (attr) => ({ get() { return $.attr(this, attr); }, set(v) { $.setAttr(this, attr, v === null || v === undefined ? null : str(v)); } }),
     // A string with `[LegacyNullToEmptyString]`: an assignment of null sets the empty string.
     nstr: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, v === null ? '' : str(v)); } }),
     // An `unsigned long` (HTML, 2.6.1): a value that is not a non-negative integer or that is larger than 2147483647

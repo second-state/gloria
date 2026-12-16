@@ -7039,7 +7039,7 @@ Not implemented:
     element gets the focus and the message, as an element without an anchor does.
   - The "is value" exists only for `document.createElement(name, { is })` of an element without a definition.
   - The `ARIAMixin` members of `ElementInternals` that are strings keep their values; the page has no accessibility
-    tree. The members that refer to elements (`ariaLabelledByElements` and the others) are not implemented.
+    tree. The members that refer to elements are in "The ARIA properties" below.
 - Shadow DOM: `attachShadow`, `ShadowRoot`, `HTMLSlotElement`, `assignedSlot`, `getHTML`, `setHTMLUnsafe`,
   `Document.parseHTMLUnsafe`, declarative shadow roots, and the style and event rules of shadow trees (section 3,
   "Shadow trees"; section 5, "The style sheets of shadow trees").
@@ -7162,6 +7162,23 @@ anchor of the popover (section 6, "Anchor positioning").
 Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
 the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
 parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+
+### The ARIA properties
+
+`Element` and `ElementInternals` have `ARIAMixin`: `role`, the strings (`ariaLabel` and the others), and the properties that refer to
+elements (`ariaLabelledByElements`, `ariaDescribedByElements`, `ariaControlsElements`, `ariaOwnsElements`, `ariaFlowToElements`,
+`ariaDetailsElements`, `ariaErrorMessageElements`, `ariaActiveDescendantElement`). They are in `js/custom.js` and `js/refs.rs`. The tests are
+`crates/gloria/tests/aria.rs`; `tests/aria/elements.txt` has the results of Chrome.
+
+- The elements that a script set are in the element (`dom::ElementData::references`). The attribute gets the empty text. Each
+  later write or removal of the attribute in the tree removes them. `popoverTargetElement` and `commandForElement` use the same functions.
+- The getter gives only elements in the tree of the element or in a tree around it (a shadow-including ancestor). Thus a property
+  does not give an element of a shadow tree to the code outside. An element that comes back into the scope shows again.
+- Without such elements, the getter finds the IDs of the attribute in the tree of the element. It walks the tree one time for more than two IDs.
+- A getter gives the same frozen array until the list changes.
+- Two differences from Chrome: `ElementInternals` has the same rule for the scope (HTML Standard, "reflecting content attributes in
+  IDL attributes"), and a list keeps an element that is in it two times. The page has no accessibility tree, so the values have no
+  other effect.
 
 ### XPath
 

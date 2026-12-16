@@ -25,6 +25,7 @@ pub(crate) mod frames;
 pub(crate) mod globals;
 pub(crate) mod idb;
 mod platform;
+mod refs;
 mod timing;
 pub(crate) mod internals;
 pub(crate) mod named;
@@ -830,6 +831,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     crypto::install_internal(vm, internal);
     fonts::install_internal(vm, internal);
     timing::install_internal(vm, internal);
+    refs::install_internal(vm, internal);
     animations::install_internal(vm, internal);
     svg::install_internal(vm, internal);
     convert::install_internal(vm, internal);
