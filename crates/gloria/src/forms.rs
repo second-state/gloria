@@ -235,6 +235,32 @@ fn group_members(dom: &Dom, n: NodeId) -> (Vec<NodeId>, bool) {
     }
 }
 
+/// True for each of the two if a button of the radio button group of `n` is required, or is checked.
+fn radio_group_has(dom: &Dom, n: NodeId) -> (bool, bool) {
+    crate::dom::radio_group_has(dom, n, || {
+        let group = group_members(dom, n).0;
+        (group.iter().any(|r| dom.has_attr(*r, "required")), group.iter().any(|r| dom.checked(*r)))
+    })
+}
+
+/// True if `n` is a radio button, and no button of its group is checked.
+pub(crate) fn no_radio_checked(dom: &Dom, n: NodeId) -> bool {
+    is_radio(dom, n) && !dom.checked(n) && !radio_group_has(dom, n).1
+}
+
+/// For each checked radio button in the tree of `n` (`n` included), another button of its group that is not in that
+/// tree: the groups that lose their checked button with `n`.
+pub(crate) fn groups_without(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let mut all = vec![n];
+    all.extend(dom.descendants(n));
+    let checked: Vec<NodeId> = all.iter().copied().filter(|x| dom.checked(*x) && is_radio(dom, *x)).collect();
+    if checked.is_empty() {
+        return checked;
+    }
+    let all: std::collections::HashSet<NodeId> = all.into_iter().collect();
+    checked.into_iter().filter_map(|x| group_members(dom, x).0.into_iter().find(|r| !all.contains(r))).collect()
+}
+
 /// Unchecks the other buttons of the radio button group of `n`. Their dirty checkedness flags do not change
 /// (HTML Standard, section 4.10.5.1.18). The order of the buttons has no effect, so the function does not sort them.
 pub(crate) fn uncheck_group(dom: &mut Dom, n: NodeId) {
@@ -686,8 +712,7 @@ pub fn problems(dom: &Dom, n: NodeId) -> Vec<(ValidationProblem, String)> {
             return out;
         }
         "radio" => {
-            let group = radio_group(dom, n);
-            if group.iter().any(|r| dom.has_attr(*r, "required")) && !group.iter().any(|r| dom.checked(*r)) {
+            if radio_group_has(dom, n) == (true, false) {
                 out.push((V::ValueMissing, "Select one of these options.".to_string()));
             }
             return out;
@@ -895,10 +920,11 @@ impl Page {
 
     fn validate_and_submit(&mut self, form: NodeId, submitter: Option<NodeId>) {
         let no_validate = self.dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| self.dom.has_attr(s, "formnovalidate"));
+        // Also without the validation (HTML Standard, section 4.10.22.3, step 6).
+        for n in form_controls(&self.dom, form) {
+            self.dom.set_state(n, ElementState::USER_VALIDITY, true);
+        }
         if !no_validate {
-            for n in form_controls(&self.dom, form) {
-                self.dom.set_state(n, ElementState::USER_VALIDITY, true);
-            }
             if let Some((node, problem, message)) = first_invalid(&self.dom, form) {
                 // A listener of the `invalid` event can cancel the message of the page. The form does not submit.
                 if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {

@@ -236,7 +236,8 @@ fn parse_query(input: &mut Parser) -> Result<MediaQuery, ()> {
             // A query with a media type has only `and` between its features.
             q.features.push(parse_condition(input, false, 0)?);
         }
-    } else if !input.is_exhausted() {
+    } else {
+        // An empty query in a list is not valid: `print,` matches nothing.
         q.features.push(parse_condition(input, true, 0)?);
     }
     Ok(q)
@@ -712,19 +713,51 @@ impl<'i> RuleBodyItemParser<'i, Vec<Declaration>, ()> for DeclParser {
     }
 }
 
+/// The text of a value without `!important`, and without the white space and the comments around it.
+pub(super) fn split_priority(text: &str) -> (&str, bool) {
+    let text = text.trim_ascii();
+    if !text.contains("/*") {
+        return match text.rfind('!') {
+            Some(bang) if text[bang + 1..].trim_ascii().eq_ignore_ascii_case("important") => (text[..bang].trim_ascii_end(), true),
+            _ => (text, false),
+        };
+    }
+    // A comment can be between each two tokens, and it can have a `!`. `ends` has the end of each of the last three tokens.
+    let mut input = ParserInput::new(text);
+    let mut input = Parser::new(&mut input);
+    let first = input.position();
+    let (mut start, mut ends, mut words) = (None, [0; 3], [false; 2]);
+    loop {
+        let before = input.slice_from(first).len();
+        let Ok(token) = input.next_including_whitespace_and_comments() else { break };
+        let (word, block) = match token {
+            Token::WhiteSpace(_) | Token::Comment(_) => continue,
+            Token::Delim('!') => (Some(false), false),
+            Token::Ident(name) if name.eq_ignore_ascii_case("important") => (Some(true), false),
+            Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => (None, true),
+            _ => (None, false),
+        };
+        if block {
+            let _: Result<(), ParseError<()>> = input.parse_nested_block(|i| {
+                while i.next().is_ok() {}
+                Ok(())
+            });
+        }
+        start.get_or_insert(before);
+        ends = [ends[1], ends[2], input.slice_from(first).len()];
+        words = [word == Some(false), words[0] && word == Some(true)];
+    }
+    let start = start.unwrap_or(text.len());
+    let end = if words[1] { ends[0] } else { ends[2] };
+    (text.get(start..end).unwrap_or(""), words[1])
+}
+
 /// Parses one declaration from the name and the text of the value. Returns `None` if the declaration is not valid.
 pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Declaration>> {
     if super::nests_too_deep(raw) {
         return None;
     }
-    let mut value = raw.trim_ascii();
-    let mut important = false;
-    if let Some(bang) = value.rfind('!') {
-        if value[bang + 1..].trim_ascii().eq_ignore_ascii_case("important") {
-            important = true;
-            value = value[..bang].trim_ascii_end();
-        }
-    }
+    let (value, important) = split_priority(raw);
     if name.starts_with("--") {
         return Some(vec![Declaration {
             decl: Decl::Custom(name.into(), VarText::new(value)?),

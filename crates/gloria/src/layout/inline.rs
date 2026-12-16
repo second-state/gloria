@@ -40,6 +40,18 @@ struct Run {
     anywhere_min: bool,
     /// The emphasis mark of the characters.
     mark: Option<Box<Mark>>,
+    /// For text with marks of `-webkit-text-security` (`LayoutBox::hidden`).
+    hidden: Option<Rc<[u32]>>,
+}
+
+impl Run {
+    /// The range in the text of the node for a range of the text that shows.
+    fn source(&self, src: (u32, u32)) -> (u32, u32) {
+        let Some(list) = &self.hidden else { return src };
+        let mark = self.style.inherited.text.security.mark().map_or(1, char::len_utf8);
+        let at = |at: u32| list.get(at as usize / mark).or(list.last()).copied().unwrap_or(0);
+        (at(src.0), at(src.1))
+    }
 }
 
 /// One inline box.
@@ -231,6 +243,7 @@ impl<'a> Collector<'a, '_> {
                             break_anywhere: false,
                             anywhere_min: false,
                             mark: None,
+                            hidden: None,
                         });
                         super::meter::add(std::mem::size_of::<Run>());
                         self.bytes += std::mem::size_of::<Run>();
@@ -306,6 +319,12 @@ impl<'a> Collector<'a, '_> {
         let tailor = Tailor::new(style, c.cjk);
         let mut run = None;
         let mut rest = text;
+        // White space in the content of a line shows as marks too (`tree::shown_text`).
+        let marks: String;
+        if let Some(mark) = c.style.inherited.text.security.mark().filter(|_| !self.units.is_empty() && text.trim_ascii().is_empty()) {
+            marks = std::iter::repeat_n(mark, text.len()).collect();
+            rest = &marks;
+        }
         // The offset of `rest` in the text of the node.
         let mut base = c.text_start as usize;
         while !rest.is_empty() && !super::meter::over() {
@@ -342,6 +361,7 @@ impl<'a> Collector<'a, '_> {
                             && (style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord),
                         anywhere_min: style.overflow_wrap == OverflowWrap::Anywhere || style.word_break == WordBreak::BreakWord,
                         mark,
+                        hidden: c.hidden.clone(),
                     });
                     *run.insert(self.runs.len() - 1)
                 }
@@ -2051,7 +2071,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     spread: p.justify.1,
                     rtl,
                     flow,
-                    src,
+                    src: run.source(src),
                 })),
                 marks,
             )

@@ -150,6 +150,15 @@ struct Longhand<'a> {
     value: Found<'a, PValue>,
 }
 
+/// The last declaration of `all` in one layer, for `roll_back_longhands`. A list of them is in cascade order.
+struct LowerAll {
+    from: u32,
+    layer: LayerKey,
+    value: PValue,
+    /// The index of the next item, from this one down, that is not a `revert-layer` of the author origin, or else 0.
+    solid: usize,
+}
+
 /// A declaration of the shorthand `all` (`Cx::apply_all`).
 struct AllAt {
     /// The number of the longhands before it.
@@ -1566,6 +1575,11 @@ impl<'a> Cx<'a> {
                 };
                 let important = important(&decls, &style);
                 style = animator.restyle(who, style, slot, starting, parent, &*self, &again, important);
+            } else if style.rarer.svg.has_geometry() || slot.is_some_and(|s| s.rarer.svg.has_geometry()) {
+                // The slot keeps the values of the attributes after the effects end.
+                if let Some(el) = dom.element(node).filter(|el| el.name.ns == html5ever::ns!(svg)) {
+                    crate::svg::inline::fill_geometry(el, &mut style);
+                }
             }
             self.animator = Some(animator);
             if is_root {
@@ -2584,7 +2598,8 @@ impl<'a> Cx<'a> {
         // change of the flow-relative longhands: a `revert` of `margin-left` finds a declaration of
         // `margin-inline-start` only if that is the left side for the element.
         let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme);
-        let initial = !alls.is_empty() && self.apply_all(style, &mut longhands, alls, parent, |i| decls[i as usize].key().copied());
+        let mut lower = Vec::new();
+        let initial = !alls.is_empty() && self.apply_all(style, &mut longhands, alls, &mut lower, parent, |i| decls[i as usize].key().copied());
         // Most elements have none of these declarations, and then the steps for them have no work.
         let (mut reverts, mut some_first, mut some_line) = (false, false, false);
         for l in &longhands {
@@ -2594,7 +2609,7 @@ impl<'a> Cx<'a> {
         }
         let key = |l: &Longhand| decls[l.from as usize].key().copied();
         if reverts {
-            roll_back_longhands(&mut longhands, key, first);
+            roll_back_longhands(&mut longhands, &lower, key, first);
         }
 
         // Step 3: the font size, the font weight, the direction, the writing mode, and the color scheme first.
@@ -2656,7 +2671,7 @@ impl<'a> Cx<'a> {
         }
 
         if reverts {
-            roll_back_longhands(&mut longhands, key, |p| !first(p));
+            roll_back_longhands(&mut longhands, &lower, key, |p| !first(p));
         }
         // `all: initial` is a declaration of each property of a drawing.
         let mut declared = if initial { Prop::ALL.iter().fold(0, |bits, p| bits | if all_sets(*p) { p.drawing_bit() } else { 0 }) } else { 0 };
@@ -2707,10 +2722,11 @@ impl<'a> Cx<'a> {
     /// Applies the shorthand `all` (CSS Cascade 5, section 3.2) without a longhand for each property. The last `all`
     /// sets the start values in `style`, which has the values of `unset` now, and the longhands before it go away. A
     /// `revert` or a `revert-layer` keeps the longhands below its bound (`rollback_bound`). A longhand that rolls back
-    /// needs the full list of its property, so `all` becomes a longhand for that property only.
+    /// needs the full list of its property, so the last `all` becomes a longhand for that property only, and `lower` gets
+    /// the last `all` of each layer.
     /// Returns true if the start values are the initial ones.
     #[inline(never)]
-    fn apply_all(&self, style: &mut ComputedStyle, longhands: &mut Vec<Longhand>, mut alls: Vec<AllAt>, parent: &ComputedStyle, key: impl Fn(u32) -> Option<Key>) -> bool {
+    fn apply_all(&self, style: &mut ComputedStyle, longhands: &mut Vec<Longhand>, mut alls: Vec<AllAt>, lower: &mut Vec<LowerAll>, parent: &ComputedStyle, key: impl Fn(u32) -> Option<Key>) -> bool {
         let mut rolls: Vec<Prop> = Vec::new();
         for l in longhands.iter().filter(|l| matches!(*l.value, PValue::Revert | PValue::RevertLayer) && all_sets(l.prop)) {
             if !rolls.contains(&l.prop) {
@@ -2718,6 +2734,15 @@ impl<'a> Cx<'a> {
                 rolls.extend(super::properties::group_of(l.prop).unwrap_or(&[l.prop]));
             }
         }
+        if !rolls.is_empty() {
+            for all in &alls {
+                let Some(layer) = key(all.from).map(|k| layer_key(&k)) else { continue };
+                lower.pop_if(|l| l.layer == layer);
+                let solid = if all.value == PValue::RevertLayer && layer.0 == AUTHOR { lower.last().map_or(0, |l| l.solid) } else { lower.len() };
+                lower.push(LowerAll { from: all.from, layer, value: all.value.clone(), solid });
+            }
+        }
+        let mut last = true;
         // The start values, and the bound of the last `revert`.
         let mut start = None;
         let mut bound: Option<(LayerKey, Option<LayerKey>)> = None;
@@ -2728,7 +2753,9 @@ impl<'a> Cx<'a> {
         for (i, l) in std::mem::take(longhands).into_iter().enumerate().rev().map(|(i, l)| (i, Some(l))).chain([(0, None)]) {
             // The `all` declarations after this longhand. The last item of the loop is for the ones before all longhands.
             while let Some(all) = alls.pop_if(|a| a.at > i || l.is_none()) {
-                kept.extend(rolls.iter().map(|p| Longhand { prop: *p, logical: false, from: all.from, value: Found::Made(Box::new(all.value.clone())) }));
+                if std::mem::replace(&mut last, false) {
+                    kept.extend(rolls.iter().map(|p| Longhand { prop: *p, logical: false, from: all.from, value: Found::Made(Box::new(all.value.clone())) }));
+                }
                 if applies(&start, &bound, all.from) {
                     match (&all.value, key(all.from)) {
                         (PValue::Revert | PValue::RevertLayer, Some(k)) => bound = Some(rollback_bound(&k, all.value == PValue::RevertLayer)),
@@ -2744,8 +2771,11 @@ impl<'a> Cx<'a> {
         let initial = start == Some(PValue::Initial);
         match start {
             Some(PValue::Initial) => {
-                // The used color scheme gives the initial color, so `color` is a longhand.
-                kept.push(Longhand { prop: Prop::Color, logical: false, from: 0, value: Found::Sheet(&PValue::Initial) });
+                // The used color scheme gives the initial color, so `color` is a longhand. A `color` that rolls back
+                // has the longhand of the last `all`: this one is not in a layer.
+                if !rolls.contains(&Prop::Color) {
+                    kept.push(Longhand { prop: Prop::Color, logical: false, from: 0, value: Found::Sheet(&PValue::Initial) });
+                }
                 for p in Prop::ALL.iter().filter(|p| p.inherited() && all_sets(**p) && **p != Prop::Color) {
                     self.apply(style, *p, &PValue::Initial, parent, &ctx);
                 }
@@ -2904,30 +2934,43 @@ impl KeyframeSource for Cx<'_> {
 
 /// Replaces each `revert` and `revert-layer` that is the last value of its longhand with the value that the
 /// cascade rolls back to (`roll_back`), or with `unset` if no value remains, for the longhands that `wanted`
-/// names. `key` gives the key of the
+/// names. `alls` has the declarations of `all`: each of them has a value for each property. `key` gives the key of the
 /// declaration of a longhand; a declaration of a keyframe has none, and there the keyword stays (`Cx::apply`).
-fn roll_back_longhands(longhands: &mut [Longhand], key_of: impl Fn(&Longhand) -> Option<Key>, wanted: impl Fn(Prop) -> bool) {
-    let mut last: HashMap<Prop, usize> = HashMap::new();
+fn roll_back_longhands(longhands: &mut [Longhand], alls: &[LowerAll], key_of: impl Fn(&Longhand) -> Option<Key>, wanted: impl Fn(Prop) -> bool) {
+    // The places of each property: each rollback reads only the ones of its property.
+    let mut places: HashMap<Prop, Vec<usize>> = HashMap::new();
     for (i, l) in longhands.iter().enumerate() {
         if wanted(l.prop) {
-            last.insert(l.prop, i);
+            places.entry(l.prop).or_default().push(i);
         }
     }
-    for (p, i) in last {
-        let key = |j: usize| key_of(&longhands[j]);
-        let revert = |j: usize| match *longhands[j].value {
-            PValue::Revert => Some(false),
-            PValue::RevertLayer => Some(true),
-            _ => None,
-        };
-        if revert(i).is_none() || key(i).is_none() {
-            continue;
+    for (p, mut list) in places {
+        let Some(i) = list.pop() else { continue };
+        let Some(key) = key_of(&longhands[i]).filter(|_| matches!(*longhands[i].value, PValue::Revert | PValue::RevertLayer)) else { continue };
+        let alls = if super::properties::all_sets(p) { alls } else { &[] };
+        // Each step goes back: to a longhand before, or to an `all` before.
+        let mut at = Some((layer_key(&key), longhands[i].value.clone()));
+        while let Some((layer, value)) = at.take_if(|(_, v)| matches!(**v, PValue::Revert | PValue::RevertLayer)) {
+            let (bound, skip) = rollback_bound(&(layer.0, layer.1, layer.2, layer.3, 0, 0, 0), *value == PValue::RevertLayer);
+            let below = |layer: LayerKey| layer < bound && Some(layer) != skip;
+            let layer_of = |i: usize| key_of(&longhands[i]).map(|k| layer_key(&k));
+            while list.pop_if(|i| !layer_of(*i).is_some_and(below)).is_some() {}
+            let own = list.last().map(|i| longhands[*i].from);
+            // The last `all` below the bound.
+            let mut all = alls.partition_point(|a| a.layer < bound).checked_sub(1);
+            if all.is_some_and(|k| !below(alls[k].layer)) {
+                all = all.and_then(|k| k.checked_sub(1));
+            }
+            if let Some(k) = all.filter(|k| own.is_none_or(|from| alls[*k].from > from)) {
+                // The items of `alls` with `revert-layer` after the longhand go down one by one: only the last one has an effect.
+                let first = own.map_or(0, |from| alls.partition_point(|a| a.from < from));
+                let a = &alls[alls[k].solid.max(first)];
+                at = Some((a.layer, Found::Made(Box::new(a.value.clone()))));
+            } else if let Some(i) = list.pop() {
+                at = layer_of(i).map(|layer| (layer, longhands[i].value.clone()));
+            }
         }
-        let value = match roll_back(i, key, revert, |j| longhands[j].prop == p) {
-            Some(j) => longhands[j].value.clone(),
-            None => Found::Sheet(&PValue::Unset),
-        };
-        longhands[i].value = value;
+        longhands[i].value = at.map_or(Found::Sheet(&PValue::Unset), |(_, value)| value);
     }
 }
 

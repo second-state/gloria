@@ -195,6 +195,11 @@ const RULES: &[&str] = &[
     ".a { & .b { color: teal } &:has(.c) { padding: 2px } .d & { --x: 2px } &.c { --y: 7 } @media (width > 400px) { height: 30px } }", ".b, .c { :is(.d, &) > p { color: navy } + & { --x: 7px } &:not(.a) { container-type: normal } }", "p { width: var(--x); --x: 2px; line-height: calc(var(--y, 1) * 10px) }",
     ":open { --x: 2px; .a { color: olive } }", ":popover-open { --y: 5 } ", "dialog:modal { container: n / size; width: 250px; height: 90px } ", "::backdrop { color: var(--z); width: var(--x) }", "::file-selector-button { color: light-dark(red, blue); padding: var(--x); width: calc(1cqw + 1px) }", "input { --x: 2px; .a & { --x: 9px } @container (width > 100px) { &::file-selector-button { margin: 3px } } }",
     ".d { color-scheme: dark; color: light-dark(var(--z), yellow) }", ":host { container-type: inline-size; --x: 2px }", ":host(.a) p { color: red }", "::slotted(.b) { --y: 9; color: light-dark(red, blue) }", ":host-context(.c) { --x: 4px }", "@layer q { .a { --x: revert-layer } .b { --x: 9px !important } }", ".c { font-size: calc(var(--y) * 2px); container-name: n }", "section { container: n / inline-size }", ".b { container-type: size; height: 60px }", ".a:nth-child(2n of .b) { --x: 8px }",
+    ".a { all: initial; .b { all: unset !important } }", "@layer one { .b { all: revert-layer } }", "@layer two { .b { color: red; all: revert } }", "@container (width > 200px) { .c { all: inherit } }",
+    ".c { display: -webkit-box; -webkit-box-pack: justify; -webkit-box-align: last baseline; -webkit-box-orient: vertical; & > * { -webkit-box-flex: 2; place-self: last baseline safe end } }",
+    ".b { display: inline; box-decoration-break: clone; padding: 2px; border: 1px solid; background: linear-gradient(red, var(--z)), red; background-blend-mode: multiply, screen }",
+    ".d { offset: path('M 0 0 C 10 10 20 0 30 40 z') calc(var(--x) + 30%) auto 20deg / left 2px }", ".a { -webkit-text-security: disc; &::first-line { text-transform: uppercase } }",
+    ".b { -webkit-text-stroke: var(--x) var(--z); &::first-letter { -webkit-text-stroke-width: 3px } }", ".c { align-items: last baseline; justify-content: unsafe center; display: grid; place-items: legacy center }",
 ];
 const CLASSES: &[&str] = &["a", "b", "c", "d"];
 

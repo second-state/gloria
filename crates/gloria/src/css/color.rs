@@ -192,7 +192,7 @@ fn from_polar(c: [f64; 3]) -> [f64; 3] {
 
 /// `hslToRgb` of the specification. The saturation and the lightness are from 0 to 100.
 fn hsl_to_srgb(c: [f64; 3]) -> [f64; 3] {
-    let (hue, sat, light) = (c[0].rem_euclid(360.0), c[1] / 100.0, c[2] / 100.0);
+    let (hue, sat, light) = (if c[0].is_finite() { c[0].rem_euclid(360.0) } else { 0.0 }, c[1] / 100.0, c[2] / 100.0);
     let f = |n: f64| {
         let k = (n + hue / 30.0) % 12.0;
         let a = sat * light.min(1.0 - light);
@@ -432,12 +432,9 @@ impl From<Color> for AbsColor {
     }
 }
 
+/// The number as a component: an infinite number is the largest one (CSS Values 4, section 10.12).
 fn finite(v: f64) -> f32 {
-    if v.is_finite() {
-        v as f32
-    } else {
-        0.0
-    }
+    if v.is_nan() { 0.0 } else { v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32 }
 }
 
 impl AbsColor {
@@ -445,7 +442,7 @@ impl AbsColor {
         let mut c = c.map(finite);
         // A hue is from 0 to 360.
         if matches!(space, Space::Lch | Space::Oklch) {
-            c[2] = c[2].rem_euclid(360.0);
+            c[2] = if c[2].abs() < f32::MAX { c[2].rem_euclid(360.0) } else { 0.0 };
         }
         for (i, v) in c.iter_mut().enumerate() {
             if none & (1 << i) != 0 {
@@ -1018,7 +1015,7 @@ impl Mix {
                 match self.hue {
                     HueMethod::Shorter if y - x > 180.0 => x += 360.0,
                     HueMethod::Shorter if y - x < -180.0 => y += 360.0,
-                    HueMethod::Longer if (0.0..180.0).contains(&(y - x)) => x += 360.0,
+                    HueMethod::Longer if y - x > 0.0 && y - x < 180.0 => x += 360.0,
                     HueMethod::Longer if y - x > -180.0 && y - x <= 0.0 => y += 360.0,
                     HueMethod::Increasing if y < x => y += 360.0,
                     HueMethod::Decreasing if x < y => x += 360.0,
@@ -1479,11 +1476,9 @@ fn mix_arguments<T>(input: &mut Parser, color: impl Fn(&mut Parser) -> PR<T>) ->
         input.expect_comma().map_err(|_| ())?;
     }
     let percentage = |i: &mut Parser| -> Option<f64> {
-        i.try_parse(|i| match i.next() {
-            Ok(Token::Percentage { unit_value, .. }) => Ok(*unit_value as f64),
-            _ => Err(()),
-        })
-        .ok()
+        let percentage = i.try_parse(|i| i.expect_percentage()).ok();
+        // The result of a calculation moves into the range.
+        percentage.or_else(|| i.try_parse(super::values::parse_percentage).ok().map(|v| v.clamp(0.0, 1.0))).map(f64::from)
     };
     let item = |i: &mut Parser| -> PR<(T, Option<f64>)> {
         let before = percentage(i);
@@ -1605,7 +1600,12 @@ fn ops_text(ops: &[Op], func: Func) -> PR<String> {
         Const(f64, Unit),
         Text(String, u8),
     }
+    // A number that is not finite has a keyword, and the text is a calculation.
+    let keyword = |v: f64| if v.is_nan() { "NaN" } else if v > 0.0 { "infinity" } else { "-infinity" };
     let constant = |v: f64, unit: Unit| match unit {
+        Unit::Number if !v.is_finite() => keyword(v).to_string(),
+        Unit::Percent if !v.is_finite() => format!("({} * 1%)", keyword(v)),
+        Unit::Degrees if !v.is_finite() => format!("({} * 1deg)", keyword(v)),
         Unit::Number => number(v),
         Unit::Percent => format!("{}%", number(v * 100.0)),
         Unit::Degrees => format!("{}deg", number(v)),
@@ -1637,7 +1637,7 @@ fn ops_text(ops: &[Op], func: Func) -> PR<String> {
                     (Op::Add, a, b) => Part::Text(format!("{} + {}", show(a, 2), show(b, 2)), 2),
                     (Op::Sub, a, b) => Part::Text(format!("{} - {}", show(a, 2), show(b, 1)), 2),
                     (Op::Mul, a, b @ Part::Const(..)) => Part::Text(format!("{} * {}", show(b, 1), show(a, 1)), 1),
-                    (Op::Div, a, Part::Const(b, Unit::Number)) => Part::Text(format!("{} * {}", number(1.0 / b), show(a, 1)), 1),
+                    (Op::Div, a, Part::Const(b, Unit::Number)) if b != 0.0 => Part::Text(format!("{} * {}", number(1.0 / b), show(a, 1)), 1),
                     (Op::Mul, a, b) => Part::Text(format!("{} * {}", show(a, 1), show(b, 1)), 1),
                     (_, a, b) => Part::Text(format!("{} / {}", show(a, 1), show(b, 0)), 1),
                 });
@@ -1646,6 +1646,7 @@ fn ops_text(ops: &[Op], func: Func) -> PR<String> {
     }
     Ok(match stack.pop().ok_or(())? {
         Part::Text(text, rank) if rank > 0 => format!("calc({text})"),
+        Part::Const(v, unit) if !v.is_finite() => format!("calc({})", constant(v, unit)),
         part => show(part, 0),
     })
 }

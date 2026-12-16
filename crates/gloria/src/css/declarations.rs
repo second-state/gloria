@@ -127,16 +127,6 @@ fn expand(name: &str, value: &str) -> Option<Vec<(String, Value)>> {
     )
 }
 
-/// Splits `!important` from the text of a value.
-fn priority(text: &str) -> (&str, bool) {
-    if let Some(bang) = text.rfind('!') {
-        if text[bang + 1..].trim_ascii().eq_ignore_ascii_case("important") {
-            return (text[..bang].trim_ascii_end(), true);
-        }
-    }
-    (text, false)
-}
-
 /// True if the text is the name of a descriptor of `@font-face`.
 pub(crate) fn is_descriptor(name: &str) -> bool {
     super::rule_text::FONT_DESCRIPTORS.contains(&name)
@@ -220,7 +210,7 @@ impl Block {
         let mut places: HashMap<String, usize> = HashMap::new();
         for (name, text) in RuleBodyParser::new(&mut parser, &mut Texts).flatten() {
             let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
-            let (value, important) = priority(&text);
+            let (value, important) = super::sheet::split_priority(&text);
             let name = if kind == BlockKind::FontFace { Some(name) } else { standard_name(&name) };
             let Some(list) = name.and_then(|name| block.expand(&name, value, important)) else { continue };
             for (name, value) in list {
@@ -353,6 +343,7 @@ impl Block {
         let names = self.longhands(name);
         let before = self.items.len();
         self.items.retain(|i| match &names {
+            _ if name == "all" => i.name != "all" && !is_in_all(&i.name),
             Some(names) => !names.contains(&i.name.as_str()),
             None => i.name != name,
         });

@@ -497,7 +497,7 @@ pub struct SvgValue(pub Option<Rc<str>>);
 fn svg_length(sv: &Sv, ctx: &Ctx) -> Option<String> {
     let Sv::Len(len) = sv else { return None };
     let len = len.to_lp(ctx);
-    let percent = len.percent * 100.0;
+    let percent = (len.percent * 100.0).clamp(-1.0e30, 1.0e30);
     Some(match (len.is_linear(), len.has_percent(), len.px) {
         (false, ..) => return None,
         (_, false, px) => format!("{px}px"),
@@ -2911,6 +2911,14 @@ impl ComputedStyle {
         if self.inherited.text.emphasis_style != TextEmphasisStyle::None && self != new {
             return false;
         }
+        // The fragments of an inline box with an image have their place in the full box (`Slice`).
+        let image = |s: &ComputedStyle| {
+            let images = s.background_image.0.iter().chain(s.mask_image.0.iter()).chain([&s.border_image_source]);
+            s.display == Display::Inline && images.into_iter().any(|i| *i != BgImage::None)
+        };
+        if image(self) != image(new) {
+            return false;
+        }
         let mut s = self.clone();
         macro_rules! copy {
             ($to:ident $from:ident $($field:ident)*) => { $($to.$field = $from.$field.clone();)* };
@@ -2951,9 +2959,6 @@ impl ComputedStyle {
             }
         }
         if s.rarer != new.rarer {
-            // The fragments of an inline box with an image have their place in the full box (`Slice`).
-            let image = |s: &ComputedStyle| s.display == Display::Inline && s.border_image_source != BgImage::None;
-            let same_image = image(self) == image(new);
             let (to, from) = (&mut *s.rare.rarer, &*new.rarer);
             copy!(to from
                 mask_image mask_position_x mask_position_y mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
@@ -2972,9 +2977,7 @@ impl ComputedStyle {
             if to.perspective.is_some() == from.perspective.is_some() {
                 to.perspective = from.perspective;
             }
-            if same_image {
-                to.border_image_source = from.border_image_source.clone();
-            }
+            to.border_image_source = from.border_image_source.clone();
         }
         s == *new
     }
@@ -2998,7 +3001,7 @@ impl ComputedStyle {
             ($($field:ident)*) => { $(s.$field = parent.$field.clone();)* };
         }
         copy!(
-            align_content align_items justify_content justify_items flex_direction flex_wrap row_gap column_gap
+            align_content align_items justify_content justify_items flex_direction flex_wrap legacy_box row_gap column_gap
             grid_template_columns grid_template_rows grid_template_areas grid_auto_columns grid_auto_rows grid_auto_flow
             column_count column_width column_fill column_rule_width column_rule_style column_rule_color
             text_overflow unicode_bidi
@@ -3121,8 +3124,10 @@ impl ComputedStyle {
         if snap(self.outline_width) != self.outline_width {
             self.outline_width = snap(self.outline_width);
         }
-        if self.outline_offset.fract() != 0.0 {
-            self.outline_offset = self.outline_offset.trunc();
+        // The offset can be negative: its amount snaps in the same way.
+        let offset = snap(self.outline_offset.abs()).copysign(self.outline_offset);
+        if offset != self.outline_offset {
+            self.outline_offset = offset;
         }
         if snap(self.column_rule_width) != self.column_rule_width {
             self.column_rule_width = snap(self.column_rule_width);
@@ -3270,6 +3275,11 @@ impl ComputedStyle {
     /// True if the style asks for a transition with a time.
     pub fn has_transitions(&self) -> bool {
         self.transition_duration.0.iter().any(|d| *d > 0.0) || self.transition_delay.0.iter().any(|d| *d > 0.0)
+    }
+
+    /// `flex-wrap`. An old flexible box has one line.
+    pub(crate) fn wrap(&self) -> FlexWrap {
+        if self.legacy_box { FlexWrap::Nowrap } else { self.flex_wrap }
     }
 
     /// The flex factors and the order of an item of the flex container `container`. The items of an old flexible box

@@ -75,10 +75,12 @@ enum Cross {
 fn align_in(b: &LayoutBox, container: &ComputedStyle, free: f32) -> Cross {
     use AlignKind as K;
     let side = |start: bool| if start { Cross::Start } else { Cross::End };
-    let forward = container.flex_wrap != FlexWrap::WrapReverse;
+    let forward = container.wrap() != FlexWrap::WrapReverse;
     // The cross axis of a column is the inline axis, and an item can have its own direction.
     let own = (is_row(container) || b.style.direction == container.direction) == forward;
-    match b.style.align_self.or_items(container.align_items).used(free) {
+    // An old flexible box gives each item its alignment (`-webkit-box-align`).
+    let own_align = if container.legacy_box { Alignment::AUTO } else { b.style.align_self };
+    match own_align.or_items(container.align_items).used(free) {
         K::FlowStart => Cross::Start,
         K::FlowEnd => Cross::End,
         K::Start | K::Left => side(forward),
@@ -137,7 +139,7 @@ fn item_cross<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &ComputedS
     } else {
         (&cs.width, cs.margin_left.is_auto() || cs.margin_right.is_auto())
     };
-    let stretches = size.is_auto() && !auto_margin && container.flex_wrap == FlexWrap::Nowrap && align(b, container) == Cross::Stretch;
+    let stretches = size.is_auto() && !auto_margin && container.wrap() == FlexWrap::Nowrap && align(b, container) == Cross::Stretch;
     let size = match given {
         Some(v) => v,
         None if !stretches => return None,
@@ -216,7 +218,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
         }
         if row {
             max += cmax;
-            if style.flex_wrap == FlexWrap::Nowrap {
+            if style.wrap() == FlexWrap::Nowrap {
                 min += cmin;
             } else {
                 min = min.max(cmin);
@@ -228,7 +230,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
     }
     if row {
         max += gaps;
-        if style.flex_wrap == FlexWrap::Nowrap {
+        if style.wrap() == FlexWrap::Nowrap {
             min += gaps;
         }
     }
@@ -250,7 +252,7 @@ fn column_item_width<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, container: &Com
         && b.style.width.of_auto().is_some()
         && !b.style.margin_left.is_auto()
         && !b.style.margin_right.is_auto()
-        && container.flex_wrap == FlexWrap::Nowrap;
+        && container.wrap() == FlexWrap::Nowrap;
     if stretch && (!matches!(b.kind, BoxKind::Replaced(_)) || cx.ratio(b).is_some()) {
         let w = (content_w - item.dims.margin.horizontal() - item.dims.bp_h()).max(0.0);
         // `calc-size(auto, ...)`: `size` is the width of the stretch.
@@ -274,8 +276,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let reverse = matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) != (row && rtl);
     // The start margins of an item are on the side where the axis starts: with `reverse`, the main-start margin is
     // the right one in a row and the bottom one in a column. `cross_flipped` does the same for the cross axis.
-    let cross_flipped = (style.flex_wrap == FlexWrap::WrapReverse) != (!row && rtl);
-    let wrap = style.flex_wrap != FlexWrap::Nowrap;
+    let cross_flipped = (style.wrap() == FlexWrap::WrapReverse) != (!row && rtl);
+    let wrap = style.wrap() != FlexWrap::Nowrap;
     // The height of the container, and the same height if the percentages of the items can read it.
     let definite_h = cx.known_height(style, height, cb.height, &dims);
     let item_cb = Cb { width: content_w, height: height.base(definite_h) };
@@ -405,7 +407,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         item.min_main = match min_prop {
             Size::Lp(_) | Size::Stretch => definite(min_prop).unwrap_or(0.0),
             _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
-            _ if cs.scrolls() => 0.0,
+            // `auto` is zero in an old flexible box.
+            _ if cs.scrolls() || style.legacy_box => 0.0,
             _ => {
                 let content = match &c.kind {
                     // The size of the content does not read the main size property.
@@ -571,8 +574,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for &(s, e) in &lines {
         let line = &items[s..e];
         let mut max_cross = 0.0f32;
-        let (mut max_above, mut max_below) = (0.0f32, f32::NEG_INFINITY);
-        let (mut last_above, mut last_below) = (f32::NEG_INFINITY, 0.0f32);
+        // A baseline can be outside of its item: each of the distances can be negative.
+        let (mut max_above, mut max_below) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let (mut last_above, mut last_below) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
         for item in line {
             let outer = item.cross + item.margin_cross(row);
             if on_baseline(item.b, style, false) {
@@ -731,7 +735,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // Section 9.6: the cross axis.
     let n_lines = lines.len();
     let free_cross = cross_size - (line_cross.iter().sum::<f32>() + cross_gaps);
-    let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
+    let wrap_reverse = style.wrap() == FlexWrap::WrapReverse;
     let (mut line_pos, line_between) = distribute(style.align_content, free_cross, n_lines, wrap_reverse, !wrap_reverse);
     if n_lines == 1 && !wrap {
         line_pos = 0.0;
@@ -799,8 +803,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             _ => 0.0,
         };
         let cross = match align(c, style) {
-            Cross::Start | Cross::Stretch | Cross::Baseline => 0.0,
-            Cross::End | Cross::LastBaseline => 1.0,
+            // The side of a baseline does not change with `wrap-reverse`.
+            Cross::Baseline => f32::from(u8::from(style.wrap() == FlexWrap::WrapReverse)),
+            Cross::LastBaseline => f32::from(u8::from(style.wrap() != FlexWrap::WrapReverse)),
+            Cross::Start | Cross::Stretch => 0.0,
+            Cross::End => 1.0,
             Cross::Center => 0.5,
         };
         let (main, cross) = (flip(main, reverse), flip(cross, cross_flipped));
@@ -809,7 +816,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     }
     // The baseline of the container is the baseline of an item of the line that shows first: the first item with
     // `baseline`, or else the item that shows first (section 8.5). A reversed direction shows its last item first.
-    let (s, e) = if style.flex_wrap == FlexWrap::WrapReverse { lines[lines.len() - 1] } else { lines[0] };
+    let (s, e) = if style.wrap() == FlexWrap::WrapReverse { lines[lines.len() - 1] } else { lines[0] };
     let shown_first = if matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) { e.saturating_sub(1) } else { s };
     let leader = (s..e).find(|i| on_baseline(items[*i].b, style, false)).unwrap_or(shown_first);
     let mut first_baseline = None;

@@ -254,6 +254,8 @@ impl Features {
             P::Indeterminate => {
                 self.state(ElementState::INDETERMINATE, reach);
                 self.attr("value", reach);
+                // A radio button reads the buttons of its group.
+                raise(&mut self.validity, reach);
             }
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
             P::Visited | P::Never(_) | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
@@ -491,6 +493,11 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                         }
                         out.layout = true;
                         reach = reach.max(hint_reach(other));
+                        // The style of an element with effects has the values of these attributes (`fill_geometry`).
+                        let geometry = matches!(other, "cx" | "cy" | "x" | "y" | "r" | "rx" | "ry" | "d") && dom.style(*node).is_some_and(|s| s.rarer.svg.has_geometry() || s.has_effects());
+                        if geometry && dom.element(*node).is_some_and(|e| e.name.ns == html5ever::ns!(svg)) {
+                            reach = reach.max(Reach::Element);
+                        }
                         // A `source` element can give the size of the `img` of its `picture`.
                         if dom.is_html(*node, "source") {
                             if let Some(picture) = dom.parent(*node).filter(|p| dom.is_html(*p, "picture")) {

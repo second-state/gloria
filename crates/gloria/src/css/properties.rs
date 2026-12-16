@@ -1538,10 +1538,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }),
         Syn::FontStyle => kw(input, &["normal", "italic"]).or_else(|_| {
             ident_in(input, |s| s == "oblique")?;
+            let state = input.state();
+            let math = matches!(input.next(), Ok(Token::Function(_)));
+            input.reset(&state);
             let Ok(angle) = input.try_parse(|i| if i.try_parse(|i| i.expect_number()).is_ok() { Err(()) } else { parse_angle(i) }) else {
                 return Ok(Sv::Oblique(FontStyle::OBLIQUE));
             };
-            if (-90.0..=90.0).contains(&angle) { Ok(Sv::Oblique(angle)) } else { Err(()) }
+            // The result of a calculation moves into the range (CSS Values 4, section 10.12).
+            if (-90.0..=90.0).contains(&angle) { Ok(Sv::Oblique(angle)) } else if math { Ok(Sv::Oblique(if angle.is_nan() { 0.0 } else { angle.clamp(-90.0, 90.0) })) } else { Err(()) }
         }),
         Syn::Cursor => {
             // The images come first, each with the point that the user points with. A keyword is at the end.
@@ -1659,6 +1663,11 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::Str("none".to_string()));
             }
+            // The two properties have no fill rule: the argument is only a string.
+            let start = input.state();
+            input.expect_function().map_err(|_| ())?;
+            input.parse_nested_block(|i| Ok(i.expect_string().map(|_| ())?)).map_err(|_: cssparser::ParseError<()>| ())?;
+            input.reset(&start);
             let text = super::serialize::path_data(&super::shape::form(input)?).ok_or(())?;
             if text.len() > 16 * 1024 { Err(()) } else { Ok(Sv::Str(text)) }
         }

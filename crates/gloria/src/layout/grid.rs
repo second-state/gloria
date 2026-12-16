@@ -1499,7 +1499,7 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
         let takes_part = |item: &Item| align_of(style, item.b) == align && item.span[ROW].1 - item.span[ROW].0 == 1 && !item.sub[ROW];
         let mut row_baseline: HashMap<usize, f32> = HashMap::new();
         for item in grid.items.iter().filter(|i| takes_part(i)) {
-            let e = row_baseline.entry(item.span[ROW].0).or_insert(0.0);
+            let e = row_baseline.entry(item.span[ROW].0).or_insert(f32::NEG_INFINITY);
             *e = e.max(distance(item));
         }
         for item in grid.items.iter_mut().filter(|i| takes_part(i)) {

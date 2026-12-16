@@ -650,8 +650,13 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 last_block = now;
             }
             if let Some(t) = vm.text(c) {
-                let collapse = vm.flat_parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !s.keeps_spaces());
-                if collapse {
+                let style = vm.flat_parent_element(c).and_then(|p| vm.style(p));
+                let collapse = style.is_none_or(|s| !s.keeps_spaces());
+                let mark = style.and_then(|s| s.inherited.text.security.mark());
+                if let Some(mark) = mark.filter(|_| !collapse || !t.trim_ascii().is_empty() || !(out.is_empty() || out.ends_with('\n'))) {
+                    // The text is the text that shows (`-webkit-text-security`).
+                    out.extend(std::iter::repeat_n(mark, t.chars().count()));
+                } else if collapse {
                     let mut last_space = out.is_empty() || out.ends_with(['\n', ' ']);
                     for ch in t.chars() {
                         if ch.is_ascii_whitespace() {

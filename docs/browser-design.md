@@ -976,10 +976,12 @@ More properties, which the survey of CSS found: `animation-composition`, `backgr
 `-webkit-box-ordinal-group`, `-webkit-box-pack`), `box-decoration-break`, `empty-cells`, `-webkit-text-security`,
 `-webkit-text-stroke-width`, `-webkit-text-stroke-color`, `-webkit-user-drag`, the motion path (section 7), and the geometry of SVG
 (`cx`, `cy`, `x`, `y`, `r`, `rx`, `ry`, `d`; `svg::inline::fill_geometry` gives them the attributes of the element).
+`-webkit-text-security` masks each character, also for the copy, the text search, and `innerText`: no text of the box goes to
+another place in clear. `String(getSelection())` is the exception: it gives the characters of the tree.
 `properties::WEBKIT_ALIASES` has the names with the prefix `-webkit-`: the ones of Chrome.
 
 A border or an outline that is not zero has at least one device pixel, and its other widths are rounded down to device pixels
-(CSS Values 4, "snap a length as a border width").
+(CSS Values 4, "snap a length as a border width"). An animated width is rounded in the same way (`ComputedStyle::snap_lines`).
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
@@ -1353,7 +1355,8 @@ border widths and colors, the radii, `background-color`, `color`, the outline, `
 `letter-spacing`, `word-spacing`, `text-indent`, `text-decoration-thickness`, `text-underline-offset`, the gaps, `column-count` (an integer), `column-width`, the width
 and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
 `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `perspective`, `perspective-origin`,
-`object-position`, `border-spacing`, `filter`, `backdrop-filter`, `visibility`, and the numbers and the colors of SVG (section 6, "SVG"). Two filter lists are interpolated function by function if their functions are
+`object-position`, `border-spacing`, `filter`, `backdrop-filter`, `visibility`, and the numbers, the lengths, and the colors of SVG (section 6, "SVG").
+Two lists of `stroke-dasharray` repeat up to the same length (at most 1000 items). Two filter lists are interpolated function by function if their functions are
 the same in the same order; the shorter list (also `none`) gets the missing functions with their initial values
 (Filter Effects 1, section 14.1). Other lists, and a list with `url()`, change at the middle. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
@@ -1541,6 +1544,7 @@ Animations 2 and CSS Transitions 2.
   |---|---|---|
   | A number (`opacity`, the flex factors, `column-count`), a length or a percentage (the sizes, the offsets, the margins, the spacings, `font-size`), a pair (`transform-origin`, `translate`, `object-position`, `border-spacing`, a radius) | The sum | The sum |
   | `line-height` | The sum of two numbers or of two lengths | The same |
+  | A length, a number, or a list of lengths of SVG (`cx`, `stroke-width`, `stroke-dasharray`) | The sum item by item | The same |
   | A color | The sum of the channels with the alpha multiplied in. Each channel stops at its largest value | The same |
   | `scale` | The product | The sum of the distances from 1 |
   | `rotate` | The sum of the angles if the axes are the same; if not, the rotation of the keyframe and then the underlying rotation | The same |
@@ -3883,7 +3887,7 @@ Form controls are drawn by Gloria, not by the host. The user-agent style sheet g
 **The gauges.** A `progress` without a `value` attribute shows a part in the middle that does not move: an animation
 would ask the host for frames without an end. The color of a `meter` is green in the region with the optimum, yellow
 in the region beside it, and red in the region after that (HTML Standard, section 4.10.14). The bar goes along the
-inline axis of the element, from the start side. `:indeterminate` does not match a `progress`, and there are no
+inline axis of the element, from the start side. There are no
 `::-webkit-progress-*` and `::-webkit-meter-*` pseudo-elements.
 
 **`accent-color`** gives the color of a progress bar, of a slider, and of a checked checkbox or radio button that is
@@ -4097,7 +4101,7 @@ A transform has no effect on an inline box (CSS Transforms 1, "transformable ele
 
 `offset-path: path()`, `offset-distance`, `offset-rotate`, `offset-anchor`, and the shorthand `offset` are done (CSS Motion Path 1;
 `style/motion.rs`; tests: `motion-path.html` of `crates/gloria-ref/tests/chrome`). The path starts at the top left corner of the
-border box. Its matrix comes after `scale` and before the list of `transform` (`paint::build::offset_matrix`), and
+border box. A corner has the direction of the line that ends there, as in Chrome. Its matrix comes after `scale` and before the list of `transform` (`paint::build::offset_matrix`), and
 `svg::style::MotionSpec` has it for an element of SVG. The elements of one rule share the path and its lines. A path gives a
 box a transform, so it makes a stacking context and a containing block (`ComputedStyle::has_transform`).
 `offset-position` and the other forms (`ray()`, `url()`, the basic shapes, a box) read the containing block: they do not parse.

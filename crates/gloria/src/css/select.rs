@@ -817,7 +817,11 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::UserValid | PseudoClass::UserInvalid => {
                 state.contains(ElementState::USER_VALIDITY) && crate::forms::is_valid(self.dom, self.id) == Some(*pc == PseudoClass::UserValid)
             }
-            PseudoClass::Indeterminate => (self.name_is(&["input"]) && state.contains(ElementState::INDETERMINATE)) || (self.name_is(&["progress"]) && !attr("value")),
+            PseudoClass::Indeterminate => {
+                (state.contains(ElementState::INDETERMINATE) && crate::forms::is_checkbox(self.dom, self.id))
+                    || (self.name_is(&["progress"]) && !attr("value"))
+                    || crate::forms::no_radio_checked(self.dom, self.id)
+            }
             PseudoClass::InRange | PseudoClass::OutOfRange => crate::forms::in_range(self.dom, self.id) == Some(*pc == PseudoClass::InRange),
             PseudoClass::Default => {
                 (self.name_is(&["input"]) && attr("checked"))

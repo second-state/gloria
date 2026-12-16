@@ -208,6 +208,9 @@ pub struct LayoutBox {
     /// For a text box: the byte offset of its text in the text of its node. The box of a first letter and the
     /// box after it are parts of one text node.
     pub text_start: u32,
+    /// For a text box with marks of `-webkit-text-security`: the offset in the text of the node of each character, and the
+    /// end of the text. `text_start` counts the bytes of the marks.
+    pub hidden: Option<Rc<[u32]>>,
     /// For a text box: the content language is Chinese or Japanese. The layout reads it only for a text with a
     /// character whose line breaking depends on the language, so it is false for each other text.
     pub cjk: bool,
@@ -302,7 +305,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0, line: None, empty: None };
+        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, order: 0, line: None, empty: None };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -321,7 +324,7 @@ impl LayoutBox {
     fn copy(&self, style: Rc<ComputedStyle>, children: Kids) -> LayoutBox {
         let empty = self.empty.as_ref().map(|e| Box::new(e.copy(style.clone(), Vec::new().into())));
         let (line, control) = (self.line.clone(), self.control.clone());
-        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, cjk: self.cjk, order: self.order, line, empty };
+        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, order: self.order, line, empty };
         super::meter::add(b.own_bytes());
         b
     }
@@ -332,7 +335,7 @@ impl LayoutBox {
             BoxKind::Text(t) => t.capacity(),
             BoxKind::RubyPair(sides) => sides.capacity(),
             _ => 0,
-        } + self.line.as_ref().map_or(0, |line| {
+        } + self.hidden.as_ref().map_or(0, |list| std::mem::size_of_val(&**list)) + self.line.as_ref().map_or(0, |line| {
             std::mem::size_of::<OnLine>() + line.text.as_ref().map_or(0, |t| t.text.capacity() + t.steps.capacity() * std::mem::size_of::<(u32, u32)>())
         })
     }
@@ -341,6 +344,13 @@ impl LayoutBox {
     fn set_line(&mut self, line: Option<OnLine>) {
         super::meter::sub(self.own_bytes());
         self.line = line.map(Box::new);
+        super::meter::add(self.own_bytes());
+    }
+
+    /// Gives a text box the offsets of its hidden characters.
+    fn set_hidden(&mut self, hidden: Option<Rc<[u32]>>) {
+        super::meter::sub(self.own_bytes());
+        self.hidden = hidden;
         super::meter::add(self.own_bytes());
     }
 
@@ -728,9 +738,24 @@ pub(crate) fn button_label(dom: &Dom, node: NodeId) -> Option<String> {
 /// The text of a box with the style `style`: after `text-transform` and `-webkit-text-security`.
 fn shown_text(text: &str, style: &ComputedStyle) -> String {
     match style.inherited.text.security.mark() {
-        Some(mark) => text.chars().map(|c| if matches!(c, ' ' | '\t' | '\n' | '\r') { c } else { mark }).collect(),
+        // White space has a mark too, so it does not collapse and shows no length of a word. A text of only white space
+        // can have no box: the inline layout puts the marks in (`Collector::text`).
+        Some(_) if !style.keeps_spaces() && text.trim_ascii().is_empty() => text.to_string(),
+        Some(mark) => std::iter::repeat_n(mark, text.chars().count()).collect(),
         None => transform_text(text, style.text_transform),
     }
+}
+
+/// The offset of each character of a text with marks of `-webkit-text-security`, and the end of the text.
+fn hidden_text(text: &str, style: &ComputedStyle) -> Option<Rc<[u32]>> {
+    style.inherited.text.security.mark()?;
+    Some(text.char_indices().map(|(i, _)| i).chain([text.len()]).map(|i| i as u32).collect())
+}
+
+/// The text on the first line, if `text-transform` gives another text there. A mark hides each of the two texts.
+fn line_text(text: &str, line: &ComputedStyle, usual: &ComputedStyle) -> Option<LineText> {
+    let hidden = usual.inherited.text.security.mark().is_some();
+    (line.text_transform != usual.text_transform && !hidden).then(|| LineText::new(text, line.text_transform, usual.text_transform))
 }
 
 /// The text after `text-transform`.
@@ -1048,11 +1073,13 @@ impl Builder<'_> {
                     }
                     let (space, first, tail) = (t[..start].to_string(), rest[..end].to_string(), rest[end..].to_string());
                     let base = c.text_start;
+                    let hidden = c.hidden.clone();
                     let on_line = c.line.clone();
                     let text = |text: String, at: usize| {
                         let len = text.len();
                         let mut b = LayoutBox::new(c.style.clone(), c.node, BoxKind::Text(text));
                         b.text_start = base + at as u32;
+                        b.set_hidden(hidden.clone());
                         if let Some(line) = &on_line {
                             let text = line.text.as_ref().map(|t| t.split(at).1.split(len).0);
                             b.set_line(Some(OnLine { style: line.style.clone(), text }));
@@ -1067,8 +1094,9 @@ impl Builder<'_> {
                     let inner = self.anonymous(style, Display::Inline);
                     let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(shown_text(&first, style)));
                     letter.text_start = base + start as u32;
+                    letter.set_hidden(hidden.clone());
                     if let Some(line) = line {
-                        let text = (line.text_transform != style.text_transform).then(|| LineText::new(&first, line.text_transform, style.text_transform));
+                        let text = line_text(&first, line, style);
                         letter.set_line(Some(OnLine { style: self.anonymous(line, Display::Inline), text }));
                         b.set_line(Some(OnLine { style: line.clone(), text: None }));
                     }
@@ -1129,14 +1157,16 @@ impl Builder<'_> {
     fn text_box_with(&self, s: Rc<ComputedStyle>, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
         let mut b = LayoutBox::new(s, node, BoxKind::Text(shown_text(text, style)));
         b.cjk = self.is_cjk(style, node, text);
+        if node.is_some() {
+            b.set_hidden(hidden_text(text, style));
+        }
         b
     }
 
     /// A text box on the first line. `s` is the style of the box, which comes from the style `line` of its parent on
     /// that line. `usual` is the usual style of the parent.
     fn text_on_line(&self, s: Rc<ComputedStyle>, line: &ComputedStyle, usual: &ComputedStyle, text: &str) -> OnLine {
-        let text = (line.text_transform != usual.text_transform).then(|| LineText::new(text, line.text_transform, usual.text_transform));
-        OnLine { style: s, text }
+        OnLine { style: s, text: line_text(text, line, usual) }
     }
 
     /// True if the line breaking of a text depends on the content language (CSS Text 3, section 5.3), and the

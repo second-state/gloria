@@ -161,6 +161,12 @@ impl TextLeaf {
             return out;
         }
         let t = &self.text;
+        let marks = t.chars().next().filter(|c| matches!(c, '\u{2022}' | '\u{25E6}' | '\u{25A0}') && all[start..end].chars().count() * c.len_utf8() == t.len());
+        if let Some(mark) = marks.filter(|c| t.chars().all(|d| d == *c)) {
+            // `-webkit-text-security`: each character has a mark, white space too.
+            out.extend(all[start..end].char_indices().enumerate().map(|(k, (i, c))| (start + i + c.len_utf8(), (k + 1) * mark.len_utf8())));
+            return out;
+        }
         let mut j = 0;
         for (i, sc) in all[start..end].char_indices() {
             match t[j..].chars().next() {
