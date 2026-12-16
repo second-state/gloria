@@ -191,7 +191,7 @@ fn facts<'a>(ask: &Ask<'a>, url: &'a Url) -> Facts<'a> {
 
 /// A violation that waits for its `securitypolicyviolation` event.
 pub(crate) struct Violation {
-    home: Home,
+    pub(crate) home: Home,
     /// The element whose inline code the policy blocked. `None`: the event goes to the document or to the worker.
     target: Option<Handle>,
     hit: Hit,

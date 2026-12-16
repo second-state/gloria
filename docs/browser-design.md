@@ -5654,7 +5654,7 @@ two engines of the measurement).
 - The GC (HTML Standard, "protected worker" and "permissible worker", as far as a script can see it): the
   owner holds the `Worker` object while the worker can send a message. That is: the script loads, a message
   waits, the worker has a timer or a request, a port of a pipe, an open `BroadcastChannel`, a `WebSocket` that
-  is not closed, or a worker of its own. When the worker has no work, the owner holds the object with a weak reference. If no script has the
+  is not closed, a `securitypolicyviolation` event that waits, or a worker of its own. When the worker has no work, the owner holds the object with a weak reference. If no script has the
   object, the GC frees it; then no message can go to the worker, and the page ends the worker in the next `pump`
   after the collection.
 

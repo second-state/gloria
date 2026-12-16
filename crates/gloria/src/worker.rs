@@ -1172,6 +1172,7 @@ impl Page {
                 || self.c.channels.held_by_worker(r.id)
                 || self.c.databases_hold_worker(r.id)
                 || self.c.locks.held_by_worker(r.id)
+                || self.c.violations.iter().any(|v| v.home.worker == r.id)
                 || self.c.sockets.held_by_worker(r.id);
             let busy = r.life != Life::Running
                 || !r.inbox.is_empty()
