@@ -901,7 +901,7 @@ pub struct Heap {
     char_strs: Vec<Value>,
 }
 
-/// The bytes of a heap by part (`Heap::parts`). `docs/performance.md` has the table for a document.
+/// The bytes of a heap by part (`Vm::heap_parts`). `docs/performance.md` has the table for a document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeapParts {
     /// The source text of the compilations.
@@ -2450,13 +2450,12 @@ impl Heap {
         (freed, tracer.realms_seen)
     }
 
-    /// The bytes of the heap by part. It is for measurements: it reads each item. Code that only a suspended
-    /// run holds is in `rest`.
-    pub fn parts(&self) -> HeapParts {
+    /// The bytes of the heap by part (`Vm::heap_parts`). `held` is the code that no function object needs to hold.
+    pub(crate) fn parts(&self, held: &[Rc<crate::bytecode::FunctionProto>]) -> HeapParts {
         use crate::bytecode::{FunctionProto, Instr};
         use std::mem::size_of;
         let mut p = HeapParts { total: self.bytes.get(), ..HeapParts::default() };
-        let mut work: Vec<Rc<FunctionProto>> = Vec::new();
+        let mut work: Vec<Rc<FunctionProto>> = held.to_vec();
         for i in 0..self.objects.len as u32 {
             let Some(o) = self.objects.slot(i) else { continue };
             let bytes = Arena::<Object>::SLOT + o.slots.capacity() * 8 + o.private.capacity() * size_of::<(SymId, PrivateElement)>() + kind_bytes(&o.kind);
@@ -2476,7 +2475,7 @@ impl Heap {
                 continue;
             }
             if sources.insert(Rc::as_ptr(&f.origin)) {
-                p.source += f.source.len();
+                p.source += if let crate::bytecode::SourceText::Heap(s) = &f.source { s.len() } else { 0 };
             }
             let (code, caches) = (f.code.capacity() * size_of::<Instr>(), f.caches.len() * size_of::<crate::ic::IcEntry>());
             p.code += code;

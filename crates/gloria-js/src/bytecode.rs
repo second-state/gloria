@@ -305,7 +305,32 @@ impl Drop for FunctionProto {
     }
 }
 
-/// The compiled form of a function.
+/// The source text of a compilation. All its functions share it.
+#[derive(Clone, Debug)]
+pub enum SourceText {
+    Heap(Rc<str>),
+    /// A text of the program of the host. It is not in the heap, and the count does not have it.
+    Static(&'static str),
+}
+
+impl std::ops::Deref for SourceText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            SourceText::Heap(s) => s,
+            SourceText::Static(s) => s,
+        }
+    }
+}
+
+impl From<&str> for SourceText {
+    fn from(s: &str) -> SourceText {
+        SourceText::Heap(Rc::from(s))
+    }
+}
+
+/// The compiled form of a function. The realms of an engine can share it (`Vm::eval_shared_trusted_script`):
+/// nothing in it belongs to one realm.
 #[derive(Debug)]
 pub struct FunctionProto {
     pub code: Vec<Instr>,
@@ -341,7 +366,7 @@ pub struct FunctionProto {
     /// and uses `arguments` for nothing else, so it has no arguments object (`scope::arguments_only_length`).
     pub argc_reg: Option<Reg>,
     /// Source text. `toString` uses it.
-    pub source: Rc<str>,
+    pub source: SourceText,
     pub span: (u32, u32),
     /// The number of cache slots for template objects.
     pub ntemplates: u32,

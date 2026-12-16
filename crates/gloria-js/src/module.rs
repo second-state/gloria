@@ -298,7 +298,7 @@ pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str,
     let referrer = vm.heap.script_name(name);
     let old = std::mem::replace(&mut vm.heap.referrer, referrer);
     let old_origin = std::mem::replace(&mut vm.heap.origin, (origin.0, origin.1, false));
-    let compiled = compile_module(&mut vm.heap, module, Rc::from(source));
+    let compiled = compile_module(&mut vm.heap, module, source.into());
     vm.heap.referrer = old;
     vm.heap.origin = old_origin;
     let compiled = match compiled {

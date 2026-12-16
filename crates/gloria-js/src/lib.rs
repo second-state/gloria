@@ -298,7 +298,7 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return Err(self.parse_error(e, source, None)),
         };
-        compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(compile_error)
+        compiler::compile_program(&mut self.vm.heap, &program, source.into(), false).map_err(compile_error)
     }
 
     /// The `EngineError` of a parse failure. The position is in the script that `set_script_origin` names,

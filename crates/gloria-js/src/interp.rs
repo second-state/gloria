@@ -316,7 +316,9 @@ pub struct Vm {
     pub output: Vec<String>,
     /// The global declaration table: top-level `let`, `const`, and classes. The value and "is it const".
     pub global_lex: HashMap<Atom, (Value, bool)>,
-    templates: HashMap<(u32, u32), Value>,
+    templates: HashMap<(u32, u32, u16), Value>,
+    /// The code that all realms share, by the address, the length, and the trust of its static text (`Vm::shared_code`).
+    pub(crate) shared_code: HashMap<(usize, usize, bool), Rc<FunctionProto>>,
     /// The values of the legacy static properties of RegExp (`RegExp.$1`, `RegExp.lastMatch`, ...).
     pub(crate) regexp_legacy: crate::builtins::regexp::LegacyStatics,
     /// The module records and the module loader of the host.
@@ -433,6 +435,7 @@ impl Vm {
             output: Vec::new(),
             global_lex: HashMap::new(),
             templates: HashMap::new(),
+            shared_code: HashMap::new(),
             regexp_legacy: Default::default(),
             modules: Default::default(),
             cross_construct: (usize::MAX, 0),
@@ -1452,7 +1455,7 @@ impl Vm {
             let mut in_use = self.realm_stack.clone();
             in_use.push(self.heap.realm_id);
             // A template object lives as long as its realm.
-            let templates: Vec<((u32, u32), u16, Value)> = self.templates.iter().map(|(k, v)| (*k, self.heap.obj(v.as_obj().unwrap()).realm, *v)).collect();
+            let templates: Vec<((u32, u32, u16), Value)> = self.templates.iter().map(|(k, v)| (*k, *v)).collect();
             let (realms, current) = (&self.realms, (&self.realm, &self.global_lex, &self.modules));
             let current_id = self.heap.realm_id;
             let (freed, seen) = self.heap.collect_realms(roots, &in_use, &mut |id, work| {
@@ -1463,11 +1466,11 @@ impl Vm {
                 } else if let Some(Some(p)) = realms.get(id as usize) {
                     p.trace(work);
                 }
-                work.extend(templates.iter().filter(|t| t.1 == id).map(|t| t.2));
+                work.extend(templates.iter().filter(|t| t.0 .2 == id).map(|t| t.1));
             });
             let seen = |id: u16| seen.get(id as usize).copied().unwrap_or(false);
-            for (key, realm, _) in templates {
-                if !seen(realm) {
+            for (key, _) in templates {
+                if !seen(key.2) {
                     self.templates.remove(&key);
                 }
             }
@@ -1507,6 +1510,13 @@ impl Vm {
         }
         let args: usize = self.frames.iter().map(|f| f.args.capacity()).sum();
         self.heap.extra_bytes = (self.stack.capacity() + args) * 8 + self.jobs.capacity() * std::mem::size_of::<crate::builtins::promise::Job>() + self.external_bytes;
+    }
+
+    /// The bytes of the heap by part. It is for measurements: it reads each item. Code that only a suspended
+    /// run holds is in `HeapParts::rest`.
+    pub fn heap_parts(&self) -> crate::heap::HeapParts {
+        let shared: Vec<Rc<FunctionProto>> = self.shared_code.values().cloned().collect();
+        self.heap.parts(&shared)
     }
 
     /// The host holds `bytes` bytes of memory for the page that are not in the heap: the heap limit counts
@@ -3247,7 +3257,8 @@ impl Vm {
                         }
                     }
                     Instr::GetTemplate { dst, cooked, raw, idx } => {
-                        let key = (proto.id, idx);
+                        // The realms share the code of the bindings: each realm has its own template objects.
+                        let key = (proto.id, idx, self.heap.realm_id);
                         reg!(dst) = match self.templates.get(&key) {
                             Some(v) => *v,
                             None => {

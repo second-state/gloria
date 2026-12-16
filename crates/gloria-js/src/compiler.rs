@@ -231,7 +231,7 @@ struct Fs {
 pub struct Compiler<'h> {
     heap: &'h mut Heap,
     funcs: Vec<Fs>,
-    source: Rc<str>,
+    source: SourceText,
     /// The call site, when the program is the code of a direct `eval`.
     eval_site: Option<Rc<EvalSite>>,
     /// The number of dynamic scopes that are open now. When it is 0, each name has a static location.
@@ -243,7 +243,7 @@ pub struct Compiler<'h> {
 }
 
 /// Compile a program into one function. With `is_eval`, the top-level `let` and `const` are local.
-pub fn compile_program(heap: &mut Heap, program: &Program, source: Rc<str>, is_eval: bool) -> R<Rc<FunctionProto>> {
+pub fn compile_program(heap: &mut Heap, program: &Program, source: SourceText, is_eval: bool) -> R<Rc<FunctionProto>> {
     let origin = heap.new_origin();
     let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin, argc_read: false };
     complete(c.program(program, is_eval))
@@ -273,14 +273,14 @@ pub struct CompiledModule {
 }
 
 /// Compile a module. `heap.referrer` must hold the name of the module.
-pub fn compile_module(heap: &mut Heap, module: &Module, source: Rc<str>) -> R<CompiledModule> {
+pub fn compile_module(heap: &mut Heap, module: &Module, source: SourceText) -> R<CompiledModule> {
     let origin = heap.new_origin();
     let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin, argc_read: false };
     complete(c.module(module))
 }
 
 /// Compile the code of a direct `eval` against the scope chain of its call site.
-pub fn compile_eval(heap: &mut Heap, program: &Program, source: Rc<str>, site: &Rc<EvalSite>) -> R<Rc<FunctionProto>> {
+pub fn compile_eval(heap: &mut Heap, program: &Program, source: SourceText, site: &Rc<EvalSite>) -> R<Rc<FunctionProto>> {
     let dyn_depth = site.chain.iter().filter(|i| matches!(i, ChainItem::Dyn(..))).count() as u32;
     let origin = heap.new_origin();
     let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false };
@@ -1413,8 +1413,9 @@ impl<'h> Compiler<'h> {
         // A script can compile code without end (`eval`, `Function`). The count has the code while it lives.
         self.heap.charge(bytes);
         self.origin.source_bytes.get_or_init(|| {
-            self.heap.charge(self.source.len());
-            self.heap.count_code(self.source.len())
+            let bytes = if let SourceText::Heap(s) = &self.source { s.len() } else { 0 };
+            self.heap.charge(bytes);
+            self.heap.count_code(bytes)
         });
         FunctionProto {
             bytes,
