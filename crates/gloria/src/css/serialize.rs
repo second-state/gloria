@@ -1339,6 +1339,7 @@ impl Computed<'_> {
             P::AlignContent => kw(&s.align_content),
             P::BreakBefore => kw(&s.break_before),
             P::BreakAfter => kw(&s.break_after),
+            P::HangingPunctuation => s.inherited.text.hanging.text(),
             P::TextBoxTrim => kw(&s.text_box_trim),
             P::TextBoxEdge => match s.inherited.text.box_edge {
                 TextBoxEdge::Auto => "auto",

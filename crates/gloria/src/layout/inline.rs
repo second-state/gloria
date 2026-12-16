@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 mod emphasis;
 mod first;
+mod hanging;
 mod ruby;
 
 use emphasis::Mark;
@@ -750,6 +751,8 @@ struct Content<'c, 'a> {
     pairs: &'c [Pair<'a>],
     /// The indent of the first line of the paragraph, and the indent of the other lines.
     indents: (f32, f32),
+    /// The paragraph starts with the first line of the block container.
+    first: bool,
 }
 
 /// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. It breaks
@@ -757,8 +760,9 @@ struct Content<'c, 'a> {
 /// lines, a float, a part without a break opportunity that is wider than the line, or an inline box whose end is
 /// after `full`, the end of the line box.
 fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> Option<usize> {
-    let Content { units, runs, boxes, pairs, indents } = *content;
-    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indents.0);
+    let Content { units, runs, boxes, pairs, indents, first } = *content;
+    let hung = if first { hanging::start(cx, units, runs, boxes) } else { 0.0 };
+    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indents.0 - hung);
     let mut last_break: Option<usize> = None;
     let (mut has_content, mut after_solid) = (false, false);
     let mut shy_before: Option<usize> = None;
@@ -770,6 +774,8 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
         read += 1;
         // The place of a line break before this unit: the inline boxes that open here go to the next line.
         let place = || (start..j).rev().find(|k| !matches!(units[*k], Unit::Open(_))).map_or(start, |k| k + 1);
+        // The width of the mark at the end of the unit that hangs.
+        let mut hung = 0.0;
         let width = match unit {
             Unit::Newline(..) => break Some(lines),
             Unit::Float(_) => break None,
@@ -830,8 +836,11 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
                 if break_before && has_content && hyphen_fits {
                     last_break = Some(place());
                 }
-                if w + width > avail + 0.01 && (!has_content || last_break.is_none()) {
-                    break None;
+                if w + width > avail + 0.01 {
+                    hung = hanging::end(cx, units, runs, boxes, j, true);
+                    if w + width - hung > avail + 0.01 && (!has_content || last_break.is_none()) {
+                        break None;
+                    }
                 }
                 (has_content, after_solid, shy_before) = (true, false, shy);
                 width
@@ -839,7 +848,7 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
         };
         let text = in_pair.is_none() && matches!(unit, Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) | Unit::Space { solid: true, .. });
         match last_break {
-            Some(at) if text && w + width > avail + 0.01 => {
+            Some(at) if text && w + width - hung > avail + 0.01 => {
                 lines += 1;
                 if lines > BALANCE_LINES {
                     break None;
@@ -937,11 +946,14 @@ pub fn layout_inline<'a>(
         if balance && !annotation && on_line.is_none() && std::mem::take(&mut new_para) {
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
-            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)) };
+            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)), first: first_line };
             let width = if alone { balanced_width(cx, &content, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
         }
         let mut w = indent;
+        if first_line {
+            w -= hanging::start(cx, &units[i..], &runs, &boxes);
+        }
         let mut end = units.len();
         let mut last_break: Option<usize> = None;
         let mut has_content = false;
@@ -1085,7 +1097,7 @@ pub fn layout_inline<'a>(
                         }
                         last_break = Some(bj);
                     }
-                    if w + uw > avail + 0.01 {
+                    if w + uw > avail + 0.01 && w + uw - hanging::end(cx, &units, &runs, &boxes, j, true) > avail + 0.01 {
                         if has_content {
                             if let Some(bj) = last_break {
                                 end = bj;
@@ -1176,6 +1188,7 @@ pub fn layout_inline<'a>(
                 left: line_left,
                 right: line_right,
                 y,
+                first_line,
                 forced,
                 para_level,
                 is_last,
@@ -1418,6 +1431,8 @@ struct LineInput<'a, 'u> {
     left: f32,
     right: f32,
     y: f32,
+    /// The line is the first one of the block container.
+    first_line: bool,
     forced: bool,
     /// The level of the paragraph of the line: even from left to right, odd from right to left.
     para_level: u8,
@@ -1443,7 +1458,7 @@ struct AtomV {
 }
 
 fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Line> {
-    let LineInput { b, on_line, units, runs, boxes, pairs, range, open, strut, strut_lh, left, right, y, forced, para_level, is_last, container_width, cb } =
+    let LineInput { b, on_line, units, runs, boxes, pairs, range, open, strut, strut_lh, mut left, mut right, y, first_line, forced, para_level, is_last, container_width, cb } =
         input;
     let style = &b.style;
     let font_size = on_line.unwrap_or(style).font_size;
@@ -1741,6 +1756,19 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
         }
     }
+    let rtl = para_level % 2 == 1;
+    // The marks that hang: the line starts and ends with them, outside of its box.
+    let before = if first_line { hanging::start(cx, &units[start..end], runs, boxes) } else { 0.0 };
+    // The unit that has the start of the line and one character only does not hang at the end too.
+    let alone = before > 0.0 && first_content == last_content && content_width <= before + 0.01;
+    let after = match last_content {
+        Some(at) if !alone => hanging::end(cx, units, runs, boxes, at, content_width - before > right - left + 0.01),
+        _ => 0.0,
+    };
+    let edges = (left, right);
+    if before + after > 0.0 {
+        (left, right) = if rtl { (left - after, right + before) } else { (left - before, right + after) };
+    }
     let avail = right - left;
     // Before a forced line break and at the end of the block, the spaces hang only if they do not fit.
     let kept = if forced || is_last { hang_width.min((avail - content_width).max(0.0)) } else { 0.0 };
@@ -1748,7 +1776,6 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let free = if container_width.is_finite() { (avail - content_width).max(0.0) } else { 0.0 };
     let mut justify = 0.0;
     // `start` and `end` follow the direction of the paragraph.
-    let rtl = para_level % 2 == 1;
     let start_offset = if rtl { free } else { 0.0 };
     // Content that is too long for the line is at the start of the line, and it overflows at the end (CSS
     // Text 3, section 6.1): to the left in a paragraph from right to left.
@@ -2231,8 +2258,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 // from the place that it has in the line.
                 let rtl = style.direction == Direction::Rtl;
                 let sx = match (*block_level, rtl) {
-                    (true, false) => left,
-                    (true, true) => right,
+                    (true, false) => edges.0,
+                    (true, true) => edges.1,
                     (false, _) => x,
                 };
                 cx.push_abs(ab, Point::new(sx, *sy), rtl);
@@ -2280,7 +2307,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let line_width = if container_width.is_finite() { container_width } else { content_width };
     let fragment =
         Fragment::new(Rect::new(0.0, y, line_width, line_height), FragKind::Line, line_children);
-    Some(Line { fragment, baseline, content_width })
+    Some(Line { fragment, baseline, content_width: content_width - before - after })
 }
 
 /// Puts an ellipsis after the content of a line that ends a clamped block container, and returns the baseline of the

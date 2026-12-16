@@ -869,7 +869,7 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
-`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `hanging-punctuation`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
@@ -1700,8 +1700,16 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   and the display list has it in `letter_spacing`. The content before a tab keeps its width.
 - `text-indent` has `hanging` (the indent is on all other lines) and `each-line` (also after a forced line break).
 - `text-transform` has `full-width` and `full-size-kana` (`layout/kana.rs`).
-- Not done: the tab stops of a text control (a tab has the width that the font gives it), `hanging-punctuation`,
-  and `text-align: justify-all`. The last two do not parse.
+- Not done: the tab stops of a text control (a tab has the width that the font gives it), and
+  `text-align: justify-all`. The last one does not parse.
+
+**`hanging-punctuation`** (`layout/inline/hanging.rs`; CSS Text 3, section 9.2). A mark at the edge of a line is outside
+of the line box: it does not count for the line breaks, for the alignment, for the justification, and for the intrinsic
+widths. `first` is an opening bracket or a quote at the start of the first line of a block container, and `last` is a
+closing one at the end of its last line. `force-end` is a stop or a comma at the end of each line, and `allow-end` only
+if it does not fit. One mark hangs at each edge. A border, a padding, or a margin of an inline box between the mark and
+the edge stops it. Chrome does not have the property, so the tests follow the text of the standard. A mark that hangs
+counts for the scrollable overflow of the box. The property has no effect in a text control.
 
 **`text-box-trim`** (`layout/trim.rs`; CSS Inline 3, section 5). The first line of a block container with
 `text-box-trim: trim-start` has no space above its text, and the last line with `trim-end` has no space below it.

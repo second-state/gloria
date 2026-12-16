@@ -291,6 +291,8 @@ pub enum Syn {
     EmphasisPosition,
     /// `text-box-edge`: `auto | text | [text | cap | ex] [text | alphabetic]`.
     BoxEdge,
+    /// `hanging-punctuation`: `none | [first || [force-end | allow-end] || last]`.
+    Hanging,
     /// `text-underline-position`: `auto | [under || [left | right]]`.
     UnderlinePosition,
     Gap,
@@ -611,6 +613,7 @@ properties! {
     TextEmphasisColor, "text-emphasis-color", inherited.text.emphasis_color, true, Syn::Color;
     TextBoxTrim, "text-box-trim", text_box_trim, false, kw!(TextBoxTrim);
     TextBoxEdge, "text-box-edge", inherited.text.box_edge, true, Syn::BoxEdge;
+    HangingPunctuation, "hanging-punctuation", inherited.text.hanging, true, Syn::Hanging;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
     TextTransform, "text-transform", text_transform, true, Syn::Words(&["none"], &[&["capitalize", "uppercase", "lowercase"], &["full-width"], &["full-size-kana"]]);
@@ -1708,6 +1711,23 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             let side = side.ok_or(())?;
             Ok(Sv::Kw(if vertical.as_deref() == Some("left") { format!("{side} left") } else { side }))
+        }
+        Syn::Hanging => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(kwv("none"));
+            }
+            let mut found = [false; 4];
+            while let Ok(s) = ident_in(input, |s| crate::style::HangingPunctuation::WORDS.contains(&s)) {
+                let i = crate::style::HangingPunctuation::WORDS.iter().position(|w| *w == s).ok_or(())?;
+                if std::mem::replace(&mut found[i], true) {
+                    return Err(());
+                }
+            }
+            if found == [false; 4] || (found[1] && found[2]) {
+                return Err(());
+            }
+            let words: Vec<&str> = crate::style::HangingPunctuation::WORDS.iter().zip(found).filter(|(_, f)| *f).map(|(w, _)| *w).collect();
+            Ok(Sv::Kw(words.join(" ")))
         }
         Syn::BoxEdge => {
             let over = ident_in(input, |s| matches!(s, "auto" | "text" | "cap" | "ex"))?;

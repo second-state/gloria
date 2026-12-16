@@ -28,6 +28,7 @@ pub struct TextStyle {
     pub orphans: Lines,
     pub widows: Lines,
     pub box_edge: TextBoxEdge,
+    pub hanging: HangingPunctuation,
 }
 
 impl TextStyle {
@@ -46,6 +47,7 @@ impl TextStyle {
             orphans: Lines(2),
             widows: Lines(2),
             box_edge: TextBoxEdge::Auto,
+            hanging: HangingPunctuation::NONE,
         }
     }
 
@@ -91,6 +93,44 @@ impl TextBoxTrim {
 
     pub fn end(self) -> bool {
         matches!(self, TextBoxTrim::TrimEnd | TextBoxTrim::TrimBoth)
+    }
+}
+
+/// `hanging-punctuation`: one bit for each word of `WORDS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HangingPunctuation(u8);
+
+impl HangingPunctuation {
+    pub const NONE: HangingPunctuation = HangingPunctuation(0);
+    /// The words in the order of the computed value.
+    pub const WORDS: [&str; 4] = ["first", "force-end", "allow-end", "last"];
+
+    pub fn first(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    pub fn force_end(self) -> bool {
+        self.0 & 2 != 0
+    }
+
+    pub fn allow_end(self) -> bool {
+        self.0 & 4 != 0
+    }
+
+    pub fn last(self) -> bool {
+        self.0 & 8 != 0
+    }
+
+    pub fn text(self) -> String {
+        let words: Vec<&str> = Self::WORDS.iter().enumerate().filter(|(i, _)| self.0 & 1 << i != 0).map(|(_, w)| *w).collect();
+        if words.is_empty() { "none".to_string() } else { words.join(" ") }
+    }
+}
+
+impl FromSv for HangingPunctuation {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<HangingPunctuation> {
+        let Sv::Kw(words) = sv else { return None };
+        Some(HangingPunctuation(Self::WORDS.iter().enumerate().map(|(i, w)| u8::from(words.split(' ').any(|k| k == *w)) << i).sum()))
     }
 }
 

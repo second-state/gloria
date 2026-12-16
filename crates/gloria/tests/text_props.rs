@@ -354,3 +354,63 @@ fn the_host_gives_the_height_of_the_capital_letters() {
     page.pump();
     assert_eq!(page.eval("String(e.getBoundingClientRect().height)").unwrap(), "12");
 }
+
+/// The expected places come from the text of CSS Text 3, section 9.2: Chrome does not have the property. A character of the text is 12 pixels wide, and an ideograph or a wide mark is 24 pixels wide.
+#[test]
+fn punctuation_hangs_outside_of_the_line() {
+    // An opening quote or bracket at the start of the first line.
+    assert_eq!(chars("hanging-punctuation:first", "\"ab"), "-12+12 0+12 12+12");
+    assert_eq!(rects("hanging-punctuation:first;width:60px", "(aaaaa (bbb"), "h60 -12,3,72 0,33,48");
+    assert_eq!(chars("hanging-punctuation:first", "ab"), "0+12 12+12");
+    assert_eq!(chars("hanging-punctuation:first;direction:rtl;width:60px", "\u{5d0}"), "48+12");
+    // A border between the mark and the edge, and a mark that is not on the first line of the block, do not hang.
+    assert_eq!(rects("hanging-punctuation:first", "<span>(a</span>"), "h30 -12,3,24");
+    assert_eq!(rects("hanging-punctuation:first", "<span style='padding-left:3px'>(a</span>"), "h30 3,3,24");
+    assert_eq!(rects("hanging-punctuation:first", "a<p>(b</p>"), "h60 0,3,12 -12,33,24");
+    // The indent moves the place.
+    assert_eq!(chars("hanging-punctuation:first;text-indent:20px", "(a"), "8+12 20+12");
+    // A stop or a comma hangs always, or only if it does not fit.
+    assert_eq!(rects("width:48px", "aaaa, bb"), "h60 0,3,60 0,33,24");
+    assert_eq!(rects("width:60px;text-align:right", "aa, bb."), "h60 24,3,36 24,33,36");
+    assert_eq!(rects("width:60px;text-align:right;hanging-punctuation:force-end", "aa, bb."), "h60 36,3,36 36,33,36");
+    assert_eq!(rects("width:60px;text-align:right;hanging-punctuation:allow-end", "aa, bb."), "h60 24,3,36 24,33,36");
+    // Without the property the third line has the last word.
+    assert_eq!(rects("width:60px", "aa bb, cc"), "h90 0,3,24 0,33,36 0,63,24");
+    assert_eq!(rects("width:60px;hanging-punctuation:allow-end", "aa bb, cc"), "h60 0,3,72 0,33,24");
+    assert_eq!(rects("width:60px;hanging-punctuation:force-end", "aa bb, cc"), "h60 0,3,72 0,33,24");
+    assert_eq!(rects("width:60px;hanging-punctuation:allow-end", "aa <i style='padding-right:1px'>bb,</i> cc"), "h90 0,3,24 0,33,36 0,63,24");
+    // Ideographs: three of them have the width of the line, and the stop is outside.
+    assert_eq!(rects("width:72px;hanging-punctuation:allow-end", "\u{6c34}\u{6c34}\u{6c34}\u{3002}\u{6c34}"), "h60 0,3,96 0,33,24");
+    assert_eq!(rects("width:72px", "\u{6c34}\u{6c34}\u{6c34}\u{3002}\u{6c34}"), "h60 0,3,48 0,33,72");
+    // A closing quote or bracket at the end of the last line.
+    assert_eq!(rects("width:60px;text-align:right;hanging-punctuation:last", "(aa) (bb)"), "h60 12,3,48 24,33,48");
+    assert_eq!(rects("width:60px;hanging-punctuation:first last", "\"aaaaa\""), "h30 -12,3,84");
+    // One mark alone hangs at one edge only.
+    assert_eq!(rects("width:60px;hanging-punctuation:first last", "\""), "h30 -12,3,12");
+    // The justification fills the line without the mark.
+    assert_eq!(rects("width:72px;text-align:justify;hanging-punctuation:force-end", "aa bb, cc"), "h60 0,3,84 0,33,24");
+    // The balanced lines know the marks: two lines, as without the balance.
+    assert_eq!(rects("width:60px;text-wrap:balance;hanging-punctuation:allow-end", "aa bb, cc"), "h60 0,3,72 0,33,24");
+    // The intrinsic widths do not have a mark that hangs always.
+    assert_eq!(rects("display:inline-block;hanging-punctuation:first force-end;border-right:1px solid", "(aa."), "h30 -12,3,48");
+    let width = |style: &str| js(&mut load(&format!("<span id=e style='display:inline-block;{style}'>(aa bb.</span>")), "String(e.getBoundingClientRect().width)");
+    assert_eq!(width(""), "84");
+    assert_eq!(width("hanging-punctuation:first force-end"), "60");
+    assert_eq!(width("hanging-punctuation:allow-end"), "84");
+    assert_eq!(width("width:min-content"), "36");
+    assert_eq!(width("width:min-content;hanging-punctuation:allow-end"), "36");
+    assert_eq!(width("width:min-content;hanging-punctuation:first allow-end"), "24");
+}
+
+#[test]
+fn hanging_punctuation_parses() {
+    let mut h = load("<p id=e></p>");
+    js(&mut h, "globalThis.set = (v) => { e.style.cssText = ''; e.style.hangingPunctuation = v; return e.style.hangingPunctuation + '|' + getComputedStyle(e).hangingPunctuation }; ''");
+    for (value, out) in [
+        ("none", "none|none"), ("last first", "first last|first last"), ("last allow-end first", "first allow-end last|first allow-end last"),
+        ("force-end allow-end", "|none"), ("first first", "|none"), ("none first", "|none"), ("end", "|none"),
+    ] {
+        assert_eq!(js(&mut h, &format!("set('{value}')")), out, "{value}");
+    }
+    assert_eq!(js(&mut h, "String([CSS.supports('hanging-punctuation', 'first last'), CSS.supports('hanging-punctuation', 'first none')])"), "true,false");
+}

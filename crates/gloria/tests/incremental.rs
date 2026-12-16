@@ -318,6 +318,11 @@ const CASES: &[(&str, &str)] = &[
          <script>document.querySelector('section').scrollTop = 15</script>",
     ),
     (
+        "hanging marks",
+        "<style>p { width: 70px } .a { hanging-punctuation: first last } .b { hanging-punctuation: allow-end; text-wrap: balance } .on { hanging-punctuation: force-end; text-align: right } .hl { padding: 0 2px } div:hover { hanging-punctuation: none }</style>
+         <div class=a><p>\"one, two.\"<p>(three)</div><div class=b><p>four, five, six, seven.<p class=on>eight, <span class=hl>nine.</span></div><p class='a on'>(ten, eleven)</p>",
+    ),
+    (
         "text boxes",
         "<style>.a { text-box: trim-both cap alphabetic } .b { text-box-edge: ex text } .on { text-box-trim: trim-start } .hl { padding: 2px 0 } div:hover { text-box: trim-end } span.on { border: 1px solid }</style>
          <div class=a><p>one<br>two</p><div><p class=b>three</p></div></div><div class='b on'>four <span class=on>five</span><br>six</div><section class=a><p class=hl>seven</p><p>eight <span class=a>nine</span></p></section>",
