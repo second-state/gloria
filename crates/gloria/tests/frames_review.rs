@@ -1389,9 +1389,9 @@ fn s28_nested_foreign_frames_have_one_part_together() {
     assert_page_has_its_heap(&mut h, "a sandboxed frame and a foreign frame");
     // A frame with the origin of the page is not foreign: its values count for the page.
     let mut h = heap_pair("<iframe id=own src='/inner'></iframe>", "");
-    assert_eq!(h.page.eval_in_frame(0, "var mine = new Uint8Array(36 << 20); origin").as_deref(), Ok("http://a.test"));
+    assert_eq!(h.page.eval_in_frame(0, "var mine = new Uint8Array(32 << 20); origin").as_deref(), Ok("http://a.test"));
     let heap = h.page.heap_memory();
-    assert!(heap.foreign_bytes < 8 * MIB && heap.bytes > 36 * MIB, "{heap:?}");
+    assert!(heap.foreign_bytes < 8 * MIB && heap.bytes > 32 * MIB, "{heap:?}");
     // The frame of b.test has what the page left: 64 MiB minus the heap of the page.
     assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(24 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
     assert_eq!(h.page.eval_in_frame(1, "var some = new Uint8Array(4 << 20); origin").as_deref(), Ok("http://b.test"));

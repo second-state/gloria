@@ -32,6 +32,7 @@ mod keepalive;
 pub mod input;
 pub mod layout;
 pub mod linebreak;
+mod locks;
 pub mod microsyntax;
 pub mod navigate;
 pub mod net;

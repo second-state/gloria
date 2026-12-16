@@ -341,6 +341,7 @@ onmessage = async (e) => {
     say('fonts ' + wff.status + ' ' + fonts.size + ' ' + fonts.has(wff) + ' ' + fonts.check('20px Ops', 'a') + ' ' + (await fonts.ready).size);
     fonts.clear();
     await databases();
+    await platform();
     console.log('line', { a: 1 });
   } catch (error) {
     say('ERROR ' + error + ' ' + error.stack);
@@ -469,6 +470,17 @@ const DATABASE_LINES: &[&str] = &[
     "db delete 1ops3 3null 12true",
     "db throws DataError",
 ];
+
+/// The operations of `navigator.permissions` for a document and for a worker.
+const PLATFORM_OPERATIONS: &str = r#"
+const platform = async () => {
+  const status = own(await navigator.permissions.query(D({ name: 'persistent-storage' })));
+  say('permission ' + status.name + ' ' + status.state);
+};
+"#;
+
+/// The lines of `PLATFORM_OPERATIONS`.
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:
@@ -1510,6 +1522,7 @@ try {
   fingerRoot.innerHTML = '<p style="margin:0;height:40px"></p>';
   pad.append(finger);
   databases().catch(P((e) => say('ERROR ' + e + ' ' + e.stack)));
+  platform().catch(P((e) => say('ERROR ' + e + ' ' + e.stack)));
   for (const k of ['touchstart', 'touchend', 'gotpointercapture', 'mouseenter', 'click']) pad.addEventListener(k, P((e) => say('finger ' + k + ' ' + (e.touches ? e.touches.length + ' ' + e.changedTouches[0].target.tagName + ' ' + e.changedTouches[0].pageX : e.pointerType))));
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
@@ -1522,7 +1535,7 @@ fn operations(sweep: bool) -> (String, String) {
     h.page.set_touch_points(5);
     let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
     h.net.respond("GET", &format!("{A}/sweep.js"), ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
-    h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", format!("{DATABASE_OPERATIONS}{OPERATIONS}").as_bytes()));
+    h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", format!("{DATABASE_OPERATIONS}{PLATFORM_OPERATIONS}{OPERATIONS}").as_bytes()));
     serve(&mut h, "<script src=/sweep.js></script><script src=/operations.js></script>");
     settle(&mut h);
     settle(&mut h);
@@ -1566,7 +1579,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
-    for line in DATABASE_LINES {
+    for line in DATABASE_LINES.iter().chain(PLATFORM_LINES) {
         assert!(plain.lines().any(|l| l == *line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
@@ -1603,6 +1616,22 @@ onclick = async () => {
     say('item ' + got.types.length + ' ' + html.type + ' ' + (await html.text()) + ' ' + item.presentationStyle + ' ' + ClipboardItem.supports('text/html'));
     try { await board.write(L(item, item)); } catch (e) { say('two ' + e.name); }
     try { await item.getType('a/b'); } catch (e) { say('type ' + e.name); }
+    const storage = own(navigator.storage), locks = own(navigator.locks);
+    say('storage ' + (await storage.estimate()).usage + (await storage.persisted()) + (await storage.persist()));
+    const c = own(new AbortController());
+    const first = locks.request('a', D({ mode: 'shared' }), async (lock) => {
+      own(lock);
+      const waits = locks.request('a', D({ signal: c.signal }), () => {});
+      const q = await locks.query();
+      say('locks ' + lock.name + lock.mode + q.held.length + q.pending[0].mode);
+      c.abort('why');
+      try { await waits; } catch (e) { say('lock ' + e); }
+      return locks.request('a', D({ ifAvailable: true }), (l) => 'busy ' + l);
+    });
+    say('lock ' + (await first));
+    const lost = locks.request('b', () => new Promise(() => {}));
+    say('steal ' + (await locks.request('b', D({ steal: true }), () => 'mine')));
+    try { await lost; } catch (e) { say('stolen ' + e.name); }
   } catch (e) {
     say('ERROR ' + e + ' ' + e.stack);
   }
@@ -1618,8 +1647,9 @@ onclick = async () => {
         settle(&mut h);
         h.click(20.0, 20.0);
         settle(&mut h);
+        settle(&mut h);
         let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
-        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\n", "sweep: {sweep}");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\n", "sweep: {sweep}");
         assert_eq!(eval(&mut h, "hits"), "");
     }
 }
@@ -1746,7 +1776,7 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let run = |sweep: bool| {
         let mut h = empty();
         let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
-        h.net.respond("GET", &format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", format!("{sweep_text}\n{DATABASE_OPERATIONS}{WORKER_OPERATIONS}").as_bytes()));
+        h.net.respond("GET", &format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", format!("{sweep_text}\n{DATABASE_OPERATIONS}{PLATFORM_OPERATIONS}{WORKER_OPERATIONS}").as_bytes()));
         serve(&mut h, "");
         eval(&mut h, "var result = null; var w = new Worker('/w.js'); var c = new MessageChannel(); w.onmessage = (e) => { result = e.data; }; w.onerror = (e) => { result = { hits: 'error ' + e.message, out: [] }; }; w.postMessage({ list: [1, 2, 3] }, [c.port1]); 0");
         settle(&mut h);
@@ -1760,7 +1790,7 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
-    for line in DATABASE_LINES {
+    for line in DATABASE_LINES.iter().chain(PLATFORM_LINES) {
         assert!(plain.lines().any(|l| l == *line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = run(true);

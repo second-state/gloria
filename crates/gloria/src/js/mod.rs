@@ -20,6 +20,7 @@ pub(crate) mod fonts;
 pub(crate) mod frames;
 pub(crate) mod globals;
 pub(crate) mod idb;
+mod platform;
 pub(crate) mod internals;
 pub(crate) mod named;
 pub(crate) mod net;
@@ -49,9 +50,9 @@ pub(crate) const BYTES_PER_STEP: u64 = 64;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
 const WORKER_INTERFACES: &[(&str, &str)] = &[
@@ -83,6 +84,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "isOffscreen", "offscreenCheck", "offscreenMove", "offscreenLeave", "offscreenArrive",
     "idbKey", "idbKeyLike", "idbKeyValue", "idbPathOk", "idbOpen", "idbList", "idbClose", "idbEstimate", "idbTx", "idbState", "idbPause", "idbCommit", "idbAbort",
     "idbSchema", "idbCheck", "idbPut", "idbRun", "setParent",
+    "platformSecure", "clipboardPossible", "lockRequest", "lockRelease", "lockQuery",
     "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch",
 ];
 
@@ -592,6 +594,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     worker::install_internal(vm, all);
     broadcast::install_internal(vm, all);
     idb::install_internal(vm, all);
+    platform::install_internal(vm, all);
     sockets::install_internal(vm, all);
     compression::install_internal(vm, all);
     crypto::install_internal(vm, all);
@@ -663,6 +666,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     worker::install_internal(vm, internal);
     broadcast::install_internal(vm, internal);
     idb::install_internal(vm, internal);
+    platform::install_internal(vm, internal);
     sockets::install_internal(vm, internal);
     compression::install_internal(vm, internal);
     crypto::install_internal(vm, internal);

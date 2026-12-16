@@ -4350,6 +4350,7 @@ Each path between two documents uses them:
 | `BroadcastChannel` | nothing: a message goes only to the channels of the origin of the sender (section 9, "BroadcastChannel") |
 | `WebSocket`, `EventSource` | the `Origin` header and the cookies of the document of the frame; the connection closes with the document (section 9, "WebSocket and EventSource") |
 | `indexedDB` | the key is the origin of the document; an opaque origin gets a `SecurityError` (section 9, "IndexedDB") |
+| `navigator.locks`, `navigator.storage` | the same key: a document of another origin does not see the locks and the sizes of this one (section 9, "Web Locks, the storage manager, and the permissions") |
 | `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save. This is also true for the document of the page (a `data:` URL, for example): its store goes away at the next navigation. The documents of local files share one store |
 | Cookies | the URL of the document; a frame of another site is a cross-site context for `SameSite` |
 | `fetch`, `XMLHttpRequest`, the `Referer` and `Origin` headers | the origin and the URL of the document of the frame |
@@ -5155,6 +5156,46 @@ generator: Chrome and Firefox do this, and the standard puts a number there. `ge
 - The `relaxed` and `strict` durability are the same: the host decides when it saves.
 - A snapshot has all databases of an origin. There is no snapshot of one change.
 
+### Web Locks, the storage manager, and the permissions
+
+**`navigator.locks`** (Web Locks) is there in a secure context, for documents and for dedicated workers. The state is in
+Rust (`crates/gloria/src/locks.rs`, `page::Core::locks`); `js/platform.js` has the promise and the callback of each
+request.
+
+- A lock belongs to an origin and a name. Rust reads the origin and the global scope of the caller from `page::Core`.
+  The key of the databases is the key of the locks too: there is no partition for the top frame, as for
+  `localStorage`. A document with an opaque origin gets a `SecurityError`.
+- The requests of one name get their locks in their order: an exclusive lock alone, or shared locks together. The modes,
+  `ifAvailable`, `steal`, `signal`, and `query` are done. The order of the callbacks is the order of Chrome for the
+  cases of `tests/platform.rs`.
+- Each answer is a task of the global scope of the request (`Page::give_locks`). The result of `query` is in the same
+  order as the other answers. A worker in a task that runs in slices gets its answers after that task.
+- The locks and the requests of a global scope end with it. A worker with a lock or a request stays alive.
+- The number of a request that a script could give to Rust is not a fact: `lockRelease` ends only a request of the
+  global scope of the caller. The `clientId` is 16 random bytes for each global scope.
+- The locks belong to one page. Two pages of one host do not see the locks of each other, also when they share a
+  `Databases` handle.
+- The limit is 8192 locks, requests, and answers for a page. The foreign documents and their workers get one half. Above the limit a
+  request gets a `QuotaExceededError`. The names count in the budget of the messages. Each call counts the list of
+  the requests as steps.
+
+**`navigator.storage`** is there in a secure context. `estimate` gives the bytes of the IndexedDB databases of the origin
+and their quota. It does not count `localStorage`, as Chrome does not count it. `persist` (documents only) and `persisted` give
+false: the host decides how long it keeps the data, and the page cannot promise it. A document with an opaque origin gets a
+`TypeError`. `getDirectory` is not defined.
+
+**`navigator.permissions.query`** knows the permissions of the features that Gloria has. Each other name is a `TypeError`,
+as the standard says for a permission that the browser does not support. The answers do not change, so a
+`PermissionStatus` gets no `change` event.
+
+| Name | Answer |
+|---|---|
+| `clipboard-read` | `prompt` in a document that can use the clipboard (section 7, "The clipboard for scripts"): the host decides about each read. `denied` in each other global scope |
+| `clipboard-write` | `granted` in such a document: a write needs an action of the user, and no question. `denied` in each other global scope |
+| `persistent-storage` | `denied` |
+
+The tests are `crates/gloria/tests/platform.rs`.
+
 ### WebSocket and EventSource
 
 `WebSocket` (WebSockets Standard, RFC 6455) and `EventSource` (HTML Standard, "Server-sent events") are done for
@@ -5936,7 +5977,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
-| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB") | `caches`, `openDatabase` |
+| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |

@@ -1099,6 +1099,8 @@ pub(crate) struct Core {
     pub(crate) channels: crate::broadcast::Channels,
     /// The databases of IndexedDB, and the use of them by the page (`crate::idb`).
     pub(crate) idb: crate::idb::Attachment,
+    /// The locks of `navigator.locks` (`crate::locks`).
+    pub(crate) locks: crate::locks::Locks,
     /// The `WebSocket` objects of all global scopes of the page, and the number of the open connections
     /// (`crate::sockets`).
     pub(crate) sockets: crate::sockets::Sockets,
@@ -2870,6 +2872,7 @@ impl Page {
             workers: Default::default(),
             channels: Default::default(),
             idb: Default::default(),
+            locks: Default::default(),
             sockets: Default::default(),
             frame_id: 0,
             worker_id: 0,
@@ -3645,6 +3648,7 @@ impl Page {
         core.messages.clear();
         core.channels.clear();
         core.clear_databases();
+        core.locks.clear();
         core.close_sockets(None);
         core.doc_id = core.new_doc_id();
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
@@ -4146,6 +4150,7 @@ impl Page {
         self.give_broadcasts();
         // The events of the databases of the documents and of the workers.
         self.run_databases();
+        self.give_locks();
         // The events of `WebSocket` objects of the documents and of the workers.
         self.give_socket_events();
         self.give_violations();
@@ -4197,7 +4202,7 @@ impl Page {
         });
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -5308,10 +5313,11 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
 /// Makes the engine of a worker: the bindings of the global scope of a worker, and no interface of a node.
 /// The engine shares the module files of the page: the global scope has its own identity (`Core::doc_id`), and
 /// thus its own module map.
-pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize) -> Box<Engine> {
+pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize, secure: bool) -> Box<Engine> {
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
+    dom::state_mut(vm).secure = secure;
     if let Err(error) = js::install_worker(vm) {
         panic!("the bindings of a worker failed: {error}");
     }

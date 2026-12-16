@@ -46,7 +46,7 @@ const FUNCTIONS: &str = "
     fetch XMLHttpRequest Headers Request Response FormData Blob File FileReader URL URLSearchParams URL.createObjectURL
     TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent SecurityPolicyViolationEvent
     DOMException MessageChannel MessagePort BroadcastChannel Worker WebSocket EventSource CloseEvent
-    IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList
+    IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query
     WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator
     crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey crypto.subtle.exportKey
@@ -63,7 +63,7 @@ const FUNCTIONS: &str = "
 ";
 
 /// The globals of the scope of a worker that are objects.
-const OBJECTS: &str = "self globalThis location navigator performance console crypto crypto.subtle navigator.languages fonts indexedDB";
+const OBJECTS: &str = "self globalThis location navigator performance console crypto crypto.subtle navigator.languages fonts indexedDB navigator.permissions";
 
 /// The names that a worker does not have. The first line has the things of a document. The second line has the
 /// interfaces of workers that are not implemented: the table is in docs/browser-design.md, section 12.

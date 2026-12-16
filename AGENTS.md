@@ -315,6 +315,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (a host keeps them), and `idb/record.rs` reads that text. The microtasks of a task run through `js::run_jobs`,
   which ends the new transactions: do not call `promise::run_jobs` of the engine in a new place. An operation that holds
   bytes of a script must own a `store::Hold`.
+- `navigator.locks`, `navigator.storage`, and `navigator.permissions` are done (`crates/gloria/src/locks.rs`, `js/platform.rs`,
+  `js/platform.js`; `docs/browser-design.md`, section 9, "Web Locks, the storage manager, and the permissions"; tests:
+  `tests/platform.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
+  scope of a lock from `page::Core`. A new permission of `navigator.permissions` must be one that Gloria has, with
+  the answer that the feature gives.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network

@@ -951,7 +951,8 @@ impl Page {
         let mut csp = inherited.unwrap_or_else(|| r.csp.inherit());
         csp.inherit_flags(&r.csp);
         csp.set_own(&origin, origin_source.as_deref().unwrap_or(&url));
-        let mut engine = crate::page::new_worker_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.worker_heap_limit);
+        let secure = self.c.workers.rec(id).is_some_and(|r| r.secure);
+        let mut engine = crate::page::new_worker_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.worker_heap_limit, secure);
         engine.set_script_origin(&url, 0, 0);
         let trampoline = js::js(engine.vm()).trampoline;
         let core = FrameCore {
@@ -1170,6 +1171,7 @@ impl Page {
                 || hub.ends.values().any(|e| e.home.is_some_and(|h| h.worker == r.id))
                 || self.c.channels.held_by_worker(r.id)
                 || self.c.databases_hold_worker(r.id)
+                || self.c.locks.held_by_worker(r.id)
                 || self.c.sockets.held_by_worker(r.id);
             let busy = r.life != Life::Running
                 || !r.inbox.is_empty()
