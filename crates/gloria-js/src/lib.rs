@@ -223,7 +223,8 @@ impl Engine {
     }
 
     /// The stress mode of the GC, for tests. A collection becomes due after each allocated amount of `interval`
-    /// (an object counts as 2). With 1, each safepoint that follows an allocation collects. 0 sets the usual threshold.
+    /// (an object counts as 2). With 1, each safepoint that follows an allocation collects, while
+    /// the heap holds at most 8 MiB; in a larger heap the interval grows. 0 sets the usual threshold.
     /// The environment variable `GLORIA_GC_STRESS` sets the same value for all engines of the process.
     pub fn set_gc_stress(&mut self, interval: usize) {
         self.vm.heap.set_base_threshold(if interval == 0 { heap::GC_THRESHOLD } else { interval - 1 });

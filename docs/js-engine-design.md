@@ -109,8 +109,9 @@ function holds. It uses the order of allocation.
   comparator can remove them from the array). A write barrier on each heap write, or a handle for each local
   variable, changes each native function.
 - **Stress mode:** `GLORIA_GC_STRESS=N` (or `Engine::set_gc_stress(N)`) makes a collection due after an allocated
-  amount of N. With `N = 1`, each safepoint that follows an allocation collects. A use of a freed item stops the
-  process (`reference to a collected slot`). `tests/gc.rs` has a native function that loses a value on purpose.
+  amount of N. With `N = 1`, each safepoint that follows an allocation collects. In a heap of more than 8 MiB
+  (`STRESS_BYTES`), the amount grows with the other bytes: if not, a test with 100000 live objects needs hours.
+  A use of a freed item stops the process (`reference to a collected slot`). `tests/gc.rs` has a native function that loses a value on purpose.
 
 Later direction: a generational GC. Objects do not move. Thus the first step is "sticky mark bits", which does not change references.
 
@@ -172,8 +173,8 @@ A collection marks all live items, so its time grows with the heap. The amount t
 thus not less than one half of the bytes of the heap after the last collection (`GROWTH_PART`), in units of 128
 bytes: the garbage between two collections is at most one half of the heap, and the time of the collector for
 each allocated byte does not grow with the heap. The amount is not less than the constant amount
-(`GC_THRESHOLD`), and with a limit it is not more than one half of the free part. The stress mode keeps its
-amount (`the_number_of_collections_does_not_grow_with_the_heap`; the measurement is in `docs/performance.md`,
+(`GC_THRESHOLD`), and with a limit it is not more than one half of the free part. The stress mode has its
+own amount (`the_number_of_collections_does_not_grow_with_the_heap`; the measurement is in `docs/performance.md`,
 "The collections of a large heap").
 
 The mark phase needs little memory of its own. The elements of a long array go into the work list in parts of

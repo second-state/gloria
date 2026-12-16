@@ -1028,9 +1028,15 @@ pub const GC_THRESHOLD: usize = 200_000;
 /// than `GC_THRESHOLD`: the garbage between two collections is at most one half of the heap.
 const GROWTH_PART: usize = 2;
 
+/// The stress mode collects at its interval while the heap holds at most this number of bytes. In a larger heap, the
+/// amount between two collections grows by this part of the other bytes. A collection reads each live item: without
+/// this rule, the time of a script that makes 100000 live objects grows with the square of that number.
+const STRESS_BYTES: usize = 8 << 20;
+const STRESS_PART: usize = 64;
+
 /// The stress mode of the GC, for tests: the environment variable `GLORIA_GC_STRESS=N` makes a collection due
-/// after each allocated amount of N. With `N = 1`, each safepoint that follows an allocation collects.
-/// `Engine::set_gc_stress` does the same for one engine.
+/// after each allocated amount of N. With `N = 1`, each safepoint that follows an allocation collects, while the
+/// heap is not larger than `STRESS_BYTES`. `Engine::set_gc_stress` does the same for one engine.
 fn stress_interval() -> Option<usize> {
     static N: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *N.get_or_init(|| std::env::var("GLORIA_GC_STRESS").ok()?.parse().ok().filter(|n| *n > 0))
@@ -1418,13 +1424,13 @@ impl Heap {
         self.soft.set(usize::MAX);
         // A collection marks all live items, so its time grows with the heap. The amount that makes the next
         // collection due grows with the heap too: the time of the collector for each allocated byte does not
-        // grow with the heap. The stress mode and a test that sets a smaller threshold keep their amount.
+        // grow with the heap. The stress mode and a test that sets a smaller threshold have their own amount.
         let amount = if self.base_threshold == GC_THRESHOLD {
             GC_THRESHOLD.max((self.bytes.get() / GROWTH_PART) >> UNIT_SHIFT)
         } else {
-            self.base_threshold
+            self.base_threshold + ((self.bytes.get().saturating_sub(STRESS_BYTES) / STRESS_PART) >> UNIT_SHIFT)
         };
-        if self.base_threshold == GC_THRESHOLD && self.gc_threshold >= GC_THRESHOLD {
+        if self.base_threshold != GC_THRESHOLD || self.gc_threshold >= GC_THRESHOLD {
             self.gc_threshold = amount;
         }
         if self.limit != usize::MAX {
