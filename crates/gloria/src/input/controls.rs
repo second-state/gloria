@@ -113,7 +113,10 @@ impl Page {
             return true;
         }
         if (dom.is_html(n, "a") || dom.is_html(n, "area")) && dom.has_attr(n, "href") {
-            self.follow_link(n);
+            // A click in an editing host puts the caret into the text of the link.
+            if !crate::editing::is_editable(dom, n) {
+                self.follow_link(n);
+            }
             return true;
         }
         if is_details_summary(dom, n) {

@@ -3305,6 +3305,8 @@ Rules of the changes:
   the end of a block has a second `br` element for the same reason. The next text removes that element.
 - An element that the user cannot edit in a host (`contenteditable="false"`), a replaced element, and a form
   control are one piece: the caret goes around it, and one key removes it.
+- A link in a host is text: it does not get the focus, and a click does not follow it. A link in a part that the user
+  cannot edit is a usual link.
 - A selection whose two ends are not in one editing host is not edited.
 - A `plaintext-only` host takes text and line breaks only: a format does nothing, and HTML goes in as its text.
 

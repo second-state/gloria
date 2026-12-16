@@ -176,12 +176,7 @@ fn color_text(c: Color) -> String {
     if c.a == 255 {
         return format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
     }
-    // The shortest decimal fraction that gives the same 8-bit alpha.
-    let mut alpha = (c.a as f64 / 255.0 * 100.0).round() / 100.0;
-    if (alpha * 255.0).round() as u8 != c.a {
-        alpha = (c.a as f64 / 255.0 * 1000.0).round() / 1000.0;
-    }
-    format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, alpha)
+    crate::css::color::legacy_text(c)
 }
 
 fn num(v: f64) -> Value {

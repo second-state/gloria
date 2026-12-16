@@ -1140,7 +1140,7 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
         || vm.has_attr(n, "contenteditable")
         || ["button", "select", "textarea"].iter().any(|t| vm.is_html(n, t))
         || (vm.is_html(n, "input") && vm.attr(n, "type") != Some("hidden"))
-        || ((vm.is_html(n, "a") || vm.is_html(n, "area")) && vm.has_attr(n, "href"))
+        || ((vm.is_html(n, "a") || vm.is_html(n, "area")) && vm.has_attr(n, "href") && !crate::editing::is_editable(vm, n))
 }
 
 /// `$.focus(el)` and `$.blur(el)`.

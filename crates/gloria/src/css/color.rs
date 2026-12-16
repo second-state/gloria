@@ -507,12 +507,20 @@ fn number(v: f64) -> String {
     format!("{}", if r == 0.0 { 0.0 } else { r })
 }
 
+/// An alpha of 8 bits as a number: two digits after the point if they give the same 8 bits, else three (CSS Color 4,
+/// section 15.1).
+pub(crate) fn alpha_number(a: u8) -> f64 {
+    let v = f64::from(a) / 255.0;
+    let short = (v * 100.0).round() / 100.0;
+    if (short * 255.0).round() as u8 == a { short } else { (v * 1000.0).round() / 1000.0 }
+}
+
 /// The serialization of an sRGB color of the old forms: `rgb(r, g, b)` or `rgba(r, g, b, a)`.
 pub fn legacy_text(c: Color) -> String {
     if c.a == 255 {
         format!("rgb({}, {}, {})", c.r, c.g, c.b)
     } else {
-        format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, (c.a as f32 / 255.0 * 1000.0).round() / 1000.0)
+        format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, alpha_number(c.a))
     }
 }
 
@@ -1439,7 +1447,7 @@ mod tests {
         assert_eq!(rgba("CanvasText"), Color::BLACK);
         assert_eq!(rgba("light-dark(red, blue)"), Color::rgb(255, 0, 0));
         assert_eq!(text("hsl(120 100% 25%)"), "rgb(0, 128, 0)");
-        assert_eq!(text("hwb(210 25% 25% / 0.5)"), "rgba(64, 128, 191, 0.502)");
+        assert_eq!(text("hwb(210 25% 25% / 0.5)"), "rgba(64, 128, 191, 0.5)");
     }
 
     #[test]

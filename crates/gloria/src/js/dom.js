@@ -165,6 +165,8 @@
     handlerAccessor(P('HTMLElement'), kind);
     handlerAccessor(P('Document'), kind);
   }
+  // The events of the clipboard have no handler at the window (Clipboard API and events).
+  for (const kind of ['copy', 'cut', 'paste']) for (const name of ['HTMLElement', 'SVGElement', 'Document']) handlerAccessor(P(name), kind);
   handlerAccessor(P('Document'), 'readystatechange');
   for (const kind of new Set([...elementHandlers, ...windowHandlers, 'unhandledrejection'])) handlerAccessor(win, kind);
   for (const kind of windowHandlers) handlerAccessor(P('HTMLBodyElement'), kind, win);
