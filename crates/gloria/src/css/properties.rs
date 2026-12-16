@@ -1225,7 +1225,7 @@ pub(crate) fn member_names() -> &'static [String] {
             let words = name.trim_start_matches('-').split('-').enumerate();
             words.map(|(i, w)| if i == 0 { w.to_string() } else { w[..1].to_ascii_uppercase() + &w[1..] }).collect::<String>()
         };
-        let mut names: Vec<String> = names.map(member).collect();
+        let mut names: Vec<String> = names.map(member).chain(["cssFloat".to_string()]).collect();
         names.sort_unstable();
         names.dedup();
         names

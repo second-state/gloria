@@ -1465,8 +1465,11 @@ fn parse_mix(input: &mut Parser, depth: usize) -> PR<Node> {
     Ok(Mix { space, hue, colors: [a, b], weights, alpha_factor: sum.min(1.0) }.into())
 }
 
+/// A color of `color-mix()` with its percentage (0 to 1).
+type Part<T> = (T, Option<f64>);
+
 /// The arguments of `color-mix()`: the interpolation, and the two colors with their percentages.
-fn mix_arguments<T>(input: &mut Parser, color: impl Fn(&mut Parser) -> PR<T>) -> PR<(Interpolation, [(T, Option<f64>); 2])> {
+fn mix_arguments<T>(input: &mut Parser, color: impl Fn(&mut Parser) -> PR<T>) -> PR<(Interpolation, [Part<T>; 2])> {
     let mut method = Interpolation::OKLAB;
     let start = input.state();
     let has_method = input.expect_ident_matching("in").is_ok();

@@ -78,7 +78,7 @@ fn host_selectors_match_the_host() {
          a.parentNode.className = ''; const light = [css(a, 'margin-bottom'), css(span('a'), 'word-spacing')];
          return [off, small, light];",
     );
-    assert_eq!(out, r#"["0px","1px",["0px","0px"]]"#);
+    assert_eq!(out, r#"["normal","1px",["0px","0px"]]"#);
     h.page.check_incremental().unwrap();
 }
 

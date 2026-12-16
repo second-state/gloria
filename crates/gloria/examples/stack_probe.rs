@@ -81,6 +81,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("css-deep-calc", format!("html:<div style='width:{}1px{}'>x", rep("calc(", 5000), rep(")", 5000))),
         ("css-deep-math", format!("html:<div style='width:{}1px{}'>x", rep("round(abs(hypot(", 2000), rep(")), 1px)", 2000))),
         ("css-math-at-limit", js(format!("document.body.style.cssText='width:{o}1px{c}';[document.body.style.width.length,getComputedStyle(document.body).width]", o = rep("max(1px, 1em * (1px / ", 15), c = rep("))", 15)))),
+        ("css-deep-color", js(format!("[5000,30].map(function(n){{document.body.style.cssText='color:'+'color-mix(in lab, red, '.repeat(n)+'rgb(from red r g b)'+')'.repeat(n);return document.body.style.color.length+getComputedStyle(document.body).color}}).join()"))),
         // The formula stays in the style: the layout, the animation, the text, and the drop read its tree.
         ("css-formula-at-limit", js(format!("var b=document.body;b.style.cssText='width:{o}1px{c}';var w=b.offsetWidth;var f=b.animate([{{width:'50%'}},{{width:'{o}9%{c}'}}],1000);f.currentTime=500;var t=getComputedStyle(b).maxWidth+b.offsetWidth;b.style.cssText='';f.cancel();[w,t,getComputedStyle(b).width]", o = rep("abs(1% - max(1px, 0.5 * ", 9), c = rep("))", 9)))),
         ("css-long-calc", js(format!("document.body.style.cssText='width:calc(1em{})';[document.body.style.width,getComputedStyle(document.body).width]", rep(" + 1em", 50000)))),

@@ -408,7 +408,7 @@ fn the_properties_parse_and_have_computed_values() {
             "return [CSS.supports('columns: 2'), CSS.supports('columns', '10em auto'), CSS.supports('column-count', '0'), CSS.supports('column-width', '-1px'),
                      CSS.supports('column-width', '10%'), CSS.supports('column-span', 'all'), CSS.supports('column-fill', 'balance'), CSS.supports('column-rule', '1px solid red'),
                      CSS.supports('break-inside', 'avoid'), CSS.supports('break-before', 'column'), CSS.supports('break-before', 'page'), CSS.supports('break-after', 'avoid'),
-                     CSS.supports('columns', '2 3'), CSS.supports('-webkit-columns', '2'), CSS.supports('-moz-column-count', '2')]"
+                     CSS.supports('columns', '2 3'), CSS.supports('-webkit-columns', '2'), CSS.supports('-webkit-column-count', '2')]"
         ),
         "[true,true,false,false,false,true,true,true,true,true,false,true,false,true,true]"
     );

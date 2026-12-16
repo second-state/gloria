@@ -631,7 +631,7 @@ pub fn will_change_text(names: &[std::rc::Rc<str>]) -> String {
 
 /// The text of `font-family`. A name that is not one identifier is a string, and so is the name of a generic family in quotation marks.
 pub(crate) fn families_text(list: &[String]) -> String {
-    let one = |f: &String| if f.starts_with('"') { f.clone() } else if ident(f) == *f && !super::properties::is_wide_keyword(f) { f.clone() } else { quoted(f) };
+    let one = |f: &String| if f.starts_with('"') || (ident(f) == *f && !super::properties::is_wide_keyword(f)) { f.clone() } else { quoted(f) };
     list.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 

@@ -424,6 +424,9 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("display", "ruby"),
         ("flex-basis", "content"),
         ("background-blend-mode", "multiply"),
+        ("background-image", "radial-gradient(red)"),
+        ("background-image", "-webkit-radial-gradient(center, red, blue)"),
+        ("background-image", "linear-gradient(in oklch, red, blue)"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
@@ -441,14 +444,12 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("line-break", "tight"),
         ("width", "none"),
         ("max-width", "auto"),
-        ("background-image", "radial-gradient(red)"),
         ("background-image", "radial-gradient(circle 50%, red, blue)"),
         ("background-image", "radial-gradient(ellipse 10px, red, blue)"),
         ("background-image", "conic-gradient(from 10px, red, blue)"),
         ("background-image", "linear-gradient(red, 20%, 30%, blue)"),
         ("background-image", "linear-gradient(20%, red, blue)"),
         ("background-image", "linear-gradient(red, blue, 20%)"),
-        ("background-image", "-webkit-radial-gradient(center, red, blue)"),
         ("background", "red, url(a.png)"),
         ("background-position", "left 10px right 5px"),
         ("background-position", "left right"),
@@ -479,7 +480,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "inset()"),
         ("mix-blend-mode", "plus-lighter"),
         ("filter", "url(f.svg#f)"),
-        ("background-image", "linear-gradient(in oklch, red, blue)"),
         ("mask-clip", "text"),
         ("mask-origin", "no-clip"),
         ("-webkit-mask-composite", "destination-out"),

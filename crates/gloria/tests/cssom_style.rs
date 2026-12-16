@@ -50,7 +50,7 @@ fn the_style_attribute_expands_a_shorthand() {
         assert_eq!(text(&mut h, "return a.style.cssText"), out, "{css}");
         assert_eq!(text(&mut h, "return a.getAttribute('style')"), out, "{css}");
     }
-    assert_eq!(eval(&mut h, "a.style.cssText = 'margin: 1px'; return [a.style[0], a.style[4], a.style.item(4), 1 in a.style, 4 in a.style, Object.keys(a.style).slice(0, 5)]"), r#"["margin-top",null,"",true,false,["0","1","2","3"]]"#);
+    assert_eq!(eval(&mut h, "a.style.cssText = 'margin: 1px'; return [a.style[0], a.style[4], a.style.item(4), 1 in a.style, 4 in a.style, Object.keys(a.style).slice(0, 5)]"), r#"["margin-top",null,"",true,false,["0","1","2","3","accentColor"]]"#);
 }
 
 #[test]
