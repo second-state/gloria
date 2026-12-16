@@ -4712,6 +4712,8 @@ pub enum PageEvent {
     UnsupportedContent { url: String, content_type: String },    // `Download` follows, if the page permits it
     Download(Box<Download>),                                     // a file for the host: the name, the type, and the bytes or the request
     DownloadBlocked { url: String, reason: String },             // the sandbox, or too many files
+    FullscreenRequested { origin: String },                      // the answer is `Page::set_fullscreen`
+    FullscreenEnded,                                             // the page left the full screen
     PageInfoChanged,                                             // read `page_info` again: the icons, the theme color, the manifest
     IconLoaded { url: String, ok: bool },                        // the end of `request_icon`
     FindUpdated(FindResult),                                     // the result of the text search changed (section 12, "The text search")
@@ -7133,7 +7135,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
-| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
+| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
@@ -7164,6 +7166,7 @@ Notes on the table:
   of an `output` element is in the bindings; the reset of a form resets it (`js::internals::queue_form_resets`).
   The tests are `tests/dom_elements.rs`.
 - The popovers, the dialogs, the commands of the buttons, and `CloseWatcher` are in "The top layer" below.
+- `requestFullscreen`, `exitFullscreen`, `fullscreenElement`, and `fullscreenEnabled` are in "The Fullscreen API" below.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
   interface gives the seed of `Math.random`, the boundary of a multipart body, the names of `blob:` URLs, the keys
   of `crypto.subtle.generateKey`, and the seed of RSA-OAEP.
@@ -7230,8 +7233,42 @@ without a `type` does nothing, as in Chrome.
 anchor of the popover (section 6, "Anchor positioning").
 
 Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
-the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
-parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+the attribute `anchor`, and the interest invokers (`interestfor`). `:autofill` parses and matches nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+
+### The Fullscreen API
+
+Fullscreen API Standard. The state is in Rust (`crates/gloria/src/fullscreen.rs`), and the promises are in `js/popover.js`. The
+tests are `crates/gloria/tests/fullscreen.rs`.
+
+**The host.** Only the host has a screen. `Page::set_fullscreen_supported` is off by default, and `fullscreenEnabled` is
+false then. A request gives `PageEvent::FullscreenRequested` with the origin of the document that asked, and it waits for
+`Page::set_fullscreen`. More requests before the answer give no event. If the page is on the full screen, the next request
+needs no answer.
+
+**A request** needs each of these conditions, or the promise gets a `TypeError` and the element gets `fullscreenerror`:
+
+- The element is an HTML element that is not a `dialog`, or the element `svg` or `math`. It is in the document and is not an
+  open popover. The page examines this again at the answer.
+- The user did something in the document in the last 5 seconds. One action permits one request or one picker (`Core::picker_spent`).
+- Each `iframe` around the document permits it (`fullscreen::enabled`): the feature `fullscreen` of `allow`, or
+  `allowfullscreen`. Without them, only a document of the same origin has the feature. The page reads the attributes at
+  the time of the request.
+- At most 256 calls wait.
+
+**The elements.** The element is in the top layer of its document (`TopKind::Fullscreen`) and matches `:fullscreen`. Each `iframe` around its
+document is on the full screen of its own document too. The root element only matches `:fullscreen`: its box stays the
+box of the document, under the top layer. The popovers that do not contain the element hide.
+`fullscreenElement` of a document or a shadow root gives the element that this tree can see.
+
+**The end.** `exitFullscreen` takes the topmost element away, and the next element shows. If it was the last one, the document
+around the frame leaves too. An element that leaves the document, a document that goes away, the host, and the Escape
+key end it. The script gets no `keydown` for that key, so it cannot stop the user. `PageEvent::FullscreenEnded` tells the host.
+
+**The order.** `Page::fullscreen_steps` runs before the animation frames of a `pump`. The promise settles, and then the
+events `fullscreenchange` come, from the outer document to the inner one.
+
+Not done: the `Permissions-Policy` header, the names with the prefix `webkit`, and `:fullscreen` for the host of a shadow tree
+that has the element.
 
 ### The ARIA properties
 

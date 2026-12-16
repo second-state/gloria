@@ -24,6 +24,7 @@ pub mod find;
 pub mod font;
 pub mod forms;
 pub mod frames;
+mod fullscreen;
 pub mod geom;
 mod highlight;
 pub mod host;

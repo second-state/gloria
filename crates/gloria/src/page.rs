@@ -1203,6 +1203,8 @@ pub(crate) struct Core {
     pub(crate) messages: Vec<CrossMessage>,
     /// The last action of the user opened a picker already (`crate::input::picker`). All frames share it.
     pub(crate) picker_spent: bool,
+    /// The Fullscreen API (`crate::fullscreen`).
+    pub(crate) fullscreen: crate::fullscreen::Fullscreen,
     /// The workers of the page, as the native functions see them (`crate::worker`).
     pub(crate) workers: crate::worker::Hub,
     /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
@@ -3554,6 +3556,7 @@ impl Page {
             clipboard_writes: 0,
             constructing: Vec::new(),
             picker_spent: false,
+            fullscreen: Default::default(),
             task_number: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
@@ -3861,6 +3864,7 @@ impl Page {
         held.extend(c.svgs.borrow().nodes());
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
+        held.extend(c.fullscreen.nodes());
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
         held.extend(self.file_requests.iter().filter(|r| !r.old_heap).map(|r| r.node));
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
@@ -4392,6 +4396,7 @@ impl Page {
         self.sides.clear();
         self.frame_loaded.clear();
         self.frame_blocked.clear();
+        self.forget_fullscreen();
         self.repaint.clear();
         self.frame_lists.clear();
         self.later.clear();
@@ -4913,6 +4918,7 @@ impl Page {
                 page.task(|vm| vm.continue_module_loads());
             });
         }
+        self.fullscreen_steps();
         // A child frame comes before its parent: the `load` event of a document waits for its child frames.
         self.each_frame(true, |page| page.stage_before_update());
         // The workers run after the tasks of the documents, and their messages come before the update.
@@ -4980,7 +4986,7 @@ impl Page {
         });
         // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, and
         // the rest of a text search wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -6020,6 +6026,9 @@ impl Page {
     /// listener canceled the event. The changes show after the next `pump`.
     pub fn handle_event(&mut self, event: InputEvent) {
         self.run_later();
+        if matches!(&event, InputEvent::KeyDown { key: Key::Escape, .. }) && self.leave_by_key() {
+            return;
+        }
         self.busy += 1;
         // The events of the mouse and of the keys belong to the drag and drop operation while it runs.
         if !self.drag_event(&event) {

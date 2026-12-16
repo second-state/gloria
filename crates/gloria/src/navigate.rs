@@ -54,6 +54,11 @@ pub enum PageEvent {
     /// The page gave no `Download` for this URL: the sandbox of a frame does not allow it, or the page asked for
     /// too many files after one action of the user (`Page::set_download_limit`).
     DownloadBlocked { url: String, reason: String },
+    /// A script asks for the full screen for an element of the document of `origin`. The host answers with
+    /// `Page::set_fullscreen`. The event comes only after `Page::set_fullscreen_supported(true)`.
+    FullscreenRequested { origin: String },
+    /// The page left the full screen, or its document went away: the host shows its usual window again.
+    FullscreenEnded,
     /// The icons, the theme color, or the manifest of the page changed (`Page::page_info`).
     PageInfoChanged,
     /// The load of an icon ended (`Page::request_icon`). `ok`: `Page::take_icon` gives its image.

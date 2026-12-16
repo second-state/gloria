@@ -722,7 +722,7 @@
     enctype: ['enum', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded'],
     noValidate: 'bool', autocomplete: ['enum', 'autocomplete', ['on', 'off'], 'on'],
   });
-  reflect('HTMLIFrameElement', { referrerPolicy, src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
+  reflect('HTMLIFrameElement', { referrerPolicy, src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str', allow: 'str', allowFullscreen: ['bool', 'allowfullscreen'] });
   mix(P('HTMLIFrameElement'), { get sandbox() { return $.collection(this, 'sandbox'); }, set sandbox(v) { $.setAttr(this, 'sandbox', str(v)); } });
   reflect('HTMLImageElement', { referrerPolicy, name: 'str', src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
     decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'cors', hspace: 'uint', vspace: 'uint',

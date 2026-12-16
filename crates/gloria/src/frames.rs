@@ -917,6 +917,7 @@ impl Page {
         let csp = entry.core.csp.clone();
         let old = std::mem::replace(&mut *entry.core, FrameCore { dead: true, frame_id: id, csp, ..Default::default() });
         if let Some(document) = dom::frame_document(&self.dom, realm) {
+            self.c.fullscreen.leave |= crate::fullscreen::element_of(&self.dom, document).is_some();
             self.dom.doc_data_mut(document).shown = false;
         }
         self.c.release(old);
@@ -985,6 +986,7 @@ impl Page {
         // The state of the interaction has nodes of the old document.
         self.input.reset();
         self.nav.target = None;
+        self.c.fullscreen.leave |= crate::fullscreen::element_of(&self.dom, self.dom.document()).is_some();
         self.dom.document_data_mut().shown = false;
         self.dom.leave_realm(previous_realm);
         dom::sync_page(&mut self.dom, &mut self.c);

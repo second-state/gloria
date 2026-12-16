@@ -203,6 +203,7 @@ impl Features {
             P::Target => self.state(ElementState::TARGET, reach),
             P::Defined => self.state(ElementState::CUSTOM_DEFINED, reach),
             P::Modal => self.state(ElementState::MODAL, reach),
+            P::Fullscreen => self.state(ElementState::FULLSCREEN, reach),
             P::PopoverOpen => self.state(ElementState::POPOVER_OPEN, reach),
             P::Open => {
                 self.state(ElementState::PICKER_OPEN, reach);
@@ -247,7 +248,7 @@ impl Features {
             // `Invalidation::validity` finds the elements for a change of a control.
             P::Valid | P::Invalid | P::InRange | P::OutOfRange => raise(&mut self.validity, reach),
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
-            P::Visited | P::Indeterminate | P::Fullscreen | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
+            P::Visited | P::Indeterminate | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
         }
     }
 

@@ -154,8 +154,9 @@ pub enum PseudoClass {
     PopoverOpen,
     /// `:open`: a `details` element or a `dialog` element that is open, and a `select` whose list shows.
     Open,
-    /// `:fullscreen` and `:autofill`: they match no element, because the page has no such element.
+    /// `:fullscreen`: an element on the full screen.
     Fullscreen,
+    /// `:autofill` matches no element, because the page has no such element.
     Autofill,
     /// `:lang(range, ...)`: the content language of the element matches a language range (RFC 4647, section 3.3.2).
     Lang(std::rc::Rc<[String]>),
@@ -838,7 +839,8 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::Open => {
                 (self.name_is(&["details", "dialog"]) && attr("open")) || (self.name_is(&["select"]) && state.contains(ElementState::PICKER_OPEN))
             }
-            PseudoClass::Fullscreen | PseudoClass::Autofill => false,
+            PseudoClass::Fullscreen => state.contains(ElementState::FULLSCREEN),
+            PseudoClass::Autofill => false,
             PseudoClass::Lang(ranges) => {
                 let lang = crate::dom::content_language(self.dom, self.id);
                 ranges.iter().any(|r| language_matches(r, lang))

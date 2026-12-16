@@ -310,7 +310,7 @@ impl Core {
     }
 
     /// The origin of the document as text, for the host.
-    fn origin_text(&self) -> String {
+    pub(crate) fn origin_text(&self) -> String {
         match &self.origin {
             DocOrigin::Tuple(text) => text.clone(),
             DocOrigin::Opaque(_) => "null".to_string(),

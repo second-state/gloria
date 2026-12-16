@@ -1047,6 +1047,8 @@ impl Page {
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `Download` and `NavigationAborted` follow. | Nothing, if the host handles `Download`. |
 | `Download(file)` | The page gives a file to the host. | Ask the user, then save the file (section 6.3). |
 | `DownloadBlocked { url, reason }` | The page gave no file: a sandboxed frame, or too many files. | Nothing, or tell the user. |
+| `FullscreenRequested { origin }` | A script of a document of `origin` asks for the full screen. | Answer with `set_fullscreen` (section 6.4). |
+| `FullscreenEnded` | The page left the full screen. | Show the usual window (section 6.4). |
 | `PageInfoChanged` | The icons, the theme color, or the manifest of the page changed. | Call `page_info` (section 6.2). |
 | `IconLoaded { url, ok }` | The load of an icon ended. | Call `take_icon` if `ok` is true (section 6.2). |
 | `FindUpdated(result)` | The result of the text search changed in a `pump`. | Show the numbers (section 6.1). |
@@ -1153,6 +1155,21 @@ server can do its action two times.
 The page does not decide if a type is dangerous. Do not open a file without a question, and do not make it executable.
 
 `Page::set_download_limit(limit)` sets the number of files for one action of the user (default 10). 0: no files.
+
+### 6.4 The full screen
+
+The default is off: `document.fullscreenEnabled` is false, and each request of a script fails. To support it:
+
+1. Call `Page::set_fullscreen_supported(true)` before the first load.
+2. Wait for `PageEvent::FullscreenRequested { origin }`. It comes only after an action of the user.
+3. Make the window large, and give its size with `set_viewport`. Show a text that names `origin` and the Escape key.
+4. Call `set_fullscreen(true)`. To refuse, call `set_fullscreen(false)`.
+5. Wait for `PageEvent::FullscreenEnded`, then show the usual window again. The event can come at once after the answer: the
+   element can go away before it.
+
+Send the Escape key to the page as each other key: on the full screen the page leaves it and gives the script no `keydown`
+event. If the user closes the full screen in the window of the host, call `set_fullscreen(false)`; `FullscreenEnded` follows.
+`Page::is_fullscreen()` tells the state. While the page is on the full screen, a request for another element gives no event.
 
 ## 7. How to know that a network login is done
 
@@ -1526,6 +1543,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `drag_over`, `drag_leave`, `drop_content`, `DragContent`, `DropEffect` | New. An event for a drag that leaves the page can come. |
 | `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
 | `Download`, `FileData`, `set_download_limit` | New. `Download` can get fields. |
+| `set_fullscreen_supported`, `set_fullscreen`, `is_fullscreen` | New. |
 | `page_info`, `request_icon`, `take_icon`, `PageInfo`, `PageIcon`, `IconKind` | New. The structures can get fields. |
 | `find`, `find_next`, `find_result`, `end_find`, `FindOptions`, `FindResult` | New. The two structures can get fields. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |

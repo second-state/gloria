@@ -2,7 +2,8 @@
 //! of a dialog, and the calls of the hooks for the actions of the user.
 
 use super::{arg, hook, node_arg, nv, this_el, with_core, R};
-use crate::dom::{DomTree, NodeId};
+use crate::dom::{DomTree, NodeId, NodeKind};
+use crate::fullscreen;
 use crate::input::focus::is_focusable;
 use crate::toplayer::{self, TopKind};
 use gloria_js::{JsResult, ObjId, Value, Vm};
@@ -10,7 +11,7 @@ use gloria_js::{JsResult, ObjId, Value, Vm};
 /// `$.topKind(node)`: the number of the kind (`TopKind::number`), or 0 for a node that is not in the top layer.
 fn top_kind(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let n = node_arg(vm, arg(args, 0))?;
-    if !vm.state(n).intersects(crate::dom::ElementState::TOP_LAYER) {
+    if !vm.state(n).intersects(crate::dom::ElementState::IN_TOP) {
         return Ok(Value::num(0.0));
     }
     let kind = vm.doc_data(vm.document_of(n)).top.kind(n);
@@ -202,6 +203,36 @@ pub(crate) fn invoke_button(vm: &mut Vm, el: NodeId, target: Value) -> JsResult<
     Ok(())
 }
 
+/// `$.fullscreenAsk(node)`: `requestFullscreen` of an element, or `exitFullscreen` of a document. The result is the
+/// number of the call for `hooks.fullscreenDone`, or 0 if the call fails now.
+fn fullscreen_ask(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    if !vm.is_element(n) && vm.kind(n) != NodeKind::Document {
+        return vm.type_err("Illegal invocation");
+    }
+    Ok(Value::num(with_core(vm, |vm, c| fullscreen::ask(vm, c, n)).unwrap_or(0).into()))
+}
+
+/// `$.fullscreenEnabled(document)`.
+fn fullscreen_enabled(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    if vm.kind(n) != NodeKind::Document {
+        return vm.type_err("Illegal invocation");
+    }
+    Ok(Value::bool(n == vm.document() && with_core(vm, |vm, c| fullscreen::enabled(vm, c)).unwrap_or(false)))
+}
+
+/// `$.fullscreenElement(root)`: the element on the full screen as a document or a shadow tree sees it, or null.
+fn fullscreen_element(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let root = node_arg(vm, arg(args, 0))?;
+    if vm.kind(root) != NodeKind::Document && vm.shadow_host(root).is_none() {
+        return vm.type_err("Illegal invocation");
+    }
+    let Some(n) = fullscreen::element_of(vm, vm.document_of(root)) else { return Ok(Value::NULL) };
+    super::node::count_ancestors(vm, n)?;
+    Ok(nv(Some(super::events::retarget(vm, n, root)).filter(|n| vm.root_of(*n) == root)))
+}
+
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[super::Method] = &[
         ("topKind", 1, top_kind),
@@ -222,6 +253,9 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("activatedAt", 0, activated_at),
         ("documentActive", 0, document_active),
         ("buttonState", 1, button_state),
+        ("fullscreenAsk", 1, fullscreen_ask),
+        ("fullscreenEnabled", 1, fullscreen_enabled),
+        ("fullscreenElement", 1, fullscreen_element),
     ];
     for (name, length, func) in list {
         vm.method(internal, name, *length, *func);

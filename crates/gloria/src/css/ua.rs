@@ -22,6 +22,11 @@ dialog:popover-open { display: block; }
 ::backdrop { display: block; position: fixed; inset: 0; }
 dialog::backdrop { background: rgba(0, 0, 0, 0.1); }
 :popover-open::backdrop { pointer-events: none !important; background-color: transparent; }
+:fullscreen:not(:root) { position: fixed !important; inset: 0 !important; margin: 0 !important; box-sizing: border-box !important;
+  min-width: 0 !important; max-width: none !important; min-height: 0 !important; max-height: none !important;
+  width: 100% !important; height: 100% !important; transform: none !important; object-fit: contain; }
+iframe:fullscreen { border: none !important; padding: 0 !important; }
+:fullscreen:not(:root)::backdrop { background: black; }
 
 body { margin: 8px; }
 p, dl { margin-block: 1em; }
