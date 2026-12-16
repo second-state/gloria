@@ -134,12 +134,72 @@ pub enum Fieldset {
     Legend,
 }
 
+/// A box on the first formatted line of a block container with a `::first-line` style.
+#[derive(Clone, Debug)]
+pub struct OnLine {
+    pub style: Rc<ComputedStyle>,
+    /// For a text box whose text is different on that line (`text-transform`).
+    pub text: Option<LineText>,
+}
+
+/// The text of a text box on the first line.
+#[derive(Clone, Debug)]
+pub struct LineText {
+    pub text: String,
+    /// The places from which the distance between an offset in `text` and its offset in the usual text of the box is
+    /// different: the two offsets.
+    steps: Vec<(u32, u32)>,
+}
+
+impl LineText {
+    fn new(raw: &str, line: TextTransform, usual: TextTransform) -> LineText {
+        let mut out = LineText { text: transform_text(raw, line), steps: Vec::new() };
+        let (mut at, mut delta) = ((0u32, 0u32), 0i64);
+        for c in raw.chars() {
+            let c = c.encode_utf8(&mut [0; 4]).to_string();
+            at.0 += transform_text(&c, line).len() as u32;
+            at.1 += transform_text(&c, usual).len() as u32;
+            let now = i64::from(at.0) - i64::from(at.1);
+            if now != delta {
+                delta = now;
+                out.steps.push(at);
+            }
+        }
+        out
+    }
+
+    /// The offset in the usual text for an offset in the text of the line.
+    pub fn usual(&self, at: usize) -> usize {
+        map_offset(&self.steps, at, |s| s)
+    }
+
+    /// The text from an offset of the usual text on, and the text before it.
+    fn split(&self, usual: usize) -> (LineText, LineText) {
+        let mut at = map_offset(&self.steps, usual, |(a, b)| (b, a)).min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at += 1;
+        }
+        let (from, to) = (at as u32, usual as u32);
+        let steps = self.steps.iter().filter(|s| s.1 > to).map(|s| (s.0.saturating_sub(from), s.1 - to)).collect();
+        let before = self.steps.iter().copied().filter(|s| s.1 <= to).collect();
+        (LineText { text: self.text[..at].to_string(), steps: before }, LineText { text: self.text[at..].to_string(), steps })
+    }
+}
+
+fn map_offset(steps: &[(u32, u32)], at: usize, order: impl Fn((u32, u32)) -> (u32, u32)) -> usize {
+    let at = at as u32;
+    let last = steps.partition_point(|s| order(*s).0 <= at);
+    let (from, to) = if last == 0 { (0, 0) } else { order(steps[last - 1]) };
+    let mapped = to + (at - from);
+    steps.get(last).map_or(mapped, |next| mapped.min(order(*next).1)) as usize
+}
+
 #[derive(Debug)]
 pub struct LayoutBox {
     pub style: Rc<ComputedStyle>,
     pub node: Option<NodeId>,
     pub kind: BoxKind,
-    pub children: Vec<LayoutBox>,
+    pub children: Kids,
     pub control: Option<Control>,
     pub fieldset: Fieldset,
     /// `colspan` and `rowspan` of a table cell; the `span` of a column. A `rowspan` of 0 is a cell that grows
@@ -153,27 +213,115 @@ pub struct LayoutBox {
     pub cjk: bool,
     /// The place of the box in the order-modified document order (see `number`).
     pub order: u32,
+    /// What the box has on the first line of its block container, if that line can have a `::first-line` style. For a
+    /// block container: the style of its first line. Without this, the box has no such line.
+    pub line: Option<Box<OnLine>>,
     /// For a grid and for a multi-column container with size containment: the same box without content. Its tracks or its
     /// columns give the box a size (`modes` makes it). The other boxes without content have the size of
     /// `ComputedStyle::contained_size`.
     pub empty: Option<Box<LayoutBox>>,
 }
 
+/// The children of a box. The boxes that the layout makes for the position options of an anchored box share the list
+/// (`super::anchor`).
+#[derive(Debug)]
+pub enum Kids {
+    Own(Vec<LayoutBox>),
+    Shared(Rc<Vec<LayoutBox>>),
+}
+
+impl Kids {
+    /// The children, if no other box has them.
+    pub fn take(&mut self) -> Vec<LayoutBox> {
+        match std::mem::replace(self, Kids::Own(Vec::new())) {
+            Kids::Own(list) => list,
+            Kids::Shared(list) => Rc::try_unwrap(list).unwrap_or_default(),
+        }
+    }
+
+    /// Puts the list into a form that another box can have too.
+    fn share(&mut self) {
+        *self = Kids::Shared(Rc::new(self.take()));
+    }
+}
+
+impl From<Vec<LayoutBox>> for Kids {
+    fn from(list: Vec<LayoutBox>) -> Kids {
+        Kids::Own(list)
+    }
+}
+
+impl std::ops::Deref for Kids {
+    type Target = Vec<LayoutBox>;
+    fn deref(&self) -> &Vec<LayoutBox> {
+        match self {
+            Kids::Own(list) => list,
+            Kids::Shared(list) => list,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Kids {
+    fn deref_mut(&mut self) -> &mut Vec<LayoutBox> {
+        match self {
+            Kids::Own(list) => list,
+            Kids::Shared(list) => Rc::get_mut(list).expect("only the builder changes the list, and it makes no copy"),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Kids {
+    type Item = &'a LayoutBox;
+    type IntoIter = std::slice::Iter<'a, LayoutBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Kids {
+    type Item = &'a mut LayoutBox;
+    type IntoIter = std::slice::IterMut<'a, LayoutBox>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 impl Drop for LayoutBox {
     /// Free the descendants with a list of work, not with recursion (see `Fragment`).
     fn drop(&mut self) {
         super::meter::sub(self.own_bytes());
-        let mut work = std::mem::take(&mut self.children);
+        if matches!(&self.children, Kids::Own(list) if list.is_empty()) {
+            return;
+        }
+        let mut work = self.children.take();
         while let Some(mut b) = work.pop() {
-            work.append(&mut b.children);
+            work.append(&mut b.children.take());
         }
     }
 }
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0, empty: None };
+        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0, line: None, empty: None };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
+        super::meter::add(b.own_bytes());
+        b
+    }
+
+    /// The same box with another style. `None`: the children are not in a form that two boxes can have.
+    pub(super) fn with_style(&self, style: Rc<ComputedStyle>, children: Option<Kids>) -> Option<LayoutBox> {
+        let children = match (children, &self.children) {
+            (Some(children), _) => children,
+            (None, Kids::Shared(list)) => Kids::Shared(list.clone()),
+            (None, Kids::Own(list)) => return list.is_empty().then(|| self.copy(style, Vec::new().into())),
+        };
+        Some(self.copy(style, children))
+    }
+
+    fn copy(&self, style: Rc<ComputedStyle>, children: Kids) -> LayoutBox {
+        let empty = self.empty.as_ref().map(|e| Box::new(e.copy(style.clone(), Vec::new().into())));
+        let (line, control) = (self.line.clone(), self.control.clone());
+        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, cjk: self.cjk, order: self.order, line, empty };
         super::meter::add(b.own_bytes());
         b
     }
@@ -184,7 +332,16 @@ impl LayoutBox {
             BoxKind::Text(t) => t.capacity(),
             BoxKind::RubyPair(sides) => sides.capacity(),
             _ => 0,
-        }
+        } + self.line.as_ref().map_or(0, |line| {
+            std::mem::size_of::<OnLine>() + line.text.as_ref().map_or(0, |t| t.text.capacity() + t.steps.capacity() * std::mem::size_of::<(u32, u32)>())
+        })
+    }
+
+    /// Gives the box what it has on the first line.
+    fn set_line(&mut self, line: Option<OnLine>) {
+        super::meter::sub(self.own_bytes());
+        self.line = line.map(Box::new);
+        super::meter::add(self.own_bytes());
     }
 
     /// True for a box that takes part in an inline formatting context.
@@ -297,11 +454,13 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     let mode = crate::direction::principal_mode(dom);
     modes(&mut root, mode, Some(mode));
     number(&mut root, 0);
+    share(&mut root);
     let mut top = builder.top_layer();
     let mut next = TOP_ORDER;
     for b in &mut top {
         modes(b, mode, None);
         next = number(b, next);
+        share(b);
     }
     Some(Boxes { root, top, derived: builder.derived.into_inner() })
 }
@@ -380,6 +539,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
             let outer_style = logical(&Rc::new(ComputedStyle::anonymous(&style, Display::InlineBlock)), outer);
             let mut text = std::mem::replace(b, LayoutBox::new(outer_style, None, BoxKind::Orthogonal));
             text.style = Rc::new(ComputedStyle::anonymous(&cell, Display::Inline));
+            text.set_line(None);
             let mut inner = LayoutBox::new(cell, None, BoxKind::Block);
             inner.children.push(text);
             b.children.push(inner);
@@ -393,7 +553,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
             super::meter::add(super::meter::STYLE);
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
-            inner.children = std::mem::take(&mut b.children);
+            inner.children = b.children.take().into();
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
             facade.children.push(inner);
             b.children.push(facade);
@@ -404,6 +564,9 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
             b.children.push(inner);
             &mut b.children[0]
         };
+        if let Some(line) = &mut b.line {
+            line.style = logical(&line.style, own);
+        }
         // Only these two have a size without content.
         if (b.kind == BoxKind::Grid || b.style.is_multicol()) && !b.children.is_empty() && b.style.containment(false).has(Contain::SIZE | Contain::INLINE_SIZE) {
             let mut empty = LayoutBox::new(b.style.clone(), b.node, b.kind.clone());
@@ -413,6 +576,24 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
         for c in &mut b.children {
             work.push((c, own, None));
         }
+    }
+}
+
+/// Lets the layout copy the boxes that can have position options (`super::anchor`).
+fn share(root: &mut LayoutBox) {
+    if !crate::css::math::has_anchor_functions() {
+        return;
+    }
+    let mut work = vec![root];
+    while let Some(b) = work.pop() {
+        if super::anchor::is_anchored(b) {
+            if let (BoxKind::Orthogonal, Some(inner)) = (&b.kind, b.children.first_mut()) {
+                inner.children.share();
+            } else {
+                b.children.share();
+            }
+        }
+        work.extend(&mut b.children);
     }
 }
 
@@ -811,7 +992,8 @@ impl Builder<'_> {
 
     /// Puts the first letter of the content of a block container into a box with the style of `::first-letter`.
     /// Returns true when the search is at its end.
-    fn first_letter(&self, boxes: &mut Vec<LayoutBox>, style: &Rc<ComputedStyle>) -> bool {
+    /// `line` is the style of the letter on a first line with a `::first-line` style.
+    fn first_letter(&self, boxes: &mut Vec<LayoutBox>, style: &Rc<ComputedStyle>, line: Option<&Rc<ComputedStyle>>) -> bool {
         for i in 0..boxes.len() {
             let c = &mut boxes[i];
             match &c.kind {
@@ -837,9 +1019,15 @@ impl Builder<'_> {
                     }
                     let (space, first, tail) = (t[..start].to_string(), rest[..end].to_string(), rest[end..].to_string());
                     let base = c.text_start;
+                    let on_line = c.line.clone();
                     let text = |text: String, at: usize| {
+                        let len = text.len();
                         let mut b = LayoutBox::new(c.style.clone(), c.node, BoxKind::Text(text));
                         b.text_start = base + at as u32;
+                        if let Some(line) = &on_line {
+                            let text = line.text.as_ref().map(|t| t.split(at).1.split(len).0);
+                            b.set_line(Some(OnLine { style: line.style.clone(), text }));
+                        }
                         b
                     };
                     let mut new = Vec::new();
@@ -850,6 +1038,11 @@ impl Builder<'_> {
                     let inner = self.anonymous(style, Display::Inline);
                     let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(transform_text(&first, style.text_transform)));
                     letter.text_start = base + start as u32;
+                    if let Some(line) = line {
+                        let text = (line.text_transform != style.text_transform).then(|| LineText::new(&first, line.text_transform, style.text_transform));
+                        letter.set_line(Some(OnLine { style: self.anonymous(line, Display::Inline), text }));
+                        b.set_line(Some(OnLine { style: line.clone(), text: None }));
+                    }
                     b.children.push(letter);
                     new.push(b);
                     if !tail.is_empty() {
@@ -860,18 +1053,18 @@ impl Builder<'_> {
                 }
                 _ if c.is_out_of_flow() || c.is_floating() => continue,
                 BoxKind::Inline => {
-                    if self.first_letter(&mut c.children, style) {
+                    if self.first_letter(&mut c.children, style, line) {
                         return true;
                     }
                 }
                 // The letter is in the base, not in an annotation.
                 BoxKind::RubyPair(_) => {
-                    if self.first_letter(&mut c.children[0].children, style) {
+                    if self.first_letter(&mut c.children[0].children, style, line) {
                         return true;
                     }
                 }
                 BoxKind::Block if c.control.is_none() && !c.is_inline_level() => {
-                    if self.first_letter(&mut c.children, style) {
+                    if self.first_letter(&mut c.children, style, line) {
                         return true;
                     }
                 }
@@ -908,6 +1101,13 @@ impl Builder<'_> {
         let mut b = LayoutBox::new(s, node, BoxKind::Text(transform_text(text, style.text_transform)));
         b.cjk = self.is_cjk(style, node, text);
         b
+    }
+
+    /// A text box on the first line. `s` is the style of the box, which comes from the style `line` of its parent on
+    /// that line. `usual` is the usual style of the parent.
+    fn text_on_line(&self, s: Rc<ComputedStyle>, line: &ComputedStyle, usual: &ComputedStyle, text: &str) -> OnLine {
+        let text = (line.text_transform != usual.text_transform).then(|| LineText::new(text, line.text_transform, usual.text_transform));
+        OnLine { style: s, text }
     }
 
     /// True if the line breaking of a text depends on the content language (CSS Text 3, section 5.3), and the
@@ -1048,7 +1248,7 @@ impl Builder<'_> {
         let style = b.style.clone();
         if b.kind == BoxKind::Block {
             if let Some(letter) = dom.pseudo_style(node, Pseudo::FirstLetter) {
-                self.first_letter(&mut children, letter);
+                self.first_letter(&mut children, letter, dom.pseudo_style(node, Pseudo::LineLetter));
             }
         }
         if let Some((marker, marker_style, spaced)) = marker {
@@ -1084,15 +1284,65 @@ impl Builder<'_> {
         if b.fieldset != Fieldset::No && matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) {
             if let Some(at) = children.iter().position(|c| self.is_rendered_legend(c)) {
                 self.fieldset_children(&mut b, children, at);
+                self.mark_first_line(node, &mut b);
                 return vec![b];
             }
         }
         children = self.ruby_parts(&b, children);
         if b.kind == BoxKind::Inline {
+            if let Some(line) = dom.pseudo_style(node, Pseudo::FirstLine) {
+                b.set_line(Some(OnLine { style: line.clone(), text: None }));
+            }
             return self.split_inline(b, children);
         }
-        b.children = self.fix_children(&b, children);
+        b.children = self.fix_children(&b, children).into();
+        self.mark_first_line(node, &mut b);
         vec![b]
+    }
+
+    /// Finds the block container that has the first formatted line of an element with a `::first-line` style, and gives
+    /// it the style of that line (CSS Pseudo-Elements 4, section 2.1.2): the box of the element, or the first box in
+    /// normal flow in it, and so on. A table, a flex container, and an inline block end the search.
+    fn mark_first_line(&self, node: NodeId, b: &mut LayoutBox) {
+        let dom = self.dom;
+        let Some(style) = dom.pseudo_style(node, Pseudo::FirstLine) else { return };
+        // The style of the parent: a block container around the element searches.
+        if dom.flat_parent_element(node).and_then(|p| dom.pseudo_style(p, Pseudo::FirstLine)).is_some_and(|s| Rc::ptr_eq(s, style)) {
+            return;
+        }
+        let mut style = style.clone();
+        let mut cur = b;
+        while matches!(cur.kind, BoxKind::Block | BoxKind::Cell | BoxKind::Caption) && cur.line.is_none() {
+            if cur.has_inline_children() {
+                cur.set_line(Some(OnLine { style, text: None }));
+                // The box of a first letter that floats is not on the line, but its style inherits from the line.
+                let mut work: Vec<&mut LayoutBox> = cur.children.iter_mut().collect();
+                while let Some(c) = work.pop() {
+                    if c.kind == BoxKind::Inline {
+                        work.extend(c.children.iter_mut());
+                    } else if let (Some(line), true) = (&c.line, c.is_floating()) {
+                        c.style = line.style.clone();
+                        for text in &mut c.children {
+                            super::meter::sub(text.own_bytes());
+                            if let Some(line) = text.line.take() {
+                                text.style = line.style;
+                                if let Some(t) = line.text {
+                                    text.kind = BoxKind::Text(t.text);
+                                }
+                            }
+                            super::meter::add(text.own_bytes());
+                        }
+                    }
+                }
+                return;
+            }
+            let flows = |c: &LayoutBox| !c.is_out_of_flow() && !c.is_floating() && !matches!(c.kind, BoxKind::Marker(_));
+            let Some(next) = cur.children.iter_mut().find(|c| flows(c)) else { return };
+            if let Some(s) = next.node.and_then(|n| dom.pseudo_style(n, Pseudo::FirstLine)) {
+                style = s.clone();
+            }
+            cur = next;
+        }
     }
 
     /// The rendered legend of a `fieldset` is its first `legend` child that is in the flow.
@@ -1107,8 +1357,8 @@ impl Builder<'_> {
         if legend.kind == BoxKind::Inline {
             // The rendered legend is a block.
             legend.kind = BoxKind::Block;
-            let parts = std::mem::take(&mut legend.children);
-            legend.children = self.fix_children(&legend, parts);
+            let parts = legend.children.take();
+            legend.children = self.fix_children(&legend, parts).into();
         }
         let display = match b.kind {
             BoxKind::Flex => Display::Flex,
@@ -1117,10 +1367,10 @@ impl Builder<'_> {
         };
         let mut content = LayoutBox::new(self.derive(&b.style, display, None, DerivedPart::Fieldset), None, b.kind.clone());
         let children = self.ruby_parts(&content, children);
-        content.children = self.fix_children(&content, children);
+        content.children = self.fix_children(&content, children).into();
         b.kind = BoxKind::Block;
         b.fieldset = Fieldset::Legend;
-        b.children = vec![legend, content];
+        b.children = vec![legend, content].into();
     }
 
     /// Puts the ruby boxes of the children of a box into pairs (`super::ruby`).
@@ -1133,7 +1383,7 @@ impl Builder<'_> {
                 let ruby = self.anonymous(style, Display::Ruby);
                 let marker = children.first().is_some_and(|c| matches!(c.kind, BoxKind::Marker(_))).then(|| children.remove(0));
                 let mut inner = LayoutBox::new(ruby.clone(), None, BoxKind::Inline);
-                inner.children = super::ruby::pairs(&ruby, self.wrap_table_parts(style, children), &anonymous);
+                inner.children = super::ruby::pairs(&ruby, self.wrap_table_parts(style, children), &anonymous).into();
                 marker.into_iter().chain([inner]).collect()
             }
             // The parent of the container makes the pairs.
@@ -1146,7 +1396,7 @@ impl Builder<'_> {
     fn split_inline(&self, mut b: LayoutBox, children: Vec<LayoutBox>) -> Vec<LayoutBox> {
         let is_block = |c: &LayoutBox| !c.is_inline_level() && !c.is_out_of_flow() && !c.is_floating();
         if !children.iter().any(is_block) {
-            b.children = children;
+            b.children = children.into();
             return vec![b];
         }
         let mut out = Vec::new();
@@ -1154,7 +1404,8 @@ impl Builder<'_> {
         let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
             if !run.is_empty() {
                 let mut part = LayoutBox::new(b.style.clone(), b.node, BoxKind::Inline);
-                part.children = std::mem::take(run);
+                part.set_line(b.line.as_deref().cloned());
+                part.children = std::mem::take(run).into();
                 out.push(part);
             }
         };
@@ -1178,17 +1429,27 @@ impl Builder<'_> {
             if let Content::Items(items) = &ps.content {
                 self.counters.borrow_mut().apply(ps, [None; 3]);
                 let mut b = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
+                let line = dom.pseudo_style(node, if p == Pseudo::Before { Pseudo::LineBefore } else { Pseudo::LineAfter });
+                if let Some(line) = line {
+                    b.set_line(Some(OnLine { style: line.clone(), text: None }));
+                }
                 for part in self.content_parts(items, ps, node) {
                     match part {
-                        Part::Text(text) => b.children.push(self.text_box(ps, None, &text)),
+                        Part::Text(text) => {
+                            let mut t = self.text_box(ps, None, &text);
+                            if let Some(line) = line {
+                                t.set_line(Some(self.text_on_line(self.anonymous(line, Display::Inline), line, ps, &text)));
+                            }
+                            b.children.push(t)
+                        }
                         Part::Image(info) => {
                             let image = self.anonymous(ps, Display::InlineBlock);
                             b.children.push(LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image { info: Some(info), density: 1.0 })));
                         }
                     }
                 }
-                let parts = std::mem::take(&mut b.children);
-                b.children = self.fix_children(&b, parts);
+                let parts = b.children.take();
+                b.children = self.fix_children(&b, parts).into();
                 out.push(b);
             }
         }
@@ -1229,6 +1490,8 @@ impl Builder<'_> {
         let flat = if order.is_none() { Some(dom.flat_children(node)) } else { None };
         // The text boxes of one element have one style: an element can have many text nodes.
         let mut text_style: Option<Rc<ComputedStyle>> = None;
+        let line = dom.pseudo_style(node, Pseudo::FirstLine);
+        let mut line_style: Option<Rc<ComputedStyle>> = None;
         for c in order.into_iter().flatten().chain(flat.into_iter().flatten()) {
             if super::meter::over() {
                 break;
@@ -1239,7 +1502,12 @@ impl Builder<'_> {
                     let text = dom.text(c).unwrap_or("");
                     if !text.is_empty() {
                         let s = text_style.get_or_insert_with(|| self.anonymous(style, Display::Inline)).clone();
-                        out.push(self.text_box_with(s, style, Some(c), text));
+                        let mut b = self.text_box_with(s, style, Some(c), text);
+                        if let Some(line) = line {
+                            let s = line_style.get_or_insert_with(|| self.anonymous(line, Display::Inline)).clone();
+                            b.set_line(Some(self.text_on_line(s, line, style, text)));
+                        }
+                        out.push(b);
                     }
                 }
                 _ => {}
@@ -1259,7 +1527,7 @@ impl Builder<'_> {
             let mut button = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
             button.control = Some(Control::Button);
             let label = if self.dom.attr(node, "multiple").is_some() { "Choose Files" } else { "Choose File" };
-            button.children = self.fix_children(&button, vec![self.text_box(ps, None, label)]);
+            button.children = self.fix_children(&button, vec![self.text_box(ps, None, label)]).into();
             parts.push(button);
         }
         let label = match crate::dom::files(self.dom, node) {
@@ -1268,7 +1536,7 @@ impl Builder<'_> {
             files => format!("{} files", files.len()),
         };
         parts.push(self.text_box(style, None, &label));
-        b.children = self.fix_children(&b, parts);
+        b.children = self.fix_children(&b, parts).into();
         b
     }
 
@@ -1427,7 +1695,7 @@ impl Builder<'_> {
                     };
                     let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
                     b.control = Some(Control::Select { options, rows });
-                    b.children = self.children(node, style);
+                    b.children = self.children(node, style).into();
                     return Some(b);
                 }
                 let shown = dom.selected_index(node).and_then(|i| options.get(i).cloned()).unwrap_or_default();
@@ -1462,7 +1730,7 @@ impl Builder<'_> {
                 let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
                     if run.iter().any(|c| !c.is_collapsible_space()) {
                         let mut anon = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
-                        anon.children = std::mem::take(run);
+                        anon.children = std::mem::take(run).into();
                         out.push(anon);
                     }
                     run.clear();
@@ -1501,7 +1769,7 @@ impl Builder<'_> {
             if run.iter().any(|c| !c.is_collapsible_space()) {
                 let mut anon = LayoutBox::new(self.anonymous(style, display), None, kind.clone());
                 let kids = std::mem::take(run);
-                anon.children = self.fix_children(&anon, kids);
+                anon.children = self.fix_children(&anon, kids).into();
                 out.push(anon);
             }
             run.clear();
@@ -1533,7 +1801,7 @@ impl Builder<'_> {
             if !run.is_empty() {
                 let mut table = LayoutBox::new(self.anonymous(style, Display::Table), None, BoxKind::Table);
                 let kids = std::mem::take(run);
-                table.children = self.fix_children(&table, kids);
+                table.children = self.fix_children(&table, kids).into();
                 out.push(table);
             }
         };
@@ -1562,7 +1830,7 @@ impl Builder<'_> {
         let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
             if run.iter().any(|c| !c.is_collapsible_space() && !neutral(c)) {
                 let mut anon = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
-                anon.children = std::mem::take(run);
+                anon.children = std::mem::take(run).into();
                 out.push(anon);
             } else {
                 // Only white space, floats, and positioned boxes: they stay as block-level children.

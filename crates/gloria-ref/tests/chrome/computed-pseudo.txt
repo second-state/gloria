@@ -1,0 +1,78 @@
+.a ::before inline|static|10px|auto|rgb(255, 0, 0)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.a :after inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.a ::marker inline-block|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.a ::selection inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.a ::first-letter inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.a ::first-line inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.a ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.b ::before block|static|150px|4px|rgb(1, 2, 3)|"AA"|10px|90px|0px|30px|auto|auto|rgba(0, 0, 0, 0)|7px
+.b :after block|absolute|290px|10px|rgb(0, 0, 255)|"A"|10px|0px|0px|0px|5px|20px|rgba(0, 0, 0, 0)|7px
+.b ::marker inline-block|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.b ::selection inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.b ::first-letter inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.b ::first-line inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.b ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.c ::before inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.c :after inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.c ::marker inline-block|static|auto|auto|rgb(0, 128, 0)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.c ::selection inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.c ::first-letter inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.c ::first-line inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.c ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.d ::before inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.d :after inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.d ::marker inline-block|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.d ::selection inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.d ::first-letter block|static|auto|auto|rgb(0, 255, 0)|normal|20px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.d ::first-line inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.d ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.e ::before inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.e :after inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.e ::marker inline-block|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.e ::selection inline|static|auto|auto|rgb(0, 255, 0)|normal|10px|0px|0px|0px|auto|auto|rgb(255, 255, 0)|7px
+.e ::first-letter inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.e ::first-line inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.e ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.f ::before flex|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.f :after inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.f ::marker inline-block|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.f ::selection inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.f ::first-letter inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.f ::first-line inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.f ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.g ::before none|static|auto|auto|rgb(0, 255, 0)|"A"|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.g :after inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.g ::marker inline-block|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.g ::selection inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.g ::first-letter inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.g ::first-line inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.g ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.in ::before block|static|auto|auto|rgb(0, 0, 128)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.in :after block|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.in ::selection inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.in ::first-letter inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+.in ::backdrop block|absolute|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+#none ::before inline|static|auto|auto|rgb(0, 0, 0)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|
+#none :after inline|static|auto|auto|rgb(0, 0, 0)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|
+#none ::marker inline-block|static|auto|auto|rgb(0, 0, 0)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|
+#none ::selection inline|static|auto|auto|rgb(0, 0, 0)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|
+#none ::first-letter inline|static|auto|auto|rgb(0, 0, 0)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|
+#none ::first-line inline|static|auto|auto|rgb(0, 0, 0)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|
+#none ::backdrop block|absolute|5px|auto|rgb(0, 255, 255)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|
+::placeholder inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+::file-selector-button inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+::-webkit-scrollbar inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+::nope empty 
+:hover empty 
+:before  empty 
+::before::after empty 
+before inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+ block|relative|300px|18px|rgb(1, 2, 3)|normal|10px|0px|0px|0px|0px|0px|rgba(0, 0, 0, 0)|7px
+nope block|relative|300px|18px|rgb(1, 2, 3)|normal|10px|0px|0px|0px|0px|0px|rgba(0, 0, 0, 0)|7px
+::BEFORE inline|static|auto|auto|rgb(1, 2, 3)|none|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+: empty 
+p::before empty 
+::target-text inline|static|auto|auto|rgb(1, 2, 3)|normal|10px|0px|0px|0px|auto|auto|rgba(0, 0, 0, 0)|7px
+#fa 30px 90px 1px 3px
+#fb 30px 90px 1px 3px
+true true

@@ -520,10 +520,22 @@ pub struct Keyframes {
     pub layer: Option<u32>,
 }
 
+/// An `@position-try` rule (CSS Anchor Positioning, section 6.4).
+pub struct PositionTryRule {
+    pub name: Rc<str>,
+    /// The declarations that the rule accepts (`properties::position_try_takes`), without `!important`.
+    pub declarations: Vec<Declaration>,
+    /// The media lists of the `@media` rules around this rule. All of them must match.
+    pub media: Vec<Rc<MediaList>>,
+    /// The cascade layer of the rule, as `StyleRule::layer`.
+    pub layer: Option<u32>,
+}
+
 #[derive(Default)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     pub keyframes: Vec<Rc<Keyframes>>,
+    pub position_tries: Vec<Rc<PositionTryRule>>,
     pub imports: Vec<Import>,
     /// The `@font-face` rules that are valid (`super::font_face`).
     pub font_faces: Vec<Rc<FontFaceRule>>,
@@ -584,7 +596,8 @@ impl Stylesheet {
         let shared: Rc<str> = base.into();
         let rules = self.rules.iter_mut().filter_map(|r| Rc::get_mut(&mut r.declarations));
         let frames = self.keyframes.iter_mut().filter_map(Rc::get_mut).flat_map(|k| &mut k.frames).map(|f| &mut f.declarations);
-        for d in rules.chain(frames).flatten() {
+        let tries = self.position_tries.iter_mut().filter_map(Rc::get_mut).map(|r| &mut r.declarations);
+        for d in rules.chain(frames).chain(tries).flatten() {
             match &mut d.decl {
                 Decl::Longhand(_, PValue::Value(v)) => v.resolve_urls(base),
                 Decl::WithVar(_, _, sheet) => *sheet = Some(shared.clone()),
@@ -721,6 +734,8 @@ enum AtPrelude {
     StartingStyle,
     /// `@counter-style` with the name of the style.
     CounterStyle(Rc<str>),
+    /// `@position-try` with its name.
+    PositionTry(Rc<str>),
     Property(String),
     /// `@layer` with its names. The block form has one name or none (an anonymous layer).
     Layer(Vec<Vec<Rc<str>>>),
@@ -998,6 +1013,11 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 AtPrelude::Import(url, layer, MediaList::parse(input))
             }
             "font-face" => AtPrelude::FontFace,
+            "position-try" => {
+                let name = crate::style::parse_dashed(input).map_err(|_| input.new_custom_error(()))?;
+                input.expect_exhausted()?;
+                AtPrelude::PositionTry(name)
+            }
             "keyframes" | "-webkit-keyframes" | "-moz-keyframes" => {
                 let name = match input.next()?.clone() {
                     Token::Ident(name) | Token::QuotedString(name) => name.to_string(),
@@ -1157,6 +1177,11 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                     let registration = Registration::from_descriptors(&name, &descriptors);
                     self.sheet.properties.extend(registration.map(|r| Rc::new(PropertyRule { registration: Rc::new(r), media: self.media.clone(), layer: self.layer_index })));
                 }
+            }
+            AtPrelude::PositionTry(name) => {
+                let mut declarations = parse_declaration_block(input, false);
+                declarations.retain(|d| !d.important && super::properties::position_try_takes(&d.decl));
+                self.sheet.position_tries.push(Rc::new(PositionTryRule { name, declarations, media: self.media.clone(), layer: self.layer_index }));
             }
             AtPrelude::Keyframes(name) => {
                 let mut frames = Vec::new();

@@ -37,6 +37,6 @@ viewport <anon> 0,0 400x432
           line 63,344 324x20
             text "abs" 63,344 30x20
       block <div> 0,396 80x30
-      block <div> 90,401 300x26
-        line 93,404 294x20
-          text "next to a float" 93,404 150x20
+      block <div> 80,401 310x26
+        line 83,404 304x20
+          text "next to a float" 83,404 150x20

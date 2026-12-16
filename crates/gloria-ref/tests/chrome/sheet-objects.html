@@ -1,0 +1,67 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style id=s media="screen">@import "data:text/css,p{color:red}q{top:0}" screen; @import url("data:text/css,u{}") print; a { color: red } @media all { b { top: 0 } } @page :first { margin: 1cm; @top-left { content: "x"; COLOR: red; foo: 1 } @bottom-right-corner { } @nope { color: red } padding: 2px } @keyframes k { from { top: 0 } }</style>
+<p id=p>A</p>
+<script src=lib.js></script><script>
+test(() => {
+    const st = el('#s'), s = st.sheet, r = s.cssRules;
+    const name = (o) => (o === null ? 'null' : o === undefined ? 'undefined' : Object.prototype.toString.call(o));
+    for (const x of r) out(x.cssText);
+    out('list', name(r), r.length, r.item(2) === r[2], r.item(99), r === s.cssRules, r === s.rules, typeof r.push, r[99], Object.keys(r).length, [...r].length, 2 in r, String(CSSRuleList), Object.getOwnPropertyNames(CSSRuleList.prototype).sort());
+    out('group', name(r[3].cssRules), r[3].cssRules === r[3].cssRules, r[3].cssRules.item(0).cssText, name(r[5].cssRules), r[5].cssRules.length);
+    attempt('write', () => { 'use strict'; r[0] = 1; return r[0] === 1; });
+    attempt('illegal', () => CSSRuleList.prototype.item.call({}, 0));
+    attempt('construct', () => new CSSRuleList());
+    const i = s.insertRule('z { top: 0 }', 6);
+    out('live', r.length, r[6].cssText, i);
+    s.deleteRule(6);
+    out('live', r.length, r[6]);
+    // The page.
+    const page = r[4];
+    out('page', page.cssText, name(page.cssRules), page.cssRules.length, page.style.cssText);
+    for (const m of page.cssRules) out('margin', name(m), m.name, m.type, m.cssText, m.style.cssText, m.parentRule === page, m.parentStyleSheet === s, m instanceof CSSRule);
+    const m = page.cssRules[0];
+    m.style.color = 'blue'; m.style.setProperty('margin-top', '1px'); out('margin', m.cssText, page.cssText);
+    m.style = 'top: 3px'; out('margin', m.cssText);
+    attempt('margin name', () => { m.name = 'x'; return m.name; });
+    attempt('insert margin', () => page.insertRule('@top-right { content: "y" }', 1));
+    attempt('insert style', () => page.insertRule('a { top: 0 }', 1));
+    attempt('insert bad', () => page.insertRule('@top-nope { top: 0 }', 1));
+    attempt('insert', () => page.cssText);
+    attempt('delete', () => { page.deleteRule(0); return page.cssText; });
+    attempt('delete', () => page.deleteRule(9));
+    attempt('margin in the sheet', () => s.insertRule('@top-left { color: red }', 4));
+    // The media of a sheet.
+    const M = s.media;
+    out('media', name(M), M.mediaText, M.length, M[0], M === s.media, s.ownerRule, s.title, s.type);
+    out('color', getComputedStyle(p).color);
+    M.mediaText = 'print'; out('media', M.mediaText, st.media, getComputedStyle(p).color, s.media === M);
+    M.appendMedium('screen'); out('media', M.mediaText, M.length, getComputedStyle(p).color);
+    s.media = 'print, (min-width: 1px)'; out('media', M.mediaText, M.length, getComputedStyle(p).color);
+    st.media = 'print'; out('media', s.media.mediaText, st.sheet === s, getComputedStyle(p).color);
+    st.media = ''; out('media', s.media.mediaText, s.media.length, st.sheet === s, getComputedStyle(p).color);
+    const c = new CSSStyleSheet({ media: 'SCREEN, print' });
+    out('constructed', c.media.mediaText, c.ownerRule, c.ownerNode, c.href, name(c.cssRules), c.cssRules === c.cssRules);
+    c.replaceSync('p { top: 0 }'); const cr = c.cssRules; c.replaceSync('a {} b {}'); out('replaced', cr.length, cr === c.cssRules);
+    c.replaceSync('p { color: lime !important }'); document.adoptedStyleSheets = [c]; out('adopted', getComputedStyle(p).color);
+    c.media.mediaText = 'print'; out('adopted', getComputedStyle(p).color); c.media = 'all'; out('adopted', getComputedStyle(p).color); document.adoptedStyleSheets = [];
+    // The sheet of an import.
+    const im = r[0].styleSheet;
+    out('import', name(im), im.href, im.ownerRule === r[0], im.ownerNode, im.parentStyleSheet === s, im.cssRules.length, im.cssRules[0].cssText, im.media.mediaText, im.media === r[0].media, im.title, im.disabled, im === r[0].styleSheet);
+    out('import 2', name(r[1].styleSheet), r[1].styleSheet && r[1].styleSheet.media.mediaText);
+    out('import', getComputedStyle(p).color);
+    im.insertRule('p { color: rgb(1, 2, 3) }', 2); out('import', getComputedStyle(p).color, r[0].styleSheet === im, im.cssRules.length);
+    im.cssRules[2].style.color = 'rgb(4, 5, 6)'; out('import', getComputedStyle(p).color);
+    r[0].media.mediaText = 'print'; out('import', getComputedStyle(p).color, im.media.mediaText);
+    r[0].media.mediaText = ''; out('import', getComputedStyle(p).color);
+    
+    s.deleteRule(0); out('import', getComputedStyle(p).color, im.ownerRule, im.parentStyleSheet === null, im.cssRules.length);
+    // A new text makes a new sheet.
+    const t = document.createElement('style'); t.textContent = 'a { top: 0 }';
+    out('detached', t.sheet); document.head.append(t);
+    let a = t.sheet; a.insertRule('p { color: rgb(9, 9, 9) !important }', 1); out('new', getComputedStyle(p).color);
+    t.textContent = ''; t.textContent = 'a { top: 0 }'; out('new', t.sheet === a, t.sheet.cssRules.length, a.cssRules.length, a.ownerNode, getComputedStyle(p).color);
+    a = t.sheet; t.firstChild.data = 'a { top: 0 }'; out('new', t.sheet === a);
+    a = t.sheet; t.append(''); out('new', t.sheet === a); a = t.sheet; t.append(document.createComment('')); out('comment', t.sheet === a);
+    a = t.sheet; a.insertRule('p { color: rgb(8, 8, 8) !important }', 1); t.remove(); document.head.append(t); out('moved', t.sheet === a, getComputedStyle(p).color);
+});
+</script>

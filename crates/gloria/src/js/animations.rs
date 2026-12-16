@@ -347,7 +347,7 @@ fn anim_keyframes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         vm.tick((props.len() + customs.len()) as u64 + 1)?;
         let mut values = Vec::with_capacity(props.len() * 2);
         for p in props {
-            let text = super::collections::computed_text(vm, None, &style, p.name()).unwrap_or_default();
+            let text = super::collections::computed_text(vm, super::collections::Owner::None, &style, p.name()).unwrap_or_default();
             values.push(vm.str(p.name()));
             values.push(vm.str(&text));
         }
@@ -420,7 +420,7 @@ fn anim_commit(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let Some((node, style, props, customs)) = a.committed(id) else { return Ok(vm.str("InvalidStateError")) };
     for p in props {
         vm.tick(4)?;
-        if let Some(text) = super::collections::computed_text(vm, None, &style, p.name()) {
+        if let Some(text) = super::collections::computed_text(vm, super::collections::Owner::None, &style, p.name()) {
             super::collections::set_decl(vm, node, p.name(), &text, false)?;
         }
     }

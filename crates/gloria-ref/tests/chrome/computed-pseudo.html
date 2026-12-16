@@ -1,0 +1,35 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><style>
+.a::before { color: red; width: 10px }
+.b::before { content: "AA"; display: block; width: 50%; height: 4px; margin-left: auto; padding: 2px 10% }
+.b::after { content: "A"; position: absolute; left: 5px; right: 5px; top: 20px; color: blue }
+.c::marker { color: green }
+.d::first-letter { color: lime; float: left; font-size: 2em }
+.e::selection { color: lime; background: yellow }
+.f::before { content: none; display: flex }
+.g::before { content: "A"; display: none; color: lime }
+div::backdrop { color: cyan; width: 5px }
+input::file-selector-button { height: 30px; width: 90px; padding: 1px 2px; border: 3px solid red; box-sizing: border-box }
+#fb::file-selector-button { box-sizing: content-box; height: 50% }
+.inner .in::before { color: navy }
+</style>
+<div id=w style="width:300px;position:relative;--x: 7px;color:rgb(1,2,3)"><div class=a></div><div class=b></div><div class=c></div><div class=d></div><div class=e></div><div class=f></div><div class=g></div>
+<div class=inner><p class=in style="display:flex"></p></div></div>
+<input type=file id=fa><input type=file id=fb style="height:60px"><div id=none style="display:none"><i class=a></i></div>
+<script src=lib.js></script><script>
+test(() => {
+    const read = (e, p) => {
+        const s = getComputedStyle(el(e), p);
+        return s.length > 0 ? [s.display, s.position, s.width, s.height, s.color, s.content, s.fontSize, s.marginLeft, s.marginRight, s.paddingLeft, s.left, s.top, s.backgroundColor, s.getPropertyValue('--x')].join('|') : 'empty ' + s.color + s.cssText + s.getPropertyValue('color');
+    };
+    for (const e of ['.a', '.b', '.c', '.d', '.e', '.f', '.g', '.in', '#none'])
+        for (const p of ['::before', ':after', '::marker', '::selection', '::first-letter', '::first-line', '::backdrop'])
+            if (e !== '.in' || !/marker|line/.test(p)) out(e, p, read(e, p));
+    for (const p of ['::placeholder', '::file-selector-button', '::-webkit-scrollbar', '::nope', ':hover', ':before ', '::before::after', 'before', '', 'nope', '::BEFORE', ':', 'p::before', '::target-text'])
+        out(p, read('#w', p));
+    for (const e of ['#fa', '#fb']) {
+        const s = getComputedStyle(el(e), '::file-selector-button');
+        out(e, s.height, s.width, s.paddingTop, s.borderTopWidth);
+    }
+    out(getComputedStyle(el('#none i')).length > 0, getComputedStyle(el('#none i'), '::before').length > 0);
+});
+</script>

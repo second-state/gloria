@@ -24,6 +24,11 @@ pub struct TextStyle {
     /// `caret-color`. `auto` is `None`.
     pub caret_color: Option<CssColor>,
     pub scrollbar_color: ScrollbarColor,
+    /// `orphans` and `widows`: the smallest number of lines of a block before a break and after it.
+    pub orphans: Lines,
+    pub widows: Lines,
+    pub box_edge: TextBoxEdge,
+    pub hanging: HangingPunctuation,
 }
 
 impl TextStyle {
@@ -39,6 +44,10 @@ impl TextStyle {
             emphasis_color: CssColor::Current,
             caret_color: None,
             scrollbar_color: ScrollbarColor(None),
+            orphans: Lines(2),
+            widows: Lines(2),
+            box_edge: TextBoxEdge::Auto,
+            hanging: HangingPunctuation::NONE,
         }
     }
 
@@ -69,6 +78,74 @@ keywords!(TextJustify { Auto = "auto", None = "none", InterWord = "inter-word", 
 keywords!(SkipInk { Auto = "auto", None = "none", All = "all" });
 keywords!(DecorStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });
 keywords!(BoxOrient { Horizontal = "horizontal" | "inline-axis", Vertical = "vertical" | "block-axis" });
+
+// `text-box-trim` and `text-box-edge` (CSS Inline 3, section 5). The second word of an edge is the one at the end.
+keywords!(TextBoxTrim { None = "none", TrimStart = "trim-start", TrimEnd = "trim-end", TrimBoth = "trim-both" });
+keywords!(TextBoxEdge {
+    Auto = "auto", Text = "text", TextAlphabetic = "text alphabetic", Cap = "cap text", CapAlphabetic = "cap alphabetic",
+    Ex = "ex text", ExAlphabetic = "ex alphabetic",
+});
+
+impl TextBoxTrim {
+    pub fn start(self) -> bool {
+        matches!(self, TextBoxTrim::TrimStart | TextBoxTrim::TrimBoth)
+    }
+
+    pub fn end(self) -> bool {
+        matches!(self, TextBoxTrim::TrimEnd | TextBoxTrim::TrimBoth)
+    }
+}
+
+/// `hanging-punctuation`: one bit for each word of `WORDS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HangingPunctuation(u8);
+
+impl HangingPunctuation {
+    pub const NONE: HangingPunctuation = HangingPunctuation(0);
+    /// The words in the order of the computed value.
+    pub const WORDS: [&str; 4] = ["first", "force-end", "allow-end", "last"];
+
+    pub fn first(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    pub fn force_end(self) -> bool {
+        self.0 & 2 != 0
+    }
+
+    pub fn allow_end(self) -> bool {
+        self.0 & 4 != 0
+    }
+
+    pub fn last(self) -> bool {
+        self.0 & 8 != 0
+    }
+
+    pub fn text(self) -> String {
+        let words: Vec<&str> = Self::WORDS.iter().enumerate().filter(|(i, _)| self.0 & 1 << i != 0).map(|(_, w)| *w).collect();
+        if words.is_empty() { "none".to_string() } else { words.join(" ") }
+    }
+}
+
+impl FromSv for HangingPunctuation {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<HangingPunctuation> {
+        let Sv::Kw(words) = sv else { return None };
+        Some(HangingPunctuation(Self::WORDS.iter().enumerate().map(|(i, w)| u8::from(words.split(' ').any(|k| k == *w)) << i).sum()))
+    }
+}
+
+/// A number of lines that is 1 or more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lines(pub u32);
+
+impl FromSv for Lines {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Lines> {
+        match sv {
+            Sv::Num(n) => Some(Lines(*n as u32)),
+            _ => None,
+        }
+    }
+}
 
 /// `tab-size`: the distance between two tab stops, as a number of spaces or as a length.
 #[derive(Clone, Copy, Debug, PartialEq)]

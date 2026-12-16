@@ -861,6 +861,11 @@ try {
   com.click();
   say('dialog ' + mod.returnValue + ' ' + mod.open + ' ' + pop3.matches(':popover-open'));
   say(new CommandEvent('command', D({ command: '--x', source: com })).command + new ToggleEvent('toggle', D({ newState: 'open', source: com })).source.id);
+  const tries = own(new CSSStyleSheet());
+  tries.replaceSync('@position-try --t { top: anchor(bottom); position-area: top }');
+  const option = own(tries.cssRules[0]);
+  own(option.style).left = 'anchor(left)';
+  say(option.name + ' ' + option.cssText + ' ' + option.style.positionArea);
   const watch = own(new CloseWatcher(D({ signal: new AbortController().signal })));
   watch.oncancel = P((e) => say('watcher cancel ' + e.cancelable));
   watch.onclose = P(() => say('watcher close'));
@@ -1141,6 +1146,22 @@ try {
   own(nestRule.cssRules[0]).selectorText = '+ b';
   say('own nested rules ' + [nestRule.cssRules.length, nestedPart.parentRule === nestRule, nestedPart.parentStyleSheet === rsh, lineOf(nestRule.cssText)].join('|'));
   nestRule.deleteRule(0);
+  const impStyle = document.createElement('style');
+  impStyle.textContent = '@import "data:text/css,h6{top:0}" screen; @page { top: 0; @top-left { left: 1px } }';
+  document.head.append(impStyle);
+  const impSheet = own(impStyle.sheet), impList = own(impSheet.cssRules), impRule = own(impList.item(0)), impOf = own(impRule.styleSheet);
+  impOf.insertRule('h6 { left: 0 }', 1);
+  own(impOf.cssRules[0]).style.top = '5px';
+  impRule.media = 'all';
+  own(impSheet.media).appendMedium('tv');
+  own(impSheet.media).appendMedium('screen');
+  const marginRule = own(own(impList[1]).cssRules[0]);
+  marginRule.style.right = '2px';
+  marginRule.style = 'left: 4px';
+  impList[1].insertRule('@top-right { top: 0 }', 1);
+  impList[1].deleteRule(1);
+  say('own import ' + [impOf.ownerRule === impRule, impOf.parentStyleSheet === impSheet, impOf.ownerNode, impOf.media.mediaText, impOf.href, impSheet.ownerRule, impSheet.media.mediaText, impList.length, [...impList].length, marginRule.name, lineOf(impList[1].cssText), impOf.cssRules.length].join('|'));
+  impStyle.remove();
   const ac3 = new AbortController();
   let listened = '';
   od.addEventListener('lone', P(() => { listened += 'l'; }), D({ signal: own(ac3.signal) }));
@@ -1198,6 +1219,17 @@ try {
   rgs.modify('extend', 'backward', 'character');
   rgs.modify('move', 'right', 'lineboundary');
   const srs = own(new StaticRange(D({ startContainer: rg.firstChild, startOffset: 1, endContainer: rg.lastChild, endOffset: 0 })));
+  const hg = own(new Highlight(srs)), hgr = own(CSS.highlights);
+  hg.add(rgr).priority = 2;
+  hg.type = 'grammar-error';
+  hgr.set('ops', hg).set('ops2', hg);
+  let hgs = '';
+  hg.forEach((r, k, h) => { hgs += r === k && h === hg ? 'r' : 'x'; });
+  hgr.forEach((h, name, all) => { hgs += name + (h === hg && all === hgr); });
+  say('highlights ' + hg.size + hg.has(srs) + hg.priority + hg.type + ' ' + hgr.size + hgr.has('ops') + (hgr.get('ops') === hg) + ' ' + hgs + ' ' + hg.entries().next().value.length + hg.keys().next().done
+    + hg.values().next().done + hgr.entries().next().value[0] + hgr.keys().next().value + hgr.values().next().done + hgr.highlightsFromPoint(1, 1, D({ shadowRoots: L() })).length);
+  hg.delete(srs); hgr.delete('ops2'); hg.clear(); hgr.clear();
+  say('highlights ' + hg.size + hgr.size);
   const sre = own(new InputEvent('beforeinput', D({ targetRanges: L(srs) })));
   const idt = own(new DataTransfer());
   idt.setData('text/plain', 'q');
@@ -1726,16 +1758,17 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own style rule2 border: 1px solid red; 1px solid red ", "svg lists 30 30% translate(3 4) rotate(90) 1,0,0,1,3,4 6.123233995736766e-17,1,-1,6.123233995736766e-17,3,4 1 1", "svg points 0 0 5 0 4 3 0 9 3 true", "svg values 0 0 50 50 none meet k #y auto 3 3 6", "svg geometry 16 1.2246468525851679e-16,1,-2,6.123234262925839e-17,6,4 10 4 true true svg svg svg svg 15", "svg text 1 7 2 16 8 7 9 8 0 0 16 linearGradient", "svg error IndexSizeError", "own computed true -webkit-box-orient -webkit-line-clamp 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
+        "own import true|true||all|data:text/css,h6{top:0}||tv, screen|2|2|top-left|@page { top: 0px; @top-left { left: 4px; } }|2",
         "own byob 104 105 false", "own byob2 33 1", "own byob3 true 0", "own auto 107 1", "own byte tee ab", "own byte tee2 97",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
-        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
+        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 true", "highlights 2true2grammar-error 2truetrue rropstrueops2true 2falsefalseopsopsfalse0", "highlights 00", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
         "edit2 6 on true inherit", "link sheet 1 2 data:text/css,u{top:0} false true", "visual 0 0 1 true", "visual resize", "no change", "media true m", "media list false (min-width: 9000px)", "scroll 16 0", "visible true true", "scrolled", "scroll end", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch",
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
-        "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
+        "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [rgb(0, 0, 0)] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }

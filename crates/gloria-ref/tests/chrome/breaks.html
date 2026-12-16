@@ -1,0 +1,71 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><script src=lib.js></script>
+<style>body { margin: 0; font: 10px/10px blocks } p { margin: 0 } .c { columns: 3; column-gap: 10px; width: 320px } .auto { column-fill: auto }
+i { display: block; width: 8px; height: 10px }</style><div id=all></div>
+<script>
+// Writes the column and the place in it of each line and of each `i` element.
+const places = (c) => {
+    const at = c.getBoundingClientRect();
+    const place = (r) => Math.round((r.x - at.x) / 110) + ':' + round(r.y - at.y);
+    const walk = (n) => {
+        if (n.nodeType === 3) { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()].map(place); }
+        const own = n.tagName === 'I' || n.className === 'box' ? ['[' + [...n.getClientRects()].map((r) => place(r) + '+' + round(r.height)).join('|') + ']'] : [];
+        return [...own, ...[...n.childNodes].flatMap(walk)];
+    };
+    return walk(c).join(' ') + ' h' + round(at.height);
+};
+const text = (n) => Array(n).fill('A').join('<br>');
+const show = (name, css, html) => {
+    all.innerHTML = `<div class=c style="${css}">${html}</div>`;
+    out(name, '=', places(all.firstChild));
+};
+test(() => {
+    // One paragraph, for each number of lines and each height.
+    for (const [o, w] of [[2, 2], [1, 1], [3, 1], [1, 3], [3, 3]])
+        for (const n of [2, 3, 4, 5, 7])
+            for (const h of [10, 20, 30, 40, 50]) show(`o${o} w${w} n${n} h${h}`, `column-fill:auto;height:${h}px;orphans:${o};widows:${w}`, `<p>${text(n)}</p>`);
+    // Two paragraphs: the break can be between them.
+    for (const [o, w] of [[2, 2], [3, 2], [1, 3]])
+        for (const [n, m] of [[1, 2], [1, 3], [2, 2], [2, 3], [3, 4]])
+            for (const h of [20, 30, 40, 50]) if (h > 20 || w < 3) show(`two o${o} w${w} n${n} m${m} h${h}`, `column-fill:auto;height:${h}px;orphans:${o};widows:${w}`, `<p>${text(n)}</p><p>${text(m)}</p>`);
+    // Balanced columns.
+    for (const [o, w] of [[2, 2], [1, 1], [3, 3]])
+        for (const n of [2, 3, 4, 5, 6, 7, 8, 10, 11]) show(`balance o${o} w${w} n${n}`, `orphans:${o};widows:${w}`, `<p>${text(n)}</p>`);
+    for (const n of [1, 2, 3, 4, 5]) for (const m of [1, 2, 3, 6]) show(`balance two n${n} m${m}`, '', `<p>${text(n)}</p><p>${text(m)}</p>`);
+    for (const n of [1, 2, 3, 4]) for (const m of [2, 3, 5]) show(`balance margin n${n} m${m}`, 'columns:2', `<p style="margin-bottom:6px">${text(n)}</p><p style="margin-bottom:6px">${text(m)}</p><p>${text(2)}</p>`);
+    // `break-after` and `break-before`: `avoid`.
+    const box = (css, n = 1) => `<i style="height:${n * 10}px;${css}"></i>`;
+    // A block that starts at the top of a later column.
+    for (const [o, w] of [[2, 2], [1, 3], [4, 2]]) for (const n of [4, 5, 7, 8]) for (const h of [30, 40]) {
+        const css = `column-fill:auto;height:${h}px;orphans:${o};widows:${w}`;
+        show(`later o${o} w${w} n${n} h${h}`, css, box('', h / 10) + `<p>${text(n)}</p>`);
+        show(`later forced o${o} w${w} n${n} h${h}`, css, box('') + `<p style="break-before:column">${text(n)}</p>`);
+        show(`second o${o} w${w} n${n} h${h}`, css, box('') + `<p>${text(n)}</p>`);
+    }
+    for (const [name, html] of Object.entries({
+        after: box('') + box('break-after:avoid') + box('') + box(''),
+        before: box('') + box('') + box('break-before:avoid') + box(''),
+        column: box('') + box('') + box('break-before:avoid-column') + box(''),
+        page: box('') + box('') + box('break-before:avoid-page') + box(''),
+        chain: box('break-after:avoid') + box('break-after:avoid') + box('break-after:avoid') + box('break-after:avoid') + box(''),
+        head: `<p>${text(2)}</p><p style="break-after:avoid">A</p><p>${text(4)}</p>`,
+        nested: box('') + `<div><div style="break-after:avoid">${box('')}</div></div>` + box('') + box(''),
+        last: box('') + `<div>${box('break-after:avoid')}</div>` + box('') + box(''),
+        first: box('') + box('') + `<div>${box('break-before:avoid')}</div>` + box(''),
+        margin: box('margin-bottom:4px') + box('break-after:avoid;margin-bottom:4px') + box('') + box(''),
+        forced: box('break-after:avoid') + box('break-before:column') + box('break-after:avoid') + box(''),
+        inside: box('') + `<div class=box style="break-inside:avoid">${box('') + box('')}</div>` + box(''),
+        tall: box('') + `<div class=box style="break-inside:avoid">${box('') + box('') + box('') + box('')}</div>` + box(''),
+        insideLines: `<p>${text(1)}</p><p class=box style="break-inside:avoid">${text(3)}</p><p>A</p>`,
+        insideColumn: box('') + `<div class=box style="break-inside:avoid-column">${box('') + box('')}</div>` + box(''),
+        insidePage: box('') + `<div class=box style="break-inside:avoid-page">${box('') + box('')}</div>` + box(''),
+        insideNested: box('') + `<div class=box style="break-inside:avoid">${box('')}<div class=box style="break-inside:avoid">${box('') + box('')}</div></div>` + box(''),
+        empty: box('') + '<div class=box style="break-inside:avoid;height:25px"></div>' + box(''),
+        afterLines: `<p>${text(3)}</p><div style="break-after:avoid"><p>${text(3)}</p></div><p>${text(3)}</p>`,
+        border: box('') + `<div class=box style="border-top:3px solid;padding-bottom:4px">${box('break-after:avoid') + box('')}</div>` + box(''),
+    })) {
+        for (const h of [20, 25, 30, 40]) show(`${name} h${h}`, `column-fill:auto;height:${h}px`, html);
+        show(`${name} balance`, '', html);
+        show(`${name} balance 2`, 'columns:2', html);
+    }
+});
+</script>

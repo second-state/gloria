@@ -174,6 +174,7 @@ pub(crate) fn remove_node(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     if let Some(f) = vm.document_data().focus {
         count_ancestors(vm, f)?;
     }
+    vm.tick(dom::ranges::count(vm))?;
     vm.remove(node);
     // A removed element cannot keep the focus.
     if let Some(f) = vm.document_data().focus {
@@ -445,8 +446,19 @@ fn node_value(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 }
 
 pub(crate) fn set_data(vm: &mut Vm, n: NodeId, text: &str) -> JsResult<()> {
+    edit_data(vm, n, text, None)
+}
+
+/// Sets the text for a script that gives all of it: a boundary point of a range in the node goes to its start.
+fn replace_data(vm: &mut Vm, n: NodeId, text: &str) -> JsResult<()> {
+    let old = vm.text(n).map_or(0, str::len);
+    edit_data(vm, n, text, Some((0, old, text.len())))
+}
+
+fn edit_data(vm: &mut Vm, n: NodeId, text: &str, edit: Option<dom::TextEdit>) -> JsResult<()> {
+    vm.tick(dom::ranges::count(vm))?;
     let old = vm.text(n).map(str::to_string);
-    vm.set_text(n, text);
+    vm.edit_text(n, text, edit);
     record(vm, "characterData", n, &[], &[], None, None, None, old.as_deref())
 }
 
@@ -459,7 +471,7 @@ fn set_node_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
     if vm.text(n).is_some() {
         let text = string_or_empty(vm, arg(args, 0))?;
-        set_data(vm, n, &text)?;
+        replace_data(vm, n, &text)?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -490,7 +502,7 @@ fn set_text_content(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let text = string_or_empty(vm, arg(args, 0))?;
     match vm.kind(n) {
         NodeKind::Document | NodeKind::Doctype => {}
-        NodeKind::Text | NodeKind::Comment => set_data(vm, n, &text)?,
+        NodeKind::Text | NodeKind::Comment => replace_data(vm, n, &text)?,
         _ => {
             let child = if text.is_empty() { None } else { Some(vm.create_text(&text)) };
             replace_all(vm, n, child)?;
@@ -759,14 +771,27 @@ fn normalize(vm: &mut Vm, this: Value, _: &[Value]) -> R {
             continue;
         }
         let mut text = vm.text(t).unwrap_or("").to_string();
-        while let Some(next) = vm.next_sibling(t).filter(|n| vm.kind(*n) == NodeKind::Text) {
-            text.push_str(vm.text(next).unwrap_or(""));
-            remove_node(vm, next)?;
+        let old = text.len();
+        let mut joined = Vec::new();
+        let mut next = vm.next_sibling(t);
+        while let Some(n) = next.filter(|n| vm.kind(*n) == NodeKind::Text) {
+            joined.push((n, text.len()));
+            text.push_str(vm.text(n).unwrap_or(""));
+            next = vm.next_sibling(n);
+        }
+        if text.len() > old {
+            edit_data(vm, t, &text, Some((old, 0, text.len() - old)))?;
+        }
+        let ranges = dom::ranges::count(vm);
+        for (n, at) in joined {
+            if ranges > 0 {
+                vm.tick(ranges + at as u64 / 64)?;
+                dom::ranges::before_join(vm, t, text[..at].encode_utf16().count() as u32, n);
+            }
+            remove_node(vm, n)?;
         }
         if text.is_empty() {
             remove_node(vm, t)?;
-        } else if vm.text(t) != Some(text.as_str()) {
-            set_data(vm, t, &text)?;
         }
     }
     Ok(Value::UNDEFINED)
@@ -1344,7 +1369,79 @@ fn set_data_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         return vm.type_err("Illegal invocation");
     }
     let text = string_or_empty(vm, arg(args, 0))?;
-    set_data(vm, n, &text)?;
+    replace_data(vm, n, &text)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.editData(node, text, offset, count)`: the text of a node after the replacement of `count` code units at
+/// `offset`. The ranges follow the replacement.
+fn internal_edit_data(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    let text = string(vm, arg(args, 1))?;
+    let (offset, count) = (vm.to_number(arg(args, 2))?, vm.to_number(arg(args, 3))?);
+    let Some(old) = vm.text(n).map(str::len) else { return vm.type_err("The node has no text") };
+    let units = |v: f64| v.clamp(0.0, u32::MAX as f64) as usize;
+    let start = super::editing::from_units(vm, n, units(offset)).offset;
+    let end = super::editing::from_units(vm, n, units(offset + count)).offset;
+    // A text that is not the result of the replacement has no edit: half of a surrogate pair, for example.
+    let edit = text.len().checked_sub(old - (end - start)).map(|added| (start, end - start, added));
+    let edit = edit.filter(|e| text.is_char_boundary(e.0) && text.is_char_boundary(e.0 + e.2));
+    edit_data(vm, n, &text, edit)?;
+    Ok(Value::UNDEFINED)
+}
+
+// ---- Ranges ----
+
+/// The boundary points of four arguments: a node and an offset for the start, and the same for the end.
+fn points_arg(vm: &mut Vm, args: &[Value]) -> JsResult<dom::ranges::Points> {
+    let mut out = [(NodeId(0), 0); 2];
+    for (i, p) in out.iter_mut().enumerate() {
+        let node = node_arg(vm, arg(args, 2 * i))?;
+        *p = (node, vm.to_number(arg(args, 2 * i + 1))?.clamp(0.0, u32::MAX as f64) as u32);
+    }
+    Ok(out)
+}
+
+/// `$.newRange(live, start, startOffset, end, endOffset)`: the host object of a `Range` or of a `StaticRange`.
+fn internal_new_range(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let live = vm.to_boolean(arg(args, 0));
+    let points = points_arg(vm, args.get(1..).unwrap_or_default())?;
+    Ok(dom::ranges::new(vm, points, live))
+}
+
+/// `$.setRange(range, start, startOffset, end, endOffset)`.
+fn internal_set_range(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let points = points_arg(vm, args.get(1..).unwrap_or_default())?;
+    // The bindings checked that the offset is not larger than the number of children.
+    let walks: u64 = points.iter().filter(|p| vm.text(p.0).is_none()).map(|p| u64::from(p.1)).sum();
+    vm.tick(walks / 8)?;
+    dom::ranges::set(vm, arg(args, 0), points);
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.rangeNode(range, end)` and `$.rangeOffset(range, end)`: one boundary point. `end` is 0 or 1.
+fn internal_range_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let which = vm.to_boolean(arg(args, 1)) as usize;
+    Ok(dom::ranges::point(vm, arg(args, 0), which).map_or(Value::NULL, |p| p.0.value()))
+}
+
+fn internal_range_offset(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let which = vm.to_boolean(arg(args, 1)) as usize;
+    let offset = dom::ranges::point(vm, arg(args, 0), which).map_or(0, |p| p.1);
+    Ok(Value::num(f64::from(offset)))
+}
+
+/// `$.rangeEdits(range)`: the number of the changes that a script made to the range.
+fn internal_range_edits(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    Ok(Value::num(f64::from(dom::ranges::edits(vm, arg(args, 0)))))
+}
+
+/// `$.splitRanges(text, offset, rest)`: the ranges after `Text.splitText` made the node `rest`.
+fn internal_split_ranges(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let (n, rest) = (node_arg(vm, arg(args, 0))?, node_arg(vm, arg(args, 2))?);
+    let at = vm.to_number(arg(args, 1))? as u32;
+    vm.tick(dom::ranges::count(vm))?;
+    dom::ranges::after_split(vm, n, at, rest);
     Ok(Value::UNDEFINED)
 }
 
@@ -1737,15 +1834,56 @@ fn internal_set_slot(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.setSheetRules(el, source, rules)`: a script changed the rules of the sheet of a `style` element or of a
-/// `link` element. `source` is the text of a `style` element, or the number that `$.linkSheet` gave. `rules` is a list of
-/// `$.ruleTexts`. With `null` for the rules, the sheet has the rules of its source again.
+/// `$.setSheetRules(el, source, rules, media, imports)`: a script changed the sheet of a `style` element or of a `link`
+/// element. `source` is the number that `$.styleSheetNumber` or `$.linkSheet` gave. `rules` is a list of
+/// `$.ruleTexts`, or `null` for the rules of the source. `media` is the text in the place of the attribute, or `null`.
+/// `imports` has the path and the rules of each imported sheet that a script changed: a path is the indexes of the
+/// `@import` rules with a space between them.
 fn internal_set_sheet_rules(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let source = string(vm, arg(args, 1))?;
     let rules = super::sheets::rules_of(vm, arg(args, 2));
-    dom::set_sheet_rules(vm, el, &source, rules);
+    let media = if arg(args, 3).is_nullish() { None } else { Some(string(vm, arg(args, 3))?) };
+    let mut imports = Vec::new();
+    if arg(args, 4).is_object() {
+        let list = vm.array_elems(arg(args, 4));
+        for pair in list.as_chunks::<2>().0 {
+            let path = import_path(vm, pair[0])?;
+            imports.extend(super::sheets::rules_of(vm, pair[1]).map(|rules| (path, rules)));
+        }
+    }
+    dom::set_sheet_edit(vm, el, dom::SheetEdit::new(source, rules, media, imports));
     Ok(Value::UNDEFINED)
+}
+
+fn import_path(vm: &mut Vm, v: Value) -> Result<Vec<u32>, Value> {
+    let text = string(vm, v)?;
+    Ok(text.split_ascii_whitespace().filter_map(|n| n.parse().ok()).collect())
+}
+
+/// `$.styleSheetNumber(style)`: the number of the sheet of a `style` element. A new content makes a new number.
+fn internal_style_sheet_number(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let number = dom::sheet_number(vm, el).to_string();
+    Ok(vm.str(&number))
+}
+
+/// `$.importSheet(el, path)`: what `$.linkSheet` gives, for a sheet that the sheet of an element imports, or `null` if
+/// the file is not there.
+fn internal_import_sheet(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let path = import_path(vm, arg(args, 1))?;
+    if !vm.is_connected(el) {
+        return Ok(Value::NULL);
+    }
+    let sheet = super::with_core(vm, |vm, c| c.import_sheet(vm, el, &path)).flatten();
+    Ok(sheet_entry(vm, sheet))
+}
+
+fn sheet_entry(vm: &mut Vm, sheet: Option<crate::page::LinkSheet>) -> Value {
+    let Some(sheet) = sheet else { return Value::NULL };
+    let (id, href) = (vm.str(&sheet.id.to_string()), vm.str(&sheet.href));
+    Value::obj(vm.new_array(vec![id, href, Value::bool(sheet.readable)]))
 }
 
 /// `$.linkSheet(link)`: the number of the load, the URL, and the readability of the sheet of a `link` element, or
@@ -1755,9 +1893,8 @@ fn internal_link_sheet(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if !vm.is_html(el, "link") || !vm.is_connected(el) {
         return Ok(Value::NULL);
     }
-    let Some(sheet) = super::with_core(vm, |vm, c| c.link_sheet(vm, el)).flatten() else { return Ok(Value::NULL) };
-    let (id, href) = (vm.str(&sheet.id.to_string()), vm.str(&sheet.href));
-    Ok(Value::obj(vm.new_array(vec![id, href, Value::bool(sheet.readable)])))
+    let sheet = super::with_core(vm, |vm, c| c.link_sheet(vm, el)).flatten();
+    Ok(sheet_entry(vm, sheet))
 }
 
 /// `$.linkSheetText(id)`: the text of the sheet with the number that `$.linkSheet` gave, or `null` if the document
@@ -2003,6 +2140,13 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("insert", 3, internal_insert),
         ("remove", 1, internal_remove),
+        ("editData", 4, internal_edit_data),
+        ("newRange", 5, internal_new_range),
+        ("setRange", 5, internal_set_range),
+        ("rangeNode", 2, internal_range_node),
+        ("rangeOffset", 2, internal_range_offset),
+        ("rangeEdits", 1, internal_range_edits),
+        ("splitRanges", 3, internal_split_ranges),
         ("kind", 1, internal_kind),
         ("isHtml", 2, internal_is_html),
         ("attr", 2, internal_attr),
@@ -2011,7 +2155,9 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("parseNumber", 2, internal_parse_number),
         ("slot", 2, internal_slot),
         ("setSlot", 3, internal_set_slot),
-        ("setSheetRules", 3, internal_set_sheet_rules),
+        ("setSheetRules", 5, internal_set_sheet_rules),
+        ("styleSheetNumber", 1, internal_style_sheet_number),
+        ("importSheet", 2, internal_import_sheet),
         ("linkSheet", 1, internal_link_sheet),
         ("linkSheetText", 1, internal_link_sheet_text),
         ("control", 2, internal_control),

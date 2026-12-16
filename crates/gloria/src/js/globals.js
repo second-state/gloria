@@ -579,34 +579,43 @@
   // its class, its text, the index of the `{` of its block, and the normal forms of the parts of its prelude. The text
   // is the state for the page. The declarations at the start of a style rule and the rules in a block are read at the
   // first use, so that a deep nest of blocks makes no deep recursion when a sheet is made.
-  const ruleTypes = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, keyframe: 8, namespace: 10, 'counter-style': 11, supports: 12 };
+  const ruleTypes = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, keyframe: 8, margin: 9, namespace: 10, 'counter-style': 11, supports: 12 };
   // The kinds with a block of rules.
   const groupKinds = ['media', 'supports', 'container', 'layer', 'scope', 'starting-style'];
   // The place of the rules in a rule, for Rust: in a style rule, in an `@scope` rule, in an `@keyframes` rule. A group rule
   // has the place of the rule around it, and 0 is the sheet.
-  const rulePlaces = { style: 1, scope: 2, keyframes: 3 };
-  let ruleText, ruleKind, rulePart, ruleShow, childRules, ruleHead, setRulePart, spliceRules, ruleChanged, dropRule, rulePlace, outerPlace, setWholeText;
+  const rulePlaces = { style: 1, scope: 2, keyframes: 3, page: 4 };
+  // The object of `cssRules`: it reads the array of the bindings. No script gets the array.
+  const ruleLists = new WeakMap();
+  const ruleListOf = (array) => {
+    let list = ruleLists.get(array);
+    if (list === undefined) ruleLists.set(array, list = $.collection(array, 'rules'));
+    return list;
+  };
+  let ruleText, ruleKind, rulePart, ruleShow, childRules, ruleHead, setRulePart, spliceRules, ruleChanged, dropRule, rulePlace, outerPlace, setWholeText, ruleSheet, isRule;
   class CSSRule {
     #kind; #text; #open; #parts; #inner; #outer; #sheet; #parent; #rules = null; #block = null; #style = null;
     static {
+      isRule = (v) => #kind in v;
       ruleText = (r) => r.#text;
       ruleKind = (r) => r.#kind;
       rulePart = (r, i) => r.#parts[i];
       rulePlace = (r) => r.#inner;
       outerPlace = (r) => r.#outer;
+      ruleSheet = (r) => r.#sheet;
       dropRule = (r) => { r.#sheet = r.#parent = null; };
       const body = (r) => (r.#kind === 'nested' ? r.#text : r.#text.slice(r.#open + 1, r.#text.length - 1));
       childRules = (r) => {
         if (r.#rules === null) {
-          const list = r.#kind === 'style' || r.#kind === 'keyframes' || groupKinds.includes(r.#kind) ? $.ruleList(body(r), r.#inner) : [];
-          if (r.#kind === 'style') r.#block = list.length > 0 && list[0][0] === 'nested' ? list.shift()[1] : '';
+          const list = r.#kind in rulePlaces || groupKinds.includes(r.#kind) ? $.ruleList(body(r), r.#inner) : [];
+          if (r.#kind === 'style' || r.#kind === 'page') r.#block = list.length > 0 && list[0][0] === 'nested' ? list.shift()[1] : '';
           r.#rules = list.map((entry) => makeRule(entry, null, r)).filter((rule) => rule !== null);
         }
         return r.#rules;
       };
       // The declarations of the rule itself.
       const block = (r) => {
-        if (r.#kind === 'style') childRules(r);
+        if (r.#kind === 'style' || r.#kind === 'page') childRules(r);
         return r.#block ??= body(r);
       };
       // Makes the text of a rule from its parts.
@@ -651,6 +660,7 @@
         switch (r.#kind) {
           case 'style': case 'keyframe': return name;
           case 'media': return `@media ${r.#parts[0]}`;
+          case 'margin': return `@${name}`;
           case 'keyframes': return `${/^@-webkit-/i.test(r.#text) ? '@-webkit-keyframes' : '@keyframes'} ${name}`;
           default: return name === '' ? `@${r.#kind}` : `@${r.#kind} ${name}`;
         }
@@ -660,8 +670,9 @@
         // A `CSSNestedDeclarations` object without declarations has no text.
         const lines = (first) => `${first}${childRules(r).map(ruleShow).filter((text) => text !== '').map((text) => `  ${text}\n`).join('')}}`;
         switch (r.#kind) {
-          case 'style': case 'keyframe': case 'font-face': case 'page': {
+          case 'style': case 'keyframe': case 'font-face': case 'page': case 'margin': case 'position-try': {
             const text = $.blockText(block(r), r.#kind);
+            if (r.#kind === 'page') return [`${ruleHead(r)} {`, ...[text].filter((t) => t !== ''), ...childRules(r).map(ruleShow), '}'].join(' ');
             if (childRules(r).length > 0) return lines(`${ruleHead(r)} {\n${text === '' ? '' : `  ${text}\n`}`);
             return text === '' ? `${ruleHead(r)} { }` : `${ruleHead(r)} { ${text} }`;
           }
@@ -712,6 +723,7 @@
     const entry = $.ruleOne(text, parent === null ? 0 : rulePlace(parent));
     if (typeof entry === 'string') fail(entry, 'The text is not one rule that is valid here');
     if (parent !== null && (entry[0] === 'import' || entry[0] === 'namespace')) fail('HierarchyRequestError', 'The rule cannot be in another rule');
+    if (parent !== null && ruleKind(parent) === 'page' && entry[0] !== 'margin') fail('SyntaxError', 'The text is not a margin rule');
     const rule = makeRule(entry, sheet, parent);
     if (rule === null) fail('SyntaxError', 'The text is not one rule');
     return rule;
@@ -734,7 +746,7 @@
     }
     get style() { return ruleStyle(asRule(this, 'style')); }
     set style(v) { $.setStyleText(ruleStyle(asRule(this, 'style')), str(v)); }
-    get cssRules() { return childRules(asRule(this, 'style')); }
+    get cssRules() { return ruleListOf(childRules(asRule(this, 'style'))); }
     insertRule(rule, index = 0) { return insertInto(asRule(this, 'style'), rule, index); }
     deleteRule(index) { deleteFrom(asRule(this, 'style'), index); }
   }
@@ -745,11 +757,8 @@
   }
   // A rule with a block of rules (CSS Conditional 3, section 7.1).
   class CSSGroupingRule extends CSSRule {
-    get cssRules() { return childRules(asRule(this, 'page', ...groupKinds)); }
-    insertRule(rule, index = 0) {
-      if (ruleKind(asRule(this, 'page', ...groupKinds)) === 'page') fail('SyntaxError', 'The margin rules of a page are not implemented');
-      return insertInto(this, rule, index);
-    }
+    get cssRules() { return ruleListOf(childRules(asRule(this, 'page', ...groupKinds))); }
+    insertRule(rule, index = 0) { return insertInto(asRule(this, 'page', ...groupKinds), rule, index); }
     deleteRule(index) { deleteFrom(asRule(this, 'page', ...groupKinds), index); }
   }
   // `@scope` (CSS Cascade 6, section 2.5). `start` and `end` are the selectors of the prelude, or `null`.
@@ -762,31 +771,33 @@
     get conditionText() { return rulePart(asRule(this, 'media', 'supports', 'container'), 0); }
   }
   class CSSSupportsRule extends CSSConditionRule {}
-  // The media queries of a rule (CSSOM, section 4.4). The rule keeps the text.
-  const mediaPart = (r) => (ruleKind(r) === 'media' ? 0 : 4);
+  // The media queries of a rule or of a sheet (CSSOM, section 4.4). The owner keeps the text: `read` gives it, and
+  // `write` changes it.
   class MediaList {
-    #rule;
-    constructor(key, rule) {
+    #read; #write; #count = 0;
+    constructor(key, read, write) {
       if (key !== secret) throw new TypeError('Illegal constructor');
-      this.#rule = rule;
-      this.#index(0);
+      this.#read = read;
+      this.#write = write;
+      this.#index();
     }
     get #list() { return $.mediaList(this.#text); }
     // The queries are properties with the names `0`, `1`, and so on.
-    #index(before) {
+    #index() {
       const list = this.#list;
       for (let i = 0; i < list.length; i++) Object.defineProperty(this, i, { value: list[i], enumerable: true, configurable: true });
-      for (let i = list.length; i < before; i++) delete this[i];
+      for (let i = list.length; i < this.#count; i++) delete this[i];
+      this.#count = list.length;
     }
     #set(list) {
-      const r = this.#rule, before = this.#list.length, text = list.join(', ');
-      if (ruleKind(r) === 'media') setRulePart(r, `@media ${text}`, 0, text);
-      else setRulePart(r, `${rulePart(r, 0)}${text === '' ? '' : ' '}${text};`, 4, text);
-      this.#index(before);
+      this.#write(list.join(', '));
+      this.#index();
     }
     static set(list, v) { list.#set($.mediaList(v)); }
+    // The owner got another text.
+    static fresh(list) { list.#index(); return list; }
     get length() { return this.#list.length; }
-    get #text() { return rulePart(this.#rule, mediaPart(this.#rule)); }
+    get #text() { return this.#read(); }
     get mediaText() { return this.#text; }
     set mediaText(v) { this.#set(v === null ? [] : $.mediaList(str(v))); }
     item(index) { return this.#list[num(index) >>> 0] ?? null; }
@@ -801,12 +812,14 @@
     }
     toString() { return this.#text; }
   }
-  const setMedia = MediaList.set;
+  const setMedia = MediaList.set, freshMedia = MediaList.fresh;
   delete MediaList.set;
+  delete MediaList.fresh;
   class CSSMediaRule extends CSSConditionRule {
     #media = null;
-    get media() { return this.#media ??= new MediaList(secret, this); }
-    set media(v) { setMedia(this.#media ??= new MediaList(secret, this), str(v)); }
+    get #queries() { return this.#media ??= new MediaList(secret, () => rulePart(this, 0), (text) => setRulePart(this, `@media ${text}`, 0, text)); }
+    get media() { return this.#queries; }
+    set media(v) { setMedia(this.#queries, str(v)); }
   }
   // `@container` (CSS Conditional 5, section 8). The name and the query are empty for a list of conditions.
   class CSSContainerRule extends CSSConditionRule {
@@ -857,7 +870,7 @@
       const text = v === '' ? '""' : cssEscape(v);
       setRulePart(this, `${/^@-webkit-/i.test(ruleText(this)) ? '@-webkit-keyframes' : '@keyframes'} ${text}`, 0, text, v);
     }
-    get cssRules() { this.#count; return childRules(this); }
+    get cssRules() { this.#count; return ruleListOf(childRules(this)); }
     get length() { this.#count; return childRules(this).length; }
     // A text that is not one keyframe changes nothing.
     appendRule(rule) {
@@ -891,6 +904,12 @@
     get style() { return ruleStyle(asRule(this, 'font-face')); }
     set style(v) { $.setStyleText(ruleStyle(asRule(this, 'font-face')), str(v)); }
   }
+  // `@position-try` (CSS Anchor Positioning, section 6.5).
+  class CSSPositionTryRule extends CSSRule {
+    get name() { return rulePart(asRule(this, 'position-try'), 0); }
+    get style() { return ruleStyle(asRule(this, 'position-try')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'position-try')), str(v)); }
+  }
   // `@page` (CSSOM, section 6.4.6). The engine does not print: the rule changes nothing.
   class CSSPageRule extends CSSGroupingRule {
     get selectorText() { return rulePart(asRule(this, 'page'), 0); }
@@ -901,6 +920,12 @@
     }
     get style() { return ruleStyle(asRule(this, 'page')); }
     set style(v) { $.setStyleText(ruleStyle(asRule(this, 'page')), str(v)); }
+  }
+  // A margin rule of `@page` (CSS Paged Media 3, section 5). It changes nothing.
+  class CSSMarginRule extends CSSRule {
+    get name() { return rulePart(asRule(this, 'margin'), 0); }
+    get style() { return ruleStyle(asRule(this, 'margin')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'margin')), str(v)); }
   }
   // `@namespace` (CSSOM, section 6.4.9). The selectors of the engine have no prefixes: the rule changes nothing.
   class CSSNamespaceRule extends CSSRule {
@@ -947,20 +972,30 @@
     get inherits() { return rulePart(asRule(this, 'property'), 3); }
     get initialValue() { return rulePart(asRule(this, 'property'), 4); }
   }
-  // `@import` (CSSOM, section 6.4.4). The sheet of the file has no object: `styleSheet` is not defined.
+  // `@import` (CSSOM, section 6.4.4). `styleSheet` is the sheet of the file, or `null` before its file is there.
+  let importedSheet, importMedia;
   class CSSImportRule extends CSSRule {
-    #media = null;
+    #media = null; #imported = null;
+    static {
+      // The sheet, if a script read it before.
+      importedSheet = (r) => r.#imported;
+      importMedia = (r) => r.#queries;
+    }
+    get styleSheet() { return this.#imported ??= openImport(asRule(this, 'import')); }
     get href() { return rulePart(asRule(this, 'import'), 1); }
     get layerName() { return rulePart(asRule(this, 'import'), 2); }
     get supportsText() { return rulePart(asRule(this, 'import'), 3); }
-    get media() { return this.#media ??= new MediaList(secret, this); }
-    set media(v) { setMedia(this.#media ??= new MediaList(secret, this), str(v)); }
+    get #queries() {
+      return this.#media ??= new MediaList(secret, () => rulePart(this, 4), (text) => setRulePart(this, `${rulePart(this, 0)}${text === '' ? '' : ' '}${text};`, 4, text));
+    }
+    get media() { return this.#queries; }
+    set media(v) { setMedia(this.#queries, str(v)); }
   }
   const ruleClasses = {
     style: CSSStyleRule, nested: CSSNestedDeclarations, media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule,
     layer: CSSLayerBlockRule, layers: CSSLayerStatementRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule,
-    keyframes: CSSKeyframesRule, keyframe: CSSKeyframeRule, 'font-face': CSSFontFaceRule, page: CSSPageRule,
-    namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, other: CSSRule,
+    keyframes: CSSKeyframesRule, keyframe: CSSKeyframeRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, margin: CSSMarginRule,
+    namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, 'position-try': CSSPositionTryRule, other: CSSRule,
   };
   // The object of an entry of `$.ruleList`, or `null` if the parser of the sheets drops the rule.
   const makeRule = (entry, sheet, parent) => {
@@ -994,40 +1029,46 @@
   // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).
   const adopted = new WeakMap();
   const WeakRef = win.WeakRef;
-  let syncAdopted, isConstructed, isSheet;
+  let syncAdopted, isConstructed, isSheet, openImport;
   class CSSStyleSheet {
     // The rules are `null` until the first read: the list of the sheets of a document must not parse each file.
-    // `#href` is the URL of the sheet of a `link` element, and `#readable` is false if its file is of another
-    // origin and has no CORS check.
+    // `#owner` is the element of the sheet, or its `@import` rule, or `null` for a sheet that a script made. `#source`
+    // is the number of the sheet of a `style` element, or the number of the load of a file.
+    // `#href` is the URL of the sheet of a file, and `#readable` is false if the file is of another
+    // origin and has no CORS check. `#text` is the text of a sheet that is not the sheet of a `link` element.
     // `#texts` is the list of Rust with the text of each rule (`js/sheets.rs`), or `null` before the first change.
-    #owner; #source; #rules = null; #texts = null; #href = null; #readable = true;
-    // The media query and the `disabled` flag of a sheet that a script made, and the documents and the shadow
-    // roots that have the sheet in `adoptedStyleSheets`. The set has weak references: a sheet that a script
-    // keeps does not keep a shadow tree that the document dropped.
-    #media = ''; #disabled = false; #adopters = new Set();
+    #owner; #source; #text = null; #rules = null; #texts = null; #href = null; #readable = true; #edited = false;
+    // The media queries: the text of a sheet that a script made, or the text that a script gave in the place of the
+    // `media` attribute with the value `#mediaOf`. `#mediaList` is the object.
+    #media = null; #mediaOf = null; #mediaList = null;
+    // The `disabled` flag, and the documents and the shadow roots that have the sheet in `adoptedStyleSheets`. The
+    // set has weak references: a sheet that a script keeps does not keep a shadow tree that the document dropped.
+    #disabled = false; #adopters = new Set();
     // `new CSSStyleSheet()` makes a sheet without an element.
-    constructor(key, owner, link) {
+    constructor(key, owner, source, link) {
       this.#owner = key === secret ? owner : null;
-      // The source is the text of a `style` element, or the number of the load of a `link` element.
-      this.#source = this.#owner === null ? '' : link === null ? textOf(owner) : link[0];
-      if (link !== null && this.#owner !== null) {
-        this.#href = link[1];
-        this.#readable = link[2];
+      if (this.#owner !== null) {
+        this.#source = source;
+        if (link === null) this.#text = textOf(owner);
+        else {
+          this.#href = link[1];
+          this.#readable = link[2];
+        }
       }
       if (this.#owner === null) {
+        this.#media = '';
         this.#rules = [];
         // The members of `CSSStyleSheetInit` of a script, in the order of the standard. `baseURL` is not used.
         const baseURL = member(key, 'baseURL');
         if (baseURL !== undefined) str(baseURL);
         this.#disabled = !!member(key, 'disabled');
         const media = member(key, 'media');
-        if (media !== undefined) this.#media = str(media);
+        if (media !== undefined) this.#media = $.mediaList(str(media)).join(', ');
       }
     }
     get #list() {
       if (this.#rules === null) {
-        const text = this.#href === null ? this.#source : $.linkSheetText(this.#source) ?? '';
-        this.#rules = this.#parse(text);
+        this.#rules = this.#parse(this.#text ?? $.linkSheetText(this.#source) ?? '');
       }
       return this.#rules;
     }
@@ -1043,10 +1084,35 @@
       ruleChanged = (s, rule) => {
         if (s.#texts !== null && !$.ruleText(s.#texts, s.#list, rule, ruleText(rule))) s.#texts = null;
         // A rule that a script removed changes nothing.
-        if (s.#texts !== null || s.#list.includes(rule)) s.#changed();
+        if (s.#texts === null && !s.#list.includes(rule)) return;
+        s.#edited = true;
+        s.#changed();
       };
       isSheet = (v) => v !== null && typeof v === 'object' && #owner in v;
       isConstructed = (v) => isSheet(v) && v.#owner === null;
+      openImport = (rule) => {
+        // The path of the rule from the sheet of the element on. An old sheet has no path.
+        const path = [];
+        let sheet = ruleSheet(rule);
+        for (let r = rule; ; r = sheet.#owner, sheet = ruleSheet(r)) {
+          if (sheet === null || !sheet.#current) return null;
+          path.unshift(sheet.#list.filter((one) => ruleKind(one) === 'import').indexOf(r));
+          if (!sheet.#imported) break;
+        }
+        const entry = sheet.#owner === null ? null : $.importSheet(sheet.#owner, path.join(' '));
+        if (entry === null) return null;
+        const made = new CSSStyleSheet(secret, rule, entry[0], entry);
+        if (made.#readable) made.#text = $.linkSheetText(entry[0]) ?? '';
+        return made;
+      };
+    }
+    get #imported() { return isRule(this.#owner); }
+    // False for a sheet that its element or its rule does not have any more.
+    get #current() {
+      const owner = this.#owner;
+      if (owner === null) return true;
+      if (this.#imported) return ruleSheet(owner) !== null && importedSheet(owner) === this;
+      return sheets.get(owner) === this && sheetOf(owner) === this;
     }
     // Gives the sheets of `root` to the page. `before` is the list before the change.
     get #textList() { return this.#texts ??= $.ruleTexts(this.#list.map(ruleText)); }
@@ -1058,6 +1124,7 @@
         this.#texts = null;
       }
       old.forEach(dropRule);
+      this.#edited = true;
       this.#changed();
     }
     static #sync(root, before) {
@@ -1074,8 +1141,9 @@
     replaceSync(text) {
       text = str(text);
       if (this.#owner !== null) fail('NotAllowedError', 'The sheet belongs to an element');
-      this.#rules?.forEach(dropRule);
-      this.#rules = this.#parse(text).filter((rule) => ruleKind(rule) !== 'import');
+      // The list stays the same object: `cssRules` shows the new rules.
+      this.#list.splice(0).forEach(dropRule);
+      for (const rule of this.#parse(text)) if (ruleKind(rule) !== 'import') this.#list.push(rule);
       this.#texts = null;
       this.#changed();
     }
@@ -1093,14 +1161,34 @@
       if (link === null && !$.isHtml(el, 'style')) return null;
       let sheet = sheets.get(el);
       // A new text content or a new load makes a new sheet.
-      if (sheet === undefined || sheet.#source !== (link === null ? textOf(el) : link[0])) sheets.set(el, sheet = new CSSStyleSheet(secret, el, link));
+      const source = link === null ? $.styleSheetNumber(el) : link[0];
+      if (sheet === undefined || sheet.#source !== source) sheets.set(el, sheet = new CSSStyleSheet(secret, el, source, link));
       return sheet;
     }
-    get ownerNode() { return this.#owner; }
-    get parentStyleSheet() { this.#owner; return null; }
+    get ownerNode() { return this.#owner === null || this.#imported || !this.#current ? null : this.#owner; }
+    get ownerRule() { return this.#owner !== null && this.#imported ? this.#owner : null; }
+    get parentStyleSheet() { return this.#owner !== null && this.#imported ? ruleSheet(this.#owner) : null; }
+    // The text of the media queries. A new value of the attribute takes the place of the text of a script.
+    get #mediaText() {
+      if (this.#owner === null) return this.#media;
+      const attr = $.attr(this.#owner, 'media') ?? '';
+      return this.#media !== null && this.#mediaOf === attr ? this.#media : $.mediaList(attr).join(', ');
+    }
+    #setMediaText(text) {
+      this.#media = text;
+      if (this.#owner !== null) this.#mediaOf = $.attr(this.#owner, 'media') ?? '';
+      this.#changed();
+    }
+    // The sheet of an `@import` rule has the list of the rule.
+    get #queries() {
+      if (this.#owner !== null && this.#imported) return importMedia(this.#owner);
+      return freshMedia(this.#mediaList ??= new MediaList(secret, () => this.#mediaText, (text) => this.#setMediaText(text)));
+    }
+    get media() { return this.#queries; }
+    set media(v) { setMedia(this.#queries, str(v)); }
     get href() { return this.#href; }
     get type() { this.#owner; return 'text/css'; }
-    get title() { return this.#owner === null ? null : $.attr(this.#owner, 'title'); }
+    get title() { return this.#owner === null || this.#imported ? null : $.attr(this.#owner, 'title'); }
     get disabled() { return this.#disabled; }
     set disabled(v) {
       v = !!v;
@@ -1108,13 +1196,36 @@
       this.#disabled = v;
       this.#changed();
     }
-    // The list is the list of the sheet: a script must not change it.
-    get cssRules() { return this.#open; }
-    get rules() { return this.#open; }
+    get cssRules() { return ruleListOf(this.#open); }
+    get rules() { return ruleListOf(this.#open); }
+    // The rules that the page must use, or `null` for the rules of the source.
+    get #given() { return this.#disabled ? $.ruleTexts([]) : this.#edited ? this.#textList : null; }
+    // Puts the path and the rules of each imported sheet that a script changed into `out`.
+    #givenImports(path, out) {
+      const rules = this.#rules ?? [];
+      // The `@import` rules are first, with `@layer` statements between them.
+      for (let k = 0, i = 0; k < rules.length; k++) {
+        const kind = ruleKind(rules[k]);
+        if (kind !== 'import' && kind !== 'layers') break;
+        if (kind === 'layers') continue;
+        const sheet = importedSheet(rules[k]), at = path + ' ' + i++;
+        if (sheet === null) continue;
+        const given = sheet.#given;
+        if (given !== null) out.push(at, given);
+        sheet.#givenImports(at, out);
+      }
+      return out;
+    }
     #changed() {
-      // An old sheet of an element changes nothing. Without a list, no script read the rules: they are the source.
-      if (this.#owner !== null && sheets.get(this.#owner) === this) {
-        $.setSheetRules(this.#owner, this.#source, this.#disabled ? $.ruleTexts([]) : this.#rules === null ? null : this.#textList);
+      // An old sheet of an element changes nothing.
+      if (this.#owner !== null) {
+        if (!this.#current) return;
+        if (this.#imported) ruleSheet(this.#owner).#changed();
+        else {
+          const media = this.#media !== null && this.#mediaOf === ($.attr(this.#owner, 'media') ?? '') ? this.#media : null;
+          $.setSheetRules(this.#owner, this.#source, this.#given, media, this.#givenImports('', []));
+        }
+        return;
       }
       for (const ref of [...this.#adopters]) {
         const root = ref.deref();
@@ -1190,7 +1301,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

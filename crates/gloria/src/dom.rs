@@ -5,6 +5,8 @@
 //! the trait `DomTree`. Style, layout, selector matching, paint, and the bindings use only these functions.
 //! The fields of a node are private.
 
+pub(crate) mod ranges;
+
 use crate::geom::{Point, Rect};
 use crate::js::sheets::SharedRules;
 use crate::net::form::{Entry, EntryValue};
@@ -139,10 +141,19 @@ pub enum Pseudo {
     Backdrop,
     /// `::file-selector-button`: the button of a file control.
     FileButton,
+    /// The style that the content of an element inherits on the first formatted line of a block container with a
+    /// `::first-line` style: the style of `::first-line`, or the style of an inline element on that line.
+    FirstLine,
+    /// The styles of `::before`, `::after`, and `::first-letter` on that line.
+    LineBefore,
+    LineAfter,
+    LineLetter,
+    /// `::highlight(name)`. No element has a style in this slot: `RuleSet::highlight` computes the style for the paint.
+    Highlight,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 14;
     pub const ALL: [Pseudo; Pseudo::COUNT] = [
         Pseudo::Before,
         Pseudo::After,
@@ -153,6 +164,11 @@ impl Pseudo {
         Pseudo::Scrollbar,
         Pseudo::Backdrop,
         Pseudo::FileButton,
+        Pseudo::FirstLine,
+        Pseudo::LineBefore,
+        Pseudo::LineAfter,
+        Pseudo::LineLetter,
+        Pseudo::Highlight,
     ];
 }
 
@@ -187,9 +203,10 @@ pub struct ElementData {
     /// The parser reads it from the `is` attribute, and `createElement` from its options. It does not change
     /// when the attribute changes.
     is_value: Option<Box<str>>,
-    /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
-    /// that the rules started from, and the rules now.
-    sheet_rules: Option<(String, SharedRules)>,
+    /// What a script changed in the sheet of a `style` element or of a `link` element.
+    sheet_edit: Option<Box<SheetEdit>>,
+    /// The number of changes of the content of a `style` element, and of its moves. Each one makes a new sheet.
+    sheet_number: u32,
     /// The selected files of a file control.
     files: Vec<ControlFile>,
     /// The scroll offset of a scroll container.
@@ -199,6 +216,26 @@ pub struct ElementData {
     source_line: u32,
     /// The facts for the security policies of the document.
     pub(crate) policy: ElementPolicy,
+}
+
+/// The changes of a script in the sheet of an element (`js/globals.js`, `CSSStyleSheet`).
+#[derive(Debug, Default)]
+pub(crate) struct SheetEdit {
+    /// The sheet at the time of the change: the number of a `style` element (`sheet_number`), or the number of the load
+    /// of a `link` element (`page::LinkSheet`).
+    source: String,
+    /// The rules, or `None` for the rules of the source.
+    pub rules: Option<SharedRules>,
+    /// The media queries in the place of the `media` attribute.
+    pub media: Option<String>,
+    /// The rules of the sheets that the sheet imports. The path has the index of each `@import` rule.
+    pub imports: Vec<(Vec<u32>, SharedRules)>,
+}
+
+impl SheetEdit {
+    pub(crate) fn new(source: String, rules: Option<SharedRules>, media: Option<String>, imports: Vec<(Vec<u32>, SharedRules)>) -> SheetEdit {
+        SheetEdit { source, rules, media, imports }
+    }
 }
 
 /// A selected file of a file control. The bytes are only in the buffer, which the `File` object uses too. No script
@@ -507,6 +544,8 @@ pub struct DocumentData {
     selection: Option<(Boundary, Boundary)>,
     /// The number of the changes of the selection. The page reads it for the `selectionchange` event and for paint.
     pub(crate) selection_epoch: u64,
+    /// The highlights of `CSS.highlights`.
+    pub(crate) highlights: crate::highlight::Highlights,
     /// A script has the Range object of the selection (`js/editing.rs`, `sel_watch`).
     pub(crate) selection_watch: bool,
     /// The histories of the editing hosts for undo and redo. The hosts are roots.
@@ -809,7 +848,8 @@ pub struct Node {
     connected: bool,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
-    pseudo_styles: [Option<Rc<ComputedStyle>>; Pseudo::COUNT],
+    /// The styles of the pseudo-elements. Most nodes have none.
+    pseudo_styles: Option<Box<PseudoStyles>>,
     layout_rect: Option<Rect>,
     /// True if the first box of the node is an inline box: a transform and a filter do not change it.
     inline_box: bool,
@@ -818,6 +858,8 @@ pub struct Node {
     js: Option<Box<JsData>>,
     live: Rc<Cell<usize>>,
 }
+
+type PseudoStyles = [Option<Rc<ComputedStyle>>; Pseudo::COUNT];
 
 impl Node {
     /// The bytes of the blocks that the node owns: the heap limit of the page counts them. The number is an
@@ -845,7 +887,7 @@ impl Node {
                     + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
                     + e.is_value.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
-                    + e.sheet_rules.as_ref().map_or(0, |(source, _)| text(source))
+                    + e.sheet_edit.as_ref().map_or(0, |edit| std::mem::size_of::<SheetEdit>() + text(&edit.source))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
                     + e.files.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.capacity() + f.content_type.capacity()).sum::<usize>()
             }
@@ -862,7 +904,7 @@ impl Node {
         };
         // Many nodes can have the same computed style: each node counts its part.
         let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.group_bytes()) / Rc::strong_count(s));
-        let styles = style(&self.style) + self.pseudo_styles.iter().map(style).sum::<usize>();
+        let styles = style(&self.style) + self.pseudo_styles.as_ref().map_or(0, |p| std::mem::size_of::<PseudoStyles>() + BLOCK + p.iter().map(style).sum::<usize>());
         let js = self.js.as_ref().map_or(0, |js| {
             std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + (js.slots.capacity() + js.attrs.capacity()) * 8
         });
@@ -921,6 +963,9 @@ impl HostObject for Node {
                 }
                 for n in d.pointer_nodes() {
                     tracer.mark(n.value());
+                }
+                for range in d.highlights.ranges.iter().flatten() {
+                    tracer.mark(*range);
                 }
                 for n in d.edits.nodes().chain(d.top.nodes()) {
                     tracer.mark(n.value());
@@ -992,6 +1037,9 @@ pub struct DomState {
     state_changes: u64,
     /// The number of insertions and removals of nodes.
     structure_version: u64,
+    /// The live ranges of the heap (`ranges`), and the number of changes that scripts made to them.
+    ranges: ranges::List,
+    pub(crate) range_edits: u64,
     /// A number that grows when the named elements of a document can be different (`names_after_move`).
     names_version: u64,
     /// True after the first element that can give a document a named property. While it is false, an
@@ -1043,6 +1091,7 @@ impl DocumentData {
             form_refs: std::collections::HashMap::new(),
             selection: None,
             selection_epoch: 0,
+            highlights: Default::default(),
             selection_watch: false,
             edits: Default::default(),
             design_mode: false,
@@ -1063,7 +1112,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, ranges: None, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -1260,15 +1309,12 @@ fn selection_after_remove(vm: &mut Vm, document: NodeId, n: NodeId, parent: Node
     }
 }
 
-/// The selection of a document after the text of `n` changed. The change is one replacement: the part between
-/// the longest common start and the longest common end of the two texts (DOM Standard, "replace data").
-fn selection_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str) {
-    let Some(document) = node(vm, n).document else { return };
-    let NodeData::Document(d) = &node(vm, document).data else { return };
-    let Some((anchor, focus)) = d.selection else { return };
-    if anchor.node() != n && focus.node() != n {
-        return;
-    }
+/// A change of a text: the byte offset of the change, the bytes that went away, and the new bytes.
+pub(crate) type TextEdit = (usize, usize, usize);
+
+/// The change between two texts as one replacement: the part between the longest common start and the longest
+/// common end.
+fn text_edit(old: &str, new: &str) -> TextEdit {
     let (a, b) = (old.as_bytes(), new.as_bytes());
     let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     while !old.is_char_boundary(start) {
@@ -1278,7 +1324,24 @@ fn selection_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str) {
     while !old.is_char_boundary(old.len() - tail) {
         tail -= 1;
     }
-    let (removed, added) = (old.len() - start - tail, new.len() - start - tail);
+    (start, old.len() - start - tail, new.len() - start - tail)
+}
+
+/// The selection of a document and the ranges after the text of `n` changed (DOM Standard, "replace data").
+/// Without `edit`, the change is the difference between the two texts.
+fn ranges_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str, edit: Option<TextEdit>) {
+    if ranges::touches(vm, n) {
+        let (start, removed, added) = edit.unwrap_or_else(|| text_edit(old, new));
+        let units = |text: &str| text.encode_utf16().count();
+        ranges::after_text(vm, n, (units(&old[..start]), units(&old[start..start + removed]), units(&new[start..start + added])));
+    }
+    let Some(document) = node(vm, n).document else { return };
+    let NodeData::Document(d) = &node(vm, document).data else { return };
+    let Some((anchor, focus)) = d.selection else { return };
+    if anchor.node() != n && focus.node() != n {
+        return;
+    }
+    let (start, removed, added) = edit.unwrap_or_else(|| text_edit(old, new));
     let fix = |b: Boundary| match b {
         Boundary::Data(node, offset) if node == n && offset > start => {
             Boundary::Data(node, if offset <= start + removed { start } else { offset - removed + added })
@@ -1316,20 +1379,37 @@ pub(crate) fn set_adopted_sheets(vm: &mut Vm, root: NodeId, sheets: Vec<AdoptedS
     }
 }
 
-/// The rules that a script gave to the sheet of an element, if `source` is the source at the time of the change.
-pub(crate) fn edited_rules<'a>(vm: &'a Vm, n: NodeId, source: &str) -> Option<&'a SharedRules> {
-    let (from, rules) = vm.element(n)?.sheet_rules.as_ref()?;
-    (from == source).then_some(rules)
+/// What a script changed in the sheet of an element, if `source` is the source at the time of the change.
+pub(crate) fn sheet_edit<'a>(vm: &'a Vm, n: NodeId, source: &str) -> Option<&'a SheetEdit> {
+    vm.element(n)?.sheet_edit.as_deref().filter(|e| e.source == source)
 }
 
-/// Sets the rules of a `style` element or of a `link` element that a script changed. `source` is the text
-/// content of a `style` element, or the number of the load of a `link` element (`page::LinkSheet`). `None` gives
-/// the element the rules of its source again.
-pub(crate) fn set_sheet_rules(vm: &mut Vm, n: NodeId, source: &str, rules: Option<SharedRules>) {
+/// The change of the sheet of a `style` element.
+pub(crate) fn style_edit(vm: &Vm, n: NodeId) -> Option<&SheetEdit> {
+    vm.element(n)?.sheet_edit.as_deref()
+}
+
+/// The number of the sheet of a `style` element (`Element::sheet_number`).
+pub(crate) fn sheet_number(vm: &Vm, n: NodeId) -> u32 {
+    vm.element(n).map_or(0, |e| e.sheet_number)
+}
+
+/// Records the change that a script made in the sheet of a `style` element or of a `link` element.
+pub(crate) fn set_sheet_edit(vm: &mut Vm, n: NodeId, edit: SheetEdit) {
     if let Some(e) = vm.element_mut(n) {
-        e.sheet_rules = rules.map(|r| (source.to_string(), r));
+        e.sheet_edit = Some(Box::new(edit));
         // The rules of the document are different now: all styles are unknown.
         touch(vm, n);
+    }
+}
+
+/// The content of `n` changed, or `n` came into a document: a `style` element gets a new sheet (HTML, section 4.2.6).
+fn new_style_sheet(vm: &mut Vm, n: NodeId) {
+    if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+        if &*e.name.local == "style" {
+            e.sheet_number = e.sheet_number.wrapping_add(1);
+            e.sheet_edit = None;
+        }
     }
 }
 
@@ -1345,6 +1425,23 @@ fn touch(vm: &mut Vm, n: NodeId) {
 /// Records a change.
 fn note(vm: &mut Vm, change: Change) {
     state_mut(vm).version += 1;
+    match change {
+        Change::Insert { parent, .. } | Change::Remove { parent, .. } => new_style_sheet(vm, parent),
+        Change::Text(text) => {
+            if let Some(parent) = node(vm, text).parent {
+                new_style_sheet(vm, parent);
+            }
+        }
+        // A new value of the attribute takes the place of the media queries of a script.
+        Change::Attr { node: n, ref name, .. } if &**name == "media" => {
+            if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+                if let Some(edit) = &mut e.sheet_edit {
+                    edit.media = None;
+                }
+            }
+        }
+        _ => {}
+    }
     push_change(vm, change);
 }
 
@@ -1378,6 +1475,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
     let checked = state(vm).has_checked;
     // The `meta` elements that came into the document, and the elements with a nonce.
     let (mut metas, mut nonces) = (Vec::new(), Vec::new());
+    let mut styles = Vec::new();
     // The open dialogs that came into the document or went out of it.
     let mut dialogs = Vec::new();
     let mut top = Vec::new();
@@ -1392,6 +1490,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
         if let NodeData::Element(e) = &node.data {
             if comes && &*e.name.local == "meta" {
                 metas.push(x);
+            }
+            if comes && &*e.name.local == "style" {
+                styles.push(x);
             }
             if comes && e.policy.nonce.is_some() {
                 nonces.push(x);
@@ -1429,6 +1530,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
     }
     for (document, id) in ids {
         radios_after_id(vm, document, &id);
+    }
+    for style in styles {
+        new_style_sheet(vm, style);
     }
     for meta in metas {
         meta_policy(vm, meta);
@@ -2578,10 +2682,17 @@ pub trait DomTree {
         node_mut(self.vm_mut(), n).style = style;
     }
     fn pseudo_style(&self, n: NodeId, pseudo: Pseudo) -> Option<&Rc<ComputedStyle>> {
-        node(self.vm(), n).pseudo_styles[pseudo as usize].as_ref()
+        node(self.vm(), n).pseudo_styles.as_ref()?[pseudo as usize].as_ref()
     }
     fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
-        node_mut(self.vm_mut(), n).pseudo_styles[pseudo as usize] = style;
+        let styles = &mut node_mut(self.vm_mut(), n).pseudo_styles;
+        if style.is_some() || styles.is_some() {
+            let list = styles.get_or_insert_default();
+            list[pseudo as usize] = style;
+            if list.iter().all(Option::is_none) {
+                *styles = None;
+            }
+        }
     }
     /// The border box of the first box of the node, in page coordinates without scroll offsets. A node that is not
     /// connected (`is_connected`) has no box: a layout empties the slots of the nodes of its document only, so the
@@ -2706,11 +2817,10 @@ pub trait DomTree {
         }
     }
 
-    /// The CSS text of a `style` element: its text content, or the rules that a script changed, if the text
-    /// content is the same as at the time of the change.
+    /// The CSS text of a `style` element: its text content, or the rules that a script changed.
     fn sheet_text(&self, n: NodeId) -> String {
         let text = self.text_content(n);
-        match edited_rules(self.vm(), n, &text) {
+        match style_edit(self.vm(), n).and_then(|e| e.rules.as_ref()) {
             Some(rules) => rules.text().to_string(),
             None => text,
         }
@@ -2860,7 +2970,8 @@ pub trait DomTree {
             custom_validity: String::new(),
             custom: None,
             is_value,
-            sheet_rules: None,
+            sheet_edit: None,
+            sheet_number: 0,
             files: Vec::new(),
             scroll: Point::default(),
             source_line: 0,
@@ -3029,11 +3140,16 @@ pub trait DomTree {
 
     /// Sets the text of a text node or of a comment.
     fn set_text(&mut self, n: NodeId, text: &str) {
+        self.edit_text(n, text, None);
+    }
+
+    /// The same, with the part of the text that changes. The ranges and the selection follow that change.
+    fn edit_text(&mut self, n: NodeId, text: &str, edit: Option<TextEdit>) {
         if let NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } = &mut node_mut(self.vm_mut(), n).data {
             let old = std::mem::replace(t, text.to_string());
             self.vm_mut().note_host_bytes(text.len());
             note(self.vm_mut(), Change::Text(n));
-            selection_after_text(self.vm_mut(), n, &old, text);
+            ranges_after_text(self.vm_mut(), n, &old, text, edit);
         }
     }
 
@@ -3134,6 +3250,7 @@ pub trait DomTree {
         let top = set_tree_flags(vm, n, false, false);
         if let Some(document) = document {
             selection_after_remove(vm, document, n, parent, prev);
+            ranges::after_remove(vm, n, parent, prev);
             crate::toplayer::after_remove(vm, document, top);
         }
         note(vm, Change::Remove { parent, element });

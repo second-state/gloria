@@ -5,13 +5,14 @@ use super::custom::{Customs, Effects};
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
 use super::registered::{self, Registration, Registry};
-use super::select::{Impl, Matcher};
+use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{CssColor, Ctx, NORMAL_LINE_HEIGHT};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::animate::{Animator, CustomValue, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::geom::Color;
+use crate::highlight::{Highlighted, Known};
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector, SelectorList};
 use std::borrow::Cow;
@@ -32,6 +33,8 @@ struct Rule {
     hashes: AncestorHashes,
     /// The style slot of the pseudo-element of the selector.
     pseudo: Option<Pseudo>,
+    /// The name of `::highlight(name)`.
+    highlight: Option<select::Ident>,
     specificity: u32,
     /// The number of the rule in cascade order. All selectors of one rule have the same number.
     order: u32,
@@ -498,6 +501,8 @@ pub(crate) struct RuleSet {
     /// The `@keyframes` rules whose media queries match, with the place of their layer. The rule of the last
     /// layer wins, and in one layer the last rule wins.
     keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
+    /// The `@position-try` rules whose media queries match, with the place of their layer.
+    position_tries: HashMap<Rc<str>, (u32, Rc<super::sheet::PositionTryRule>)>,
     /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
     /// The rule of the last layer wins, and in one layer the last rule wins.
     counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
@@ -554,6 +559,7 @@ impl RuleSet {
             has_container: false,
             has_style_query: false,
             keyframes: HashMap::new(),
+            position_tries: HashMap::new(),
             counter_styles: HashMap::new(),
             font_faces: Vec::new(),
             registrations: Vec::new(),
@@ -622,7 +628,7 @@ impl RuleSet {
                 for (i, selector) in rule.selectors.slice().iter().enumerate() {
                     let pseudo = match selector.pseudo_element() {
                         None => None,
-                        Some(p) => match super::select::pseudo_slot(*p) {
+                        Some(p) => match super::select::pseudo_slot(p) {
                             Some(slot) => Some(slot),
                             // A pseudo-element without a style slot: the selector matches nothing.
                             None => continue,
@@ -649,6 +655,10 @@ impl RuleSet {
                         selector: selector.clone(),
                         hashes: super::select::ancestor_hashes(selector),
                         pseudo,
+                        highlight: match selector.pseudo_element() {
+                            Some(select::PseudoElement::Highlight(name)) => Some(name.clone()),
+                            _ => None,
+                        },
                         specificity: rule.weights.as_ref().map_or_else(|| selector.specificity(), |w| w[i]),
                         order,
                         layer: layer_of(rule.layer),
@@ -672,6 +682,14 @@ impl RuleSet {
                     let layer = layer_of(k.layer);
                     if set.keyframes.get(&k.name).is_none_or(|(l, _)| *l <= layer) {
                         set.keyframes.insert(k.name.clone(), (layer, k.clone()));
+                    }
+                }
+            }
+            for r in &sheet.position_tries {
+                if r.media.iter().all(|m| m.matches(&device)) {
+                    let layer = layer_of(r.layer);
+                    if set.position_tries.get(&r.name).is_none_or(|(l, _)| *l <= layer) {
+                        set.position_tries.insert(r.name.clone(), (layer, r.clone()));
                     }
                 }
             }
@@ -786,6 +804,7 @@ impl RuleSet {
         let same_rules = |s: &Stylesheet| {
             s.rules.iter().all(|r| same(&r.media))
                 && s.keyframes.iter().all(|k| same(&k.media))
+                && s.position_tries.iter().all(|r| same(&r.media))
                 && s.font_faces.iter().all(|f| same(&f.media))
                 && s.counter_styles.iter().all(|c| same(&c.media))
                 && s.properties.iter().all(|p| same(&p.media))
@@ -820,6 +839,7 @@ impl RuleSet {
             levels,
             has_starting,
             starting: false,
+            highlight: None,
             animator,
             scopes: &scopes.sets,
             shadow: dom.has_shadow_trees(),
@@ -882,6 +902,109 @@ impl RuleSet {
             out.insert(node, Rc::new(style));
         }
         out
+    }
+
+    /// The style of a pseudo-element without a style slot, for a script: the pseudo-element has no box, or no rule
+    /// matches it. The styles of the document are current.
+    pub(crate) fn pseudo_style(&self, dom: &Dom, scopes: &Scopes, containers: &mut Containers, node: NodeId, pseudo: Option<Pseudo>) -> Option<ComputedStyle> {
+        let parent = dom.style(node)?.clone();
+        let mut cx = self.context(dom, scopes, None, containers, None);
+        (cx.ctx.rem, cx.ctx.rlh) = dom.root_element().and_then(|r| dom.style(r)).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        cx.matcher.set_ancestors(dom, node);
+        cx.set_levels(dom, node);
+        if cx.levels.on {
+            cx.push_level(node, &parent);
+        }
+        let mut decls = if pseudo.is_some() { cx.collect(dom, node, pseudo) } else { Vec::new() };
+        let mut around = &parent;
+        if pseudo == Some(Pseudo::FirstLine) {
+            decls.retain(|(_, d)| first_line_takes(&d.decl));
+            // A block inherits the style of the first line of the block around it.
+            if decls.is_empty() && is_block_container(parent.display) {
+                around = dom.pseudo_style(node, Pseudo::FirstLine).unwrap_or(around);
+            }
+        }
+        let mut style = cx.compute(&decls, around, false);
+        match pseudo {
+            // Only an element of the top layer has a backdrop that is `fixed`.
+            Some(Pseudo::Backdrop) => {
+                style.position = Position::Absolute;
+                (style.top, style.right, style.bottom, style.left) = (Size::Auto, Size::Auto, Size::Auto, Size::Auto);
+                style.display = Display::Block;
+            }
+            Some(Pseudo::Marker) if style.display == Display::Inline => style.display = Display::InlineBlock,
+            Some(Pseudo::Before | Pseudo::After) if style.content == Content::Normal => style.content = Content::None,
+            _ => {}
+        }
+        if style.display != Display::None && !matches!(pseudo, Some(Pseudo::Selection | Pseudo::FirstLetter | Pseudo::FirstLine)) {
+            fix_display(&mut style, false, Some(parent.display));
+        }
+        Some(style)
+    }
+
+    /// True if a rule of the document or of a shadow tree has `::highlight()`.
+    pub(crate) fn has_highlight(&self, scopes: &Scopes) -> bool {
+        let at = Pseudo::Highlight as usize;
+        self.has_pseudo[at] || scopes.sets.values().any(|s| s.has_pseudo[at])
+    }
+
+    /// The style of `::highlight(name)` for the text of an element, or `None` if no rule gives it one. `known` has the
+    /// answers for the elements that the caller asked for, and this function adds the elements around them.
+    pub(crate) fn highlight(
+        &self,
+        dom: &Dom,
+        scopes: &Scopes,
+        containers: &mut Containers,
+        node: NodeId,
+        name: &str,
+        known: &mut Known,
+    ) -> Option<Rc<Highlighted>> {
+        let mut chain = Vec::new();
+        let (mut above, mut depth) = (None, 0);
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if let Some(k) = known.styles.get(&n) {
+                (above, depth) = (k.1.clone(), k.0 + 1);
+                break;
+            }
+            chain.push(n);
+            at = dom.flat_parent_element(n);
+        }
+        let Some(top) = chain.last() else { return above };
+        // The walk to the ancestors, and the selectors of each element.
+        known.work = known.work.saturating_sub(32 + chain.len() * 16 + depth / 4);
+        if known.work == 0 {
+            return None;
+        }
+        let name = select::Ident::from(name);
+        let mut cx = self.context(dom, scopes, None, containers, None);
+        if !cx.has_pseudo[Pseudo::Highlight as usize] {
+            return None;
+        }
+        cx.highlight = Some(&name);
+        (cx.ctx.rem, cx.ctx.rlh) = dom.root_element().and_then(|r| dom.style(r)).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        cx.matcher.set_ancestors(dom, *top);
+        cx.set_levels(dom, *top);
+        for n in chain.into_iter().rev() {
+            if let Some(style) = dom.style(n).cloned() {
+                if cx.levels.on {
+                    cx.push_level(n, &style);
+                }
+                let mut decls = cx.collect(dom, n, Some(Pseudo::Highlight));
+                decls.retain(|(_, d)| highlight_takes(&d.decl));
+                above = match above {
+                    None if decls.is_empty() => None,
+                    // The text of the two elements gives the same values.
+                    Some(h) if decls.is_empty() && h.style.color == style.color && h.style.font_size == style.font_size => Some(h),
+                    parent => Some(Rc::new(cx.highlighted(&decls, &style, parent.as_deref()))),
+                };
+                cx.recycle(decls);
+            }
+            known.styles.insert(n, (depth, above.clone()));
+            depth += 1;
+            cx.matcher.enter(dom, n);
+        }
+        above
     }
 
     /// Computes the styles of a part of the document. The other elements have current styles in their style slots.
@@ -1004,6 +1127,8 @@ struct Cx<'a> {
     /// True if a rule set has a rule in an `@starting-style` rule.
     has_starting: bool,
     /// The cascade collects the declarations of the starting style now: the rules in `@starting-style` apply.
+    /// The name of the highlight whose style the pass computes.
+    highlight: Option<&'a select::Ident>,
     starting: bool,
     /// The shadow root of the tree of the element that the pass computes now, and the shadow root of the element.
     /// `@keyframes` rules of these trees come before the rules of the document.
@@ -1276,6 +1401,10 @@ impl<'a> Cx<'a> {
                 s.note_parent(parent);
             }
             s.fix_overflow();
+            // A `textarea` is always a scroll container, as in Chrome.
+            if s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible && dom.is_html(node, "textarea") {
+                (s.overflow_x, s.overflow_y) = (Overflow::Auto, Overflow::Auto);
+            }
         };
         placed(&mut style);
         // ==== The hook of the transitions and the animations ====
@@ -1315,7 +1444,9 @@ impl<'a> Cx<'a> {
                 (self.ctx.rem, self.ctx.rlh) = root_units(&style);
             }
         }
-        self.recycle(decls);
+        if super::math::has_anchor_functions() {
+            self.finish_anchors(dom, node, &mut style, parent);
+        }
         let old = dom.style(node).cloned();
         // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
         let style = match &old {
@@ -1347,12 +1478,17 @@ impl<'a> Cx<'a> {
         }
         let mut pseudo_changed = false;
         let mut pseudo_paint = Vec::new();
+        // The style of the first line, and true if the children must read it again.
+        let mut line = None;
+        let mut line_changed = false;
+        if self.has_pseudo[Pseudo::FirstLine as usize] || dom.pseudo_style(node, Pseudo::FirstLine).is_some() {
+            line = self.first_line(dom, node, parent_display, &decls, &style);
+            line_changed = self.set_line_style(dom, node, Pseudo::FirstLine, line.clone(), &mut pseudo_changed, &mut pseudo_paint);
+        }
+        self.recycle(decls);
 
         let text_control = dom.is_html(node, "input") || dom.is_html(node, "textarea");
-        let block_container = matches!(
-            style.display,
-            Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption | Display::BlockRuby
-        );
+        let block_container = is_block_container(style.display);
         let scrolls = style.scrolls() || is_root || dom.is_html(node, "body");
         for pseudo in [
             Pseudo::Before,
@@ -1377,8 +1513,13 @@ impl<'a> Cx<'a> {
                     Pseudo::Scrollbar => scrolls,
                     Pseudo::Backdrop => top && style.display != Display::None,
                     Pseudo::FileButton => text_control && dom.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("file")),
+                    // `first_line` makes these styles.
+                    Pseudo::FirstLine | Pseudo::LineBefore | Pseudo::LineAfter | Pseudo::LineLetter => false,
+                    // `RuleSet::highlight` makes this style.
+                    Pseudo::Highlight => false,
                 };
             let mut slot = None;
+            let mut on_line = None;
             let mut decls = Vec::new();
             if wanted {
                 decls = self.collect(dom, node, Some(pseudo));
@@ -1453,6 +1594,28 @@ impl<'a> Cx<'a> {
                 };
                 self.animator = Some(animator);
             }
+            if let Some(ps) = slot.as_mut().filter(|_| super::math::has_anchor_functions()) {
+                self.finish_anchors(dom, node, Rc::make_mut(ps), &style);
+            }
+            let line_slot = match pseudo {
+                Pseudo::Before => Some(Pseudo::LineBefore),
+                Pseudo::After => Some(Pseudo::LineAfter),
+                Pseudo::FirstLetter => Some(Pseudo::LineLetter),
+                _ => None,
+            };
+            if let Some(line_slot) = line_slot.filter(|_| line.is_some() || line_changed) {
+                if let (Some(line), Some(ps)) = (&line, &slot) {
+                    if ps.display == Display::Inline || pseudo == Pseudo::FirstLetter {
+                        let mut s = self.compute(&decls, line, false);
+                        s.position = Position::Static;
+                        fix_display(&mut s, false, Some(style.display));
+                        s.display = ps.display;
+                        s.fix_overflow();
+                        on_line = Some(Rc::new(s));
+                    }
+                }
+                self.set_line_style(dom, node, line_slot, on_line, &mut pseudo_changed, &mut pseudo_paint);
+            }
             self.recycle(decls);
             if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
                 crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
@@ -1484,12 +1647,163 @@ impl<'a> Cx<'a> {
             self.clear(dom, node, false);
             return None;
         }
-        if !all && !changed && style.display != Display::Contents {
+        if !all && !changed && !line_changed && style.display != Display::Contents {
             // The children read only the style of their parent, and their selectors match as before.
             // The children of an element with `display: contents` also read the `display` of the box above it.
             return None;
         }
         Some((style, all))
+    }
+
+    /// The end of the style of a box on a thread that has anchors (CSS Anchor Positioning): the values that do not come
+    /// from a declaration, and the styles of the `@position-try` rules. Only an absolutely positioned box has an anchor:
+    /// another box has the fallbacks of its anchor functions.
+    #[inline(never)]
+    fn finish_anchors(&self, dom: &Dom, node: NodeId, style: &mut ComputedStyle, parent: &ComputedStyle) {
+        let placed = style.is_out_of_flow();
+        if !placed {
+            style.place_anchors(&mut |_, _| None);
+        }
+        let own = style.has_anchor_properties();
+        if own && style.anchor.scope != AnchorScope::None {
+            style.inherited.anchor_scopes = ScopeLink::push(&style.inherited.anchor_scopes, &style.anchor.scope.clone(), node);
+        }
+        if self.shadow && (own || (placed && style.has_anchor_lengths())) {
+            style.anchor.trees = [dom.containing_shadow_root(node), dom.shadow_root(node)];
+        }
+        if !placed || !own || !style.anchor.tries.0.iter().any(|t| matches!(t, TryItem::Rule(Some(_), _))) {
+            return;
+        }
+        let find = |name: &str| {
+            let trees = self.shadow.then(|| [dom.containing_shadow_root(node), dom.shadow_root(node)]).into_iter().flatten().flatten();
+            let mut sets = trees.filter_map(|root| self.scopes.get(&root)).map(|set| &set.position_tries).chain([&self.rules.position_tries]);
+            sets.find_map(|rules| rules.get(name)).map(|(_, rule)| rule.clone())
+        };
+        let tries = style.anchor.tries.clone();
+        let styles = tries.0.iter().take(MAX_TRIES).map(|item| match item {
+            TryItem::Rule(Some(name), _) => find(name).map(|rule| Rc::new(self.keyframe_style(&rule.declarations, style, parent).0)),
+            _ => None,
+        });
+        let styles: Rc<[Option<Rc<ComputedStyle>>]> = styles.collect();
+        style.anchor.styles = styles;
+    }
+
+    /// The style that the content of an element inherits on the first formatted line (CSS Pseudo-Elements 4, section
+    /// 2.1): the style of `::first-line` of a block container, or the style of an inline element whose parent has the
+    /// style of that line. A block in normal flow gives the style of its parent to its content: the tree builder finds
+    /// the block container that has the first line (`Builder::mark_first_line`).
+    #[inline(never)]
+    fn first_line(&mut self, dom: &Dom, node: NodeId, parent_display: Option<Display>, decls: &Matched<'a>, style: &Rc<ComputedStyle>) -> Option<Rc<ComputedStyle>> {
+        if is_block_container(style.display) {
+            let mut own = self.collect(dom, node, Some(Pseudo::FirstLine));
+            own.retain(|(_, d)| first_line_takes(&d.decl));
+            let line = (!own.is_empty()).then(|| {
+                let mut s = self.compute(&own, style, false);
+                // The box of the line has only a background.
+                s.opacity = 1.0;
+                s.box_shadow = Rc::from([]);
+                Rc::new(s)
+            });
+            self.recycle(own);
+            if line.is_some() {
+                return line;
+            }
+        }
+        let parent = dom.flat_parent_element(node)?;
+        let around = dom.pseudo_style(parent, Pseudo::FirstLine)?;
+        if style.is_floating() || style.is_out_of_flow() {
+            return None;
+        }
+        if style.display.is_inline_box() || style.display == Display::Contents {
+            let mut s = self.compute(decls, around, false);
+            fix_display(&mut s, false, parent_display);
+            s.note_parent(around);
+            s.fix_overflow();
+            return Some(Rc::new(s));
+        }
+        matches!(style.display, Display::Block | Display::ListItem | Display::FlowRoot).then(|| around.clone())
+    }
+
+    /// The style of a highlight on an element. `parent` is the same highlight on the parent.
+    fn highlighted(&self, decls: &[(Key, Found<Declaration>)], element: &ComputedStyle, parent: Option<&Highlighted>) -> Highlighted {
+        let names = |p: Prop, name: &str| {
+            decls.iter().any(|(_, d)| match &d.decl {
+                Decl::Longhand(q, _) => *q == p,
+                Decl::WithVar(n, ..) => n == name || n == p.name(),
+                Decl::Custom(..) => false,
+            })
+        };
+        let mut style = self.compute(decls, element, false);
+        let own_color = names(Prop::Color, "color");
+        let own_fill = names(Prop::TextFillColor, "-webkit-text-fill-color");
+        if !own_fill && style.inherited.text_fill_color != CssColor::Current {
+            style.inherited.text_fill_color = CssColor::Current;
+        }
+        if let Some(Highlighted { style: from, color }) = parent {
+            if !own_color && *color {
+                style.color = from.color;
+            }
+            if !own_fill && from.inherited.text_fill_color != CssColor::Current {
+                style.inherited.text_fill_color = from.inherited.text_fill_color.clone();
+            }
+            if !names(Prop::BackgroundColor, "background") {
+                style.background_color = from.background_color.clone();
+            }
+            if !names(Prop::TextShadow, "text-shadow") {
+                style.text_shadow = from.text_shadow.clone();
+            }
+            if !names(Prop::TextDecorationLine, "text-decoration") {
+                style.text_decoration_line = from.text_decoration_line;
+            }
+            if !names(Prop::TextDecorationStyle, "text-decoration") {
+                style.text_decoration_style = from.text_decoration_style;
+            }
+            if !names(Prop::TextDecorationColor, "text-decoration") {
+                style.text_decoration_color = from.text_decoration_color.clone();
+            }
+            if !names(Prop::TextDecorationThickness, "text-decoration") {
+                style.text_decoration_thickness = from.text_decoration_thickness;
+            }
+            if !names(Prop::TextUnderlineOffset, "text-underline-offset") {
+                style.inherited.text.underline_offset = from.inherited.text.underline_offset;
+            }
+        }
+        style.opacity = 1.0;
+        style.decorate(false);
+        Highlighted { style: Rc::new(style), color: own_color || own_fill || parent.is_some_and(|p| p.color) }
+    }
+
+    /// Puts a style of the first line into its slot. Returns true if the style changed.
+    fn set_line_style(
+        &mut self,
+        dom: &mut Dom,
+        node: NodeId,
+        pseudo: Pseudo,
+        new: Option<Rc<ComputedStyle>>,
+        changed: &mut bool,
+        paint: &mut Vec<(Rc<ComputedStyle>, Rc<ComputedStyle>)>,
+    ) -> bool {
+        let old = dom.pseudo_style(node, pseudo).cloned();
+        // A block in a block with a line style has that style, or one of its own. The box tree reads from the address
+        // which of the two it is (`Builder::mark_first_line`), so equal values are not enough.
+        let nested = pseudo == Pseudo::FirstLine
+            && new.is_some()
+            && dom.style(node).is_some_and(|s| is_block_container(s.display))
+            && dom.flat_parent_element(node).is_some_and(|p| dom.pseudo_style(p, Pseudo::FirstLine).is_some());
+        match (&old, &new) {
+            (None, None) => return false,
+            (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && !nested && old == new) => return false,
+            _ => {}
+        }
+        if let Some(new) = new.as_ref().filter(|_| self.partial.is_none() || old.is_none()) {
+            crate::layout::meter::add(crate::layout::meter::STYLE + new.list_bytes());
+        }
+        match (old, &new) {
+            (Some(old), Some(new)) if !nested && old.same_layout(new) => paint.push((old, new.clone())),
+            _ => *changed = true,
+        }
+        dom.set_pseudo_style(node, pseudo, new);
+        true
     }
 
     /// Removes the styles of the children of an element that are not in the flat tree: the children of a shadow
@@ -1554,6 +1868,9 @@ impl<'a> Cx<'a> {
         for &i in list {
             let rule = &set.rules[i as usize];
             if rule.pseudo != pseudo || (!author && rule.origin == Origin::Author) || (rule.starting && !self.starting) {
+                continue;
+            }
+            if rule.highlight.is_some() && rule.highlight.as_ref() != self.highlight {
                 continue;
             }
             let proximity = match &rule.scope {
@@ -2441,6 +2758,37 @@ fn old_flexible_box(style: &mut ComputedStyle) {
         style.legacy_box = true;
         style.flex_direction = if vertical { FlexDirection::Column } else { FlexDirection::Row };
     }
+}
+
+fn is_block_container(display: Display) -> bool {
+    matches!(
+        display,
+        Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption | Display::BlockRuby
+    )
+}
+
+/// True if a declaration applies to `::highlight()` (CSS Pseudo-Elements 4, section 3.5).
+fn highlight_takes(decl: &Decl) -> bool {
+    let name = match decl {
+        Decl::Custom(..) => return false,
+        Decl::Longhand(p, _) => p.name(),
+        Decl::WithVar(name, ..) => name,
+    };
+    matches!(name, "color" | "-webkit-text-fill-color" | "background" | "background-color" | "text-shadow" | "text-underline-offset") || name.starts_with("text-decoration")
+}
+
+/// True if a declaration applies to `::first-line` (CSS Pseudo-Elements 4, section 2.1.1). The list is the list of
+/// Chrome.
+fn first_line_takes(decl: &Decl) -> bool {
+    let name = match decl {
+        Decl::Custom(..) => return true,
+        Decl::Longhand(p, _) => p.name(),
+        Decl::WithVar(name, ..) => name,
+    };
+    let group = ["background", "font", "text-decoration", "text-underline", "-webkit-text-fill"].iter().any(|g| {
+        name.strip_prefix(g).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    });
+    group || matches!(name, "color" | "box-shadow" | "letter-spacing" | "line-height" | "opacity" | "ruby-position" | "text-justify" | "text-shadow" | "text-transform" | "vertical-align" | "visibility" | "word-spacing")
 }
 
 /// Changes `display` as CSS 2.2 section 9.7 and Flexbox section 4 require.

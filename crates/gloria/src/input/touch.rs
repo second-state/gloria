@@ -67,8 +67,7 @@ struct Scroller {
 enum ScrollerKind {
     /// The open list of a `select`, and a point in it.
     Popup(Point),
-    /// The text of a text control, or a scroll container: `DocumentData::touch_scroller`.
-    Text,
+    /// A scroll container or a text control: `DocumentData::touch_scroller`.
     Element,
     Viewport,
 }
@@ -342,17 +341,6 @@ impl Page {
             return Some((of(self, ScrollerKind::Popup(at), None), true));
         }
         let mut end = None;
-        let far = Point::new(d.x * 1e6, d.y * 1e6);
-        if let Some(n) = self.element_at(at.x, at.y) {
-            let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
-            let text = of(self, ScrollerKind::Text, Some(n));
-            if self.text_scrolled(n, far.x, far.y).is_some_and(|p| p != old) {
-                return Some((text, true));
-            }
-            if self.text_scrolled(n, -far.x, -far.y).is_some_and(|p| p != old) {
-                end = Some(text);
-            }
-        }
         let axis = |range: &crate::paint::build::ScrollRange| if d.x != 0.0 { range.size().x > 0.0 } else { range.size().y > 0.0 };
         for (n, range) in self.scroll_boxes(at.x, at.y) {
             let old = self.dom.scroll_offset(n);
@@ -387,9 +375,6 @@ impl Page {
                     page.popup_wheel(at.x, at.y, dy);
                 }
                 (ScrollerKind::Viewport, _) => page.scroll_by(dx, dy),
-                (ScrollerKind::Text, Some(n)) => {
-                    page.scroll_text(n, dx, dy);
-                }
                 (ScrollerKind::Element, Some(n)) => {
                     let range = page.user_range(n, page.c.scroll_area(n));
                     page.scroll_box(n, range, dx, dy, true);
@@ -528,11 +513,11 @@ impl Page {
 
 impl Page {
     /// The part of the range of a scroll container that the user can scroll: `overflow: hidden` and
-    /// `overflow: clip` let only a script scroll.
+    /// `overflow: clip` let only a script scroll. The text of an `input` moves with each value of `overflow`.
     pub(crate) fn user_range(&self, n: NodeId, range: crate::paint::build::ScrollRange) -> crate::paint::build::ScrollRange {
         match self.dom.style(n) {
-            Some(s) => limit(range, self.dom.scroll_offset(n), s.overflow_x, s.overflow_y),
-            None => range,
+            Some(s) if !self.dom.is_html(n, "input") => limit(range, self.dom.scroll_offset(n), s.overflow_x, s.overflow_y),
+            _ => range,
         }
     }
 

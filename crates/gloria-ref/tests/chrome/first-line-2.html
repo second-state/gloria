@@ -1,0 +1,51 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+body { width: 800px; display: flow-root }
+.c { float: left; width: 60px; margin: 10px; color: black; outline: 1px solid #ddd }
+.f::first-line { color: red; font-size: 20px; line-height: 1; background: yellow }
+.v { writing-mode: vertical-rl; width: auto; height: 60px } .vl { writing-mode: vertical-lr; width: auto; height: 60px }
+.r { direction: rtl }
+.m { width: 130px; columns: 2; column-gap: 10px }
+#g::first-letter { color: blue; font-size: 2em; margin-right: 5px } #h::first-letter { float: right; color: blue }
+#i::before { content: 'A'; color: blue; border: 1px solid } #i span { border: 2px solid; padding: 0 3px }
+#j span { position: relative; } #j i { position: absolute; left: 0; top: 0; width: 5px; height: 5px; background: blue }
+#k { text-align: justify } #l { text-align: center } #n { text-indent: 10px }
+#o { display: flow-root; width: 100px } #o div { float: left; width: 30px; height: 15px; background: blue }
+#q span { vertical-align: 3px } #q2 img { width: 15px; height: 25px }
+rt { font-size: 5px }
+</style>
+<div class="c f v" id=a>A B A B A B A B</div>
+<div class="c f vl" id=b>A <span>B A B A B A</span> B</div>
+<div class="c f r" id=c>A <span>B A B A B A</span> B</div>
+<div class="c f m" id=d>A B A B A B A B A B A B A B A B A B A B</div>
+<div class="c f m" id=d2><p style="margin:0">A B A B A B</p><p style="margin:0">A B A B A B</p></div>
+<div class="c f" id=g>A B A B A B A B</div>
+<div class="c f" id=h>A B A B A B A B</div>
+<div class="c f" id=i><span>A B A B</span> A B A B</div>
+<div class="c f" id=j>A <span><i></i>B A B A B A</span> B</div>
+<div class="c f" id=k>A B A B A B A B</div>
+<div class="c f" id=l>A B A B A B A B</div>
+<div class="c f" id=n>A B A B A B A B</div>
+<div class="c f" id=o>A <div></div>B A B A B A B A B</div>
+<div class="c f" id=o2 style="width:100px"><div style="float:left;width:30px;height:35px"></div>A B A B A B A B A B</div>
+<div class="c f" id=q>A <span>B A</span> B A B</div>
+<div class="c f" id=q2>A <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"> B A B</div>
+<div class="c f v" id=s><p style="margin:0">A B <span>A B A</span> B</p></div>
+<div class="c f r v" id=t>A B A B A B A B</div>
+<div class="c f" id=u style="overflow-wrap:anywhere">A<span>AAAAAAAA</span>AAAAAA</div>
+<div class="c f" id=w style="white-space:pre">AB
+
+
+A B</div>
+<div class="c f" id=x style="width:400px">A B A B</div>
+<div class="c f" id=y style="display:inline-block;float:none;width:auto">A B A B</div>
+<script src=lib.js></script><script>
+test(() => {
+    for (const e of document.querySelectorAll('.c')) {
+        out(e.id, rect(e));
+        const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) if (walker.currentNode.data.trim() !== '') out(' ', textRects(walker.currentNode, 0, walker.currentNode.length));
+        for (const s of e.querySelectorAll('span, p, i, img')) out('  span', rects(s));
+    }
+});
+</script>

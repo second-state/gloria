@@ -1,0 +1,55 @@
+//! Pages whose scripts write lines about the layout and the styles. `tests/chrome/NAME.txt` has the lines of Chrome 159,
+//! and `tests/chrome/chrome.py` writes them. A page that waits for frames needs real time in Chrome and the steps of the
+//! clock here: `anchor-2.txt` comes from Chrome without a virtual time.
+//!
+//! The text has the font "Gloria Blocks": `A` and `B` are 1 em wide, a space is 0.5 em wide, and a line is 1 em high.
+
+use gloria::host::{ManualClock, TestEntropy};
+use gloria::page::{Hosts, Page, Viewport};
+use gloria_ref::{load_page, CosmicText, FileNetwork, SharedText};
+use std::path::{Path, PathBuf};
+
+fn lines_of(path: &Path) -> String {
+    let text = SharedText::new(CosmicText::new());
+    let clock = ManualClock::new();
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(clock.clone()), Box::new(TestEntropy::new()));
+    let mut page = Page::new(hosts, Viewport { width: 800.0, height: 600.0, device_pixel_ratio: 1.0 });
+    load_page(&mut page, &std::fs::read_to_string(path).unwrap(), &format!("file://{}", path.display()));
+    // The frames of a page that waits for them.
+    for _ in 0..400 {
+        if page.eval("document.getElementById('out') ? 'yes' : ''").is_ok_and(|v| v == "yes") {
+            break;
+        }
+        clock.advance(20.0);
+        page.pump();
+    }
+    page.check_incremental().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    page.eval("document.getElementById('out').textContent").unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// True if the words are equal. The engines round the used sizes in different ways.
+fn same(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> { s.split([',', ' ']).map(str::to_string).collect() };
+    let (a, b) = (words(a), words(b));
+    let near = |a: &f64, b: &f64| (a - b).abs() <= 0.15;
+    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a == b || a.parse().ok().zip(b.parse().ok()).is_some_and(|(a, b)| near(&a, &b)))
+}
+
+#[test]
+fn the_pages_write_the_lines_of_chrome() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/chrome");
+    let mut pages: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "html")).collect();
+    pages.sort();
+    let mut bad = Vec::new();
+    for path in pages {
+        let expected = std::fs::read_to_string(path.with_extension("txt")).unwrap();
+        let got = lines_of(&path);
+        let (expected, got): (Vec<&str>, Vec<&str>) = (expected.trim_ascii_end().split('\n').collect(), got.trim_ascii_end().split('\n').collect());
+        let name = path.file_name().unwrap().to_string_lossy();
+        if expected.len() != got.len() {
+            bad.push(format!("{name}: {} lines, not {}", got.len(), expected.len()));
+        }
+        bad.extend(expected.iter().zip(&got).filter(|(a, b)| !same(a, b)).map(|(a, b)| format!("{name}\n  Chrome {a}\n  Gloria {b}")));
+    }
+    assert!(bad.is_empty(), "{} lines differ:\n{}", bad.len(), bad.join("\n"));
+}

@@ -270,8 +270,7 @@ through its host. An element that the page does not show gives its text content.
 - **The fragment of a URL** (`#id`, `:target`) finds only an element of the document tree.
 - **Limits.** The Tab order is the order of the flat tree: a `tabindex` larger than zero is not local to its
   shadow tree. `ElementInternals.shadowRoot` gives the shadow root also when a script attached it before the
-  element had its definition. `getComputedStyle` gives the style of `::before`, `::after`, and `::marker`; it ignores
-  each other pseudo-element argument. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
+  element had its definition. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
 
 ### The cost
 
@@ -621,16 +620,28 @@ A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/glob
 `styleSheets` of a document and of a shadow root has the sheets of both in the order of the tree. The value of
 `styleSheets` is an array, not a `StyleSheetList`.
 
+- A `style` element has a number (`dom::sheet_number`). Each change of its children or of its text, and each insertion
+  into a document, makes a new number. Thus the element gets a new sheet, and the changes of a script in the old sheet go
+  away, also if the new text is the old text.
+- `cssRules` is a `CSSRuleList`: a live view of the array that the bindings keep (`Kind::Rules`). No script gets the
+  array. `replaceSync` keeps the list.
+- `media` of a sheet is a `MediaList`. A change goes to the page and not to the `media` attribute, and a new value of the
+  attribute takes its place. A sheet of a file that the document must not read keeps the queries of the attribute.
+- `styleSheet` of a `CSSImportRule` is the sheet of its file, or `null` before the file is there. Its `ownerRule` is the
+  rule, and its `media` is the list of the rule. Rust finds the slot with the path of the `@import` rules from the
+  sheet of the element on (`Core::import_sheet`). The element keeps the changed rules of each imported sheet
+  (`dom::SheetEdit`), and `Core::edit_imports` gives them to the slot again after each new parse of the sheet
+  around it. A change of a sheet with an `@import` rule loads the file again (from the HTTP cache, if there is one).
+
 - A `link` element has a sheet when its file is complete. It is `null` before that, after a load that failed, for
   an element that is not in a document, with the `disabled` attribute, and for an alternate sheet.
 - Rust keeps the text of the file of each `link` element (`SheetSlot::file`). The object parses it at the first read
   of the rules. `#source` of the object is the number of the load: a new load gives a new object, and an old object
   changes nothing in the document.
 - Rust has the text of each rule of a changed sheet in a list (`js/sheets.rs`, `RuleTexts`). The sheet object, the
-  element (`dom::set_sheet_rules`), and the documents and shadow roots that adopt the sheet share one list. A call of
+  element (`dom::set_sheet_edit`), and the documents and shadow roots that adopt the sheet share one list. A call of
   `insertRule` or `deleteRule` gives Rust one text, so its work does not grow with the number of rules; before, each
-  call made the text of the sheet again, and 10000 calls were above the step budget of a task. If a script
-  changed the array of `cssRules`, the object makes a new list.
+  call made the text of the sheet again, and 10000 calls were above the step budget of a task.
 - The page joins the list one time in the next update and parses the text into a slot of its own
   (`Core::edited_slot`) with the URL of the file as the base URL. The slot of the file stays, so the page does not
   load the file again.
@@ -675,8 +686,10 @@ Each rule of a sheet has an object of the class of CSSOM, also the rules in the 
 - **A removed rule** stays usable. Its `parentRule` and its `parentStyleSheet` are `null`, and it changes nothing.
 - **`CSSFontFaceRule.style`** has the descriptors, and the `style` of a keyframe has no `!important` and no property of an
   animation but `animation-timing-function` (`declarations::BlockKind`).
-- **Not implemented:** `CSSMarginRule` (the margin boxes of `@page` are dropped), `CSSFontFeatureValuesRule`,
-  `styleSheet` of a `CSSImportRule`, `media` and `ownerRule` of a sheet, and `CSSRuleList`: `cssRules` is an array, so it has no `item()`.
+- **An `@page` rule** has its declarations before its `CSSMarginRule` objects (`name`, `style`). They change nothing: the
+  engine does not print.
+- **Not implemented:** `CSSFontFeatureValuesRule` and the descriptor `size` of `@page`. Chrome drops an `@import` rule with
+  a `supports()` condition that is false; here the rule stays, and its `styleSheet` is `null`.
   `@page` and `@namespace` have objects, and they change nothing on the page. `@document` is a plain `CSSRule`.
 
 ### The incremental update
@@ -764,10 +777,12 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   `font-size-adjust` (`values::limit_px`): the layout can add such lengths, and no sum is infinite or not a number.
 - **Percentages.** The layout knows the base of a percentage, so the computed value must be a function of the base.
   `LP` holds `px + percent * base` with one lower and one upper limit (`min()`, `max()`, `clamp()` of one percentage and
-  lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). A function that `LP` cannot
-  hold does not parse, and `CSS.supports` is false for it: `abs(10% - 5px)`, `calc(round(down, 100%, 7px) + 5px)`.
-  There are two approximations: `min()` and `max()` of two percentages that also have lengths compare only the lengths,
-  and a sum of two percentages loses the limits.
+  lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). Each other function of the base
+  is a formula: `abs(10% - 5px)`, `min(50% + 10px, 100% - 20px)`, `calc(1px * sign(10% - 5px))`. `LP` has the id of the
+  formula, and a table of the thread has the simplified tree (`math::Formulas`). One text has one id. A formula has at
+  most 256 parts; with more parts, the value does not parse. The table has at most 65536 parts: then the formula with the
+  oldest use goes away, and a length without its formula is zero. An animation between two lengths that are not linear
+  makes a formula for each frame (`math::combine`). A column of a table whose width is a formula is an `auto` column.
 - **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
   `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
 - A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
@@ -863,7 +878,7 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
-`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `hanging-punctuation`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
@@ -881,7 +896,7 @@ style, or `symbols()` ("Counter styles" below).
 
 A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage, the computed value keeps the other
 arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
-have a percentage, the function compares only their pixel parts.
+have a percentage, the computed value is a formula ("The math functions").
 
 The logical properties map to the physical properties for the writing mode and the direction of the element:
 `margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
@@ -909,15 +924,16 @@ A percentage in a translation and in `transform-origin` is a part of the border 
 has the rules for the third dimension.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::file-selector-button`
+`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::first-line` ("The first line" below), `::highlight(name)` (section 7, "The highlights of scripts"), `::file-selector-button`
 (section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
+`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
-and `-webkit-column-break-after` are names of `break-before` and `break-after`.
+and `-webkit-column-break-after` are names of `break-before` and `break-after`. `page-break-before` and
+`page-break-after` are old shorthands of them, with `always` as the name of `page`.
 
 Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template-rows`, `grid-template-areas`,
 `grid-auto-columns`, `grid-auto-rows`, `grid-auto-flow`, `grid-row-start`, `grid-row-end`, `grid-column-start`,
@@ -1016,8 +1032,7 @@ declaration and layout or paint reads the value. The parser accepts some values 
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
 a gradient in `list-style-image`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
-`break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
-regions).
+`break-after`, and `break-inside` that are not for columns (the values for pages and regions).
 `text-combine-upright: digits` does not parse.
 For the font properties, the answer depends on the host (section 6, "Font properties").
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
@@ -1032,7 +1047,24 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 - `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
 - `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 
-Later rounds: `::first-line`.
+**Comparison with Chrome.** `crates/gloria-ref/tests/chrome/` has small pages whose scripts write rectangles and computed
+values as lines of text. `chrome.py` writes the lines of Chrome, and `chrome_pages.rs` compares the lines of Gloria with them.
+
+**The first line.** `::first-line` gives a block container the style of its first formatted line (CSS Pseudo-Elements 4,
+section 2.1). The rules are the rules of Chrome:
+
+- The properties that apply are in `cascade::first_line_takes`: the color, the background, the font, the text decoration,
+  the text shadow, the spacing of letters and words, `line-height`, `text-transform`, `visibility`, and the custom
+  properties. `opacity`, `box-shadow`, and `vertical-align` are only in the computed value.
+- The slot `Pseudo::FirstLine` of an element has the style that its content inherits on that line
+  (`Cx::first_line`). For a block container with such a rule, it is the style of the rule. For an inline element on that
+  line, the cascade computes the declarations of the element again with the slot of the parent: a font size in `em`
+  grows, and a color of the element stays. A block in normal flow without a rule of its own gives the slot of its parent to its content.
+  The slots `LineBefore`, `LineAfter`, and `LineLetter` have the styles of the other pseudo-elements on that line.
+- A change of a slot that changes only the paint needs no layout (`ComputedStyle::same_layout`).
+- `getComputedStyle(e, '::first-line')` gives the style with all declarations that apply. The slot is not in it.
+- A transition or an animation of an inline element does not show on a first line with a style.
+- Section 6, "The first line", has the layout.
 
 ### Container queries
 
@@ -1138,7 +1170,9 @@ not trusted: without limits, `--a1: var(--a0) var(--a0); --a2: var(--a1) var(--a
   for the parser of a syntax counts as 16). After 256 MiB in one pass, a result with more than 1 KiB has no value. A result up to 1 KiB
   always works, so a page with usual values has no limit. A value of a registered list has at most 16384 items.
 
-`env()` knows no variable: its fallback is the value. The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
+`env()` knows the variables `safe-area-inset-*`, `safe-area-max-inset-*`, and `keyboard-inset-*`. Their value is `0px`,
+because the host gives a viewport without a cut and without its keyboard. For each other name, the fallback is the value.
+The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
 counters of the memory and of the work (`gloria::work::items_done`).
 
 ### Counter styles
@@ -1348,8 +1382,10 @@ stack.
 - The events go to the element. Their `pseudoElement` is `::before`, `::after`, or `::marker`, and it is the
   empty string for the element.
 - `getComputedStyle(element, '::before')` reads the slot of the pseudo-element (also `::after`, `::marker`, and
-  the forms with one colon). A pseudo-element without a box gives empty values. The used values of `width` and
-  `height` are not calculated for a pseudo-element.
+  the forms with one colon). A pseudo-element without a style slot gets its style in the call (`RuleSet::pseudo_style`):
+  the rules that match it, and the inherited values of the element. `width` and `height` are used values if the
+  pseudo-element has a box (`Boxes::of_pseudo`). The text of an argument that is not a pseudo-element gives
+  empty values, and an argument without a colon gives the style of the element.
 
 **Time.** The time of the effects is the time of the Clock at the last `Animator::tick`, with the precision of the
 times of scripts (`Core::script_clock`; section 9, "The precision of time"): a script reads the sample through the
@@ -1453,7 +1489,7 @@ Animations 2 and CSS Transitions 2.
   attribute of `KeyframeEffect`, select `::before`, `::after`, or `::marker` of the target as the thing that the
   effect changes ("Pseudo-elements" above). The forms `:before` and `:after` become `::before` and `::after`, and
   the names have no case. An effect of a script shows only if the pseudo-element has a box; it has its timing
-  and its events without one. Each other pseudo-element selector that parses (`::first-letter`,
+  and its events without one. Each other pseudo-element selector that parses (`::first-letter`, `::first-line`,
   `::selection`) keeps its value: the effect has its timing, and it shows nothing. A `CSSAnimation` or
   `CSSTransition` object of a pseudo-element has the element as the `target` of its effect and the selector as
   `pseudoElement`. `getAnimations()` of an element gives the animations of the element only; with `subtree:
@@ -1510,6 +1546,16 @@ It makes anonymous boxes:
   The number of a marker is the value of `list-item`. The builder also keeps the depth of the quotation marks.
 - A block container with a `::first-letter` style gets an inline box or a float around the first letter of its first
   text, with the punctuation next to the letter. Content that is not text before the letter stops the search.
+
+**The first line.** An element with a `::first-line` style gives it to one block container (`Builder::mark_first_line`): its
+own box, or the first box in normal flow in it, and so on, until a box has inline content. A table, a flex container, a grid, and
+an inline block end the search. An empty first block has no line, and then no line gets the style. `LayoutBox::line`
+has the style of a box on that line, and the text if `text-transform` gives another one. `layout/inline/first.rs` makes
+the units of such a paragraph two times: first with the styles of the line, and after the first line again with the
+usual styles. `resume` finds the place in the new units: it counts the units that are not text, and then it compares the
+offsets of the text. An atomic inline and a float have one layout. The content of the line is in an inline box
+with the role `first-line` and without a node; its background and its decorations are those of the line.
+`text-wrap-style: balance` does not balance a paragraph whose first line has a style.
 
 A box has a `ComputedStyle`, an optional `NodeId`, a kind, and children.
 
@@ -1663,8 +1709,33 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   and the display list has it in `letter_spacing`. The content before a tab keeps its width.
 - `text-indent` has `hanging` (the indent is on all other lines) and `each-line` (also after a forced line break).
 - `text-transform` has `full-width` and `full-size-kana` (`layout/kana.rs`).
-- Not done: the tab stops of a text control (a tab has the width that the font gives it), `hanging-punctuation`,
-  `text-box-trim`, and `text-align: justify-all`. They do not parse.
+- Not done: the tab stops of a text control (a tab has the width that the font gives it), and
+  `text-align: justify-all`. The last one does not parse.
+
+**`hanging-punctuation`** (`layout/inline/hanging.rs`; CSS Text 3, section 9.2). A mark at the edge of a line is outside
+of the line box: it does not count for the line breaks, for the alignment, for the justification, and for the intrinsic
+widths. `first` is an opening bracket or a quote at the start of the first line of a block container, and `last` is a
+closing one at the end of its last line. `force-end` is a stop or a comma at the end of each line, and `allow-end` only
+if it does not fit. One mark hangs at each edge. A border, a padding, or a margin of an inline box between the mark and
+the edge stops it. Chrome does not have the property, so the tests follow the text of the standard. A mark that hangs
+counts for the scrollable overflow of the box. The property has no effect in a text control.
+
+**`text-box-trim`** (`layout/trim.rs`; CSS Inline 3, section 5). The first line of a block container with
+`text-box-trim: trim-start` has no space above its text, and the last line with `trim-end` has no space below it.
+`trim-both` is both. `text-box-edge` (inherited) says where the text starts and ends: the ascent and the descent of the
+font (`auto` and `text`), the height of the capital letters (`cap`, `TextHost::cap_height`), the x-height (`ex`), or
+the baseline (`alphabetic`). The shorthand is `text-box`.
+
+- `layout_inline` moves the first line up with its floats and its positioned boxes, and it makes the content shorter
+  after the last line. The distance is from the baseline of the line to the edge in the style of the block container, so a
+  high image or a large `line-height` on the line can overflow the box.
+- The trim of a container goes to its first and to its last child in normal flow, if that child is a block container
+  without a border and a padding at that edge (`LayoutCx::trim`). The edge is the one of the block with the line. A child
+  without lines ends the search. The trim of a container is in the key of `layout_box`.
+- The trim of an inline box changes the height of its content area (its background and its border), not the line.
+- It has no effect on a flex container, a grid, a table, and a `fieldset`.
+- The results are the results of Chrome (`crates/gloria-ref/tests/chrome/text-box.html`). Not done: a multi-column
+  container trims only its first and its last column, and the balanced height has the space below the last line.
 
 **`line-clamp`** (`layout/clamp.rs`; CSS Overflow 4, section 5). `display: -webkit-box` with
 `-webkit-box-orient: vertical` and a `-webkit-line-clamp` is a block container that makes a formatting context (the
@@ -1676,7 +1747,8 @@ The lines after the clamp stay for `-webkit-line-clamp`: they overflow the box, 
 `line-clamp` removes them. Without a clamp, `-webkit-box` is a flex container with one axis.
 A line in a float, a flex container, a table, or another formatting context does not count.
 `line-clamp` with a string or with `no-ellipsis` does not parse. The tests are `crates/gloria/tests/text_props.rs`.
-  A text control does not read `white-space`: its lines wrap always, and a soft hyphen shows no hyphen.
+  A `textarea` with `white-space: pre` or `nowrap`, or with `wrap=off`, does not wrap its lines. A text control reads
+  nothing more of `white-space`, and a soft hyphen shows no hyphen.
   The tests are in `crates/gloria/tests/interaction_edit.rs`.
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
   `crates/gloria-ref/pages/linebreak.html`.
@@ -1855,7 +1927,7 @@ start of the inline direction: at the right edge of the content box for `directi
 column and no end. The block layout and the inline layout do not know about columns. Then the container finds three
 kinds of places in the fragment tree of the strip (`collect`):
 
-- An atom does not break: a line box, a replaced box, a float, a box with `break-inside: avoid`, a box that clips its
+- An atom does not break: a line box, a replaced box, a float, a box that clips its
   overflow, a box with a transform or with a filter (`filter`, `backdrop-filter`), and each box that is not a block
   container in normal flow (a flex container, a grid, a table, a multi-column container). The top border and the
   top padding of a block are one atom with the
@@ -1869,10 +1941,25 @@ fit, or in a slice at the height, or in a margin. An atom that is higher than a 
 end is outside of the column; the next content starts the next column. `break-before: column` and
 `break-after: column` (also `always` and `all`) put a break at the edge of the box.
 
-- `column-fill: balance` (the initial value): `Strip::balance` finds the smallest height with which the content needs
-  no more columns than the count. It tries the height of an equal division, and then at most 16 heights by halves
-  between that height and the height of one column: 17 runs of `fill`, each with at most count + 1 columns. The content
-  has no second layout.
+Some breaks are bad (CSS Fragmentation 3, section 4.4; `Appeal`). From the worst to the best:
+
+1. A break between two boxes with `break-before` or `break-after` `avoid` or `avoid-column`, or in a box with
+   `break-inside: avoid` or `avoid-column`. The value of the first or of the last child counts for its parent too.
+2. A break with fewer than `orphans` lines of a block before it in the column (in a later column of the block, the
+   larger one of `orphans` and `widows`).
+3. Each other break.
+
+If the content fits up to a bad break, `Strip::best` takes the last better place in the column. If there is none, the bad
+break stays: a box with `break-inside: avoid` that is higher than a column breaks. If fewer than `widows` lines of a
+block are after a break, more lines go to the next column, but the `orphans` stay. `break-before: column` and
+`break-after: column` win against `avoid`. The rules are the rules of Chrome: the page
+`crates/gloria-ref/tests/chrome/breaks.html` has 431 lines, and the result is the same.
+
+- `column-fill: balance` (the initial value): `Strip::balance` finds a height with which the content needs
+  no more columns than the count and has no bad break. As Chrome, it starts with the height of an equal division
+  (`Strip::equal`: the forced breaks divide the content first), and it adds the smallest height that one of the
+  columns needs for more content. It tries at most 64 heights; then it tries 16 heights by halves. Each try is a run of `fill` with at
+  most count + 1 columns. The content has no second layout.
 - A container with a `height` or a `max-height` has columns that are not higher. The content that does not fit makes
   more columns in the inline direction, outside of the content box. For `direction: rtl` these columns are at the
   left of the content box, and a container that scrolls reaches them with a negative scroll offset ("Overflow and
@@ -1906,7 +1993,8 @@ above the background of the container (`Builder::column_rules`). `column-rule-wi
 with a `column-count`, each is that width for each column, and the gaps.
 
 **The limits for input that is not trusted.** The count and the number of columns have the limit of 1000. The search
-for the balanced height has 17 steps. Each part of a box is a fragment, so the layout meter counts it; the lists of
+for the balanced height has at most 80 steps, and the search for better breaks reads at most 256 Ki places for one container
+(`MAX_PLACES`): after them, a column ends where the content does not fit. Each part of a box is a fragment, so the layout meter counts it; the lists of
 the atoms, of the slices, and of the columns count too. `collect` and `cut` recurse for each level of blocks in the
 strip: with a low stack, a block does not break (`stack_probe.rs`, the cases `layout-deep-multicol*`). A container in
 a container has one layout for each layout of its parent (`tests/layout_time.rs`).
@@ -1915,9 +2003,10 @@ The limits of multi-column layout:
 
 - A flex container, a grid, a table, a multi-column container, and a box that clips its overflow do not break
   between columns. A box with a transform or with a filter does not break.
-- `orphans` and `widows` do not parse: a break can be after the first line or before the last line of a block.
-  `break-before`, `break-after`, and `break-inside` have an effect only for columns; the values `avoid` of
-  `break-before` and `break-after` and the values for pages parse and do nothing (`CSS.supports` is false for them).
+- `break-before`, `break-after`, and `break-inside` have an effect only for columns: the values for pages and regions
+  parse and do nothing (`CSS.supports` is false for them).
+- `orphans` and `widows` count the line boxes that are children of one block. If `widows` is larger than the number of
+  lines of a column, a block that starts at the top of a later column can have other breaks than in Chrome.
 - The lines keep the width that they have in the strip. A float is next to the lines that are next to it in the
   strip, also when a break is between them. A box with `position: relative` breaks at its moved position.
 - The radii of a border apply to each part of a box. A background image starts again in each part.
@@ -2214,6 +2303,52 @@ rendered legend is the first `legend` child that does not float and is in the fl
 - `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
   (CSS Sizing 3, section 2.1).
 
+### Anchor positioning
+
+The values are in `style/anchor.rs`, and the layout is in `layout/anchor.rs` (CSS Anchor Positioning 1). The pages
+`anchor.html` and `anchor-2.html` of `crates/gloria-ref/tests/chrome` have the rectangles of Chrome. The lines of
+`anchor-2.html` need real frames in Chrome, because a frame records the last successful option: `chrome.py` does not
+write that file. The other tests are in `crates/gloria/tests/anchor.rs`.
+
+**The properties.** `anchor-name`, `anchor-scope`, `position-anchor`, `position-area`, `position-try` with its two
+longhands, and `position-visibility` are in `AnchorStyle`, a block that only a style with one of them has. `anchor()` and
+`anchor-size()` are in the formula of a length (`math::AnchorFn`). The cascade keeps them, because only the layout knows
+the anchors. For a box that is not absolutely positioned, the cascade replaces each function with its fallback
+(`cascade::finish_anchors`). Without a fallback, the property has its initial value.
+
+**The anchor.** The positioned boxes of a containing block get their places after the layout of its content
+(`LayoutCx::resolve_abs_in`). `anchor::Index` then finds the fragments with a name below the containing block. The last
+fragment with the name counts, as in Chrome. A positioned box is an anchor only for the boxes after it. The implicit
+anchor is the element that opened the popover. An inline element has the rectangle around its fragments, and the
+transforms between the anchor and the containing block count.
+
+**The place.** `position-area` gives the cell of the grid that the edges of the containing block and of the anchor make.
+The insets and the `auto` margins apply in this cell, and the self-alignment puts the box beside the anchor
+(`anchor::Align`). The box moves to stay in the containing block. `align-self` and `justify-self` also apply to a box
+without an anchor if it has the two insets of the axis. `anchor-center` is a value of these two properties.
+
+**The options.** Each item of `position-try-fallbacks` is a copy of the box with another style (`anchor::Alts`): the layout
+keeps its results for the address of a box. The copies share their children (`tree::Kids`). The first option that does
+not leave its cell wins. If no option fits, the box has its own style. `getComputedStyle` gives the values of the option.
+The state of a box (`AnchorState`) is in `page::Core`. The option of the last frame stays while it fits.
+
+**The scroll offsets.** A scroll makes no layout. The fragment has the list of the scroll containers between the box and
+its default anchor (`AnchorFrag`), and `layout::sticky::update` moves the box with the code that moves a sticky box. If
+the option does not fit at the new place, the next update makes a layout. `position-visibility` is in the same function:
+the paint and the hit test do not see a hidden box.
+
+**The limits for input that is not trusted.** A box has at most 64 options. The options of one layout make at most
+1 Mi fragments, and the search for the anchors visits at most 1 Mi fragments. After that, a box has its own style or no
+anchor. At most 64 scroll containers and 64 scopes of `anchor-scope` count.
+
+**Not implemented, and differences.**
+
+- `safe` and `unsafe` in the alignment, and `anchor-size()` in `calc-size()`.
+- `CSSPositionTryDescriptors`: the `style` of a `CSSPositionTryRule` is a `CSSStyleDeclaration`.
+- Only the default anchor moves the box when a container scrolls. A box that names two anchors follows the default one.
+- A pseudo-element with an anchor does not keep its last option.
+- A transform of an anchor in vertical writing does not count.
+
 ### The content keywords of a size
 
 `width`, `min-width`, `max-width`, and `flex-basis` take `min-content`, `max-content`, `fit-content`, and
@@ -2288,8 +2423,15 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   changes, after the timers and before the animations and the animation frame callbacks. The event of the viewport
   is at the document and bubbles; the event of an element does not bubble. A scroll in a listener waits for the
   next frame. While a finger scrolls, `scrollend` waits until the finger leaves. Chrome gives the same lists, except
-  that Chrome gives `scrollend` after its animation for a scroll of the wheel. The scroll of the text in a text control
-  gives no event, because no script can read its offset. The tests are `crates/gloria/tests/scroll_events.rs`.
+  that Chrome gives `scrollend` after its animation for a scroll of the wheel. The tests are `crates/gloria/tests/scroll_events.rs`.
+- A text control scrolls its text with the scroll offset of its element, so `scrollTop`, `scrollHeight`, the scroll
+  bars, the wheel, a finger, and the scroll events work as for another scroll container. The text is not in the fragment
+  tree: the paint calculates the range (`Page::paint_text_controls`, `Core::text_ranges`), and
+  `Core::measure_text` does it for a script that reads or writes the offset. An empty control has the range of its
+  placeholder. `paint::build::range_of` gives the range of a fragment with this one. A `textarea` with
+  `overflow: visible` computes to `auto`. An `input` has no scroll bar. The caret moves the offset at the next paint;
+  Chrome moves it in the call of the script. The values are the values of Chrome
+  (`crates/gloria-ref/tests/chrome/textarea.html`); `clientWidth` of an `input` has its padding, and in Chrome it has not.
 - `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
   `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. A box with
@@ -3723,8 +3865,8 @@ a navigation cannot leave a handle of an old heap.
 - **The scroll.** After the first `touchmove` that no listener canceled, the page decides. It scrolls if there is
   one finger, `touchstart` was not canceled, `touch-action` permits the direction, and something at the place has a
   range on the axis. The scroll has one axis (the axis of the larger distance), it starts after the 10 px, and it
-  keeps its scroll container until the finger leaves. The order of the search is: the open list of a `select`, the
-  text of a text control, the scroll containers from the innermost one, the viewport, and then the documents around
+  keeps its scroll container until the finger leaves. The order of the search is: the open list of a `select`,
+  the scroll containers and the text controls from the innermost one, the viewport, and then the documents around
   the frame. The first one that can move in the direction is the result. If none can move, the first one with a
   range is the result: a finger at the end of a list scrolls nothing. If nothing has a range, the events go on.
 - A second finger before the scroll ends the tap and the scroll: the events of all fingers go to the document.
@@ -3840,6 +3982,34 @@ events come only from the functions of `Page` that the host calls for the user.
 One object holds at most 16 Mi characters of text and 1024 items (a file of the clipboard is not implemented: `paste` gives text and HTML).
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
+
+### The highlights of scripts
+
+The CSS Custom Highlight API is done: `Highlight`, `HighlightRegistry`, `CSS.highlights`, and `::highlight(name)`
+(`crates/gloria/src/highlight.rs`, `js/highlight.js`, `js/highlight.rs`; tests: `crates/gloria/tests/highlights.rs`,
+`highlights.html` of `crates/gloria-ref/tests/chrome`).
+
+- The objects of the script have the ranges and the priorities. A change sets a mark in Rust. Before the next paint,
+  `Page::pump` calls `hooks.syncHighlights`, and the bindings give all highlights to `DocumentData::highlights`. A change of
+  a range by a script changes `DomState::range_edits`, and the page paints again.
+- A highlight changes no layout, and the cascade gives it no style slot. `highlight::show` finds the fragments of the
+  text of each range with `Map::covered`. `RuleSet::highlight` computes the style of a highlight only for the elements of that
+  text. The page keeps the result for one layout and one set of styles (`Core::highlights`), and its bytes count for the
+  layout limit.
+- A highlight inherits each of its properties from the same highlight of the parent element. These properties apply:
+  `color`, `-webkit-text-fill-color`, `background-color`, `text-decoration` and its longhands, `text-underline-offset`, and
+  `text-shadow`. Without a color, the text keeps the color below the highlight.
+- The order of the layers is the priority, and then the order of the registry. The builder paints the backgrounds of
+  all layers, the shadows, the text, and the decoration lines of the layers. It draws each part of the text one time, in
+  a clip, with the color of the top layer that has a color. The decoration lines and the emphasis marks of the text take
+  this color too. The selection is above the highlights.
+- A range does not show if it is collapsed, if a node of it is outside of the document, or if an offset of a
+  `StaticRange` is larger than its node.
+- Limits for input that is not trusted: the work of one paint has a limit (`highlight::MAX_WORK`), and the ranges after the
+  limit do not show. A name with more than 1024 units matches no rule.
+- `highlightsFromPoint()` gives the highlights at a point, the top one first. It reads the text of a shadow tree only
+  if the option `shadowRoots` has its root.
+- Not done: `text-emphasis-color` and `stroke` of a highlight, and the text of a text control. `Highlight.type` has no effect.
 
 ### Drag and drop
 
@@ -4159,6 +4329,7 @@ pub trait TextHost {
     fn font(&mut self, query: &FontQuery) -> FontId;
     /// The metrics of the first font of the selection at this size, in CSS pixels.
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 { self.metrics(font, size).ascent }
     /// The advance width of the text on one line, in CSS pixels. The text has no line breaks.
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     /// The positions of the glyphs. The default returns an empty list: then the host shapes the string again at paint time.
@@ -6366,7 +6537,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   a text control (section 6, "Web fonts").
 - A generic `monospace` family does not make the default font size 13px.
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
-  grid, and a table do not break between columns; `orphans` and `widows`).
+  grid, and a table do not break between columns).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
 - The parts of filters in the list of section 6, "Filters and blend modes" (`url()`, for example), and the parts of masks and
   shapes in the list of section 6, "Masks and shapes".
@@ -6377,18 +6548,17 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- The other `::-webkit-scrollbar` pseudo-elements, the scroll bars of a `textarea`, `caret-shape`, and `resize` of an `iframe`.
-  `caret-color` and `scrollbar-color` have no transition. A positioned box in a scroll container that has no stacking context
-  is painted above the scroll bar of the container.
+- The other `::-webkit-scrollbar` pseudo-elements, `caret-shape`, and `resize` of an `iframe`.
+  `caret-color` and `scrollbar-color` have no transition.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- `::first-line` and `::highlight()` (`CSS.supports` is false for them). `::marker` uses only the color, the font properties, and `content`.
+- `::target-text`, `::spelling-error`, `::grammar-error`, and `::search-text` parse and have no effect (`CSS.supports` is false
+  for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
-- `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (`foreignObject`, for example); animated images (a GIF,
   an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
@@ -6638,8 +6808,11 @@ Not implemented:
 - `adoptNode` of an `Attr` object of an element does not change its node document: the node document of such an
   object is the node document of its element. A type selector matches an XHTML element of an XML document without regard to the case of its name.
   The entities of the internal subset of a document type declaration are not defined.
-- `Range` is not live: a change of the tree does not move the boundary points of a range that exists, except
-  the changes that the range makes. The box of a range has the full box of each text node that the range
+- `Range` is live (`crates/gloria/src/dom/ranges.rs`): a change of the tree or of a text moves its boundary points
+  (DOM Standard, sections 4.2.3, 4.10, and 4.11). The boundary points of `Range` and `StaticRange` are host data. The
+  document has a weak list of its live ranges. A boundary point in an element keeps the child before it, so an
+  insertion does not change the range: the offset comes from a cache for one version of the tree. A removal reads each
+  live range one time, and the page counts this work as steps of the task. The box of a range has the full box of each text node that the range
   touches: the offsets in a text node do not make it smaller.
 - `Selection`: the selection has at most one range. The selection of a text control stays separate
   (`selectionStart`), and it gives no `selectionchange` event. `Selection.modify` is in section 7.
@@ -6770,8 +6943,8 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
@@ -6870,10 +7043,8 @@ press on its button does not. A dialog with `closedby=any` closes in the same wa
 `close`, `request-close`, and for a name that starts with `--` (only the event). A button of a form with a command and
 without a `type` does nothing, as in Chrome.
 
-Not implemented: CSS Anchor Positioning (`anchor-name`, `position-anchor`, `anchor()`, `anchor-size()`, `position-area`,
-`position-try-fallbacks`). `CSS.supports` is false for each of them, so a page uses its script. A part of it is worse than
-nothing: a popover is in the top layer and its anchor scrolls with the document, so the place of the popover must follow
-the scroll offset without a layout, and the fallbacks are selected again when the space changes.
+**The implicit anchor.** The element that opened a popover (the button, or `source` of `showPopover`) is the implicit
+anchor of the popover (section 6, "Anchor positioning").
 
 Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
 the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`

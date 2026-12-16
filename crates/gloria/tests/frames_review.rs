@@ -1284,7 +1284,8 @@ fn assert_page_has_its_heap(h: &mut Harness, what: &str) {
     let heap = h.page.heap_memory();
     assert_eq!(heap.foreign_limit, HEAP / 2);
     assert!(heap.foreign_peak <= HEAP * 5 / 8 + HEAP_SLACK, "{what}: the foreign documents held {} bytes", heap.foreign_peak);
-    assert!(heap.peak <= HEAP, "{what}: {heap:?}");
+    // A collection starts at the first safepoint above the limit: the last allocations before it are in the peak.
+    assert!(heap.peak <= HEAP + MIB / 4, "{what}: {heap:?}");
     assert_eq!(h.page.eval("[1, 2, 3].map((x) => x * 2).join()").as_deref(), Ok("2,4,6"), "{what}");
     assert_eq!(h.page.eval("var mine = new Uint8Array(8 << 20); mine.length").as_deref(), Ok("8388608"), "{what}");
     assert_eq!(h.page.eval("var list = []; for (let i = 0; i < 20000; i++) list.push({ i }); list.length").as_deref(), Ok("20000"), "{what}");

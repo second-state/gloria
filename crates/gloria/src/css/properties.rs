@@ -54,6 +54,8 @@ pub enum Sv {
     /// `container-name`. An empty list is `none`.
     Names(Vec<Rc<str>>),
     Quotes(Vec<(String, String)>),
+    /// A property of CSS Anchor Positioning.
+    Anchor(AnchorValue),
     /// `aspect-ratio`: the `auto` keyword and the ratio.
     Ratio(bool, Option<f32>),
     /// `background-repeat` of one layer: the modes of the two axes.
@@ -190,7 +192,14 @@ pub enum Syn {
     Size,
     /// The syntax of `Size`, and `calc-size()`: `width` and `height`.
     BoxSize,
+    /// The syntax of `Size`, and `anchor-size()`: the limits of `width` and `height`.
+    SizeLimit,
+    /// `auto` or a length, and `anchor-size()`.
     Margin,
+    /// The syntax of `Margin`, and `anchor()`.
+    Inset,
+    /// A property of CSS Anchor Positioning.
+    Anchor(AnchorSyn),
     Color,
     /// The value of `color-scheme`.
     ColorScheme,
@@ -280,11 +289,17 @@ pub enum Syn {
     Emphasis,
     /// `text-emphasis-position`: `[over | under] && [right | left]?`.
     EmphasisPosition,
+    /// `text-box-edge`: `auto | text | [text | cap | ex] [text | alphabetic]`.
+    BoxEdge,
+    /// `hanging-punctuation`: `none | [first || [force-end | allow-end] || last]`.
+    Hanging,
     /// `text-underline-position`: `auto | [under || [left | right]]`.
     UnderlinePosition,
     Gap,
     /// `column-count`: `auto` or an integer that is 1 or more.
     ColumnCount,
+    /// An integer that is 1 or more.
+    Lines,
     /// `column-width`: `auto` or a length that is not negative.
     ColumnWidth,
     Tracks,
@@ -396,16 +411,16 @@ properties! {
     Float, "float", float, false, kw!(Float);
     Clear, "clear", clear, false, kw!(Clear);
     BoxSizing, "box-sizing", box_sizing, false, kw!(BoxSizing);
-    Top, "top", top, false, Syn::Margin;
-    Right, "right", right, false, Syn::Margin;
-    Bottom, "bottom", bottom, false, Syn::Margin;
-    Left, "left", left, false, Syn::Margin;
+    Top, "top", top, false, Syn::Inset;
+    Right, "right", right, false, Syn::Inset;
+    Bottom, "bottom", bottom, false, Syn::Inset;
+    Left, "left", left, false, Syn::Inset;
     Width, "width", width, false, Syn::BoxSize;
     Height, "height", height, false, Syn::BoxSize;
-    MinWidth, "min-width", min_width, false, Syn::Size;
-    MinHeight, "min-height", min_height, false, Syn::Size;
-    MaxWidth, "max-width", max_width, false, Syn::Size;
-    MaxHeight, "max-height", max_height, false, Syn::Size;
+    MinWidth, "min-width", min_width, false, Syn::SizeLimit;
+    MinHeight, "min-height", min_height, false, Syn::SizeLimit;
+    MaxWidth, "max-width", max_width, false, Syn::SizeLimit;
+    MaxHeight, "max-height", max_height, false, Syn::SizeLimit;
     MarginTop, "margin-top", margin_top, false, Syn::Margin;
     MarginRight, "margin-right", margin_right, false, Syn::Margin;
     MarginBottom, "margin-bottom", margin_bottom, false, Syn::Margin;
@@ -493,6 +508,8 @@ properties! {
     BreakBefore, "break-before", break_before, false, kw!(BreakBetween);
     BreakAfter, "break-after", break_after, false, kw!(BreakBetween);
     BreakInside, "break-inside", break_inside, false, kw!(BreakInside);
+    Orphans, "orphans", inherited.text.orphans, true, Syn::Lines;
+    Widows, "widows", inherited.text.widows, true, Syn::Lines;
     Order, "order", order, false, Syn::Int;
     JustifyItems, "justify-items", justify_items, false, kw!(JustifyItems);
     JustifySelf, "justify-self", justify_self, false, kw!(JustifySelf);
@@ -537,6 +554,13 @@ properties! {
     CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
     ContainerType, "container-type", container_type, false, kw!(ContainerType);
     ContainerName, "container-name", container_name, false, Syn::ContainerNames;
+    AnchorName, "anchor-name", anchor.names, false, Syn::Anchor(AnchorSyn::Names);
+    AnchorScope, "anchor-scope", anchor.scope, false, Syn::Anchor(AnchorSyn::Scope);
+    PositionAnchor, "position-anchor", anchor.anchor, false, Syn::Anchor(AnchorSyn::Anchor);
+    PositionArea, "position-area", anchor.area, false, Syn::Anchor(AnchorSyn::Area);
+    PositionTryFallbacks, "position-try-fallbacks", anchor.tries, false, Syn::Anchor(AnchorSyn::Tries);
+    PositionTryOrder, "position-try-order", anchor.order, false, Syn::Anchor(AnchorSyn::Order);
+    PositionVisibility, "position-visibility", anchor.visibility, false, Syn::Anchor(AnchorSyn::Visibility);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ImageOrientation, "image-orientation", inherited.image_orientation, true, kw!(ImageOrientation);
@@ -587,6 +611,9 @@ properties! {
     TextEmphasisStyle, "text-emphasis-style", inherited.text.emphasis_style, true, Syn::Emphasis;
     TextFillColor, "-webkit-text-fill-color", inherited.text_fill_color, true, Syn::Color;
     TextEmphasisColor, "text-emphasis-color", inherited.text.emphasis_color, true, Syn::Color;
+    TextBoxTrim, "text-box-trim", text_box_trim, false, kw!(TextBoxTrim);
+    TextBoxEdge, "text-box-edge", inherited.text.box_edge, true, Syn::BoxEdge;
+    HangingPunctuation, "hanging-punctuation", inherited.text.hanging, true, Syn::Hanging;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
     TextTransform, "text-transform", text_transform, true, Syn::Words(&["none"], &[&["capitalize", "uppercase", "lowercase"], &["full-width"], &["full-size-kana"]]);
@@ -816,6 +843,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "gap" => vec![P::RowGap, P::ColumnGap],
         "place-items" => vec![P::AlignItems, P::JustifyItems],
         "place-self" => vec![P::AlignSelf, P::JustifySelf],
+        "position-try" => vec![P::PositionTryOrder, P::PositionTryFallbacks],
         "place-content" => vec![P::AlignContent, P::JustifyContent],
         "grid-row" => vec![P::GridRowStart, P::GridRowEnd],
         "grid-column" => vec![P::GridColumnStart, P::GridColumnEnd],
@@ -829,8 +857,13 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "container" => vec![P::ContainerName, P::ContainerType],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
+        // The old names are shorthands (CSS Fragmentation 3, section 3.4). They are not in `SHORTHANDS`: a
+        // declaration block shows the longhands.
+        "page-break-before" => vec![P::BreakBefore],
+        "page-break-after" => vec![P::BreakAfter],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
+        "text-box" => vec![P::TextBoxTrim, P::TextBoxEdge],
         "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
@@ -853,15 +886,15 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 68] = [
+pub const SHORTHANDS: [&str; 70] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "marker", "mask", "outline", "overflow", "overscroll-behavior", "padding",
-    "padding-block", "padding-inline", "place-content", "place-items", "place-self", "scroll-margin", "scroll-margin-block",
-    "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
+    "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
+    "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-box", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
 
 /// The flow-relative longhands. `canonical_name` gives the longhand of each for `horizontal-tb` and `ltr`.
@@ -995,6 +1028,27 @@ pub fn parse_with_sources(name: &str, text: &str) -> Option<(Vec<(Prop, PValue)>
 }
 
 /// Changes an alias or a name with a vendor prefix to the standard name.
+/// True for a declaration that an `@position-try` rule accepts: insets, margins, sizes, the alignment of the box
+/// itself, `position-anchor`, and `position-area` (CSS Anchor Positioning, section 6.4).
+pub(crate) fn position_try_takes(decl: &Decl) -> bool {
+    match decl {
+        Decl::Longhand(prop, _) => position_try_property(prop.name()),
+        Decl::WithVar(name, ..) => position_try_property(name),
+        Decl::Custom(..) => false,
+    }
+}
+
+/// True for the name of a longhand or of a shorthand that an `@position-try` rule accepts.
+pub(crate) fn position_try_property(name: &str) -> bool {
+    use Prop as P;
+    let takes = |p: &Prop| {
+        INSET.contains(p)
+            || MARGIN.contains(p)
+            || matches!(p, P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::AlignSelf | P::JustifySelf | P::PositionAnchor | P::PositionArea)
+    };
+    Prop::from_name(canonical_name(name)).is_some_and(|p| takes(&p)) || shorthand(name).is_some_and(|l| l.iter().all(takes))
+}
+
 pub fn canonical_name(name: &str) -> &str {
     let name = match name {
         "word-wrap" => "overflow-wrap",
@@ -1123,7 +1177,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                     .map(|c| Sv::CalcSize(Box::new(c)))
                     .map_err(|_| ())
             })
-            .or_else(|_| parse_longhand(Syn::Size, input, quirk)),
+            .or_else(|_| parse_longhand(Syn::SizeLimit, input, quirk)),
+        Syn::SizeLimit => {
+            let state = input.state();
+            parse_longhand(Syn::Size, input, quirk).or_else(|_| {
+                input.reset(&state);
+                parse_anchor_len(input, AnchorUse::Size, true).map(Sv::Len)
+            })
+        }
         Syn::Size => kw(
             input,
             &[
@@ -1165,7 +1226,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 })
                 .map(Sv::Len)
         }),
-        Syn::Margin => kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)),
+        Syn::Margin | Syn::Inset => {
+            let state = input.state();
+            kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)).or_else(|_| {
+                input.reset(&state);
+                parse_anchor_len(input, if matches!(syn, Syn::Inset) { AnchorUse::Inset } else { AnchorUse::Size }, false).map(Sv::Len)
+            })
+        }
+        Syn::Anchor(syn) => crate::style::parse_anchor(syn, input).map(Sv::Anchor),
         Syn::Color => parse_color(input).map(Sv::Color),
         Syn::ColorScheme => parse_color_scheme(input).map(Sv::Kw),
         Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
@@ -1660,6 +1728,37 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             let side = side.ok_or(())?;
             Ok(Sv::Kw(if vertical.as_deref() == Some("left") { format!("{side} left") } else { side }))
         }
+        Syn::Hanging => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(kwv("none"));
+            }
+            let mut found = [false; 4];
+            while let Ok(s) = ident_in(input, |s| crate::style::HangingPunctuation::WORDS.contains(&s)) {
+                let i = crate::style::HangingPunctuation::WORDS.iter().position(|w| *w == s).ok_or(())?;
+                if std::mem::replace(&mut found[i], true) {
+                    return Err(());
+                }
+            }
+            if found == [false; 4] || (found[1] && found[2]) {
+                return Err(());
+            }
+            let words: Vec<&str> = crate::style::HangingPunctuation::WORDS.iter().zip(found).filter(|(_, f)| *f).map(|(w, _)| *w).collect();
+            Ok(Sv::Kw(words.join(" ")))
+        }
+        Syn::BoxEdge => {
+            let over = ident_in(input, |s| matches!(s, "auto" | "text" | "cap" | "ex"))?;
+            if over == "auto" {
+                return Ok(Sv::Kw(over));
+            }
+            let under = ident_in(input, |s| matches!(s, "text" | "alphabetic"));
+            match under {
+                // One word is the value of the two edges, and only `text` is a value of both.
+                Err(()) if over != "text" => Err(()),
+                Err(()) => Ok(Sv::Kw(over)),
+                Ok(under) if over == under => Ok(Sv::Kw(over)),
+                Ok(under) => Ok(Sv::Kw(format!("{over} {under}"))),
+            }
+        }
         Syn::UnderlinePosition => {
             if ident_in(input, |s| s == "auto").is_ok() {
                 return Ok(kwv("auto"));
@@ -1678,6 +1777,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
+        Syn::Lines => parse_integer(input, 1).map(|i| Sv::Num(i as f32)),
         Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| parse_integer(input, 1).map(|i| Sv::Num(i as f32))),
         Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
@@ -2868,12 +2968,52 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "transition" => parse_transition(input, out),
         "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "position-try" => {
+            // `<'position-try-order'>? <'position-try-fallbacks'>`.
+            let order = input.try_parse(|i| parse_longhand(Syn::Anchor(AnchorSyn::Order), i, false));
+            out.push((P::PositionTryOrder, order.unwrap_or(Sv::Anchor(AnchorValue::Order(TryOrder::Normal)))));
+            out.push((P::PositionTryFallbacks, parse_longhand(Syn::Anchor(AnchorSyn::Tries), input, quirk)?));
+            Ok(())
+        }
         "container" => {
             // `<'container-name'> [ / <'container-type'> ]?`.
             let names = parse_longhand(Syn::ContainerNames, input, quirk)?;
             let ty = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(kw!(ContainerType), input, quirk)? } else { Sv::Kw("normal".to_string()) };
             out.push((P::ContainerName, names));
             out.push((P::ContainerType, ty));
+            Ok(())
+        }
+        "text-box" => {
+            if input.try_parse(|i| i.expect_ident_matching("normal")).is_ok() {
+                out.extend([(P::TextBoxTrim, kwv("none")), (P::TextBoxEdge, kwv("auto"))]);
+                return Ok(());
+            }
+            let (mut trim, mut edge) = (None, None);
+            loop {
+                if trim.is_none() {
+                    trim = input.try_parse(|i| parse_longhand(P::TextBoxTrim.syntax(), i, false)).ok();
+                    if trim.is_some() {
+                        continue;
+                    }
+                }
+                if edge.is_none() {
+                    edge = input.try_parse(|i| parse_longhand(Syn::BoxEdge, i, false)).ok();
+                    if edge.is_some() {
+                        continue;
+                    }
+                }
+                break;
+            }
+            if trim.is_none() && edge.is_none() {
+                return Err(());
+            }
+            out.extend([(P::TextBoxTrim, trim.unwrap_or(kwv("trim-both"))), (P::TextBoxEdge, edge.unwrap_or(kwv("auto")))]);
+            Ok(())
+        }
+        "page-break-before" | "page-break-after" => {
+            let word = ident_in(input, |s| matches!(s, "auto" | "always" | "avoid" | "left" | "right"))?;
+            let prop = if name == "page-break-before" { P::BreakBefore } else { P::BreakAfter };
+            out.push((prop, Sv::Kw(if word == "always" { "page".into() } else { word })));
             Ok(())
         }
         "columns" => {
@@ -3580,10 +3720,10 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
                 (P::TextWrapStyle, "stable" | "pretty")
                 // There is no dictionary for hyphenation.
                 | (P::Hyphens, "auto")
-                // Only a forced break between columns has an effect, and `break-inside` only for columns.
+                // The breaks have an effect only for columns.
                 | (
                     P::BreakBefore | P::BreakAfter,
-                    "avoid" | "avoid-page" | "avoid-column" | "avoid-region" | "page" | "left" | "right" | "recto" | "verso" | "region"
+                    "avoid-page" | "avoid-region" | "page" | "left" | "right" | "recto" | "verso" | "region"
                 )
                 | (P::BreakInside, "avoid-page" | "avoid-region")
                 | (

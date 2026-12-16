@@ -305,11 +305,15 @@ pub(crate) struct ScriptErrorInfo {
 pub(crate) struct SheetSlot {
     sheet: Option<Rc<Stylesheet>>,
     imports: Vec<usize>,
-    /// The file of the sheet of a `link` element.
+    /// The file of the sheet of a `link` element or of an `@import` rule.
     file: Option<SheetFile>,
+    /// How to parse the sheet of an `@import` rule again (`Core::edit_imports`).
+    import: Option<(Vec<Rc<MediaList>>, u32, ImportLayers)>,
+    /// The rules that a script gave to the sheet of an `@import` rule, and their version.
+    edited: Option<(crate::js::sheets::SharedRules, u64)>,
 }
 
-/// The file of the sheet of a `link` element, for the bindings (`link.sheet`).
+/// The file of a sheet, for the bindings (`link.sheet` and `styleSheet` of a `CSSImportRule`).
 struct SheetFile {
     /// The number of the file. No other file of the document has it: a slot gets more than one file in its life.
     id: usize,
@@ -320,11 +324,11 @@ struct SheetFile {
     text: Option<String>,
 }
 
-/// What the bindings get for the sheet of a `link` element (`Core::link_sheet`).
+/// What the bindings get for the sheet of a file (`Core::link_sheet`, `Core::import_sheet`).
 pub(crate) struct LinkSheet {
     /// The number of the load. A new load of the element has a new number.
     pub(crate) id: usize,
-    /// The URL of the element. It is not the target of a redirect: the document must not learn that URL.
+    /// The URL of the element or of the `@import` rule. It is not the target of a redirect: the document must not learn that URL.
     pub(crate) href: String,
     /// True if the document can read the rules.
     pub(crate) readable: bool,
@@ -342,6 +346,9 @@ fn style_key(dom: &Dom, n: NodeId, media: &str) -> String {
     format!("s{media}\0{}\0{}", crate::policy::element_nonce(dom, n), dom.sheet_text(n))
 }
 
+/// The rules and the media queries that a script gave to the sheet of a `link` element.
+type EditedText = (Rc<str>, String);
+
 /// A `style` element or a `link` element with its sheet. The key says if the source changed.
 pub(crate) struct DocSheet {
     node: NodeId,
@@ -350,7 +357,7 @@ pub(crate) struct DocSheet {
     /// The slot of the file of a `link` element. It is `slot`, until a script changes the rules: then `slot` has
     /// the rules of `edited`.
     file: Option<usize>,
-    edited: Option<Rc<str>>,
+    edited: Option<EditedText>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
     scope: Option<NodeId>,
     /// The scoping root of an `@scope` rule without a start: the parent element of the element. For an adopted
@@ -856,6 +863,7 @@ frame_core! {
     slots: Vec<SheetSlot> = Vec::new(),
     free_slots: Vec<usize> = Vec::new(),
     file_count: usize = 0,
+    edited_imports: bool = false,
     doc_sheets: Vec<DocSheet> = Vec::new(),
     loads: HashMap<RequestId, Load> = HashMap::new(),
     outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
@@ -872,9 +880,12 @@ frame_core! {
     list: DisplayList = DisplayList::default(),
     content: Size = Size::default(),
     has_sticky: bool = false,
+    anchors: crate::layout::anchor::States = Default::default(),
+    new_anchors: Option<crate::layout::anchor::States> = None,
     scroll: Point = Point::default(),
     scroll_range: crate::paint::build::ScrollRange = Default::default(),
     scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
+    text_ranges: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
     style_dirty: bool = false,
     layout_dirty: bool = false,
     paint_dirty: bool = false,
@@ -1198,6 +1209,8 @@ pub(crate) struct Core {
     free_slots: Vec<usize>,
     /// The number of the last file of a sheet (`SheetFile::id`).
     file_count: usize,
+    /// A script changed a sheet that a sheet of the document imports (`Core::edit_imports`).
+    edited_imports: bool,
     doc_sheets: Vec<DocSheet>,
     pub(crate) loads: HashMap<RequestId, Load>,
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
@@ -1248,11 +1261,18 @@ pub(crate) struct Core {
     pub(crate) content: Size,
     /// True if the fragment tree has a box with `position: sticky`.
     has_sticky: bool,
+    /// The position options of the boxes with an anchor (`layout::anchor`): the ones of the last frame, and the ones of
+    /// the last layout before a frame showed them.
+    anchors: crate::layout::anchor::States,
+    new_anchors: Option<crate::layout::anchor::States>,
     pub(crate) scroll: Point,
     /// The range of the scroll offset of the viewport.
     pub(crate) scroll_range: crate::paint::build::ScrollRange,
     /// The range of the scroll offset of each box whose content overflows, for the current fragment tree.
     scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange>,
+    /// The ranges of the text controls, from the last paint or from `measure_text`. The layout does not know them: the
+    /// fragment tree has only the first line of the text. Thus a control has a range here also if its text fits.
+    pub(crate) text_ranges: HashMap<NodeId, crate::paint::build::ScrollRange>,
     pub(crate) style_dirty: bool,
     pub(crate) layout_dirty: bool,
     pub(crate) paint_dirty: bool,
@@ -1326,6 +1346,11 @@ pub(crate) struct Core {
     /// The number of bytes that the results of the layout of the documents hold (`Page::set_layout_limit`): the
     /// fragment trees with their styles, and the display lists.
     pub(crate) layout_held: Rc<crate::budget::Budget>,
+    /// The highlighted parts of the text (`crate::highlight`) for the layout and the styles of now. `None`: the next
+    /// paint makes them.
+    highlights: Option<(crate::highlight::Shown, crate::budget::Charge)>,
+    /// The number of changes of the ranges that the last update saw.
+    pub(crate) highlight_edits: u64,
     /// True while `Page::update` runs: a layout pass that the page refused can run again. A native function
     /// that reads the layout in the same task does not start the pass again.
     pub(crate) layout_retry: bool,
@@ -1686,13 +1711,14 @@ impl Core {
 
     /// Makes the slots free that no sheet of the document and no load uses. A script that changes a sheet in a loop gets
     /// the same slots again. `old` is the list of the sheets before the change.
-    fn free_unused_slots(&mut self, old: &[DocSheet]) {
+    /// `imports`: the imports of a slot can be different.
+    fn free_unused_slots(&mut self, old: &[DocSheet], imports: bool) {
         let mut todo: Vec<usize> = self.doc_sheets.iter().flat_map(|s| [Some(s.slot), s.file]).flatten().collect();
         let mut used = vec![false; self.slots.len()];
         for slot in &todo {
             used[*slot] = true;
         }
-        if old.iter().flat_map(|s| [Some(s.slot), s.file]).flatten().all(|slot| used[slot]) {
+        if !imports && old.iter().flat_map(|s| [Some(s.slot), s.file]).flatten().all(|slot| used[slot]) {
             return;
         }
         used.fill(false);
@@ -1738,9 +1764,7 @@ impl Core {
             }
             let css = String::from_utf8_lossy(&bytes).into_owned();
             self.install_sheet(slot, &css, "", media, depth, &layers);
-            if depth == 0 {
-                self.set_file(slot, String::new(), Some(css));
-            }
+            self.set_file(slot, String::new(), Some(css));
         } else {
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, link);
         }
@@ -1775,6 +1799,7 @@ impl Core {
                 let mut all = media.clone();
                 all.push(import_media);
                 let child = self.new_slot(Some(slot));
+                self.slots[child].import = Some((all.clone(), depth + 1, layers.clone()));
                 self.load_sheet(child, &target, all, depth + 1, layers);
             }
         }
@@ -1854,10 +1879,12 @@ impl Core {
                 if ok {
                     let css = crate::navigate::decode_subresource(&load.data, self.encoding);
                     self.install_sheet(slot, &css, &load.url, media, depth, &layers);
-                    if depth == 0 {
-                        // A load with a CORS mode ended with an error if its CORS check failed.
-                        let readable = !load.foreign || load.cors.is_some();
-                        self.set_file(slot, load.url, readable.then_some(css));
+                    // A load with a CORS mode ended with an error if its CORS check failed.
+                    let readable = !load.foreign || load.cors.is_some();
+                    self.set_file(slot, load.url, readable.then_some(css));
+                    if depth > 0 && self.edited_imports {
+                        // `collect` gives the sheet the rules of the script again.
+                        self.seen_tree = None;
                     }
                 }
             }
@@ -2085,25 +2112,69 @@ impl Core {
         Some(LinkSheet { id: file.id, href: source.target, readable: file.text.is_some() })
     }
 
+    /// The sheet of an `@import` rule whose file is complete. `path` has the index of each `@import` rule, from the sheet
+    /// of the element on.
+    pub(crate) fn import_sheet(&mut self, dom: &Dom, n: NodeId, path: &[u32]) -> Option<LinkSheet> {
+        if self.seen_tree != Some(dom.tree_version()) {
+            self.collect(dom);
+        }
+        let mut slot = self.doc_sheets.iter().find(|s| s.node == n)?.slot;
+        let mut href = String::new();
+        for i in path {
+            href = self.slots[slot].sheet.as_ref()?.imports.get(*i as usize)?.url.clone();
+            slot = *self.slots[slot].imports.get(*i as usize)?;
+        }
+        let file = self.slots[slot].file.as_ref()?;
+        Some(LinkSheet { id: file.id, href, readable: file.text.is_some() })
+    }
+
+    /// Gives the imported sheets below a slot the rules that a script gave them. Returns true if a sheet changed.
+    fn edit_imports(&mut self, root: usize, edits: &[(Vec<u32>, crate::js::sheets::SharedRules)]) -> bool {
+        let mut changed = false;
+        for (path, rules) in edits {
+            let found = path.iter().try_fold(root, |slot, i| self.slots[slot].imports.get(*i as usize).copied());
+            let Some(slot) = found.filter(|s| *s != root) else { continue };
+            let entry = &self.slots[slot];
+            let (Some(file), Some(import)) = (&entry.file, &entry.import) else { continue };
+            if file.text.is_none() || entry.edited.as_ref().is_some_and(|(r, v)| Rc::ptr_eq(r, rules) && *v == rules.version()) {
+                continue;
+            }
+            let (base, (media, depth, layers)) = (file.base.clone(), import.clone());
+            self.slots[slot].imports.clear();
+            self.install_sheet(slot, &rules.text(), &base, media, depth, &layers);
+            self.slots[slot].edited = Some((rules.clone(), rules.version()));
+            changed = true;
+        }
+        changed
+    }
+
     /// The text of the file of a `LinkSheet`, if the document can read it.
     pub(crate) fn link_sheet_text(&self, id: usize) -> Option<&str> {
         self.slots.iter().filter_map(|s| s.file.as_ref()).find(|f| f.id == id)?.text.as_deref()
     }
 
-    /// The slot that the document uses for a `link` element: the slot of its file, or a slot with the rules that a
-    /// script gave to the sheet.
-    fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<Rc<str>>) {
-        let Some((id, base)) = self.slots[file].file.as_ref().map(|f| (f.id, f.base.clone())) else { return (file, None) };
-        let Some(rules) = crate::dom::edited_rules(dom, n, &id.to_string()).map(|r| r.text()) else { return (file, None) };
-        let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_ref() == Some(&rules)) {
+    /// The slot that the document uses for a `link` element: the slot of its file, or a slot with the rules or the media
+    /// queries that a script gave to the sheet.
+    fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<EditedText>) {
+        let Some(source) = self.slots[file].file.as_ref() else { return (file, None) };
+        let Some(edit) = crate::dom::sheet_edit(dom, n, &source.id.to_string()).filter(|e| e.rules.is_some() || e.media.is_some()) else { return (file, None) };
+        let rules = match (&edit.rules, &source.text) {
+            (Some(rules), _) => rules.text(),
+            (None, Some(text)) => Rc::from(&**text),
+            // The document has no text of a file that it must not read: its media queries do not change.
+            (None, None) => return (file, None),
+        };
+        let edited = (rules, edit.media.clone().unwrap_or_else(|| media.to_string()));
+        let base = source.base.clone();
+        let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_ref() == Some(&edited)) {
             Some(s) => s.slot,
             None => {
                 let slot = self.new_slot(None);
-                self.install_sheet(slot, &rules, &base, media_list(media), 0, &ImportLayers::default());
+                self.install_sheet(slot, &edited.0, &base, media_list(&edited.1), 0, &ImportLayers::default());
                 slot
             }
         };
-        (slot, Some(rules))
+        (slot, Some(edited))
     }
 
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
@@ -2116,7 +2187,12 @@ impl Core {
         self.refresh_base(dom);
         self.title.clear();
         let old = std::mem::take(&mut self.doc_sheets);
-        let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string();
+        let mut reparsed = false;
+        self.edited_imports = false;
+        let media_of = |n: NodeId| match crate::dom::style_edit(dom, n).and_then(|e| e.media.as_ref()).filter(|_| !dom.is_html(n, "link")) {
+            Some(media) => media.clone(),
+            None => dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string(),
+        };
         let mut has_title = false;
         self.schemes = schemes_of(dom, &nodes);
         for &n in &nodes {
@@ -2134,7 +2210,11 @@ impl Core {
                     None
                 };
                 let is_link = link.is_some();
-                let key = link.as_ref().map_or_else(|| style_key(dom, n, &media), |l| l.key.clone());
+                let mut key = link.as_ref().map_or_else(|| style_key(dom, n, &media), |l| l.key.clone());
+                if scope.is_some() && !is_link && crate::dom::style_edit(dom, n).is_some_and(|e| !e.imports.is_empty()) {
+                    // The sheet belongs to this element only: a script changed a sheet that it imports.
+                    key.push_str(&format!("\0{n:?}"));
+                }
                 // A `style` element in a shadow tree with the text of another one has the sheet of that one:
                 // each instance of a component has the same text.
                 let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && !is_link));
@@ -2158,6 +2238,14 @@ impl Core {
                 };
                 let file = is_link.then_some(slot);
                 let (slot, edited) = if is_link { self.edited_slot(dom, n, slot, &media, &old) } else { (slot, None) };
+                let edit = match file.and_then(|f| self.slots[f].file.as_ref()) {
+                    Some(file) => crate::dom::sheet_edit(dom, n, &file.id.to_string()),
+                    None => crate::dom::style_edit(dom, n).filter(|_| !is_link),
+                };
+                if let Some(edit) = edit.filter(|e| !e.imports.is_empty()) {
+                    self.edited_imports = true;
+                    reparsed |= self.edit_imports(slot, &edit.imports);
+                }
                 let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
                 self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
             } else if dom.is_html(n, "img") {
@@ -2212,7 +2300,7 @@ impl Core {
         if of_document(&old) != of_document(&self.doc_sheets) {
             self.style_dirty = true;
         }
-        self.free_unused_slots(&old);
+        self.free_unused_slots(&old, reparsed);
     }
 
     /// Makes the rule sets of the shadow trees current. Returns the hosts of the shadow trees whose rules changed.
@@ -2349,7 +2437,34 @@ impl Core {
     /// The range of the scroll offset that an element has as a scroll container. An element whose content
     /// does not overflow has an empty range.
     pub(crate) fn scroll_area(&self, n: NodeId) -> crate::paint::build::ScrollRange {
-        self.scroll_areas.get(&n).copied().unwrap_or_default()
+        self.text_ranges.get(&n).or_else(|| self.scroll_areas.get(&n)).copied().unwrap_or_default()
+    }
+
+    /// Makes the range of the scroll offset of a text control current for a script, and puts the offset into it. A new
+    /// value gives no layout and no paint before the next frame. The text of a composition does not count here. Returns the
+    /// steps of the work.
+    pub(crate) fn measure_text(&mut self, dom: &mut Dom, n: NodeId) -> u64 {
+        use crate::input::text::{control_range, TextLayout, TextSource};
+        let Some(kind) = crate::input::text_control_kind(dom, n) else { return 0 };
+        let Some(style) = dom.style(n).cloned() else { return 0 };
+        let Some(b) = self.boxes(dom).and_then(|b| b.of(n).first().copied()) else { return 0 };
+        let content = b.rect.inset(&b.border).inset(&b.padding);
+        let value = dom.control_value(n);
+        let placeholder = dom.attr(n, "placeholder").filter(|_| value.is_empty());
+        let own = placeholder.and_then(|_| dom.pseudo_style(n, crate::dom::Pseudo::Placeholder).cloned());
+        let source = TextSource {
+            value: placeholder.unwrap_or(&value),
+            mask: kind == crate::input::TextInputKind::Password && placeholder.is_none(),
+            multiline: kind == crate::input::TextInputKind::Multiline,
+            preedit: None,
+        };
+        let steps = source.value.len() as u64 / crate::js::BYTES_PER_STEP;
+        let layout = TextLayout::new(self.hosts.text.get_mut().as_mut(), own.as_ref().unwrap_or(&style), &source, content.width, content.height);
+        let range = control_range(&layout, &style, &content, &b.padding);
+        self.text_ranges.insert(n, range);
+        let to = range.clamp(dom.scroll_offset(n));
+        self.scroll_node(dom, n, to);
+        steps
     }
 
     /// The elements whose content overflows.
@@ -2360,8 +2475,8 @@ impl Core {
     /// Puts the scroll offset of each scroll container into its range. The range changes with the layout.
     fn limit_scrolls(&mut self, dom: &mut Dom) {
         let mut moved = Vec::new();
-        for (n, range) in &self.scroll_areas {
-            let old = dom.scroll_offset(*n);
+        for n in self.scroll_areas.keys() {
+            let (old, range) = (dom.scroll_offset(*n), self.scroll_area(*n));
             if old != Point::default() && range.clamp(old) != old {
                 moved.push((*n, range.clamp(old)));
             }
@@ -2477,6 +2592,7 @@ impl Core {
             if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
             }
+            self.highlights_changed(!dom.document_data().highlights.list.is_empty());
         }
         self.load_style_images(dom, &styled);
         let mut laid_out = self.layout_pass(dom, &rules, foreign);
@@ -2498,6 +2614,7 @@ impl Core {
             if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
             }
+            self.highlights_changed(!dom.document_data().highlights.list.is_empty());
             self.load_style_images(dom, &styled);
             laid_out |= self.layout_pass(dom, &rules, foreign);
         }
@@ -2512,6 +2629,8 @@ impl Core {
 
     /// Makes the fragment tree for the styles of now. Returns false if it is current.
     fn layout_pass(&mut self, dom: &mut Dom, rules: &RuleSet, foreign: bool) -> bool {
+        // A scroll can take away the room of a position option.
+        self.layout_dirty |= self.has_anchors() && self.move_boxes(dom).1;
         let laid_out = self.layout_dirty;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
         for _ in 0..3 {
@@ -2526,7 +2645,14 @@ impl Core {
             let size = Size::new(self.viewport.width, self.viewport.height);
             let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
-            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction));
+            let dom_now: &Dom = dom;
+            let anchors = crate::layout::anchor::AnchorInput {
+                scroll: self.scroll,
+                scroll_of: &|n| dom_now.scroll_offset(n),
+                states: &self.anchors,
+                sources: if crate::css::math::has_anchor_functions() { dom.document_data().top.sources() } else { Vec::new() },
+            };
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction, &anchors));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
             let derived = boxes.map(|b| b.derived);
             let (bytes, over) = crate::layout::meter::end();
@@ -2544,6 +2670,8 @@ impl Core {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
                 self.has_sticky = crate::layout::sticky::any(f);
+                let states = crate::layout::anchor::states(f);
+                self.new_anchors = Some(states).filter(|s| !s.is_empty() || !self.anchors.is_empty());
             }
             self.load_used_fonts(dom);
         }
@@ -2585,6 +2713,7 @@ impl Core {
                 (Some(old), Some(new))
                     if !c.pseudo
                         && old.same_layout(&new)
+                        && (!self.has_anchors() || old.same_transforms(&new))
                         && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
                 {
                     c.pseudo_paint.push((old, new));
@@ -2656,6 +2785,7 @@ impl Core {
         self.fragment = None;
         self.derived = Vec::new();
         self.layout_charge = None;
+        self.highlights = None;
         self.boxes.take();
     }
 
@@ -2704,12 +2834,26 @@ impl Core {
     /// Makes the offsets of the boxes with `position: sticky` current for the scroll offsets of now.
     /// Returns the sum of the sticky offsets that move each node. Paint and each read of a box position call it.
     pub(crate) fn update_sticky(&self, dom: &Dom) -> HashMap<NodeId, Point> {
+        self.move_boxes(dom).0
+    }
+
+    fn has_anchors(&self) -> bool {
+        self.new_anchors.is_some() || !self.anchors.is_empty()
+    }
+
+    /// The style of the position option of an element.
+    pub(crate) fn option_style(&self, n: NodeId) -> Option<Rc<crate::style::ComputedStyle>> {
+        self.new_anchors.as_ref().unwrap_or(&self.anchors).get(&n)?.style.clone()
+    }
+
+    /// `layout::sticky::update` for the fragments of now.
+    fn move_boxes(&self, dom: &Dom) -> (HashMap<NodeId, Point>, bool) {
         match self.current_fragment(dom) {
             Some(f) if self.has_sticky => {
                 let size = Size::new(self.viewport.width, self.viewport.height);
-                crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n))
+                crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n), self.new_anchors.is_some())
             }
-            _ => HashMap::new(),
+            _ => Default::default(),
         }
     }
 
@@ -2725,6 +2869,59 @@ impl Core {
     /// nodes that the GC collected.
     pub(crate) fn current_fragment(&self, dom: &Dom) -> Option<&Fragment> {
         self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
+    }
+
+    /// The style of a pseudo-element for a script: the style of its slot, or the style that it has without a box.
+    pub(crate) fn pseudo_style(&mut self, dom: &Dom, node: NodeId, pseudo: Option<crate::dom::Pseudo>) -> Option<Rc<crate::style::ComputedStyle>> {
+        // The slot of `::first-line` has the style that the content inherits.
+        if let Some(style) = pseudo.filter(|p| *p != crate::dom::Pseudo::FirstLine).and_then(|p| dom.pseudo_style(node, p)) {
+            return Some(style.clone());
+        }
+        let rules = self.rules.clone()?;
+        rules.pseudo_style(dom, &self.scope_rules, &mut self.containers, node, pseudo).map(Rc::new)
+    }
+
+    /// The style of `::highlight(name)` for a script. Without a rule, it has the inherited values of the element.
+    pub(crate) fn highlight_style(&mut self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::style::ComputedStyle>> {
+        let rules = self.rules.clone()?;
+        let own = rules.highlight(dom, &self.scope_rules, &mut self.containers, node, name, &mut crate::highlight::Known { work: usize::MAX, ..Default::default() });
+        own.map(|h| h.style.clone()).or_else(|| self.pseudo_style(dom, node, None))
+    }
+
+    /// The highlighted parts of the text are old. `paint`: they can show.
+    pub(crate) fn highlights_changed(&mut self, paint: bool) {
+        self.highlights = None;
+        self.paint_dirty |= paint;
+    }
+
+    /// Makes the highlighted parts of the text current, for the paint.
+    fn show_highlights(&mut self, dom: &Dom) {
+        let all = &dom.document_data().highlights;
+        if all.list.is_empty() || self.highlights.is_some() {
+            return;
+        }
+        let Some(rules) = self.rules.clone().filter(|r| r.has_highlight(&self.scope_rules)) else { return };
+        let Some(map) = self.current_fragment(dom).map(|root| crate::editing::geom::Map::build(dom, root, self.scroll)) else { return };
+        let (scopes, containers) = (&self.scope_rules, &mut self.containers);
+        let mut known: HashMap<usize, crate::highlight::Known> = HashMap::new();
+        let shown = crate::highlight::show(dom, &map, self.hosts.text.get_mut().as_mut(), all, &mut |at, element, work| {
+            let known = known.entry(at).or_default();
+            known.work = *work;
+            let style = rules.highlight(dom, scopes, containers, element, &all.list[at].name, known);
+            *work = known.work;
+            style
+        });
+        let charge = crate::budget::Charge::force(&self.layout_held, shown.bytes, crate::frames::foreign_core(dom, self));
+        self.highlights = Some((shown, charge));
+    }
+
+    /// The highlights at a point of the viewport (`highlight::at_point`). `roots` has the trees whose text counts.
+    pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> Vec<(usize, Vec<usize>)> {
+        self.update_sticky(dom);
+        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        let map = crate::editing::geom::Map::build(dom, root, self.scroll);
+        let in_roots = |n: NodeId| roots.contains(&dom.root_of(n));
+        crate::highlight::at_point(dom, &map, self.hosts.text.get_mut().as_mut(), &dom.document_data().highlights, (x, y), &in_roots)
     }
 
     /// The fragments of the elements and of the text nodes, for the current layout.
@@ -2768,9 +2965,11 @@ impl Core {
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
+            ranges: &self.text_ranges,
             frames: &HashMap::new(),
             scrollbars,
             selection: &Default::default(),
+            highlights: None,
         };
         Some(f(root, &input))
     }
@@ -2831,7 +3030,7 @@ impl Core {
             let backdrop = path.last().filter(|f| f.as_box().is_some_and(|b| b.role == "backdrop"));
             let element = backdrop.and_then(|f| root.children.iter().skip_while(|c| !std::ptr::eq(*c, *f)).nth(1)?.as_box()?.node);
             let mut hits: Vec<Hit> =
-                path.iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect();
+                path.iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::range_of(f, input) }).collect();
             if let Some(h) = hits.last_mut().filter(|_| element.is_some()) {
                 h.node = element;
             }
@@ -3151,6 +3350,7 @@ impl Page {
             slots: Vec::new(),
             free_slots: Vec::new(),
             file_count: 0,
+            edited_imports: false,
             doc_sheets: Vec::new(),
             loads: HashMap::new(),
             outbox: Vec::new(),
@@ -3180,9 +3380,12 @@ impl Page {
             list: DisplayList::default(),
             content: Size::default(),
             has_sticky: false,
+            anchors: Default::default(),
+            new_anchors: None,
             scroll: Point::default(),
             scroll_range: Default::default(),
             scroll_areas: HashMap::new(),
+            text_ranges: HashMap::new(),
             style_dirty: false,
             layout_dirty: false,
             paint_dirty: false,
@@ -3223,6 +3426,8 @@ impl Page {
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
             history_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_HISTORY_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
+            highlights: None,
+            highlight_edits: 0,
             layout_retry: false,
             layout_ends: Vec::new(),
             blob_collect_over: (crate::budget::DEFAULT_BLOB_BYTES / 2, crate::budget::DEFAULT_BLOB_BYTES / 4),
@@ -4899,6 +5104,9 @@ impl Page {
         self.c.layout_retry = true;
         self.c.update_layout(&mut self.dom);
         self.c.layout_retry = false;
+        if let Some(anchors) = self.c.new_anchors.take() {
+            self.c.anchors = anchors;
+        }
         self.flush_requests();
         if old_title != self.c.title {
             self.events.push(PageEvent::TitleChanged { title: self.c.title.clone() });
@@ -4921,6 +5129,7 @@ impl Page {
         self.c.update_sticky(&self.dom);
         self.c.control_items = self.paint_controls();
         let selection = self.paint_selection();
+        self.c.show_highlights(&self.dom);
         let frames = self.child_lists();
         let top = self.frame == 0;
         // The items of this document are in the list of this frame, in the copy that the frame of the parent
@@ -4974,9 +5183,11 @@ impl Page {
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
+                    ranges: &core.text_ranges,
                     frames: &frames,
                     scrollbars: core.scrollbars,
                     selection: &selection,
+                    highlights: core.highlights.as_ref().map(|h| &h.0),
                 };
                 match build_within(f, &input, room) {
                     Some((mut list, bytes)) => {
@@ -5375,8 +5586,8 @@ impl Page {
     /// Scrolls the deepest scroll container at the point that can move in the direction, or the viewport.
     /// Returns false if nothing scrolled.
     pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
-        // The open list of a `select` and the text of a text control scroll first.
-        if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
+        // The open list of a `select` scrolls first.
+        if self.popup_wheel(x, y, dy) {
             return true;
         }
         let (mut dx, mut dy) = (dx, dy);

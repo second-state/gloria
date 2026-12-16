@@ -86,12 +86,12 @@ fn lines_balance_between_the_columns() {
     assert_eq!(h.rect("m"), r(0.0, 0.0, 400.0, 60.0));
     let lines = dump_lines(&h, "line ");
     assert_eq!(lines[2..], ["line 0,40 200x20", "line 200,0 200x20", "line 200,20 200x20"]);
-    // Seven lines in three columns: 3, 3, 1.
+    // Seven lines in three columns: 3, 2, 2, because `widows` is 2.
     let words = "aaaaaaaaaaaa ".repeat(7);
     let h = page(&format!("<p id=m style='columns:3;column-gap:5px;margin:0'>{words}</p>"));
     assert_eq!(h.rect("m").height, 60.0);
     assert_eq!(dump_lines(&h, "line ").len(), 7);
-    assert_eq!(dump_lines(&h, "line 270,").len(), 1);
+    assert_eq!(dump_lines(&h, "line 270,").len(), 2);
 }
 
 #[test]
@@ -410,7 +410,33 @@ fn the_properties_parse_and_have_computed_values() {
                      CSS.supports('break-inside', 'avoid'), CSS.supports('break-before', 'column'), CSS.supports('break-before', 'page'), CSS.supports('break-after', 'avoid'),
                      CSS.supports('columns', '2 3'), CSS.supports('-webkit-columns', '2'), CSS.supports('-moz-column-count', '2')]"
         ),
-        "[true,true,false,false,false,true,true,true,true,true,false,false,false,true,true]"
+        "[true,true,false,false,false,true,true,true,true,true,false,true,false,true,true]"
+    );
+}
+
+/// The breaks themselves are in `crates/gloria-ref/tests/chrome/breaks.html`.
+#[test]
+fn the_properties_of_the_breaks_have_computed_values() {
+    let mut h = page("<div style='orphans:3;widows:5'><p id=m></p></div><p id=n></p>");
+    let get = "const cs = (id, p) => getComputedStyle(document.getElementById(id))[p];";
+    assert_eq!(eval(&mut h, &format!("{get} return [cs('m','orphans'), cs('m','widows'), cs('n','orphans'), cs('n','widows')]")), r#"["3","5","2","2"]"#);
+    let sets = "const set = (p, v) => { n.style.cssText = ''; n.style.setProperty(p, v); return cs('n', p.replace('page-break', 'break')); };";
+    assert_eq!(
+        eval(&mut h, &format!("{get} {sets} return [set('orphans','0'), set('orphans','-1'), set('orphans','2.5'), set('widows','auto'), set('widows','calc(0)'), set('widows','7')]")),
+        r#"["2","2","2","2","1","7"]"#
+    );
+    assert_eq!(
+        eval(&mut h, &format!("{get} {sets} return ['avoid','avoid-column','avoid-page','column','page','left','recto'].map(v => set('break-before', v))")),
+        r#"["avoid","avoid-column","avoid-page","column","page","left","recto"]"#
+    );
+    assert_eq!(
+        eval(&mut h, &format!("{get} {sets} return ['always','avoid','left','column'].map(v => set('page-break-after', v))")),
+        r#"["page","avoid","left","auto"]"#
+    );
+    assert_eq!(eval(&mut h, &format!("{get} {sets} return ['avoid','avoid-column','avoid-page'].map(v => set('break-inside', v))")), r#"["avoid","avoid-column","avoid-page"]"#);
+    assert_eq!(
+        eval(&mut h, "return ['orphans: 2', 'widows: 1', 'widows: 0', 'break-before: avoid', 'break-before: avoid-column', 'break-before: avoid-page', 'break-inside: avoid-page', 'page-break-after: always'].map(v => CSS.supports(v))"),
+        "[true,true,false,true,true,false,false,false]"
     );
 }
 

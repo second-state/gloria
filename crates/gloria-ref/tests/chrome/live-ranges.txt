@@ -1,0 +1,44 @@
+ins before q,2,q,4
+   BODY,4,BODY,4
+ins at q,1,q,4
+   BODY,4,BODY,4
+remove in q,1,q,2
+   BODY,4,BODY,4
+data= t:zzzz,0,t:yy,0
+   BODY,4,BODY,4
+replaceData t:zzab,3,t:f,1
+   BODY,4,BODY,4
+appendData t:abzz,2,t:efzz,2
+   BODY,4,BODY,4
+split t:b,1,q,2
+   BODY,4,BODY,4
+split2 t:a,1,q,2
+   BODY,4,BODY,4
+normalize t:ab,2,q,1
+   BODY,4,BODY,4
+normalize2 t:ab,1,t:ab,1
+   BODY,4,BODY,4
+textContent q,0,q,0
+   BODY,4,BODY,4
+innerHTML B,0,q,4
+   BODY,4,BODY,4
+insertNode t:a,1,t:ef,1
+   BODY,4,BODY,4
+insertNode2 t:a,1,q,2
+   BODY,4,BODY,4
+insertNode3 q,1,q,2
+   BODY,4,BODY,4
+extract q,1,q,1
+   BODY,4,BODY,4
+delete q,1,q,1
+   BODY,4,BODY,4
+surround q,1,q,2
+   BODY,4,BODY,4
+move q,1,q,3
+   BODY,4,BODY,4
+replaceWith q,1,q,5
+   BODY,4,BODY,4
+backward,true,3,2,2,3
+backward,0,2,2,0
+sel t:new,0,t:ef,2
+   BODY,4,BODY,4

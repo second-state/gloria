@@ -112,7 +112,7 @@ impl PartSearch {
 pub(crate) fn find_parts<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32, of: Option<Option<NodeId>>) -> Option<Parts> {
     let mut state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
     state.parts = Some(PartSearch { of, found: None });
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
     b.hit?.parts?.found
 }
@@ -125,6 +125,9 @@ impl Builder<'_> {
         let viewport = b.role == "viewport";
         // Most boxes end here: a box that does not clip its content has no parts.
         if b.inline || !(viewport || (b.style.scrolls() && b.style.visibility == Visibility::Visible)) {
+            return;
+        }
+        if self.late_parts.contains(&(f as *const Fragment)) {
             return;
         }
         // The user does not operate the parts of an inert box. The viewport scrolls under a modal dialog.
@@ -224,7 +227,11 @@ impl Builder<'_> {
             let view = self.input.viewport;
             (Rect::new(0.0, 0.0, view.width, view.height), viewport_range(f, view))
         } else {
-            let Some(range) = scroll_range(f) else { return none };
+            let Some(range) = range_of(f, self.input) else { return none };
+            // The text of an `input` has no scroll bar, as in Chrome.
+            if b.node.is_some_and(|n| dom.is_html(n, "input")) {
+                return none;
+            }
             // The viewport shows the `overflow` of the root element, or of `body` if the root has `visible`.
             let root = dom.root_element();
             let root_visible = root.and_then(|r| dom.style(r)).is_some_and(|s| !s.clips_overflow());

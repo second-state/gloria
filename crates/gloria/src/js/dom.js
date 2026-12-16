@@ -9,7 +9,7 @@
   const win = globalThis;
   const doc = win.document;
   const Event = win.Event;
-  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, trimAscii } = S;
+  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, textOf, setTextOf, listLength, listItem, listArray, tree, trimAscii } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
@@ -297,7 +297,7 @@
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       return d.substring(offset, offset + count);
     },
-    appendData(text) { node(this); text = str(text); setDataOf(this, dataOf(this) + text); },
+    appendData(text) { P('CharacterData').replaceData.call(this, dataOf(node(this)).length, 0, text); },
     insertData(offset, text) { P('CharacterData').replaceData.call(this, offset, 0, text); },
     deleteData(offset, count) { P('CharacterData').replaceData.call(this, offset, count, ''); },
     replaceData(offset, count, text) {
@@ -307,7 +307,7 @@
       text = str(text);
       const d = dataOf(this);
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
-      setDataOf(this, d.substring(0, offset) + text + d.substring(offset + count));
+      $.editData(this, d.substring(0, offset) + text + d.substring(offset + count), offset, count);
     },
   });
   mix(P('Text'), {
@@ -324,8 +324,11 @@
       const d = dataOf(this);
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       const rest = doc.createTextNode(d.substring(offset));
-      setDataOf(this, d.substring(0, offset));
-      if (parentOf(this)) $.insert(parentOf(this), rest, nextOf(this));
+      if (parentOf(this)) {
+        $.insert(parentOf(this), rest, nextOf(this));
+        $.splitRanges(this, offset, rest);
+      }
+      $.editData(this, d.substring(0, offset), offset, d.length - offset);
       return rest;
     },
   });
@@ -355,7 +358,7 @@
     mix(P(name), iterable);
     Object.defineProperty(P(name), Symbol.iterator, { value: P(name).values, writable: true, configurable: true });
   }
-  for (const name of ['HTMLCollection', 'NamedNodeMap', 'CSSStyleDeclaration']) {
+  for (const name of ['HTMLCollection', 'NamedNodeMap', 'CSSStyleDeclaration', 'CSSRuleList']) {
     Object.defineProperty(P(name), Symbol.iterator, { value: iterable.values, writable: true, configurable: true });
   }
 
@@ -1642,13 +1645,11 @@
   expose('alert', (message = '') => { $.dialog('alert', str(message), ''); });
   expose('confirm', (message = '') => $.dialog('confirm', str(message), ''));
   expose('prompt', (message = '', value = '') => { message = str(message); return $.dialog('prompt', message, str(value)); });
-  // The pseudo-elements whose style a script can read. Each other value of `pseudoElt` gives the style of the element.
-  const computedKinds = { __proto__: null, '::before': 'computed::before', ':before': 'computed::before', '::after': 'computed::after', ':after': 'computed::after', '::marker': 'computed::marker', '::backdrop': 'computed::backdrop', '::file-selector-button': 'computed::file' };
   expose('getComputedStyle', (el, pseudoElt) => {
     if (!isNode(el) || $.kind(el) !== 1) throw new TypeError('The argument is not an Element');
-    let kind = 'computed';
-    if (pseudoElt !== undefined && pseudoElt !== null) kind = computedKinds[asciiLower(str(pseudoElt))] ?? 'computed';
-    return $.collection(el, kind);
+    // A value without `:` gives the style of the element (CSSOM, section 7.2).
+    const pseudo = pseudoElt === undefined || pseudoElt === null ? '' : str(pseudoElt);
+    return $.collection(el, 'computed', pseudo);
   });
 
   const mediaF = { media: '', matches: false };

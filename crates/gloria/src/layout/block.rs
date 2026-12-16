@@ -3,6 +3,7 @@
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use super::tree::{BoxKind, Control, Fieldset, LayoutBox, Marker};
+use super::trim::Trim;
 use super::{inline, BoxHeight, Cb, Dims, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
@@ -44,8 +45,13 @@ pub struct Flow {
     pub last_baseline: Option<f32>,
     /// The width of the widest line (inline content only).
     pub max_line_width: f32,
+    /// A child without a size has clearance: its place does not change with the margin of the box, so the margins
+    /// of the box do not collapse through it.
+    pub cleared: bool,
     /// `line-clamp` gave the height (`super::clamp`): the floats do not make the box higher.
     pub clamped: bool,
+    /// The last line has the trim of `text-box-trim`.
+    pub trims_end: bool,
 }
 
 /// A block-level box after layout, at its position in the content box of its container.
@@ -71,6 +77,21 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
         || s.column_span == ColumnSpan::All
         || crate::css::container::contains(s)
         || s.clamp().is_some()
+}
+
+/// The side of a float as a bit: 1 is the left side, and 2 is the right side.
+pub(super) fn side_bit(side: Float) -> u8 {
+    if side == Float::Right { 2 } else { 1 }
+}
+
+/// The sides that `clear` names, as bits.
+fn clear_bits(clear: Clear) -> u8 {
+    match clear {
+        Clear::None => 0,
+        Clear::Left => 1,
+        Clear::Right => 2,
+        Clear::Both => 3,
+    }
 }
 
 impl<'a> LayoutCx<'a> {
@@ -110,6 +131,18 @@ impl<'a> LayoutCx<'a> {
         v
     }
 
+    /// True if a child of `b` has `clear` and comes after a float of `b` on that side.
+    fn clears_own_float(b: &LayoutBox) -> bool {
+        let mut sides = 0;
+        b.children.iter().any(|c| {
+            if c.is_floating() {
+                sides |= side_bit(c.style.float);
+                return false;
+            }
+            !c.is_out_of_flow() && sides & clear_bits(c.style.clear) != 0
+        })
+    }
+
     fn find_collapses_through(&self, b: &LayoutBox, cb_width: f32) -> bool {
         if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
             return false;
@@ -128,6 +161,9 @@ impl<'a> LayoutCx<'a> {
         if !zero(s.height) || !zero(s.min_height) || s.aspect_ratio.ratio.is_some() || self.contained(b).1.is_some_and(|h| h > 0.0) {
             return false;
         }
+        if Self::clears_own_float(b) {
+            return false;
+        }
         b.children.iter().all(|c| match &c.kind {
             BoxKind::Text(t) => {
                 !c.style.keeps_spaces()
@@ -141,17 +177,18 @@ impl<'a> LayoutCx<'a> {
 
     /// The margins that collapse with the top margin of the box: its own, the ones of its first children,
     /// and its bottom margin if the margins collapse through the box.
-    pub fn top_margin_chain(&self, b: &LayoutBox, cb_width: f32) -> Margin {
-        let key = (b as *const LayoutBox, cb_width.to_bits());
+    /// `sides` has the sides on which the formatting context has a float before the box (`FloatCtx::sides`).
+    pub fn top_margin_chain(&self, b: &LayoutBox, cb_width: f32, sides: u8) -> Margin {
+        let key = (b as *const LayoutBox, cb_width.to_bits(), sides);
         if let Some(m) = self.top_margins.borrow().get(&key) {
             return *m;
         }
-        let m = self.find_top_margin_chain(b, cb_width);
+        let m = self.find_top_margin_chain(b, cb_width, sides);
         self.top_margins.borrow_mut().insert(key, m);
         m
     }
 
-    fn find_top_margin_chain(&self, b: &LayoutBox, cb_width: f32) -> Margin {
+    fn find_top_margin_chain(&self, b: &LayoutBox, cb_width: f32, sides: u8) -> Margin {
         let dims = self.dims(&b.style, cb_width);
         let mut m = Margin::of(dims.margin.top);
         if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
@@ -160,7 +197,7 @@ impl<'a> LayoutCx<'a> {
         if self.collapses_through(b, cb_width) {
             for c in &b.children {
                 if !c.is_inline_level() && !c.is_out_of_flow() && !c.is_floating() {
-                    m.merge(self.top_margin_chain(c, cb_width));
+                    m.merge(self.top_margin_chain(c, cb_width, sides));
                 }
             }
             m.merge(Margin::of(dims.margin.bottom));
@@ -169,14 +206,18 @@ impl<'a> LayoutCx<'a> {
         if dims.border.top != 0.0 || dims.padding.top != 0.0 || b.has_inline_children() {
             return m;
         }
+        let mut sides = sides;
         for c in &b.children {
+            if c.is_floating() {
+                sides |= side_bit(c.style.float);
+            }
             if c.is_out_of_flow() || c.is_floating() || matches!(c.kind, BoxKind::Marker(_)) {
                 continue;
             }
-            if c.style.clear != Clear::None {
+            if sides & clear_bits(c.style.clear) != 0 {
                 break;
             }
-            m.merge(self.top_margin_chain(c, cb_width));
+            m.merge(self.top_margin_chain(c, cb_width, sides));
             if !self.collapses_through(c, cb_width) {
                 break;
             }
@@ -201,11 +242,19 @@ impl<'a> LayoutCx<'a> {
             return inline::layout_inline(self, b, content_w, cb_height, floats, origin);
         }
         let cb = Cb { width: content_w, height: cb_height };
-        let mut flow = Flow::default();
+        let trim = self.trim_of(b);
+        let outer_trim = self.trim;
+        // The first and the last child in normal flow.
+        let in_flow = |c: &LayoutBox| !matches!(c.kind, BoxKind::Marker(_)) && !c.is_out_of_flow() && !c.is_floating();
+        let mut first = trim.start;
+        let last = if trim.end { b.children.iter().rposition(in_flow) } else { None };
+        let mut flow = Flow { trims_end: trim.end, ..Flow::default() };
         let mut y = 0.0f32;
         let mut pending = Margin::default();
         let mut at_top = collapse_top;
-        for c in &b.children {
+        // The floats of this box before the child.
+        let mut own_floats = 0;
+        for (i, c) in b.children.iter().enumerate() {
             if matches!(c.kind, BoxKind::Marker(_)) {
                 continue;
             }
@@ -218,27 +267,62 @@ impl<'a> LayoutCx<'a> {
                 let fy = if at_top { y } else { y + pending.value() };
                 let frag = self.layout_float(c, cb, floats, origin, fy);
                 flow.fragments.push(frag);
+                own_floats |= side_bit(c.style.float);
                 continue;
             }
-            let top = self.top_margin_chain(c, content_w);
+            let mut top = self.top_margin_chain(c, content_w, 0);
             let mut total = pending;
             total.merge(top);
+            if floats.sides() != 0 && y + total.value() < floats.bottom() - origin.y {
+                // A float before the box can give clearance to a first child: the margin of that child is not here.
+                top = self.top_margin_chain(c, content_w, floats.sides());
+                total = pending;
+                total.merge(top);
+            }
             let mut cy = if at_top { 0.0 } else { y + total.value() };
-            if c.style.clear != Clear::None {
-                let clear_y = floats.clear_y(c.style.clear) - origin.y;
-                if clear_y > cy {
-                    cy = clear_y;
-                    at_top = false;
+            let clears = clear_bits(c.style.clear);
+            let mut cleared = false;
+            if clears & floats.sides() != 0 && !(at_top && clears & own_floats == 0 && floats.bottom() <= origin.y) {
+                // The margin of a first child is not in the top margin of its parent (`top_margin_chain`). A float
+                // of the same parent moves with the parent, so the child always goes below it.
+                if at_top && clears & own_floats == 0 {
+                    cy = total.value();
                 }
+                let clear_y = floats.clear_y(c.style.clear) - origin.y;
+                let before = if self.collapses_through(c, content_w) {
+                    // The bottom margin of a box without a size is not above the place that the clearance compares.
+                    let mut m = pending;
+                    m.merge(Margin::of(self.dims(&c.style, content_w).margin.top));
+                    if at_top { cy } else { y + m.value() }
+                } else {
+                    cy
+                };
+                if clear_y > before {
+                    cy = clear_y;
+                    cleared = true;
+                }
+                at_top = false;
+            }
+            if trim.any() {
+                self.trim_child(c, Trim { start: std::mem::take(&mut first), end: last == Some(i) }, content_w);
             }
             let placed = self.layout_block_level(c, cb, floats, origin, cy, Some(&b.style));
+            self.trim = outer_trim;
             let frag = placed.fragment;
             if placed.through {
                 pending = total;
+                if cleared {
+                    // The clearance is above the top margin of the child (CSS 2.2, section 9.5.2).
+                    let margin = self.dims(&c.style, content_w).margin.top;
+                    y = cy - margin;
+                    pending = top;
+                    flow.cleared = true;
+                }
                 flow.fragments.push(frag);
                 continue;
             }
             at_top = false;
+            flow.cleared = false;
             if let Some(bf) = frag.as_box() {
                 // A box that clips its content has no baseline for its parent.
                 if !bf.style.scrolls() {
@@ -260,7 +344,9 @@ impl<'a> LayoutCx<'a> {
             // No child has a size: the margins of the children are part of the top margin of the container.
             pending = Margin::default();
         }
-        if collapse_bottom {
+        // The margins of a child with clearance do not collapse with the bottom margin of the container
+        // (CSS 2.2, section 8.3.1).
+        if collapse_bottom && !flow.cleared {
             flow.bottom_margin = pending;
             flow.height = y;
         } else {
@@ -333,13 +419,15 @@ impl<'a> LayoutCx<'a> {
                 && (style.width == Size::Stretch || (style.width.is_auto() && c.control.is_none()));
             let needed = if fills {
                 let (min, _) = self.intrinsic(c);
-                min.min(content_w) + dims.bp_h() + dims.margin.horizontal()
+                self.clamp_width(c, min.min(content_w), cb.width, &dims) + dims.bp_h()
             } else {
-                content_w + dims.bp_h() + dims.margin.horizontal()
+                content_w + dims.bp_h()
             };
-            let (l, r, ny) = floats.fit(origin.y + cy, needed, 1.0, origin.x, origin.x + cb.width);
+            // The border box goes next to the margin boxes of the floats. Its own margins can be below the floats.
+            let (ml, mr) = (dims.margin.left, dims.margin.right);
+            let (l, r, ny) = floats.fit(origin.y + cy, needed, 1.0, origin.x + ml, origin.x + cb.width - mr);
             cy = ny - origin.y;
-            band = (l - origin.x, r - origin.x);
+            band = (l - origin.x - ml, r - origin.x + mr);
             if fills || matches!(c.kind, BoxKind::Table) {
                 content_w = self.flow_width(c, cb, band.1 - band.0, &dims);
             }
@@ -392,7 +480,7 @@ impl<'a> LayoutCx<'a> {
             if collapse_bottom && content_h <= self.contained(c).1.unwrap_or(flow.height) {
                 bottom_margin.merge(flow.bottom_margin);
             }
-            through = self.collapses_through(c, cb.width);
+            through = !flow.cleared && self.collapses_through(c, cb.width);
             let mut frag = self.finish_block(c, flow, GSize::new(content_w, content_h), &dims, mark);
             if let Some(fixed) = self.abs_container(c) {
                 let pb = frag.padding_box();

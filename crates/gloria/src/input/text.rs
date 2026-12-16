@@ -11,8 +11,9 @@ use crate::font::font_of;
 use crate::host::{FontId, TextHost};
 use crate::layout::linebreak::{plain_breaks, Tailor};
 use crate::linebreak::Break;
+use crate::paint::build::ScrollRange;
 use crate::paint::{BorderStyle, DisplayItem, Gradient, GradientShape};
-use crate::style::{ComputedStyle, Direction, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
+use crate::style::{ComputedStyle, Direction, OverflowWrap, TextAlign, TextWrapMode, UnicodeBidi, WordBreak};
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
@@ -190,7 +191,7 @@ impl TextLayout {
         if source.multiline {
             let how = Wrap {
                 tailor: Tailor::new(style, false),
-                width,
+                width: if style.text_wrap_mode == TextWrapMode::Nowrap { f32::INFINITY } else { width },
                 anywhere: style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord,
             };
             let mut start = 0;
@@ -222,9 +223,11 @@ impl TextLayout {
             let soft = display[line.end..].chars().next().is_some_and(|c| c != '\n');
             let kept = if soft { 0.0 } else { hang.min((width - content).max(0.0)) };
             let line_width = content + kept;
-            let free = (width - line_width).max(0.0);
+            // In a control from right to left, a line that is wider than the box overflows at the left side.
+            let free = (width - line_width).max(if base == Some(1) { f32::NEG_INFINITY } else { 0.0 });
             let start = if level % 2 == 1 { free } else { 0.0 };
             let shift = match style.text_align {
+                _ if free < 0.0 => free,
                 TextAlign::Left => 0.0,
                 TextAlign::Right => free,
                 TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
@@ -238,7 +241,7 @@ impl TextLayout {
             }
             if tail < line.end {
                 // The spaces take the room up to the end of the line, and no more.
-                let shown = hang.min(if rtl { text_x } else { (width - text_x - content).max(0.0) });
+                let shown = hang.min(if rtl { text_x.max(0.0) } else { (width - text_x - content).max(0.0) });
                 let run = VisualRun { start: tail, end: line.end, rtl, x: if rtl { text_x - shown } else { text_x + content }, width: shown };
                 let at = if rtl { 0 } else { parts.len() };
                 match parts.get_mut(if rtl { 0 } else { at - 1 }) {
@@ -383,16 +386,29 @@ impl TextLayout {
         }
     }
 
-    /// The width of the longest line.
-    pub fn width(&self, _host: &mut dyn TextHost) -> f32 {
-        self.runs.iter().flatten().map(|r| r.x + r.width).fold(0.0, f32::max)
+    /// The range of the scroll offset of the text in a content box with this size, with the signs of CSSOM View
+    /// (`paint::build::ScrollRange`). The text of a `textarea` shows in the padding too: `end` is the padding at the end
+    /// side of the line.
+    pub fn scroll_range(&self, size: (f32, f32), end: f32) -> ScrollRange {
+        let runs = self.runs.iter().flatten();
+        let mut range = ScrollRange::default();
+        range.max.y = (self.height() - size.1).max(0.0);
+        let end = if self.multiline { end } else { 0.0 };
+        if self.rtl {
+            range.min.x = (runs.map(|r| r.x).fold(0.0, f32::min) + end).min(0.0);
+        } else {
+            let over = runs.map(|r| r.x + r.width).fold(0.0, f32::max) - size.0 - end;
+            // One more pixel of an `input` has the place of a caret at the end of the text.
+            range.max.x = if over > 0.0 { over + if self.multiline { 0.0 } else { 1.0 } } else { 0.0 };
+        }
+        range
     }
 }
 
 /// How the lines of a text control break: the properties of CSS Text of its style.
 struct Wrap {
     tailor: Tailor,
-    /// The width of the box.
+    /// The width of the box, or infinity for `white-space: pre` and `nowrap`.
     width: f32,
     /// A word that is wider than the box breaks between two clusters (`overflow-wrap`).
     anywhere: bool,
@@ -577,9 +593,15 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
     }
 }
 
+/// The range of the scroll offset of a text control from the layout of the text that it shows.
+pub(crate) fn control_range(layout: &TextLayout, style: &ComputedStyle, content: &Rect, padding: &crate::geom::Edges) -> ScrollRange {
+    let end = if style.direction == Direction::Rtl { padding.left } else { padding.right };
+    layout.scroll_range((content.width, content.height), end)
+}
+
 /// Changes a scroll offset so that it is in its range, and so that the caret shows if `caret` has its place and
 /// the top of its line.
-pub fn clamp_scroll(scroll: Point, text: (f32, f32), bx: (f32, f32), caret: Option<(f32, f32)>, line_height: f32) -> Point {
+pub fn clamp_scroll(scroll: Point, range: &ScrollRange, bx: (f32, f32), caret: Option<(f32, f32)>, line_height: f32) -> Point {
     let mut s = scroll;
     if let Some((x, y)) = caret {
         if x < s.x {
@@ -593,10 +615,7 @@ pub fn clamp_scroll(scroll: Point, text: (f32, f32), bx: (f32, f32), caret: Opti
             s.y = y + line_height - bx.1;
         }
     }
-    // One more pixel of width has the place of a caret at the end of a text that is wider than the box.
-    s.x = s.x.clamp(0.0, if text.0 > bx.0 { text.0 + 1.0 - bx.0 } else { 0.0 });
-    s.y = s.y.clamp(0.0, (text.1 - bx.1).max(0.0));
-    s
+    range.clamp(s)
 }
 
 /// Moves a display item of a control to the page position of the content box of the control.

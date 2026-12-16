@@ -304,3 +304,113 @@ fn css_supports_knows_the_properties() {
         assert!(!ok(s), "{s}");
     }
 }
+
+/// The other cases are in `crates/gloria-ref/tests/chrome/text-box.html`. The baseline of a line is 22.2 pixels below
+/// its top here, and the ascent is 19.2 pixels.
+#[test]
+fn text_box_trim_ends_at_the_text() {
+    let height = |style: &str, html: &str| {
+        let out = js(&mut load(&format!("<div id=e style='{style}'>{html}</div>")), "String(e.getBoundingClientRect().height)");
+        (out.parse::<f32>().unwrap() * 10.0).round() / 10.0
+    };
+    assert_eq!(height("text-box:trim-both cap alphabetic", "a<br>b"), 49.2);
+    assert_eq!(height("text-box:trim-start", "a<br>b"), 57.0);
+    // The x-height of `FixedText` is one half of the font size.
+    assert_eq!(height("text-box:ex text", "a"), 16.8);
+    // The trim goes through blocks, but not through a padding or a flex container.
+    assert_eq!(height("text-box:cap alphabetic", "<div><p>a</p></div><p>b</p>"), 49.2);
+    assert_eq!(height("text-box:cap alphabetic", "<p style='padding:1px 0'>a</p>"), 32.0);
+    assert_eq!(height("text-box:cap alphabetic", "<p style='display:flex'>a</p>"), 30.0);
+    // The line that `line-clamp` shows as the last one has the trim.
+    assert_eq!(height("text-box:cap alphabetic;line-clamp:2;width:40px", "aaa aaa aaa"), 49.2);
+    assert_eq!(height("text-box:cap alphabetic;line-clamp:2;width:40px", "<p>aaa aaa aaa</p>"), 49.2);
+}
+
+/// A host with another height of the capital letters.
+struct Capitals(gloria::host::FixedText);
+
+impl gloria::host::TextHost for Capitals {
+    fn font(&mut self, query: &gloria::host::FontQuery) -> gloria::host::FontId {
+        self.0.font(query)
+    }
+    fn metrics(&mut self, font: gloria::host::FontId, size: f32) -> gloria::host::FontMetrics {
+        self.0.metrics(font, size)
+    }
+    fn cap_height(&mut self, _font: gloria::host::FontId, size: f32) -> f32 {
+        size * 0.6
+    }
+    fn measure(&mut self, font: gloria::host::FontId, size: f32, text: &str) -> f32 {
+        self.0.measure(font, size, text)
+    }
+}
+
+#[test]
+fn the_host_gives_the_height_of_the_capital_letters() {
+    use gloria::host::{FixedText, ManualClock, ScriptedNetwork, TestEntropy};
+    use gloria::page::Hosts;
+    let hosts = Hosts { text: Box::new(Capitals(FixedText::new())), network: Box::new(ScriptedNetwork::new()), clock: Box::new(ManualClock::new()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = gloria::page::Page::new(hosts, gloria::page::Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    page.load_html("<!doctype html><p id=e style='font:20px/40px a;text-box:trim-both cap alphabetic'>a</p>", "http://portal.test/");
+    page.pump();
+    assert_eq!(page.eval("String(e.getBoundingClientRect().height)").unwrap(), "12");
+}
+
+/// The expected places come from the text of CSS Text 3, section 9.2: Chrome does not have the property. A character of the text is 12 pixels wide, and an ideograph or a wide mark is 24 pixels wide.
+#[test]
+fn punctuation_hangs_outside_of_the_line() {
+    // An opening quote or bracket at the start of the first line.
+    assert_eq!(chars("hanging-punctuation:first", "\"ab"), "-12+12 0+12 12+12");
+    assert_eq!(rects("hanging-punctuation:first;width:60px", "(aaaaa (bbb"), "h60 -12,3,72 0,33,48");
+    assert_eq!(chars("hanging-punctuation:first", "ab"), "0+12 12+12");
+    assert_eq!(chars("hanging-punctuation:first;direction:rtl;width:60px", "\u{5d0}"), "48+12");
+    // A border between the mark and the edge, and a mark that is not on the first line of the block, do not hang.
+    assert_eq!(rects("hanging-punctuation:first", "<span>(a</span>"), "h30 -12,3,24");
+    assert_eq!(rects("hanging-punctuation:first", "<span style='padding-left:3px'>(a</span>"), "h30 3,3,24");
+    assert_eq!(rects("hanging-punctuation:first", "a<p>(b</p>"), "h60 0,3,12 -12,33,24");
+    // The indent moves the place.
+    assert_eq!(chars("hanging-punctuation:first;text-indent:20px", "(a"), "8+12 20+12");
+    // A stop or a comma hangs always, or only if it does not fit.
+    assert_eq!(rects("width:48px", "aaaa, bb"), "h60 0,3,60 0,33,24");
+    assert_eq!(rects("width:60px;text-align:right", "aa, bb."), "h60 24,3,36 24,33,36");
+    assert_eq!(rects("width:60px;text-align:right;hanging-punctuation:force-end", "aa, bb."), "h60 36,3,36 36,33,36");
+    assert_eq!(rects("width:60px;text-align:right;hanging-punctuation:allow-end", "aa, bb."), "h60 24,3,36 24,33,36");
+    // Without the property the third line has the last word.
+    assert_eq!(rects("width:60px", "aa bb, cc"), "h90 0,3,24 0,33,36 0,63,24");
+    assert_eq!(rects("width:60px;hanging-punctuation:allow-end", "aa bb, cc"), "h60 0,3,72 0,33,24");
+    assert_eq!(rects("width:60px;hanging-punctuation:force-end", "aa bb, cc"), "h60 0,3,72 0,33,24");
+    assert_eq!(rects("width:60px;hanging-punctuation:allow-end", "aa <i style='padding-right:1px'>bb,</i> cc"), "h90 0,3,24 0,33,36 0,63,24");
+    // Ideographs: three of them have the width of the line, and the stop is outside.
+    assert_eq!(rects("width:72px;hanging-punctuation:allow-end", "\u{6c34}\u{6c34}\u{6c34}\u{3002}\u{6c34}"), "h60 0,3,96 0,33,24");
+    assert_eq!(rects("width:72px", "\u{6c34}\u{6c34}\u{6c34}\u{3002}\u{6c34}"), "h60 0,3,48 0,33,72");
+    // A closing quote or bracket at the end of the last line.
+    assert_eq!(rects("width:60px;text-align:right;hanging-punctuation:last", "(aa) (bb)"), "h60 12,3,48 24,33,48");
+    assert_eq!(rects("width:60px;hanging-punctuation:first last", "\"aaaaa\""), "h30 -12,3,84");
+    // One mark alone hangs at one edge only.
+    assert_eq!(rects("width:60px;hanging-punctuation:first last", "\""), "h30 -12,3,12");
+    // The justification fills the line without the mark.
+    assert_eq!(rects("width:72px;text-align:justify;hanging-punctuation:force-end", "aa bb, cc"), "h60 0,3,84 0,33,24");
+    // The balanced lines know the marks: two lines, as without the balance.
+    assert_eq!(rects("width:60px;text-wrap:balance;hanging-punctuation:allow-end", "aa bb, cc"), "h60 0,3,72 0,33,24");
+    // The intrinsic widths do not have a mark that hangs always.
+    assert_eq!(rects("display:inline-block;hanging-punctuation:first force-end;border-right:1px solid", "(aa."), "h30 -12,3,48");
+    let width = |style: &str| js(&mut load(&format!("<span id=e style='display:inline-block;{style}'>(aa bb.</span>")), "String(e.getBoundingClientRect().width)");
+    assert_eq!(width(""), "84");
+    assert_eq!(width("hanging-punctuation:first force-end"), "60");
+    assert_eq!(width("hanging-punctuation:allow-end"), "84");
+    assert_eq!(width("width:min-content"), "36");
+    assert_eq!(width("width:min-content;hanging-punctuation:allow-end"), "36");
+    assert_eq!(width("width:min-content;hanging-punctuation:first allow-end"), "24");
+}
+
+#[test]
+fn hanging_punctuation_parses() {
+    let mut h = load("<p id=e></p>");
+    js(&mut h, "globalThis.set = (v) => { e.style.cssText = ''; e.style.hangingPunctuation = v; return e.style.hangingPunctuation + '|' + getComputedStyle(e).hangingPunctuation }; ''");
+    for (value, out) in [
+        ("none", "none|none"), ("last first", "first last|first last"), ("last allow-end first", "first allow-end last|first allow-end last"),
+        ("force-end allow-end", "|none"), ("first first", "|none"), ("none first", "|none"), ("end", "|none"),
+    ] {
+        assert_eq!(js(&mut h, &format!("set('{value}')")), out, "{value}");
+    }
+    assert_eq!(js(&mut h, "String([CSS.supports('hanging-punctuation', 'first last'), CSS.supports('hanging-punctuation', 'first none')])"), "true,false");
+}

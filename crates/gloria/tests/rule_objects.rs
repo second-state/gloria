@@ -131,6 +131,8 @@ const RULES: &[(&str, &str)] = &[
     (r###"#\31 a,.a\:b{}"###, r###" CSSStyleRule t1 "#\\31 a, .a\\:b { }" selectorText="#\\31 a, .a\\:b" style="""###),
     (r###"@property --x{syntax:"*";inherits:false}"###, r###" CSSPropertyRule t0 "@property --x { syntax: \"*\"; inherits: false; }" name="--x""###),
     (r###"@counter-style x{system:cyclic;symbols:a}"###, r###" CSSCounterStyleRule t11 "@counter-style x { system: cyclic; symbols: a; }" name="x" prefix="""###),
+    (r###"@position-try --x{top:anchor(bottom);color:red;width:1px!important;position-area:top}"###, r###" CSSPositionTryRule t0 "@position-try --x { top: anchor(bottom); position-area: top; }" name="--x" style="top: anchor(bottom); position-area: top;""###),
+    (r###"@position-try x{top:1px}"###, r###""###),
     (r###".a{top:1px;/*x*/.b{top:1px}/*y*/}"###, r###" CSSStyleRule t1 ".a {\n  top: 1px;\n  & .b { top: 1px; }\n}" selectorText=".a" style="top: 1px;"
    CSSStyleRule t1 "& .b { top: 1px; }" selectorText="& .b" style="top: 1px;""###),
     (r###"@unknown{}"###, r###""###),

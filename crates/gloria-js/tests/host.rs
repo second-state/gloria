@@ -348,3 +348,22 @@ fn a_weak_ref_and_a_registry_see_the_collection_of_a_node() {
     assert_eq!(live.get(), 0);
     assert_eq!(eval(&mut e, "[String(w.deref()), log.join()].join()"), "undefined,node n");
 }
+
+/// A host finds an object again while something else keeps it, and not after a collection that freed it.
+#[test]
+fn a_weak_reference_of_the_host() {
+    let mut engine = Engine::new();
+    let weak = {
+        let vm = engine.vm();
+        let (kept, lost) = (vm.new_object(), vm.new_object());
+        let refs = [Value::obj(kept), Value::obj(lost)].map(|v| vm.new_weak(v));
+        assert!(refs.iter().all(|r| vm.weak_target(*r).is_some()));
+        vm.root(Value::obj(kept));
+        refs.map(|r| vm.root(r))
+    };
+    engine.gc();
+    let vm = engine.vm();
+    let [kept, lost] = weak.map(|h| vm.handle_value(h));
+    assert!(vm.weak_target(kept).is_some());
+    assert!(vm.weak_target(lost).is_none());
+}

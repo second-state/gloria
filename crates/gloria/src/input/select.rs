@@ -316,6 +316,20 @@ impl Page {
         self.dispatch_event(document, DomEvent::new("selectionchange", false, false));
     }
 
+    /// The work of `pump` for the highlights of `CSS.highlights`: the bindings give the list after a change, and a change
+    /// of a range asks for a new paint.
+    pub(crate) fn highlights_before_update(&mut self) {
+        if self.dom.document_data().highlights.changed {
+            self.task(|vm| crate::js::hook(vm, "syncHighlights", &[]));
+        }
+        if !self.dom.document_data().highlights.list.is_empty() {
+            let edits = crate::dom::state(&self.dom).range_edits;
+            if std::mem::replace(&mut self.c.highlight_edits, edits) != edits {
+                self.c.highlights_changed(true);
+            }
+        }
+    }
+
     /// The colors of the selected text of an element: the color behind the text, and the color of the text if
     /// `::selection` gives one.
     fn selection_colors(&self, element: NodeId, active: bool) -> (Color, Option<Color>) {

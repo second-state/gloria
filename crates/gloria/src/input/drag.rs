@@ -278,7 +278,7 @@ impl Page {
         let (a, b) = (edit::floor_boundary(&value, a.min(b)), edit::floor_boundary(&value, a.max(b)));
         let Some(here) = self.text_offset_at(n, at.x, at.y).filter(|_| a < b) else { return false };
         let Some((layout, content)) = self.box_of(n).and_then(|g| Some((self.text_layout(n, &g)?.0, g.content()))) else { return false };
-        let x = at.x - content.x + self.input.scrolls.get(&n).map_or(0.0, |s| s.x);
+        let x = at.x - content.x + self.dom.scroll_offset(n).x;
         let host = self.c.hosts.text.get_mut().as_mut();
         let mut place = |offset: usize| layout.place(host, layout.to_display(offset)).1;
         // The nearest boundary can be an end of the selection: then the side of the end decides.

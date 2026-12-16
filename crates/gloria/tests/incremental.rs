@@ -290,6 +290,56 @@ const CASES: &[(&str, &str)] = &[
          <h2>one</h2><p class=a title=t>text</p><h2 class=on data-x=q>two</h2><ol><li>1</li><li class=b>2</li><li class=b>3</li></ol><h2>three</h2><ul><li class=a title=z>u</li></ul>",
     ),
     (
+        "first lines",
+        "<style>p::first-line { color: red; font-size: 1.5em } div::first-line { text-transform: uppercase; background: yellow } .a::first-line { letter-spacing: 2px; text-decoration: underline }
+         .on::first-line { color: green } .hl span { color: blue; font-size: .8em } div:hover::first-line { color: blue } p:hover span { color: lime } .b::before { content: 'x y'; color: red }
+         .b::first-letter { float: left; font-size: 2em } .on::first-letter { color: navy } p.a::after { content: ' z'; font-size: .5em } .hl:hover i { font-weight: bold }</style>
+         <div>one two three four five six seven <span>eight <i>nine <b>ten</b></i></span> eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two</div>
+         <div class=on><p>some words here <span>and <i>there</i></span></p><p class=b>a second paragraph with <span class=a>a span</span></p></div>
+         <section class='a hl'>text <span>s <i>i</i></span><br>after the break</section><ul class=on><li>item <b>b</b></li></ul><table class=a><td class=on>a cell</table>
+         <p class='a b' style='width:90px'>stra\u{df}e <ruby>base<rt>note</rt></ruby> <span style='display:inline-block'>block</span> <input> end of the text</p>",
+    ),
+    (
+        "highlights",
+        "<style>::highlight(a) { background: yellow } p::highlight(b) { color: red; text-decoration: underline } .a::highlight(a) { color: blue } .on ::highlight(b) { text-shadow: 1px 1px lime }
+         .hl:hover::highlight(a) { background: pink } span::highlight(c) { color: var(--c, navy) } .b { --c: teal; text-emphasis: dot } div:hover::highlight(c) { text-decoration: line-through }</style>
+         <div><p>one <span>two <b>three</b></span></p><p class=a>four</p></div><div class=on><p class=b>five <i>six <span>seven</span></i></p></div><p class=hl>eight</p>
+         <script>const list = [...document.querySelectorAll('p, span')]; ['a', 'b', 'c'].forEach((name, i) => CSS.highlights.set(name, new Highlight(...list.filter((_, j) => j % 3 !== i).map((e, j) => {
+         const r = new Range(); r.setStart(e.firstChild, j % 3); r.setEnd(e, e.childNodes.length); return r; }))));</script>",
+    ),
+    (
+        "anchors",
+        "<style>.a { anchor-name: --a } .b { anchor-name: --b, --a; transform: translateX(9px) } .on { position: absolute; position-anchor: --a; position-area: bottom right; position-try-fallbacks: flip-block, --t, left }
+         .hl { position: fixed; top: anchor(--b bottom); left: anchor(--a right, 30px); width: anchor-size(--a width, 40px) } span { position: absolute; position-anchor: --b; position-area: top span-all; position-visibility: no-overflow }
+         @position-try --t { position-area: center right; width: 60px } .on:hover { position-area: left } section { overflow: scroll; height: 60px; position: relative; anchor-scope: --b }
+         .s { position: absolute; inset: 0; align-self: center; justify-self: anchor-center } div:hover { anchor-name: --a }</style>
+         <section><p>one</p><p class=a>two</p><p>three</p><div class=on>four <span>five</span></div><p class=b>six</p></section><div class=a>seven</div><div class=hl>eight <i class=on>nine</i></div>
+         <p class=on>ten <b class=s>eleven</b></p><button popovertarget=x>open</button><div id=x popover style='position-area:bottom;margin:0'>menu <span class=a>item</span></div><p class=b>twelve</p>
+         <script>document.querySelector('section').scrollTop = 15</script>",
+    ),
+    (
+        "text areas",
+        "<style>textarea { width: 60px; height: 30px; font: 10px/10px monospace } .a { overflow: hidden } .b { white-space: pre } .on { overflow-y: scroll; direction: rtl } .hl { height: 90px } div:hover { zoom: 2 }</style>
+         <div><textarea class=a>one\ntwo\nthree\nfour</textarea><textarea class=b>a long line that does not wrap\nb</textarea></div><p><textarea class=on placeholder='one\ntwo\nthree\nfour'></textarea><input value='a long text in an input' size=5></p>",
+    ),
+    (
+        "hanging marks",
+        "<style>p { width: 70px } .a { hanging-punctuation: first last } .b { hanging-punctuation: allow-end; text-wrap: balance } .on { hanging-punctuation: force-end; text-align: right } .hl { padding: 0 2px } div:hover { hanging-punctuation: none }</style>
+         <div class=a><p>\"one, two.\"<p>(three)</div><div class=b><p>four, five, six, seven.<p class=on>eight, <span class=hl>nine.</span></div><p class='a on'>(ten, eleven)</p>",
+    ),
+    (
+        "text boxes",
+        "<style>.a { text-box: trim-both cap alphabetic } .b { text-box-edge: ex text } .on { text-box-trim: trim-start } .hl { padding: 2px 0 } div:hover { text-box: trim-end } span.on { border: 1px solid }</style>
+         <div class=a><p>one<br>two</p><div><p class=b>three</p></div></div><div class='b on'>four <span class=on>five</span><br>six</div><section class=a><p class=hl>seven</p><p>eight <span class=a>nine</span></p></section>",
+    ),
+    (
+        "columns",
+        "<style>section { columns: 3; column-gap: 4px; width: 300px } .a { break-inside: avoid } .b { break-after: avoid; orphans: 3 } .on { widows: 4; break-before: avoid-column } .hl { break-before: column }
+         div:hover { orphans: 1; widows: 1 } .on > p { break-inside: avoid-column; margin-bottom: 7px }</style>
+         <section><p>one<br>two<br>three<br>four</p><div class=a><p>five<br>six</p><p>seven</p></div><p class=b>eight<br>nine<br>ten</p><div><p class=on>eleven<br>twelve<br>a<br>b</p><p>c</p></div></section>
+         <section style='column-fill:auto;height:50px' class=b><div>d<br>e<br>f<br>g</div><p class=hl>h</p><div class='a on'><span>i</span><br>j<p>k</p></div></section>",
+    ),
+    (
         "display none",
         "<style>.a { display: none } .on > * { display: none } .b { display: contents } [hidden] + p { color: red } .hl { display: inline-block; transition: opacity 1s } div div { animation: k 1s infinite }
          @keyframes k { from { margin-left: 0 } to { margin-left: 30px } }</style>

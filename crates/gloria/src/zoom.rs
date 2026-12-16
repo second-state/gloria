@@ -49,6 +49,10 @@ impl Scale for f32 {
 
 impl Scale for LP {
     fn scale(&mut self, f: f32) {
+        if let Some(id) = self.formula_id() {
+            *self = crate::css::math::scale_formula(id, f);
+            return;
+        }
         self.px *= f;
         // The code of a rounding (`LP::stepped`) is not a limit. `hi` is its step then.
         if !self.lo.is_nan() {

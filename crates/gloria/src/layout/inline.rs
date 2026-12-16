@@ -4,7 +4,7 @@ use super::block::Flow;
 use super::float::{FloatCtx, FloatRun};
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, Slice, TextFrag};
 use super::linebreak::{cluster_start, is_wide, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR, TAB};
-use super::tree::{BoxKind, LayoutBox};
+use super::tree::{BoxKind, LayoutBox, LineText};
 use super::{AbsPending, Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
 use crate::geom::{Edges, Point, Rect};
@@ -16,9 +16,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 mod emphasis;
+mod first;
+mod hanging;
 mod ruby;
 
 use emphasis::Mark;
+use first::{Prepared, Rest};
 use ruby::{place_pairs, spread, Extent, Pair};
 
 /// The text of one text box, with the data that all its words share.
@@ -42,6 +45,8 @@ struct Run {
 /// One inline box.
 struct IBox<'a> {
     b: &'a LayoutBox,
+    /// The style of the box on the line in work (`first`).
+    style: &'a Rc<ComputedStyle>,
     dims: Dims,
     metrics: FontMetrics,
     line_height: f32,
@@ -126,6 +131,12 @@ struct Collector<'a, 'c> {
     containers: [Option<usize>; 2],
     /// The boxes out of flow whose containing block is an inline box, with the index of that inline box.
     contained: Vec<(*const LayoutBox, usize)>,
+    /// The collector makes the units of a first line with a `::first-line` style (`first`).
+    on_first_line: bool,
+    /// The units of the lines after such a line: the atomic inlines and the floats that the first pass laid out.
+    rest: Option<Rest>,
+    /// The texts that are different on the first line: the run, the offset of the text box, and the text.
+    texts: Vec<(usize, u32, &'a LineText)>,
 }
 
 /// The largest number of bytes of a text that `Collector::text` splits into units in one step. A text of a
@@ -181,8 +192,17 @@ impl<'a> Collector<'a, '_> {
             if super::meter::over() {
                 return;
             }
+            let line = c.line.as_deref().filter(|_| self.on_first_line);
+            let style = line.map_or(&c.style, |l| &l.style);
             match &c.kind {
-                BoxKind::Text(text) => self.text(c, text),
+                BoxKind::Text(text) => {
+                    let other = line.and_then(|l| l.text.as_ref());
+                    let runs = self.runs.len();
+                    self.text(c, style, other.map_or(text, |t| &t.text));
+                    if let Some(other) = other.filter(|_| self.runs.len() > runs) {
+                        self.texts.push((runs, c.text_start, other));
+                    }
+                }
                 BoxKind::Br if self.one_line > 0 => {}
                 BoxKind::Br => {
                     let mark = c.node.map(|_| {
@@ -210,13 +230,16 @@ impl<'a> Collector<'a, '_> {
                     self.contain(c);
                     self.push(Unit::Abs(c));
                 }
-                _ if c.is_floating() => self.push(Unit::Float(c)),
+                _ if c.is_floating() => {
+                    let done = self.rest.as_mut().is_some_and(|r| r.floats.next().unwrap_or(false));
+                    self.push(if done { Unit::Done } else { Unit::Float(c) });
+                }
                 BoxKind::Inline => {
                     let k = self.boxes.len();
-                    let dims = self.cx.dims(&c.style, self.cb.width);
-                    let metrics = self.cx.metrics(&c.style);
-                    let line_height = self.cx.line_height(&c.style);
-                    self.boxes.push(IBox { b: c, dims, metrics, line_height, pair: None });
+                    let dims = self.cx.dims(style, self.cb.width);
+                    let metrics = self.cx.metrics(style);
+                    let line_height = self.cx.line_height(style);
+                    self.boxes.push(IBox { b: c, style, dims, metrics, line_height, pair: None });
                     self.push(Unit::Open(k));
                     let around = self.containers;
                     if let Some(fixed) = self.cx.abs_container(c) {
@@ -232,15 +255,21 @@ impl<'a> Collector<'a, '_> {
                 BoxKind::RubyPair(sides) => self.pair(c, sides),
                 _ => {
                     // An atomic inline: an inline-block, a replaced element, an inline table, an inline flex container.
-                    let start = self.cx.abs.len();
-                    let dims = self.cx.dims(&c.style, self.cb.width);
-                    let frag = self.cx.layout_shrink(c, self.cb, self.available);
-                    let end = self.cx.abs.len();
-                    for i in start..end {
-                        self.contain(self.cx.abs[i].b);
-                    }
+                    let (frag, dims, abs) = match self.rest.as_mut().and_then(|r| r.atoms.next()) {
+                        Some(placed) => placed,
+                        None => {
+                            let start = self.cx.abs.len();
+                            let dims = self.cx.dims(&c.style, self.cb.width);
+                            let frag = self.cx.layout_shrink(c, self.cb, self.available);
+                            let end = self.cx.abs.len();
+                            for i in start..end {
+                                self.contain(self.cx.abs[i].b);
+                            }
+                            (Some(frag), dims, (start, end))
+                        }
+                    };
                     let wrap = space_mode(&c.style).wrap || self.parent_wraps;
-                    self.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end), level: 0 });
+                    self.push(Unit::Atomic { b: c, frag, dims, break_before: wrap, abs, level: 0 });
                     self.finder.atom();
                     self.state = SegState { after_space: false, in_word: false, space_wraps: None };
                 }
@@ -257,8 +286,7 @@ impl<'a> Collector<'a, '_> {
         }
     }
 
-    fn text(&mut self, c: &'a LayoutBox, text: &str) {
-        let style = &c.style;
+    fn text(&mut self, c: &'a LayoutBox, style: &Rc<ComputedStyle>, text: &str) {
         let mode = space_mode(style);
         let tailor = Tailor::new(style, c.cjk);
         let mut run = None;
@@ -652,7 +680,7 @@ fn baseline_shift(style: &ComputedStyle, own: &FontMetrics, own_lh: f32, parent:
         VerticalAlign::Middle => parent.x_height / 2.0 - (own.ascent - own.descent) / 2.0,
         VerticalAlign::TextTop => parent.ascent - leaded(own, own_lh).0,
         VerticalAlign::TextBottom => leaded(own, own_lh).1 - parent.descent,
-        VerticalAlign::Length(lp) => lp.px + lp.percent * own_lh,
+        VerticalAlign::Length(lp) => lp.resolve(own_lh),
     }
 }
 
@@ -723,6 +751,8 @@ struct Content<'c, 'a> {
     pairs: &'c [Pair<'a>],
     /// The indent of the first line of the paragraph, and the indent of the other lines.
     indents: (f32, f32),
+    /// The paragraph starts with the first line of the block container.
+    first: bool,
 }
 
 /// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. It breaks
@@ -730,8 +760,9 @@ struct Content<'c, 'a> {
 /// lines, a float, a part without a break opportunity that is wider than the line, or an inline box whose end is
 /// after `full`, the end of the line box.
 fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> Option<usize> {
-    let Content { units, runs, boxes, pairs, indents } = *content;
-    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indents.0);
+    let Content { units, runs, boxes, pairs, indents, first } = *content;
+    let hung = if first { hanging::start(cx, units, runs, boxes) } else { 0.0 };
+    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indents.0 - hung);
     let mut last_break: Option<usize> = None;
     let (mut has_content, mut after_solid) = (false, false);
     let mut shy_before: Option<usize> = None;
@@ -743,6 +774,8 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
         read += 1;
         // The place of a line break before this unit: the inline boxes that open here go to the next line.
         let place = || (start..j).rev().find(|k| !matches!(units[*k], Unit::Open(_))).map_or(start, |k| k + 1);
+        // The width of the mark at the end of the unit that hangs.
+        let mut hung = 0.0;
         let width = match unit {
             Unit::Newline(..) => break Some(lines),
             Unit::Float(_) => break None,
@@ -803,8 +836,11 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
                 if break_before && has_content && hyphen_fits {
                     last_break = Some(place());
                 }
-                if w + width > avail + 0.01 && (!has_content || last_break.is_none()) {
-                    break None;
+                if w + width > avail + 0.01 {
+                    hung = hanging::end(cx, units, runs, boxes, j, true);
+                    if w + width - hung > avail + 0.01 && (!has_content || last_break.is_none()) {
+                        break None;
+                    }
                 }
                 (has_content, after_solid, shy_before) = (true, false, shy);
                 width
@@ -812,7 +848,7 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
         };
         let text = in_pair.is_none() && matches!(unit, Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) | Unit::Space { solid: true, .. });
         match last_break {
-            Some(at) if text && w + width > avail + 0.01 => {
+            Some(at) if text && w + width - hung > avail + 0.01 => {
                 lines += 1;
                 if lines > BALANCE_LINES {
                     break None;
@@ -861,53 +897,21 @@ pub fn layout_inline<'a>(
     origin: Point,
 ) -> Flow {
     let cb = Cb { width: if width.is_finite() { width } else { 0.0 }, height: cb_height };
-    let parent_wraps = space_mode(&b.style).wrap;
-    // The finder of the layout pass keeps its lists from one inline formatting context to the next. A context
-    // in an atomic inline of this one makes its own.
-    let finder = std::mem::take(&mut cx.finder);
     let abs_mark = cx.abs.len();
     // An annotation of ruby is one line.
     let annotation = b.style.display == Display::RubyText;
-    let (mut units, runs, boxes, mut pairs, unit_bytes, mut finder, contained) = {
-        let mut col = Collector {
-            cx,
-            units: Vec::new(),
-            runs: Vec::new(),
-            boxes: Vec::new(),
-            pairs: Vec::new(),
-            one_line: usize::from(annotation),
-            state: SegState { after_space: true, in_word: false, space_wraps: None },
-            finder,
-            cb,
-            available: width,
-            parent_wraps,
-            bytes: 0,
-            containers: [None; 2],
-            contained: Vec::new(),
-        };
-        col.collect(&b.children);
-        if annotation {
-            col.trim(0);
-        }
-        (col.units, col.runs, col.boxes, col.pairs, col.bytes, col.finder, col.contained)
-    };
-    let word_bytes = split_words(cx, &mut units, &runs, &mut finder);
-    finder.clear();
-    cx.finder = finder;
-    let (para_levels, bidi_bytes) = resolve_bidi(cx, &mut units, &runs, &boxes, &b.style);
-    let mut unit_bytes = unit_bytes + word_bytes + bidi_bytes;
-    unit_bytes += place_pairs(cx, &mut units, &runs, &boxes, &mut pairs, cb);
-    if annotation && width.is_finite() && !cx.is_sizing() {
-        // The annotation has the width of its pair.
-        let level = para_levels.first().copied().unwrap_or(0);
-        spread(cx, &mut units, 0, width, b.style.ruby_align, level, &runs, &boxes, &mut unit_bytes);
-    }
+    // The style of the first line, if `::first-line` applies to it. The lines after it have other units.
+    let mut on_line: Option<&Rc<ComputedStyle>> = b.line.as_deref().map(|l| &l.style);
+    let Prepared { mut units, mut runs, mut boxes, mut pairs, bytes: mut unit_bytes, levels: mut para_levels, contained, mut texts } = first::prepare(cx, b, width, cb, on_line.is_some(), None);
     // The paragraph of the line in work: a forced line break ends a paragraph.
     let mut para = 0usize;
 
     let style = &b.style;
-    let strut = cx.metrics(style);
-    let strut_lh = cx.line_height(style);
+    let mut strut = cx.metrics(on_line.unwrap_or(style));
+    let mut strut_lh = cx.line_height(on_line.unwrap_or(style));
+    let trim = cx.trim_of(b);
+    // The place of the baseline of the last line, and its bottom.
+    let mut last_line: Option<(f32, f32, f32)> = None;
     let measuring = !width.is_finite() || cx.is_sizing();
     // The layout finds the min-content width: only `overflow-wrap: anywhere` breaks a word there.
     let min_content = cx.is_sizing() && width.is_finite();
@@ -939,14 +943,17 @@ pub fn layout_inline<'a>(
         // The lines that `text-indent` names. `hanging` puts the indent on all other lines.
         let indent_of = |named: bool| if named != style.text_indent.hanging && !annotation { style.text_indent.length.resolve(cb.width) } else { 0.0 };
         let indent = indent_of(first_line || (after_forced && style.text_indent.each_line));
-        if balance && !annotation && std::mem::take(&mut new_para) {
+        if balance && !annotation && on_line.is_none() && std::mem::take(&mut new_para) {
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
-            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)) };
+            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)), first: first_line };
             let width = if alone { balanced_width(cx, &content, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
         }
         let mut w = indent;
+        if first_line {
+            w -= hanging::start(cx, &units[i..], &runs, &boxes);
+        }
         let mut end = units.len();
         let mut last_break: Option<usize> = None;
         let mut has_content = false;
@@ -1090,7 +1097,7 @@ pub fn layout_inline<'a>(
                         }
                         last_break = Some(bj);
                     }
-                    if w + uw > avail + 0.01 {
+                    if w + uw > avail + 0.01 && w + uw - hanging::end(cx, &units, &runs, &boxes, j, true) > avail + 0.01 {
                         if has_content {
                             if let Some(bj) = last_break {
                                 end = bj;
@@ -1169,6 +1176,7 @@ pub fn layout_inline<'a>(
             cx,
             LineInput {
                 b,
+                on_line,
                 units: &mut units,
                 runs: &runs,
                 boxes: &boxes,
@@ -1180,6 +1188,7 @@ pub fn layout_inline<'a>(
                 left: line_left,
                 right: line_right,
                 y,
+                first_line,
                 forced,
                 para_level,
                 is_last,
@@ -1201,9 +1210,31 @@ pub fn layout_inline<'a>(
                 flow.first_baseline = Some(y + line.baseline);
             }
             flow.last_baseline = Some(y + line.baseline);
-            y += line.fragment.rect.height;
+            let height = line.fragment.rect.height;
             flow.fragments.push(line.fragment);
+            if trim.any() {
+                let (over, under) = cx.text_edges(on_line.unwrap_or(style));
+                if trim.start && first_line {
+                    // The line, its floats, and its positioned boxes move up. The floats keep their place for the lines.
+                    let up = over - line.baseline;
+                    flow.fragments.iter_mut().for_each(|f| f.rect.y += up);
+                    cx.shift_abs(abs_mark, 0.0, up);
+                    y += up;
+                    (flow.first_baseline, flow.last_baseline) = (Some(y + line.baseline), Some(y + line.baseline));
+                }
+                last_line = Some((y + line.baseline, y + height, under));
+            }
+            y += height;
             first_line = false;
+            if on_line.take().is_some() && i < units.len() {
+                // The other lines have the usual styles: the rest of the content gets new units.
+                let old = Prepared { units, runs, boxes, pairs, bytes: unit_bytes, levels: para_levels, contained: Vec::new(), texts };
+                let next = first::resume(cx, b, width, cb, old, i);
+                i = next.1;
+                Prepared { units, runs, boxes, pairs, bytes: unit_bytes, levels: para_levels, texts, .. } = next.0;
+                strut = cx.metrics(style);
+                strut_lh = cx.line_height(style);
+            }
         }
         for fb in deferred {
             let frag = cx.layout_float(fb, cb, floats, origin, y);
@@ -1219,6 +1250,10 @@ pub fn layout_inline<'a>(
     if !contained.is_empty() && !super::meter::over() {
         place_contained(cx, &mut flow, abs_mark, &boxes, contained, cb, style.direction == Direction::Rtl);
     }
+    if let Some((baseline, bottom, under)) = last_line.filter(|_| trim.end) {
+        y += baseline + under - bottom;
+    }
+    flow.trims_end = trim.end;
     flow.height = y;
     // The units go away with this function.
     super::meter::sub(unit_bytes);
@@ -1382,6 +1417,8 @@ fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
 
 struct LineInput<'a, 'u> {
     b: &'a LayoutBox,
+    /// The style of the line from `::first-line`.
+    on_line: Option<&'a Rc<ComputedStyle>>,
     units: &'u mut Vec<Unit<'a>>,
     runs: &'u [Run],
     boxes: &'u [IBox<'a>],
@@ -1394,6 +1431,8 @@ struct LineInput<'a, 'u> {
     left: f32,
     right: f32,
     y: f32,
+    /// The line is the first one of the block container.
+    first_line: bool,
     forced: bool,
     /// The level of the paragraph of the line: even from left to right, odd from right to left.
     para_level: u8,
@@ -1419,9 +1458,10 @@ struct AtomV {
 }
 
 fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Line> {
-    let LineInput { b, units, runs, boxes, pairs, range, open, strut, strut_lh, left, right, y, forced, para_level, is_last, container_width, cb } =
+    let LineInput { b, on_line, units, runs, boxes, pairs, range, open, strut, strut_lh, mut left, mut right, y, first_line, forced, para_level, is_last, container_width, cb } =
         input;
     let style = &b.style;
+    let font_size = on_line.unwrap_or(style).font_size;
     let (start, end) = range;
 
     // The line ends after a soft hyphen: the word shows a hyphen (CSS Text 3, section 6.1).
@@ -1491,14 +1531,14 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let mut stack: Vec<(usize, f32)> = Vec::new();
     let parent_of = |stack: &Vec<(usize, f32)>| -> (FontMetrics, f32, f32) {
         match stack.last() {
-            Some((k, shift)) => (boxes[*k].metrics, boxes[*k].b.style.font_size, *shift),
-            None => (*strut, style.font_size, 0.0),
+            Some((k, shift)) => (boxes[*k].metrics, boxes[*k].style.font_size, *shift),
+            None => (*strut, font_size, 0.0),
         }
     };
     let enter = |k: usize, stack: &mut Vec<(usize, f32)>, max_a: &mut f32, max_d: &mut f32| {
         let (pm, psize, pshift) = parent_of(stack);
         let ib = &boxes[k];
-        let shift = pshift + baseline_shift(&ib.b.style, &ib.metrics, ib.line_height, &pm, psize);
+        let shift = pshift + baseline_shift(ib.style, &ib.metrics, ib.line_height, &pm, psize);
         let (a, d) = leaded(&ib.metrics, ib.line_height);
         *max_a = max_a.max(shift + a);
         *max_d = max_d.max(d - shift);
@@ -1585,7 +1625,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     VerticalAlign::Baseline => Some(pshift + own_baseline),
                     VerticalAlign::Sub => Some(pshift - 0.2 * psize + own_baseline),
                     VerticalAlign::Super => Some(pshift + 0.34 * psize + own_baseline),
-                    VerticalAlign::Length(lp) => Some(pshift + lp.px + lp.percent * cx.line_height(&ab.style) + own_baseline),
+                    VerticalAlign::Length(lp) => Some(pshift + lp.resolve(cx.line_height(&ab.style)) + own_baseline),
                     VerticalAlign::Middle => Some(pshift + pm.x_height / 2.0 + h / 2.0),
                     VerticalAlign::TextTop => Some(pshift + pm.ascent),
                     VerticalAlign::TextBottom => Some(pshift - pm.descent + h),
@@ -1716,6 +1756,19 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
         }
     }
+    let rtl = para_level % 2 == 1;
+    // The marks that hang: the line starts and ends with them, outside of its box.
+    let before = if first_line { hanging::start(cx, &units[start..end], runs, boxes) } else { 0.0 };
+    // The unit that has the start of the line and one character only does not hang at the end too.
+    let alone = before > 0.0 && first_content == last_content && content_width <= before + 0.01;
+    let after = match last_content {
+        Some(at) if !alone => hanging::end(cx, units, runs, boxes, at, content_width - before > right - left + 0.01),
+        _ => 0.0,
+    };
+    let edges = (left, right);
+    if before + after > 0.0 {
+        (left, right) = if rtl { (left - after, right + before) } else { (left - before, right + after) };
+    }
     let avail = right - left;
     // Before a forced line break and at the end of the block, the spaces hang only if they do not fit.
     let kept = if forced || is_last { hang_width.min((avail - content_width).max(0.0)) } else { 0.0 };
@@ -1723,7 +1776,6 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let free = if container_width.is_finite() { (avail - content_width).max(0.0) } else { 0.0 };
     let mut justify = 0.0;
     // `start` and `end` follow the direction of the paragraph.
-    let rtl = para_level % 2 == 1;
     let start_offset = if rtl { free } else { 0.0 };
     // Content that is too long for the line is at the start of the line, and it overflows at the end (CSS
     // Text 3, section 6.1): to the left in a paragraph from right to left.
@@ -1769,11 +1821,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let enter = |k: usize, starts: bool, stack: &mut Vec<usize>, lines: &mut HashMap<usize, BoxLine>| {
         let parent = stack.last().copied();
         let (pm, psize, pshift) = match parent {
-            Some(pk) => (boxes[pk].metrics, boxes[pk].b.style.font_size, lines[&pk].shift),
-            None => (*strut, style.font_size, 0.0),
+            Some(pk) => (boxes[pk].metrics, boxes[pk].style.font_size, lines[&pk].shift),
+            None => (*strut, font_size, 0.0),
         };
         let ib = &boxes[k];
-        let shift = pshift + baseline_shift(&ib.b.style, &ib.metrics, ib.line_height, &pm, psize);
+        let shift = pshift + baseline_shift(ib.style, &ib.metrics, ib.line_height, &pm, psize);
         lines.insert(k, BoxLine { parent, starts, ends: false, first: usize::MAX, last: 0, shift, in_frame: false });
         stack.push(k);
     };
@@ -2030,8 +2082,16 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         if frame.right_edge {
             *x += d.padding.right + d.border.right;
         }
-        let top = baseline - frame.shift - ib.metrics.ascent - d.padding.top - d.border.top;
-        let height = ib.metrics.ascent + ib.metrics.descent + d.bp_v();
+        // `text-box-trim` of an inline box changes its content area, not the line.
+        let (mut above, mut below) = (ib.metrics.ascent, ib.metrics.descent);
+        let trim = ib.style.text_box_trim;
+        if trim != TextBoxTrim::None {
+            let (over, under) = cx.text_edges(ib.style);
+            above = if trim.start() { over } else { above };
+            below = if trim.end() { under } else { below };
+        }
+        let top = baseline - frame.shift - above - d.padding.top - d.border.top;
+        let height = above + below + d.bp_v();
         let rect = Rect::new(frame.x, top, *x - frame.x, height);
         let mut border = d.border;
         let mut padding = d.padding;
@@ -2043,7 +2103,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             border.right = 0.0;
             padding.right = 0.0;
         }
-        let mut frag = Fragment::new_box(rect, BoxFrag { margin: d.margin, ..inline_box(ib.b, border, padding) });
+        let mut frag = Fragment::new_box(rect, BoxFrag { margin: d.margin, style: ib.style.clone(), ..inline_box(ib.b, border, padding) });
         let (rx, ry) = cx.relative(&mut frag, &ib.b.style, cb, style.direction == Direction::Rtl);
         frag.rect = rect.translate(rx, ry);
         for mut c in frame.children {
@@ -2198,8 +2258,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 // from the place that it has in the line.
                 let rtl = style.direction == Direction::Rtl;
                 let sx = match (*block_level, rtl) {
-                    (true, false) => left,
-                    (true, true) => right,
+                    (true, false) => edges.0,
+                    (true, true) => edges.1,
                     (false, _) => x,
                 };
                 cx.push_abs(ab, Point::new(sx, *sy), rtl);
@@ -2215,6 +2275,19 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     flush(&mut pending, &mut frames, &mut line_children, cx);
     while !frames.is_empty() {
         close_frame(&mut x, &mut frames, &mut line_children, cx);
+    }
+    if let Some(on_line) = on_line {
+        // The box of `::first-line` is around the content of the line, without the hanging spaces.
+        let hang = if rtl { 0.0 } else { shown - kept };
+        let rect = Rect::new(left + offset, baseline - strut.ascent, (x - hang - left - offset).max(0.0), strut.ascent + strut.descent);
+        for c in &mut line_children {
+            c.rect.x -= rect.x;
+            c.rect.y -= rect.y;
+        }
+        let frag = BoxFrag { style: on_line.clone(), node: None, role: "first-line", ..inline_box(b, Edges::default(), Edges::default()) };
+        let mut frag = Fragment::new_box(rect, frag);
+        frag.children = line_children;
+        line_children = vec![frag];
     }
     drop(leaves);
     super::meter::sub(leaf_bytes);
@@ -2234,7 +2307,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let line_width = if container_width.is_finite() { container_width } else { content_width };
     let fragment =
         Fragment::new(Rect::new(0.0, y, line_width, line_height), FragKind::Line, line_children);
-    Some(Line { fragment, baseline, content_width })
+    Some(Line { fragment, baseline, content_width: content_width - before - after })
 }
 
 /// Puts an ellipsis after the content of a line that ends a clamped block container, and returns the baseline of the
@@ -2253,6 +2326,7 @@ pub(super) fn put_ellipsis(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, line: &
             _ => {}
         }
     }
+    let style = &first_line_style(&line.children).unwrap_or_else(|| style.clone());
     let m = cx.metrics(style);
     let baseline = found.unwrap_or((line.rect.height - m.ascent - m.descent) / 2.0 + m.ascent);
     let rtl = style.direction == Direction::Rtl;
@@ -2271,8 +2345,21 @@ pub(super) fn put_ellipsis(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, line: &
 
 const ELLIPSIS: &str = "\u{2026}";
 
+/// The style of the box of `::first-line`, if the line has one.
+fn first_line_style(children: &[Fragment]) -> Option<Rc<ComputedStyle>> {
+    match children {
+        [Fragment { kind: FragKind::Box(b), .. }] if b.role == "first-line" => Some(b.style.clone()),
+        _ => None,
+    }
+}
+
 /// Puts an ellipsis at the end of the content of a line between the two edges. Content that has no room goes away.
 fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, children: &mut Vec<Fragment>, (left, right): (f32, f32), baseline: f32, rtl: bool) {
+    if let Some(style) = first_line_style(children) {
+        // The ellipsis is a part of the first line. The box keeps its width.
+        let Rect { x, y, .. } = children[0].rect;
+        return ellipsize(cx, &style, &mut children[0].children, (left - x, right - x), baseline - y, rtl);
+    }
     let width = cx.measure(style, ELLIPSIS);
     let m = cx.metrics(style);
     let mut first = true;

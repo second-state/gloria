@@ -50,10 +50,51 @@ pub(crate) enum Kind {
     Dataset,
     /// `element.style`.
     Style,
+    /// `cssRules`. The root is the array of the bindings with the rules: no script gets the array.
+    Rules,
     /// `style` of a style rule. The root is the rule: the bindings keep its text (`hooks.ruleBlock`).
     RuleStyle(BlockKind),
-    /// The result of `getComputedStyle`, for the element or for one of its pseudo-elements.
-    Computed(Option<crate::dom::Pseudo>),
+    /// The result of `getComputedStyle`.
+    Computed(StyleOf),
+}
+
+/// The element or the pseudo-element of a computed style.
+#[derive(Clone, PartialEq)]
+pub(crate) enum StyleOf {
+    Element,
+    /// `None`: a pseudo-element whose style the engine does not keep. It has only the inherited values.
+    Pseudo(Option<crate::dom::Pseudo>),
+    /// `::highlight(name)`.
+    Highlight(std::rc::Rc<str>),
+    /// The text is not a pseudo-element: the style has no property.
+    Nothing,
+}
+
+impl StyleOf {
+    fn parse(text: &str) -> StyleOf {
+        let old = ["before", "after", "first-letter", "first-line"].iter().find(|n| text.eq_ignore_ascii_case(n));
+        let old = old.map(|n| format!("::{n}"));
+        if old.is_none() && !text.contains(':') {
+            return StyleOf::Element;
+        }
+        if text.ends_with([' ', '\t', '\n', '\r', '\x0C']) {
+            return StyleOf::Nothing;
+        }
+        crate::css::select::parse_pseudo(old.as_deref().unwrap_or(text)).map_or(StyleOf::Nothing, |p| match &p {
+            crate::css::select::PseudoElement::Highlight(name) => StyleOf::Highlight((*name.0).into()),
+            _ => StyleOf::Pseudo(crate::css::select::pseudo_slot(&p)),
+        })
+    }
+}
+
+/// The boxes that give the used values of a computed style.
+#[derive(Clone, Copy)]
+pub(crate) enum Owner<'a> {
+    /// There is no box.
+    None,
+    Element(NodeId),
+    /// The pseudo-element with this style in its slot.
+    Pseudo(&'a std::rc::Rc<ComputedStyle>),
 }
 
 pub(crate) struct Collection {
@@ -182,6 +223,7 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
+        Kind::Rules => "CSSRuleList",
         Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_) => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
@@ -368,6 +410,14 @@ fn node_at(vm: &mut Vm, o: ObjId, i: usize) -> Option<Value> {
     match data(vm, o)? {
         Collection { kind: Kind::Static(list), .. } => list.get(i).copied(),
         c => c.cache.list.get(i).copied(),
+    }
+}
+
+/// The rules of a `CSSRuleList`.
+fn rules<'a>(vm: &'a Vm, c: &Collection) -> &'a [Value] {
+    match c.root.as_obj().map(|o| &vm.heap.obj(o).kind) {
+        Some(gloria_js::heap::ObjectKind::Array(a)) => &a.elems,
+        _ => &[],
     }
 }
 
@@ -595,6 +645,7 @@ fn dashed(name: &str) -> String {
 fn member_name(kind: &Kind, name: &str) -> Option<String> {
     match kind {
         Kind::RuleStyle(BlockKind::FontFace) => Some(dashed(name)).filter(|n| crate::css::declarations::is_descriptor(n)),
+        Kind::RuleStyle(BlockKind::PositionTry) => css_name(name).filter(|n| crate::css::properties::position_try_property(n)),
         _ => css_name(name),
     }
 }
@@ -707,9 +758,7 @@ fn color(c: &crate::css::values::CssColor, s: &ComputedStyle) -> String {
 
 fn size(s: Size) -> String {
     match s {
-        Size::Lp(lp) if lp.percent == 0.0 => crate::css::serialize::lp(lp),
-        Size::Lp(lp) if lp.px == 0.0 => format!("{}%", lp.percent * 100.0),
-        Size::Lp(lp) => format!("calc({}% + {})", lp.percent * 100.0, px(lp.px)),
+        Size::Lp(lp) => crate::css::serialize::lp(lp),
         Size::Auto => "auto".to_string(),
         Size::FitContentFn(lp) => format!("fit-content({})", size(Size::Lp(lp))),
         Size::Calc(c) => {
@@ -776,7 +825,6 @@ fn border_edges(edges: &[crate::style::BorderImageEdge; 4]) -> String {
     let text = |e: &E| match e {
         E::Auto => "auto".to_string(),
         E::Number(n) => number_text(*n),
-        E::Lp(l) if l.px == 0.0 && l.percent != 0.0 => number_text(l.percent * 100.0) + "%",
         E::Lp(l) => lp_text(*l),
     };
     edges[..count].iter().map(text).collect::<Vec<_>>().join(" ")
@@ -912,9 +960,8 @@ fn side(edges: crate::geom::Edges, name: &str) -> f32 {
     }
 }
 
-/// The computed value of a property as text. The used value is given for the properties of `USED` when `el` is an
-/// element that has a box.
-pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name: &str) -> Option<String> {
+/// The computed value of a property as text. The used value is given for the properties of `USED` when `of` has a box.
+pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -> Option<String> {
     let kw = |v: &dyn std::fmt::Debug| Some(kebab(&format!("{v:?}")));
     let border = |style: crate::style::BorderStyle, width: f32| {
         if matches!(style, crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden) {
@@ -924,10 +971,26 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         }
     };
     // The lengths of the result have no zoom: the caller gives the style without it.
-    let zoom = el.and_then(|el| vm.style(el)).map_or(1.0, |s| s.used_zoom());
-    let boxes = match (el, dom::state(vm).page.as_deref()) {
-        (Some(el), Some(core)) if USED.contains(&name) => core.boxes(vm).map_or(&[][..], |b| b.of(el)),
-        _ => &[],
+    let el = match of {
+        Owner::Element(el) => Some(el),
+        _ => None,
+    };
+    let zoom = match of {
+        Owner::Element(el) => vm.style(el).map_or(1.0, |s| s.used_zoom()),
+        Owner::Pseudo(style) => style.used_zoom(),
+        Owner::None => 1.0,
+    };
+    let mut own = Vec::new();
+    let boxes = match dom::state(vm).page.as_deref().filter(|_| USED.contains(&name)).and_then(|core| core.boxes(vm)) {
+        Some(boxes) => match of {
+            Owner::Element(el) => boxes.of(el),
+            Owner::Pseudo(style) => {
+                own.extend(boxes.of_pseudo(std::rc::Rc::as_ptr(style)));
+                &own[..]
+            }
+            Owner::None => &[],
+        },
+        None => &[],
     };
     let mut plain = Vec::new();
     let boxes = if zoom == 1.0 {
@@ -1191,7 +1254,10 @@ fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
 
 /// The names of the longhands of a computed style, in lexicographical order (CSSOM, `getComputedStyle`). The
 /// custom properties of the element are not in the list.
-fn computed_names() -> &'static [&'static str] {
+fn computed_names(c: &Collection) -> &'static [&'static str] {
+    if matches!(c.kind, Kind::Computed(StyleOf::Nothing)) {
+        return &[];
+    }
     static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         let mut names: Vec<&str> = CssProp::ALL.iter().map(|p| p.name()).chain(LOGICAL_LONGHANDS).collect();
@@ -1200,25 +1266,39 @@ fn computed_names() -> &'static [&'static str] {
     })
 }
 
-fn computed_value(vm: &mut Vm, el: NodeId, pseudo: Option<crate::dom::Pseudo>, name: &str) -> String {
+fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
-    let style = match pseudo {
-        None => vm.style(el).cloned(),
-        // A pseudo-element without a box has no style.
-        Some(pseudo) => vm.pseudo_style(el, pseudo).cloned(),
+    let style = match of {
+        StyleOf::Element => vm.style(el).cloned(),
+        StyleOf::Pseudo(pseudo) => with_core(vm, |vm, core| core.pseudo_style(vm, el, pseudo)).flatten(),
+        StyleOf::Highlight(ref name) => with_core(vm, |vm, core| core.highlight_style(vm, el, name)).flatten(),
+        StyleOf::Nothing => None,
     };
     let Some(mut style) = style else { return String::new() };
+    // The used values are the values of the box of the element (`USED`).
+    let slot = style.clone();
+    // The values of a box with an anchor are the ones of its position option.
+    if of == StyleOf::Element && crate::css::properties::position_try_property(name) {
+        if let Some(option) = with_core(vm, |_, core| core.option_style(el)).flatten() {
+            style = option;
+        }
+        if style.has_anchor_lengths() {
+            // No layout has the box: the functions have no anchor.
+            let mut own = (*style).clone();
+            own.place_anchors(&mut |_, _| None);
+            style = std::rc::Rc::new(own);
+        }
+    }
+    let owner = if of == StyleOf::Element { Owner::Element(el) } else { Owner::Pseudo(&slot) };
     if style.used_zoom() != 1.0 {
         style = std::rc::Rc::new(style.without_zoom());
     }
-    // The used values are the values of the box of the element (`USED`).
-    let node = pseudo.is_none().then_some(el);
     // A flow-relative name has the value of the physical side for the writing mode and the direction.
     let longhand = |name: &str| {
         let physical = LOGICAL_LONGHANDS.contains(&name).then(|| CssProp::from_name(canonical_name(name))).flatten();
         let physical = physical.map(|p| p.physical(crate::writing::Mode::of(style.writing_mode), style.direction).name());
-        computed_text(vm, node, &style, physical.unwrap_or(name)).unwrap_or_default()
+        computed_text(vm, owner, &style, physical.unwrap_or(name)).unwrap_or_default()
     };
     let Some(names) = longhand_names(name) else { return longhand(name) };
     let values: Vec<String> = names.iter().map(|n| longhand(n)).collect();
@@ -1285,15 +1365,19 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             let name = block(vm, o).ok()??.name(i as usize)?.to_string();
             read_only(vm.str(&name))
         }
-        (Kind::Computed(_), PropKey::Index(i)) => read_only(vm.str(computed_names().get(i as usize)?)),
+        (Kind::Computed(_), PropKey::Index(i)) => read_only(vm.str(computed_names(c).get(i as usize)?)),
         (Kind::Computed(pseudo), PropKey::Atom(_)) => {
-            let pseudo = *pseudo;
+            let pseudo = pseudo.clone();
             let name = css_name(&key_name(vm, key)?)?;
             let el = root_node(vm, c)?;
             let v = computed_value(vm, el, pseudo, &name);
             read_only(vm.str(&v))
         }
         (Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_), _) => None,
+        (Kind::Rules, PropKey::Index(i)) => {
+            let rule = rules(vm, c).get(i as usize).copied()?;
+            read_only(rule)
+        }
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
         (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
@@ -1379,7 +1463,8 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
             return names.iter().map(|n| vm.key(n)).collect();
         }
         Kind::Style | Kind::RuleStyle(_) => block(vm, o).ok().flatten().map_or(0, |b| b.len()),
-        Kind::Computed(_) => computed_names().len(),
+        Kind::Computed(_) => computed_names(c).len(),
+        Kind::Rules => rules(vm, c).len(),
         _ => count(vm, o),
     };
     (0..count as u32).map(PropKey::Index).collect()
@@ -1464,7 +1549,8 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         Kind::Tokens(_) => tokens(vm, c).len(),
         Kind::Attrs => attr_count(vm, c),
         Kind::Style | Kind::RuleStyle(_) => block(vm, o)?.map_or(0, |b| b.len()),
-        Kind::Computed(_) => computed_names().len(),
+        Kind::Computed(_) => computed_names(c).len(),
+        Kind::Rules => rules(vm, c).len(),
         Kind::Dataset => 0,
         _ => count(vm, o),
     };
@@ -1528,6 +1614,9 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let kind = BlockKind::of_rule(&string(vm, arg(args, 2))?);
         return Ok(new(vm, arg(args, 0), Kind::RuleStyle(kind)));
     }
+    if string(vm, arg(args, 1))? == "rules" {
+        return Ok(new(vm, arg(args, 0), Kind::Rules));
+    }
     this_el(vm, arg(args, 0))?;
     let kind = match string(vm, arg(args, 1))?.as_str() {
         "formElements" => Kind::FormElements,
@@ -1540,12 +1629,13 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "sectionRows" => Kind::ChildTags(&["tr"]),
         "cells" => Kind::ChildTags(&["td", "th"]),
         "tableRows" => Kind::TableRows,
-        "computed" => Kind::Computed(None),
-        "computed::marker" => Kind::Computed(Some(crate::dom::Pseudo::Marker)),
-        "computed::backdrop" => Kind::Computed(Some(crate::dom::Pseudo::Backdrop)),
-        "computed::before" => Kind::Computed(Some(crate::dom::Pseudo::Before)),
-        "computed::file" => Kind::Computed(Some(crate::dom::Pseudo::FileButton)),
-        "computed::after" => Kind::Computed(Some(crate::dom::Pseudo::After)),
+        "computed" => {
+            let pseudo = args.get(2).copied();
+            Kind::Computed(match pseudo {
+                Some(text) => StyleOf::parse(&string(vm, text)?),
+                None => StyleOf::Element,
+            })
+        }
         "rel" => Kind::Tokens("rel"),
         "sandbox" => Kind::Tokens("sandbox"),
         _ => return vm.type_err("The collection kind is not known"),
@@ -1554,14 +1644,14 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 }
 
 /// The style object, and the element with the pseudo-element for a computed style.
-type ThisStyle = (ObjId, Option<(NodeId, Option<crate::dom::Pseudo>)>);
+type ThisStyle = (ObjId, Option<(NodeId, StyleOf)>);
 
 fn this_style(vm: &mut Vm, this: Value) -> JsResult<ThisStyle> {
     let o = this_collection(vm, this)?;
     let c = data(vm, o).expect("a collection");
     match (&c.kind, root_node(vm, c)) {
         (Kind::Style, Some(_)) | (Kind::RuleStyle(_), _) => Ok((o, None)),
-        (Kind::Computed(pseudo), Some(el)) => Ok((o, Some((el, *pseudo)))),
+        (Kind::Computed(pseudo), Some(el)) => Ok((o, Some((el, pseudo.clone())))),
         _ => vm.type_err("Illegal invocation"),
     }
 }
@@ -1807,7 +1897,7 @@ fn set_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
-    for name in ["NodeList", "HTMLCollection", "DOMTokenList", "NamedNodeMap"] {
+    for name in ["NodeList", "HTMLCollection", "DOMTokenList", "NamedNodeMap", "CSSRuleList"] {
         define(vm, protos[name], &[("item", 1, item)], &[("length", length, None)]);
     }
     define(vm, protos["HTMLCollection"], &[("namedItem", 1, named_item)], &[]);

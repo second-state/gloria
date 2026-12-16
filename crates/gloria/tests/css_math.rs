@@ -146,8 +146,11 @@ fn a_calculation_has_a_type() {
         ("width", "calc(1px+2px)", "not valid"),
         ("opacity", "calc(50% + 0.1)", "not valid"),
         // A function of the percentage that a computed length cannot hold is not valid.
-        ("width", "abs(10% - 5px)", "not valid"),
-        ("width", "calc(round(down, 100%, 7px) + 5px)", "not valid"),
+        ("width", "abs(10% - 50px)", "abs(10% - 50px) -> 30px"),
+        ("width", "calc(round(down, 100%, 7px) + 5px)", "calc(5px + round(down, 100%, 7px)) -> 201px"),
+        ("width", "min(50% + 10px, 100% - 1em)", "min(50% + 10px, 100% - 1em) -> 110px"),
+        ("width", "atan2(10%, 5px)", "not valid"),
+        ("opacity", "calc(sign(10% - 5px) * 1px)", "not valid"),
     ]);
 }
 
@@ -226,4 +229,21 @@ fn a_long_calculation_has_a_result() {
     assert_eq!(h.page.eval(&format!("e.style.width = 'calc({sum})'; e.style.width + getComputedStyle(e).width")).unwrap(), "calc(20000px)20000px");
     let product = vec!["1"; 20000].join(" * ");
     assert_eq!(h.page.eval(&format!("e.style.width = 'calc({product} * 3px)'; getComputedStyle(e).width")).unwrap(), "3px");
+}
+
+/// The table of the formulas has a limit: a new formula takes the place of the one with the oldest use.
+#[test]
+fn a_formula_has_a_limit() {
+    let mut h = page();
+    let sum = |n: usize| format!("abs({})", vec!["1% - 1px"; n].join(" + "));
+    for (n, valid) in [(60, true), (300, false)] {
+        assert_eq!(h.page.eval(&format!("CSS.supports('width', {:?})", sum(n))).unwrap(), valid.to_string(), "{n}");
+    }
+    let script = "e.style.width = 'abs(10% - 50px)'; let last = e.getBoundingClientRect().width;
+        const o = document.body.appendChild(document.createElement('div'));
+        for (let i = 0; i < 20000; i += 1) { o.style.width = 'abs(10% - ' + i + 'px)'; if (i % 500 === 0) last = o.getBoundingClientRect().width - Math.abs(document.body.clientWidth / 10 - i); }
+        [last < 0.01, e.getBoundingClientRect().width, o.getBoundingClientRect().width].join()";
+    let wanted = h.page.eval("String(19999 - document.body.clientWidth / 10)").unwrap();
+    assert_eq!(h.page.eval(script).unwrap(), format!("true,30,{wanted}"));
+    assert!(h.page.check_incremental().is_ok());
 }

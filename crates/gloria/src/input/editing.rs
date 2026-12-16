@@ -6,7 +6,7 @@ use super::text::{self, TextLayout, TextPaint, TextSource};
 use super::{history, text_control_kind, BoxGeom, Composition, Drag, TextInputKind};
 use crate::dom::{DomTree, NodeId, Pseudo};
 use crate::forms;
-use crate::geom::{Point, Rect};
+use crate::geom::Rect;
 use crate::page::{Key, Modifiers, Page};
 use crate::paint::DisplayItem;
 use std::collections::HashMap;
@@ -88,7 +88,7 @@ impl Page {
         let geom = self.box_of(n)?;
         let (layout, caret) = self.text_layout(n, &geom)?;
         let (line, x) = layout.place(self.c.hosts.text.get_mut().as_mut(), caret);
-        let scroll = self.input.scrolls.get(&n).copied().unwrap_or_default();
+        let scroll = self.dom.scroll_offset(n);
         let content = geom.content();
         Some(Rect::new(content.x + x - scroll.x, content.y + layout.lines[line].y - scroll.y, 1.0, layout.line_height))
     }
@@ -612,7 +612,7 @@ impl Page {
     pub(crate) fn text_offset_at(&mut self, n: NodeId, x: f32, y: f32) -> Option<usize> {
         let geom = self.box_of(n)?;
         let (layout, _) = self.text_layout(n, &geom)?;
-        let scroll = self.input.scrolls.get(&n).copied().unwrap_or_default();
+        let scroll = self.dom.scroll_offset(n);
         let content = geom.content();
         Some(layout.value_at(self.c.hosts.text.get_mut().as_mut(), x - content.x + scroll.x, y - content.y + scroll.y))
     }
@@ -657,35 +657,12 @@ impl Page {
         changed
     }
 
-    /// Scrolls the text of the text control at a point. Returns true if the text moved.
-    pub(crate) fn wheel_text(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
-        self.element_at(x, y).is_some_and(|n| self.scroll_text(n, dx, dy))
-    }
-
-    /// Scrolls the text of a text control. Returns true if the text moved.
-    pub(crate) fn scroll_text(&mut self, n: NodeId, dx: f32, dy: f32) -> bool {
-        let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
-        let Some(new) = self.text_scrolled(n, dx, dy).filter(|new| *new != old) else { return false };
-        self.input.scrolls.insert(n, new);
-        self.c.paint_dirty = true;
-        true
-    }
-
-    /// The scroll offset that the text of a text control has after a scroll. `None` for another element.
-    pub(crate) fn text_scrolled(&mut self, n: NodeId, dx: f32, dy: f32) -> Option<Point> {
-        text_control_kind(&self.dom, n)?;
-        let geom = self.box_of(n)?;
-        let (layout, _) = self.text_layout(n, &geom)?;
-        let content = geom.content();
-        let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
-        let size = (layout.width(self.c.hosts.text.get_mut().as_mut()), layout.height());
-        Some(text::clamp_scroll(Point::new(old.x + dx, old.y + dy), size, (content.width, content.height), None, layout.line_height))
-    }
-
     /// Makes the display items of the text controls in `controls`: the selection, the text or the placeholder, the line under
-    /// a composition, and the caret. The coordinates are relative to the content box of each control.
+    /// a composition, and the caret. The coordinates are relative to the content box of each control. The control gets the
+    /// range of its scroll offset (`Core::text_ranges`), and its offset goes into the range or to the caret.
     pub(crate) fn paint_text_controls(&mut self, controls: &[NodeId], boxes: &HashMap<NodeId, BoxGeom>) -> HashMap<NodeId, Vec<DisplayItem>> {
         let mut out = HashMap::new();
+        self.c.text_ranges.clear();
         for &n in controls {
             let Some(kind) = text_control_kind(&self.dom, n) else { continue };
             let Some(geom) = boxes.get(&n).copied() else { continue };
@@ -695,6 +672,9 @@ impl Page {
             let composing = self.input.composition.as_ref().is_some_and(|c| c.node == n);
             let value = self.dom.control_value(n);
             let mut items = Vec::new();
+            let view = (content.width, content.height);
+            let old = self.dom.scroll_offset(n);
+            let mut range = None;
             if value.is_empty() && !composing {
                 if let Some(placeholder) = self.dom.attr(n, "placeholder").filter(|p| !p.is_empty()) {
                     let source = TextSource { value: placeholder, mask: false, multiline: kind == TextInputKind::Multiline, preedit: None };
@@ -702,6 +682,8 @@ impl Page {
                     // The style of `::placeholder` gives the color and the font of the placeholder.
                     let own = self.dom.pseudo_style(n, Pseudo::Placeholder).cloned();
                     let layout = TextLayout::new(host, own.as_ref().unwrap_or(&style), &source, content.width, content.height);
+                    let limits = text::control_range(&layout, &style, &content, &geom.padding);
+                    range = Some(limits);
                     let paint = TextPaint {
                         color: match &own {
                             Some(own) => own.glyph_color(),
@@ -714,7 +696,7 @@ impl Page {
                         focused: false,
                         selection_background: None,
                         selection_color: None,
-                        scroll: Point::default(),
+                        scroll: limits.clamp(old),
                         width: content.width,
                         height: content.height,
                     };
@@ -725,14 +707,11 @@ impl Page {
             let host = self.c.hosts.text.get_mut().as_mut();
             let (line, x) = layout.place(host, caret);
             let reveal = (focused && self.input.reveal_caret).then_some((x, layout.lines[line].y));
-            let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
-            let size = (layout.width(host), layout.height());
-            let scroll = text::clamp_scroll(old, size, (content.width, content.height), reveal, layout.line_height);
-            if scroll == Point::default() {
-                self.input.scrolls.remove(&n);
-            } else {
-                self.input.scrolls.insert(n, scroll);
-            }
+            let range = range.unwrap_or_else(|| text::control_range(&layout, &style, &content, &geom.padding));
+            let scroll = text::clamp_scroll(old, &range, view, reveal, layout.line_height);
+            self.c.text_ranges.insert(n, range);
+            self.c.scroll_node(&mut self.dom, n, scroll);
+            let host = self.c.hosts.text.get_mut().as_mut();
             let (anchor, focus) = self.dom.selection(n);
             let (start, end) = (anchor.min(focus).min(value.len()), anchor.max(focus).min(value.len()));
             let has_selection = start != end && !composing;
@@ -755,6 +734,8 @@ impl Page {
             out.insert(n, items);
         }
         self.input.reveal_caret = false;
+        // This paint has the new offsets.
+        self.c.paint_dirty = false;
         out
     }
 }

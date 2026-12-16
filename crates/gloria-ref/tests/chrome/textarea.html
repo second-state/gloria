@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset=utf-8>
+<link rel=stylesheet href=base.css>
+<style>
+textarea, input { display: block; margin: 0; font: 10px/10px blocks }
+textarea { width: 100px; height: 40px; padding: 3px; border: 2px solid }
+input { width: 60px; padding: 0; border: 1px solid }
+</style>
+<script src=lib.js></script>
+<textarea id=long>A
+A
+A
+A
+A
+A
+A
+A</textarea>
+<textarea id=short>A</textarea>
+<textarea id=wide style="white-space: pre">AAAAAAAAAAAAAAAAAAAA
+A</textarea>
+<textarea id=off wrap=off>AAAAAAAAAA AAAAAAAAAA</textarea>
+<textarea id=rtl dir=rtl style="white-space: pre">AAAAAAAAAAAAAAAAAAAA</textarea>
+<textarea id=hidden style="overflow: hidden">A
+A
+A
+A
+A
+A</textarea>
+<textarea id=visible style="overflow: visible">A
+A
+A
+A
+A
+A</textarea>
+<textarea id=bars style="overflow-y: scroll">A</textarea>
+<textarea id=empty placeholder="A&#10;A&#10;A&#10;A&#10;A&#10;A"></textarea>
+<textarea id=zoomed style="zoom: 2">A
+A
+A
+A
+A
+A</textarea>
+<script>
+test(() => {
+    const now = (e) => [e.clientWidth, e.clientHeight, e.scrollWidth, e.scrollHeight, e.scrollLeft, e.scrollTop].join();
+    for (const e of document.querySelectorAll('textarea')) {
+        const steps = [now(e), style(e, 'overflow')];
+        e.scrollTo(1e4, 1e4);
+        steps.push(now(e));
+        e.scrollTo(-1e4, 0);
+        steps.push(now(e));
+        out(e.id, steps.join(' | '));
+    }
+    // A shorter value moves the offset.
+    const e = document.getElementById('long');
+    const value = e.value;
+    e.scrollTop = 30;
+    e.value = 'A\nA\nA\nA\nA';
+    out('shorter', now(e));
+    // A script gives a control the height of its text.
+    for (const text of [value, 'A', 'AAAAAAAAAA AAAAAAAAAA AAAA']) {
+        e.value = text;
+        e.style.height = 'auto';
+        e.style.height = e.scrollHeight + 'px';
+        out('grow', now(e), rect(e));
+    }
+    e.style.height = '0';
+    out('zero', now(e));
+});
+</script>

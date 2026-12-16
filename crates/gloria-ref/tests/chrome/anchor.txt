@@ -1,0 +1,301 @@
+left left: 60 0 10 6
+right left: 50 0 10 6
+left right: 110 0 10 6
+right right: 100 0 10 6
+left center: 85 0 10 6
+right center: 75 0 10 6
+left start: 60 0 10 6
+right start: 50 0 10 6
+left end: 110 0 10 6
+right end: 100 0 10 6
+left self-start: 60 0 10 6
+right self-start: 50 0 10 6
+left self-end: 110 0 10 6
+right self-end: 100 0 10 6
+left inside: 60 0 10 6
+right inside: 100 0 10 6
+left outside: 110 0 10 6
+right outside: 50 0 10 6
+left 25%: 72.5 0 10 6
+right 25%: 62.5 0 10 6
+left 150%: 135 0 10 6
+right 150%: 125 0 10 6
+top top: 0 40 10 6
+bottom top: 0 34 10 6
+top bottom: 0 60 10 6
+bottom bottom: 0 54 10 6
+top center: 0 50 10 6
+bottom center: 0 44 10 6
+top start: 0 40 10 6
+bottom start: 0 34 10 6
+top self-end: 0 60 10 6
+bottom self-end: 0 54 10 6
+top inside: 0 40 10 6
+bottom inside: 0 54 10 6
+top outside: 0 60 10 6
+bottom outside: 0 34 10 6
+top 25%: 0 45 10 6
+bottom 25%: 0 39 10 6
+top left: 0 0 10 6
+bottom left: 0 0 10 6
+rtl: 60 0 0 5
+rtl self: 110 0 4 5
+both: 60 60 50 40
+calc: 65 30 4 4
+fallback: 7 60 4 4
+none: 0 0 4 4
+percent: 20 5 4 4
+size: 0 0 50 20
+size 2: 20 50 20 25
+size 3: 20 40 50 20
+size none: 0 0 20 10
+relative: 0 3 9 3
+static: 4 0 196 3
+area top left: 50 30 10 10
+area top right: 110 30 10 10
+area top center: 80 30 10 10
+area top span-left: 100 30 10 10
+area top span-right: 60 30 10 10
+area top span-all: 80 30 10 10
+area bottom left: 50 60 10 10
+area bottom right: 110 60 10 10
+area bottom center: 80 60 10 10
+area bottom span-left: 100 60 10 10
+area bottom span-right: 60 60 10 10
+area bottom span-all: 80 60 10 10
+area center left: 50 45 10 10
+area center right: 110 45 10 10
+area center center: 80 45 10 10
+area center span-left: 100 45 10 10
+area center span-right: 60 45 10 10
+area center span-all: 80 45 10 10
+area span-top left: 50 50 10 10
+area span-top right: 110 50 10 10
+area span-top center: 80 50 10 10
+area span-top span-left: 100 50 10 10
+area span-top span-right: 60 50 10 10
+area span-top span-all: 80 50 10 10
+area span-bottom left: 50 40 10 10
+area span-bottom right: 110 40 10 10
+area span-bottom center: 80 40 10 10
+area span-bottom span-left: 100 40 10 10
+area span-bottom span-right: 60 40 10 10
+area span-bottom span-all: 80 40 10 10
+area span-all left: 50 45 10 10
+area span-all right: 110 45 10 10
+area span-all center: 80 45 10 10
+area span-all span-left: 100 45 10 10
+area span-all span-right: 60 45 10 10
+area span-all span-all: 80 45 10 10
+area top: 80 30 10 10
+area rtl top: 80 30 10 10
+area self rtl top: 80 30 10 10
+area vertical top: 80 10 10 30
+area cb vertical top: 80 30 10 10
+area left: 50 45 10 10
+area rtl left: 50 45 10 10
+area self rtl left: 50 45 10 10
+area vertical left: 50 35 10 30
+area cb vertical left: 50 45 10 10
+area start: 50 30 10 10
+area rtl start: 110 30 10 10
+area self rtl start: 50 30 10 10
+area vertical start: 50 10 10 30
+area cb vertical start: 50 30 10 10
+area end: 110 60 10 10
+area rtl end: 50 60 10 10
+area self rtl end: 110 60 10 10
+area vertical end: 110 60 10 30
+area cb vertical end: 110 60 10 10
+area center: 80 45 10 10
+area rtl center: 80 45 10 10
+area self rtl center: 80 45 10 10
+area vertical center: 80 35 10 30
+area cb vertical center: 80 45 10 10
+area start end: 110 30 10 10
+area rtl start end: 50 30 10 10
+area self rtl start end: 110 30 10 10
+area vertical start end: 110 10 10 30
+area cb vertical start end: 50 60 10 10
+area end span-start: 100 60 10 10
+area rtl end span-start: 60 60 10 10
+area self rtl end span-start: 100 60 10 10
+area vertical end span-start: 100 60 10 30
+area cb vertical end span-start: 110 50 10 10
+area span-end: 60 40 10 10
+area rtl span-end: 100 40 10 10
+area self rtl span-end: 60 40 10 10
+area vertical span-end: 60 40 10 30
+area cb vertical span-end: 60 40 10 10
+area block-start: 80 30 10 10
+area rtl block-start: 80 30 10 10
+area self rtl block-start: 80 30 10 10
+area vertical block-start: 80 10 10 30
+area cb vertical block-start: 50 45 10 10
+area inline-end: 110 45 10 10
+area rtl inline-end: 50 45 10 10
+area self rtl inline-end: 110 45 10 10
+area vertical inline-end: 110 35 10 30
+area cb vertical inline-end: 80 60 10 10
+area self-start: 50 30 10 10
+area rtl self-start: 110 30 10 10
+area self rtl self-start: 110 30 10 10
+area vertical self-start: 110 10 10 30
+area cb vertical self-start: 50 30 10 10
+area self-end self-start: 50 60 10 10
+area rtl self-end self-start: 110 60 10 10
+area self rtl self-end self-start: 110 60 10 10
+area vertical self-end self-start: 50 10 10 30
+area cb vertical self-end self-start: 110 30 10 10
+area x-start y-end: 50 60 10 10
+area rtl x-start y-end: 110 60 10 10
+area self rtl x-start y-end: 50 60 10 10
+area vertical x-start y-end: 50 60 10 30
+area cb vertical x-start y-end: 50 60 10 10
+area span-x-start y-start: 100 30 10 10
+area rtl span-x-start y-start: 60 30 10 10
+area self rtl span-x-start y-start: 100 30 10 10
+area vertical span-x-start y-start: 100 10 10 30
+area cb vertical span-x-start y-start: 100 30 10 10
+area self-block-end self-inline-start: 50 60 10 10
+area rtl self-block-end self-inline-start: 110 60 10 10
+area self rtl self-block-end self-inline-start: 110 60 10 10
+area vertical self-block-end self-inline-start: 50 10 10 30
+area cb vertical self-block-end self-inline-start: 110 30 10 10
+area span-self-inline-end: 60 45 10 10
+area rtl span-self-inline-end: 100 45 10 10
+area self rtl span-self-inline-end: 100 45 10 10
+area vertical span-self-inline-end: 80 40 10 30
+area cb vertical span-self-inline-end: 80 40 10 10
+area top left; width:30px;height:10px: 30 30 30 10
+area bottom span-right; width:30px;height:10px: 60 60 30 10
+area right; width:30px;height:10px: 110 45 30 10
+area bottom; width:30px;height:10px: 70 60 30 10
+area center; width:30px;height:10px: 70 45 30 10
+area top left; left:3px;top:4px: 3 4 10 10
+area bottom span-right; left:3px;top:4px: 63 64 10 10
+area right; left:3px;top:4px: 113 4 10 10
+area bottom; left:3px;top:4px: 3 64 10 10
+area center; left:3px;top:4px: 63 44 10 10
+area top left; left:10%;right:5px;top:auto;bottom:2px: 45 28 10 10
+area bottom span-right; left:10%;right:5px;top:auto;bottom:2px: 74 88 10 10
+area right; left:10%;right:5px;top:auto;bottom:2px: 119 88 10 10
+area bottom; left:10%;right:5px;top:auto;bottom:2px: 80 88 10 10
+area center; left:10%;right:5px;top:auto;bottom:2px: 80 48 10 10
+area top left; margin:3px 5px: 45 27 10 10
+area bottom span-right; margin:3px 5px: 65 63 10 10
+area right; margin:3px 5px: 115 45 10 10
+area bottom; margin:3px 5px: 80 63 10 10
+area center; margin:3px 5px: 80 45 10 10
+area top left; margin:auto: 50 30 10 10
+area bottom span-right; margin:auto: 60 60 10 10
+area right; margin:auto: 110 45 10 10
+area bottom; margin:auto: 80 60 10 10
+area center; margin:auto: 80 45 10 10
+area top left; margin-left:auto: 50 30 10 10
+area bottom span-right; margin-left:auto: 60 60 10 10
+area right; margin-left:auto: 110 45 10 10
+area bottom; margin-left:auto: 80 60 10 10
+area center; margin-left:auto: 80 45 10 10
+area top left; width:100%;height:50%: 0 20 60 20
+area bottom span-right; width:100%;height:50%: 60 60 140 20
+area right; width:100%;height:50%: 110 25 90 50
+area bottom; width:100%;height:50%: 0 60 200 20
+area center; width:100%;height:50%: 60 45 50 10
+area top left; justify-self:stretch;align-self:stretch: 0 0 60 40
+area bottom span-right; justify-self:stretch;align-self:stretch: 60 60 140 40
+area right; justify-self:stretch;align-self:stretch: 110 0 90 100
+area bottom; justify-self:stretch;align-self:stretch: 0 60 200 40
+area center; justify-self:stretch;align-self:stretch: 60 40 50 20
+area top left; justify-self:start;align-self:start: 0 0 10 10
+area bottom span-right; justify-self:start;align-self:start: 60 60 10 10
+area right; justify-self:start;align-self:start: 110 0 10 10
+area bottom; justify-self:start;align-self:start: 0 60 10 10
+area center; justify-self:start;align-self:start: 60 40 10 10
+area top left; justify-self:center;align-self:end: 25 30 10 10
+area bottom span-right; justify-self:center;align-self:end: 125 90 10 10
+area right; justify-self:center;align-self:end: 150 90 10 10
+area bottom; justify-self:center;align-self:end: 95 90 10 10
+area center; justify-self:center;align-self:end: 80 50 10 10
+area top left; width:300px: 0 30 300 10
+area bottom span-right; width:300px: 0 60 300 10
+area right; width:300px: 0 45 300 10
+area bottom; width:300px: 0 60 300 10
+area center; width:300px: 0 45 300 10
+area top left; justify-self:anchor-center;align-self:anchor-center: 50 30 10 10
+area bottom span-right; justify-self:anchor-center;align-self:anchor-center: 80 60 10 10
+area right; justify-self:anchor-center;align-self:anchor-center: 110 45 10 10
+area bottom; justify-self:anchor-center;align-self:anchor-center: 80 60 10 10
+area center; justify-self:anchor-center;align-self:anchor-center: 80 45 10 10
+area top left; inset:0;margin:auto: 50 30 10 10
+area bottom span-right; inset:0;margin:auto: 60 60 10 10
+area right; inset:0;margin:auto: 110 45 10 10
+area bottom; inset:0;margin:auto: 80 60 10 10
+area center; inset:0;margin:auto: 80 45 10 10
+area top left; width:fit-content;max-width:50%: 50 30 10 10
+area bottom span-right; width:fit-content;max-width:50%: 60 60 10 10
+area right; width:fit-content;max-width:50%: 110 45 10 10
+area bottom; width:fit-content;max-width:50%: 80 60 10 10
+area center; width:fit-content;max-width:50%: 80 45 10 10
+area top left; height:80px: 50 0 10 80
+area bottom span-right; height:80px: 60 20 10 80
+area right; height:80px: 110 10 10 80
+area bottom; height:80px: 80 20 10 80
+area center; height:80px: 80 10 10 80
+area top left; aspect-ratio:1;width:20px: 40 20 20 20
+area bottom span-right; aspect-ratio:1;width:20px: 60 60 20 20
+area right; aspect-ratio:1;width:20px: 110 40 20 20
+area bottom; aspect-ratio:1;width:20px: 75 60 20 20
+area center; aspect-ratio:1;width:20px: 75 40 20 20
+area no anchor: 0 0 10 10
+area outside: -80 110 10 10
+area outside 2: -30 130 10 10
+area outside 3: 210 -5 10 10
+area replaced: 110 60 5 10
+align justify-self:center;left:0;right:0: 95 0 10 10
+align justify-self:end;left:10px;right:20px: 170 0 10 10
+align justify-self:anchor-center: 80 0 10 10
+align justify-self:anchor-center;left:0;right:100px: 80 0 10 10
+align align-self:anchor-center: 0 45 10 10
+align align-self:anchor-center;top:0;bottom:0;height:90px: 0 5 10 90
+align align-self:center;top:0;bottom:0: 0 45 10 10
+align align-self:end;top:10px;bottom:0;height:5px: 0 95 10 5
+align justify-self:center;width:20px;left:0;right:0: 90 0 20 10
+align justify-self:center;margin-left:auto;left:0;right:0: 190 0 10 10
+align justify-self:stretch;left:0;right:0: 0 0 200 10
+align justify-self:center;left:20px: 20 0 10 10
+align justify-self:center;width:300px;left:0;right:0: 0 0 300 10
+align justify-self:anchor-center;width:150px: 10 0 150 10
+align justify-self:left;left:0;right:0: 0 0 10 10
+align justify-self:right;left:0;right:0: 190 0 10 10
+align justify-self:self-end;left:0;right:0;direction:rtl: 0 0 10 10
+align align-self:baseline;top:0;bottom:0: 0 0 10 10
+align justify-self:normal;left:0;right:0: 0 0 200 10
+align justify-self:anchor-center;position-anchor:--b;left:0;right:0: 95 0 10 10
+pick last: 28 35 4 4
+pick after: 9 7 4 4
+pick in flow after: 33 11 4 4
+pick nested: 14 7 4 4
+pick inline: 30 30 4 4
+pick inline flow: 35 10 4 4
+pick names: 33 11 4 4
+pick in the box: 0 0 4 4
+pick self: 3 0 4 4
+pick none: 6 2 4 4
+pick normal: 6 0 4 4
+pick auto: 6 0 4 4
+pick before: 12 9 4 4
+pick hidden: 9 7 4 4
+pick invisible: 28 35 4 4
+pick chain: 9 7 10 10
+pick float: 200 11 4 4
+pick scope: 9 7 4 4
+pick scope 2: 58 55 4 4
+pick scope 3: 0 0 4 4
+pick scroll: 53 31 4 4
+pick transform: 43 31 4 4
+pick cb is the anchor: 0 0 4 4
+pick computed: 33 11 4 4
+33px,163px,11px,85px,4px,--a,none,0px
+0px,0px,0px,0px,0px,right bottom,auto,auto,0px
+0px,167px,0px,33px

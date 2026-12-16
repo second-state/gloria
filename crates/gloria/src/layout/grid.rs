@@ -1114,7 +1114,7 @@ fn replaced_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, b: &'a La
     let s = &b.style;
     let across = s.width.is_auto() && !s.margin_left.is_auto() && !s.margin_right.is_auto()
         && matches!((s.justify_self, container.justify_items), (JustifySelf::Stretch, _) | (JustifySelf::Auto, JustifyItems::Stretch));
-    let down = s.height.is_auto() && !s.margin_top.is_auto() && !s.margin_bottom.is_auto() && s.align_self == AlignSelf::Stretch;
+    let down = s.height.is_auto() && !s.margin_top.is_auto() && !s.margin_bottom.is_auto() && s.align_self.item(AlignItems::Center) == AlignItems::Stretch;
     let fill = (cb.width - dims.margin.horizontal() - dims.bp_h()).max(0.0);
     let w = if across { Some(fill) } else { cx.definite_width(s, cb.width, dims) };
     let h = match cb.height {
@@ -1138,9 +1138,9 @@ fn justify_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
     match v {
         JustifySelf::Normal | JustifySelf::Stretch | JustifySelf::Auto if is_replaced(b) => Align::Start,
         JustifySelf::Normal | JustifySelf::Stretch | JustifySelf::Auto => Align::Stretch,
-        JustifySelf::Start | JustifySelf::Left | JustifySelf::Baseline => Align::Start,
-        JustifySelf::End | JustifySelf::Right => Align::End,
-        JustifySelf::Center => Align::Center,
+        JustifySelf::Start | JustifySelf::SelfStart | JustifySelf::FlexStart | JustifySelf::Left | JustifySelf::Baseline => Align::Start,
+        JustifySelf::End | JustifySelf::SelfEnd | JustifySelf::FlexEnd | JustifySelf::Right => Align::End,
+        JustifySelf::Center | JustifySelf::AnchorCenter => Align::Center,
     }
 }
 
@@ -1153,14 +1153,7 @@ fn width_from_height(container: &ComputedStyle, b: &LayoutBox) -> bool {
 
 /// The alignment of an item on the block axis.
 fn align_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
-    let v = match b.style.align_self {
-        AlignSelf::Auto => container.align_items,
-        AlignSelf::Stretch => AlignItems::Stretch,
-        AlignSelf::FlexStart => AlignItems::FlexStart,
-        AlignSelf::FlexEnd => AlignItems::FlexEnd,
-        AlignSelf::Center => AlignItems::Center,
-        AlignSelf::Baseline => AlignItems::Baseline,
-    };
+    let v = b.style.align_self.item(container.align_items);
     match v {
         AlignItems::Stretch if is_replaced(b) => Align::Start,
         // `normal` is `start` for a box with a ratio whose width is known: the ratio gives the height (section 6.2).
@@ -1294,7 +1287,7 @@ fn set_area_heights<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, grid: 
             && !s.margin_bottom.is_auto()
             && match s.align_self {
                 AlignSelf::Auto => container.align_items == AlignItems::Stretch && !is_replaced(item.b),
-                v => v == AlignSelf::Stretch,
+                v => v.item(AlignItems::Center) == AlignItems::Stretch,
             };
         if (ratio && (percent || stretches)) || ((percent || stretches) && cx.reads_height(item.b)) {
             let (_, h) = area(rows, item.span[ROW]);
@@ -1584,6 +1577,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // grid is its containing block.
     let container = cx.abs_container(b);
     let abs_rtl = style.direction == Direction::Rtl;
+    let mut anchored = Vec::new();
     for c in b.children.iter().filter(|c| c.is_out_of_flow()) {
         let cs = &c.style;
         let lines = [(&cs.grid_column_start, &cs.grid_column_end), (&cs.grid_row_start, &cs.grid_row_end)];
@@ -1632,7 +1626,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let rect = Rect::new(ox + col_start, oy + edges[ROW].0, edges[COL].1, edges[ROW].1);
         let anchor = anchor_of(style, c, abs_rtl);
         let static_pos = Point::new(rect.x + anchor.0 * rect.width, rect.y + anchor.1 * rect.height);
-        let child = cx.layout_abs_in(c, rect, static_pos, anchor, abs_rtl);
+        if super::anchor::is_anchored(c) {
+            // An item of the grid can be its anchor.
+            anchored.push((c, rect, static_pos, anchor));
+            continue;
+        }
+        let child = cx.layout_abs_in(c, &frag, rect, static_pos, anchor);
         frag.children.push(child);
     }
 
@@ -1708,6 +1707,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             cx.abs.push(e);
         }
         frag.children.push(f);
+    }
+    for (c, rect, static_pos, anchor) in anchored {
+        let child = cx.layout_abs_in(c, &frag, rect, static_pos, anchor);
+        frag.children.push(child);
     }
     if let Some(bf) = frag.as_box_mut() {
         bf.first_baseline = first_baseline.map(|(_, v)| v);

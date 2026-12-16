@@ -89,27 +89,49 @@ fn each_root_that_adopts_a_sheet_sees_a_change() {
     assert_eq!(js(&mut h, read), "15px,15px");
 }
 
-/// The list of `cssRules` is an array that a script can change. The page must not read a rule that is not there.
+/// A script cannot change the list of `cssRules`: it is a `CSSRuleList`.
 #[test]
-fn attack_a_script_changes_the_array_of_the_rules() {
+fn attack_a_script_changes_the_list_of_the_rules() {
     let mut h = page();
-    js(&mut h, "var t = s.sheet; t.insertRule('a {}'); t.insertRule('p { width: 10px }', 1); t.cssRules.shift();");
-    js(&mut h, "t.insertRule('b {}', 0); t.deleteRule(0);");
-    assert_eq!(js(&mut h, "getComputedStyle(p).width + ' ' + t.cssRules.length"), "10px 1");
-    js(&mut h, "t.cssRules.length = 0; t.insertRule('p { width: 11px }');");
-    assert_eq!(js(&mut h, "getComputedStyle(p).width"), "11px");
-    for code in [
-        "t.cssRules.push({ cssText: 'x' }); t.insertRule('c {}', 0)",
-        "t.cssRules.length = 1e9; t.insertRule('c {}', 0)",
-        "Object.freeze(t.cssRules); t.insertRule('c {}', 0)",
-        "t.cssRules[5] = t.cssRules[0]; t.deleteRule(5)",
-    ] {
-        let mut h = page();
-        h.page.set_step_budget(5_000_000);
-        js(&mut h, "var t = s.sheet; t.insertRule('a {}');");
-        // An error of the script, or the new rules: both are good.
-        let _ = h.page.eval(code);
-        h.page.pump();
-        assert_eq!(js(&mut h, "1 + 1"), "2", "{code}");
+    js(&mut h, "var t = s.sheet; t.insertRule('p { width: 10px }'); t.insertRule('a {}', 1);");
+    for code in ["Array.prototype.shift.call(t.cssRules)", "'use strict'; t.cssRules[0] = t.cssRules[1]", "Object.defineProperty(t.cssRules, 0, { value: 1 })", "'use strict'; t.cssRules.length = 0"] {
+        assert!(h.page.eval(code).is_err(), "{code}");
     }
+    let _ = h.page.eval("Object.freeze(t.cssRules)");
+    js(&mut h, "t.insertRule('b {}', 0); t.deleteRule(2);");
+    assert_eq!(js(&mut h, "[...t.cssRules].map((r) => r.selectorText).join() + ' ' + t.cssRules.length + getComputedStyle(p).width"), "b,p 210px");
+}
+
+/// The sheet of an `@import` rule (`CSSImportRule.styleSheet`): its changes stay when the sheet around it changes.
+#[test]
+fn a_change_of_an_imported_sheet_stays() {
+    let mut h = page();
+    js(&mut h, "s.textContent = '@layer x; @import \"data:text/css,@import url(data:text/css,p%7Bwidth:1px%7D);p%7Bheight:1px%7D\"; b {}'; var t = s.sheet; var im = t.cssRules[1].styleSheet; var deep = im.cssRules[0].styleSheet;");
+    let size = "getComputedStyle(p).width + ' ' + getComputedStyle(p).height";
+    assert_eq!(js(&mut h, size), "1px 1px");
+    js(&mut h, "deep.insertRule('p { width: 2px }', 1)");
+    assert_eq!(js(&mut h, size), "2px 1px");
+    js(&mut h, "im.cssRules[1].style.height = '3px'");
+    assert_eq!(js(&mut h, size), "2px 3px");
+    js(&mut h, "t.insertRule('i {}', 3)");
+    assert_eq!(js(&mut h, size), "2px 3px");
+    assert!(h.page.check_incremental().is_ok());
+    js(&mut h, "t.media = 'print'");
+    assert_ne!(js(&mut h, size), "2px 3px");
+    js(&mut h, "t.media = ''; im.disabled = true");
+    assert_ne!(js(&mut h, "getComputedStyle(p).height"), "3px");
+    js(&mut h, "im.disabled = false; t.deleteRule(1); im.insertRule('p { height: 9px }', 2)");
+    assert_ne!(js(&mut h, "getComputedStyle(p).height"), "9px", "the rule is not in the sheet");
+    assert_eq!(js(&mut h, "im.parentStyleSheet + ' ' + (im.ownerRule instanceof CSSImportRule) + ' ' + deep.cssRules.length"), "null true 2");
+}
+
+/// The slots of the imported sheets go back when a script changes a sheet again and again.
+#[test]
+fn a_changed_import_does_not_make_the_page_grow() {
+    let mut h = page();
+    js(&mut h, "s.textContent = '@import \"data:text/css,p{width:1px}\"; b {}'; var im = s.sheet.cssRules[0].styleSheet;");
+    let before = gloria::work::items_done();
+    js(&mut h, "for (let i = 0; i < 200; i++) { im.insertRule(`p { width: ${i}px }`, 1); im.deleteRule(1); s.sheet.insertRule('u {}', 1); getComputedStyle(p).width; }");
+    assert!(gloria::work::items_done() - before < 2_000_000);
+    assert_eq!(js(&mut h, "getComputedStyle(p).width"), "1px");
 }

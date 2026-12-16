@@ -1,0 +1,7 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><script src=lib.js></script>
+<style>.a { anchor-name: --a; width: 40px; height: 20px } .t { position: absolute; width: 30px; height: 10px }
+#b { min-width: anchor-size(--a width); max-height: anchor-size(--a height); margin-left: anchor-size(--a height); left: anchor(--a right); top: calc(anchor(--a bottom) + 1px) }
+#c { display: none; top: anchor(--a bottom, 7px); left: calc(anchor(left, 1px) + 1px) }
+#d { position: static; min-width: anchor-size(--a width, 9px); margin-left: anchor-size(--a width) }</style>
+<div class=a></div><div class=t id=b></div><div class=t id=c></div><div class=t id=d></div>
+<script>test(() => { for (const id of ['b', 'c', 'd']) for (const p of [...(id === 'c' ? [] : ['minWidth']), 'maxHeight', 'marginLeft', 'left', 'top', 'width']) out(id, p, style('#' + id, p)) });</script>

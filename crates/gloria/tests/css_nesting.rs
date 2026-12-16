@@ -167,13 +167,12 @@ fn the_selectors_and_the_order_of_nested_rules() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The text of the sheet, and `content` and `width` of `#b::before`. (A pseudo-element without a box has no style: Chrome
-/// gives `none auto`.)
+/// The text of the sheet, and `content` and `width` of `#b::before`.
 const PSEUDO: &[(&str, &str)] = &[
     (r##".b::before{content:"a";@media all{width:5px}}"##, r##""a" 5px"##),
     (r##".b::before{content:"a";@media all{&{width:5px}}}"##, r##""a" auto"##),
     (r##".b{&::before{content:"a";width:6px}}"##, r##""a" 6px"##),
-    (r##".b{::before{content:"a";width:6px}}"##, r##" "##),
+    (r##".b{::before{content:"a";width:6px}}"##, r##"none auto"##),
     (r##".a{::before{content:"a";width:6px}}"##, r##""a" 6px"##),
     (r##".b{&{&::before{content:"a"}}}"##, r##""a" auto"##),
     (r##".zz,.b::before{content:"a";@media all{width:5px}width:7px}"##, r##""a" 7px"##),

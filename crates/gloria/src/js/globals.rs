@@ -98,6 +98,7 @@ fn place(v: Value) -> crate::css::rule_text::Place {
         Some(1) => Place::Style,
         Some(2) => Place::Scope,
         Some(3) => Place::Keyframes,
+        Some(4) => Place::Page,
         _ => Place::Sheet,
     }
 }

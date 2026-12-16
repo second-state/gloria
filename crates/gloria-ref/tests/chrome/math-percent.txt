@@ -1,0 +1,49 @@
+abs(10% - 50px) true abs(10% - 50px) 0,0,30,10 abs(10% - 50px) 80
+abs(10% - 5px) true abs(10% - 5px) 0,0,15,10 abs(10% - 5px) 10
+calc(abs(10% - 50px) + sign(10% - 50px)*5px) true calc(abs(10% - 50px) + (5px * sign(10% - 50px))) 0,0,25,10 calc(abs(10% - 50px) + (5px * sign(10% - 50px))) 70
+calc(round(down, 100%, 7px) + 5px) true calc(5px + round(down, 100%, 7px)) 0,0,201,10 calc(5px + round(down, 100%, 7px)) 206
+max(abs(10% - 50px), 40px) true max(abs(10% - 50px), 40px) 0,0,40,10 max(abs(10% - 50px), 40px) 80
+calc(100px * sign(50% - 1px)) true calc(100px * sign(50% - 1px)) 0,0,100,10 calc(100px * sign(50% - 1px)) 200
+calc(sign(10% - 5px) * 1px) true calc(1px * sign(10% - 5px)) 0,0,1,10 calc(1px * sign(10% - 5px)) 2
+hypot(10%, 5px) true hypot(10%, 5px) 0,0,20.6,10 hypot(10%, 5px) 22.359375
+clamp(1px, abs(10% - 2px), 2%) true clamp(1px, abs(10% - 2px), 2%) 0,0,4,10 clamp(1px, abs(10% - 2px), 2%) 4
+atan2(10%, 5px) false  0,0,200,10 auto 200
+calc(1px * sin(atan2(10%, 5px))) false  0,0,200,10 auto 200
+min(50% + 10px, 100% - 20px) true min(50% + 10px, 100% - 20px) 0,0,110,10 min(50% + 10px, 100% - 20px) 120
+max(50% - 10px, 10% + 20px, 3em) true max(50% - 10px, 10% + 20px, 3em) 0,0,90,10 max(50% - 10px, 10% + 20px, 30px) 80
+calc(min(100%, 150px) + min(50%, 30px)) true calc(min(100%, 150px) + min(50%, 30px)) 0,0,180,10 calc(min(100%, 150px) + min(50%, 30px)) 260
+calc(min(100%, 150px) - max(50%, 30px)) true calc(min(100%, 150px) - max(50%, 30px)) 0,0,50,10 calc(min(100%, 150px) - max(50%, 30px)) 100
+round(10% + 3px, 5% + 1px) true round(10% + 3px, 5% + 1px) 0,0,22,10 round(10% + 3px, 5% + 1px) 24
+mod(100%, 7% + 1px) true mod(100%, 7% + 1px) 0,0,5,10 mod(100%, 7% + 1px) 8
+calc(-1 * round(50%, 7px)) true calc(-1 * round(50%, 7px)) 0,0,0,10 calc(-1 * round(50%, 7px)) 0
+calc(1px * abs(sign(1% - 5px))) true calc(1px * abs(sign(1% - 5px))) 0,0,1,10 calc(1px * abs(sign(1% - 5px))) 2
+calc(2 * abs(10% - 5em)) true calc(2 * abs(10% - 5em)) 0,0,60,10 calc(2 * abs(10% - 50px)) 160
+calc((abs(10% - 5px) + 1px) / 2) true calc(0.5 * (1px + abs(10% - 5px))) 0,0,8,10 calc(0.5 * (1px + abs(10% - 5px))) 6
+calc(10% * sign(1%)) true calc(10% * sign(1%)) 0,0,20,10 10% 20
+abs(10% - 3vw) true abs(10% - 3vw) 0,0,4,10 abs(10% - 24px) 28
+round(up, 33%, 10px) true round(up, 33%, 10px) 0,0,70,10 round(up, 33%, 10px) 80
+calc(50% - abs(-5px)) true calc(50% - 5px) 0,0,95,10 calc(50% - 5px) 90
+min(10%, 5%, 30px) true min(10%, 5%, 30px) 0,0,10,10 min(10%, 5%, 30px) 10
+sign(10% - 5px) true
+calc(2 * sign(10px - 5px)) true
+margin-left 30,0,50,10 30px
+padding-top 0,0,50,40 30px
+left 30,0,50,10 30px
+transform 45,0,50,10 matrix(1, 0, 0, 1, 45, 0)
+text-indent 0,0,50,10 abs(10% - 50px)
+min(100%, 150px) 50px 0 150.00
+min(100%, 150px) 50px 250 125.00
+min(100%, 150px) 50px 500 100.00
+min(100%, 150px) 50px 1000 50.00
+abs(10% - 50px) 100% 0 30.00
+abs(10% - 50px) 100% 250 72.50
+abs(10% - 50px) 100% 500 115.00
+abs(10% - 50px) 100% 1000 200.00
+10px abs(10% - 50px) 0 10.00
+10px abs(10% - 50px) 250 15.00
+10px abs(10% - 50px) 500 20.00
+10px abs(10% - 50px) 1000 30.00
+max(10%, 50px) min(50% + 10px, 100% - 20px) 0 50.00
+max(10%, 50px) min(50% + 10px, 100% - 20px) 250 65.00
+max(10%, 50px) min(50% + 10px, 100% - 20px) 500 80.00
+max(10%, 50px) min(50% + 10px, 100% - 20px) 1000 110.00

@@ -594,13 +594,18 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   has its static position from the alignment (`AbsPending::anchor`). After a change of this code, run
   `crates/gloria-ref/tests/flex_grid.rs`: it compares 297 cases with the rectangles of Chrome.
   To add a case, use `flex_grid.py` of that directory.
+- `crates/gloria-ref/tests/chrome/` has small pages whose scripts write rectangles and computed values as text.
+  `chrome_pages.rs` compares the text with the text of Chrome (`NAME.txt`, written by `chrome.py`). A new CSS feature
+  gets a page there.
 - The text properties are done: tab stops, `text-align-last`, `text-justify`, `hanging` and `each-line` of
   `text-indent`, `hyphenate-character`, `full-width`, `line-clamp` (`layout/clamp.rs`), and the thickness, the offset,
   the style, and the gaps of the decorations (`paint/decoration.rs`; `docs/browser-design.md`, section 6, "Inline
   layout", and section 7, "Text decorations"; tests: `crates/gloria/tests/text_props.rs`). The rare inherited properties
   are in the group `inherited.text` (`style/text.rs`). A tab is a unit of its own (`linebreak::TAB`), and its width
   comes from its place in the line: a new loop that adds the widths of units calls `tab_width`. The place of a
-  character in a text fragment has `TextFrag::justify` and `TextFrag::spread`.
+  character in a text fragment has `TextFrag::justify` and `TextFrag::spread`. `text-box-trim` is in `layout/trim.rs`:
+  a new layout mode that stacks blocks gives its first and its last child the trim (`LayoutCx::trim_child`).
+  `hanging-punctuation` is in `layout/inline/hanging.rs`: a new loop that breaks lines asks `hanging::end`.
 - The font properties of CSS Fonts 4 are done (`style/font.rs`, `docs/browser-design.md`, section 6, "Font properties"; tests:
   `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/pages/text.html`). They go to the host as `FontSettings`
   (`TextHost::font_with`), and only if one is not initial. `TextHost::font_abilities` says what the host reads, and
@@ -609,7 +614,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The scroll bars and the resize handle are parts of a box that the user drags (`paint/build/parts.rs`,
   `input/parts.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests: `crates/gloria/tests/ui_props.rs`).
   `find_parts` finds them in the paint order, also under a transform. `caret-color`, `scrollbar-color`, `scrollbar-gutter` (no
-  effect: the bars take no space), `resize`, and `field-sizing` are done (`style/ui.rs`). A new place that paints a caret uses
+  effect: the bars take no space), `resize`, and `field-sizing` are done (`style/ui.rs`). The text of a text control scrolls
+  with the scroll offset of its element: new code that reads the range of a fragment uses `paint::build::range_of`, and a
+  native function that reads the offset of an element calls `Core::measure_text` first. A new place that paints a caret uses
   `ComputedStyle::caret_color`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
@@ -617,12 +624,31 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`LayoutCx::set_subgrid`). A new use of the tracks of a grid must read `AxisGeom`: `pos` has the areas of the items,
   and `raw` has the tracks for a subgrid. The tests are `tests/pages/grid-subgrid*.html` and
   `crates/gloria-ref/pages/subgrid.html`.
+- `Range` is live (`crates/gloria/src/dom/ranges.rs`): the boundary points are host data, and the tree moves them. New code
+  that changes the text of a node calls `DomTree::edit_text` with the `TextEdit`, and code that splits or joins text
+  nodes calls `ranges::after_split` or `ranges::before_join`.
+- The Custom Highlight API is done (`crates/gloria/src/highlight.rs`, `js/highlight.js`; `docs/browser-design.md`, section 7,
+  "The highlights of scripts"; tests: `crates/gloria/tests/highlights.rs`). A highlight has no style slot:
+  `RuleSet::highlight` computes its style for the paint. New code that changes a style, a layout, or a range without
+  a restyle or a layout calls `Core::highlights_changed`.
+- `::first-line` is done (`cascade::first_line`, `Builder::mark_first_line`, `layout/inline/first.rs`; `docs/browser-design.md`,
+  sections 5 and 6, "The first line"; tests: `crates/gloria/tests/first_line.rs`, `first-line*.html` of
+  `crates/gloria-ref/tests/chrome`). A paragraph with it has two sets of units. A new kind of unit that is not text must be
+  the same in the two sets, because `first::resume` counts them, and a new unit that keeps the result of a layout goes into `first::Rest`.
+  A new property that applies to the line goes into `first_line_takes`.
+- Anchor positioning is done (`crates/gloria/src/style/anchor.rs`, `layout/anchor.rs`; `docs/browser-design.md`, section 6,
+  "Anchor positioning"; tests: `crates/gloria/tests/anchor.rs`, `anchor*.html` of `crates/gloria-ref/tests/chrome`). A
+  length of a style can have an `anchor()` function until the layout (`LP::has_anchor`): a new longhand that accepts one
+  goes into `ComputedStyle::place_anchors`. Each positioned box goes through `LayoutCx::layout_abs_in`. A box moves with
+  its anchor in `layout::sticky::update`, so a scroll makes no layout. The children of a box can have two parents
+  (`tree::Kids`): change them only while the box tree is made.
 - Multi-column layout is done (`crates/gloria/src/layout/multicol.rs`; `docs/browser-design.md`, section 6,
   "Multi-column layout", has the rules and the limits). The container lays out its content one time as a strip with
   the width of a column, finds the places where the strip can break (`collect`: atoms, slices, margins), puts the
   breaks (`Strip::fill`, `Strip::balance`), and cuts the fragment tree into the columns (`Cutter::cut`). The block
   layout and the inline layout do not know about columns. A new kind of box fragment is an atom until `breakable`
-  names it. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
+  names it. A place that a property does not want for a break is in a list of `Strip` (`avoid`, `nested`, `blocks`),
+  and `Strip::judge` says how bad a break is. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
   `block-part`. A box with `column-span: all` records its place in `LayoutCx::spanners`; a new path into a formatting
   context that does not go through `layout_box` must take that list away. The rules are fragments with the role
   `column-rule`, and the paint reads their style from the container. A flex container, a grid, a table, a
@@ -745,7 +771,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   The text of each rule of a changed sheet is in a list of Rust (`js/sheets.rs`) at the index of its rule object: a
   new operation that changes the rules goes through `#splice` or `ruleChanged` of `js/globals.js`. The slots of the
   sheets are used again (`Core::free_unused_slots`): a new place that keeps the number of a slot must be a root of that
-  function (tests: `crates/gloria/tests/sheet_rules.rs`, the unit tests of `page.rs`).
+  function (tests: `crates/gloria/tests/sheet_rules.rs`, the unit tests of `page.rs`). A `style` element has
+  a number for its sheet (`dom::sheet_number`): `note` of `dom.rs` makes a new one for each change of the content. The
+  changes of a script in a sheet, in its media queries, and in the sheets that it imports are one `dom::SheetEdit`.
 - Border images are done (`crates/gloria/src/paint/border_image.rs`; `docs/browser-design.md`, section 7, "Border
   images"). The paint makes `Image` and `Gradient` items, with a limit for the number of tiles. The shorthand `border`
   resets `border-image`. The tests are `crates/gloria/tests/border_image.rs`.

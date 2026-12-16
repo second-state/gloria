@@ -4,6 +4,7 @@ use super::text_clip::Contours;
 use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
+use crate::highlight::Segment;
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
 use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use crate::layout::tree::ImageInfo;
@@ -47,6 +48,8 @@ pub struct PaintInput<'a> {
     /// The display items of the text of the text controls, relative to the content box of each control.
     /// The builder paints them in place of the children of the box (see `crate::input::text`).
     pub controls: &'a HashMap<NodeId, Vec<DisplayItem>>,
+    /// The ranges of the scroll offsets of the text controls.
+    pub ranges: &'a HashMap<NodeId, ScrollRange>,
     /// The display lists of the child frames, by their `iframe` elements. The coordinates of a list are in the
     /// viewport of its frame, and the builder puts the list into the content box of the element.
     pub frames: &'a HashMap<NodeId, std::rc::Rc<DisplayList>>,
@@ -54,6 +57,8 @@ pub struct PaintInput<'a> {
     pub scrollbars: bool,
     /// The selection of the document and its caret.
     pub selection: &'a SelectionPaint,
+    /// The text with the highlights of `CSS.highlights`.
+    pub(crate) highlights: Option<&'a crate::highlight::Shown>,
 }
 
 /// What the builder paints for the selection of the document. The page calculates it from the selection and
@@ -99,8 +104,12 @@ struct Entry<'f> {
     off: Point,
     clips: Vec<(Rect, Radii)>,
     z: i32,
+    /// The place in the order of the document among the boxes with the same `z`.
+    order: u32,
     /// True if the box makes a stacking context.
     real: bool,
+    /// The entry paints only the scroll bars and the resize handle of the box (`Builder::late_parts`).
+    parts: bool,
 }
 
 struct Builder<'a> {
@@ -121,6 +130,9 @@ struct Builder<'a> {
     space: Option<Box<Space>>,
     /// The planes of the 3D rendering context that paints now.
     planes: Option<Box<Planes>>,
+    /// The scroll containers without a stacking context that have a positioned box in them: the stacking context
+    /// paints their scroll bars after that box, because the box can cover the place of the bars.
+    late_parts: Vec<*const Fragment>,
 }
 
 struct Space {
@@ -215,7 +227,7 @@ impl HitState<'_> {
 /// The node is the element of the drawing at the point, if the last fragment is an `svg` element.
 pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> (Vec<&'f Fragment>, Option<NodeId>) {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     let Some((target, shape)) = b.hit.and_then(|h| h.found) else { return (path, None) };
@@ -365,6 +377,12 @@ pub fn scroll_range(f: &Fragment) -> Option<ScrollRange> {
     })
 }
 
+/// `scroll_range`, also for a text control: the fragment tree does not have its text.
+pub(crate) fn range_of(f: &Fragment, input: &PaintInput) -> Option<ScrollRange> {
+    let of_text = || f.as_box().and_then(|b| input.ranges.get(&b.node?)).copied();
+    if input.ranges.is_empty() { None } else { of_text() }.or_else(|| scroll_range(f))
+}
+
 /// True if a point is in a rectangle with round corners.
 fn rounded_contains(rect: &Rect, radii: &Radii, p: Point) -> bool {
     if !rect.contains(p.x, p.y) {
@@ -434,7 +452,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
+    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -751,6 +769,16 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
     mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy])
 }
 
+/// Adds an entry for the scroll bars of `f` after the entries from `from` on, which are the boxes in `f`.
+#[inline(never)]
+fn defer_parts<'f>(f: &'f Fragment, pos: Point, from: usize, clips: &[(Rect, Radii)], out: &mut Vec<Entry<'f>>) {
+    if !f.as_box().is_some_and(|b| b.style.scrolls()) {
+        return;
+    }
+    let Some((z, order)) = out[from..].iter().map(|e| (e.z, e.order)).max().filter(|(z, _)| *z >= 0) else { return };
+    out.push(Entry { frag: f, off: pos, clips: clips.to_vec(), z, order, real: false, parts: true });
+}
+
 impl<'a> Builder<'a> {
     /// True if the items of the document have more bytes than the builder can make. The walk of the fragments
     /// asks at each fragment, and it stops then.
@@ -1057,7 +1085,8 @@ impl<'a> Builder<'a> {
             self.collect(f, pos, &mut clips, &mut entries);
             // Boxes with the same `z-index` paint in the order-modified document order. A box with more than one
             // fragment keeps the order of its fragments.
-            entries.sort_by_key(|e| (e.z, e.frag.as_box().map_or(0, |b| b.order)));
+            entries.sort_by_key(|e| (e.z, e.order));
+            self.late_parts.extend(entries.iter().filter(|e| e.parts).map(|e| e.frag as *const Fragment));
         }
         let effect = if group && self.hit.is_none() && !split_planes {
             let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
@@ -1143,7 +1172,13 @@ impl<'a> Builder<'a> {
         for (rect, radii) in &e.clips {
             self.push_clip(*rect, *radii);
         }
-        self.context(e.frag, e.off, e.real);
+        if e.parts {
+            let place = e.frag as *const Fragment;
+            self.late_parts.retain(|f| *f != place);
+            self.parts(e.frag, e.off);
+        } else {
+            self.context(e.frag, e.off, e.real);
+        }
         for _ in &e.clips {
             self.pop_clip();
         }
@@ -1179,6 +1214,9 @@ impl<'a> Builder<'a> {
         for c in children {
             match c.as_box() {
                 Some(b) if is_separate(b) => {
+                    if b.sticky.is_hidden() {
+                        continue;
+                    }
                     // A fixed box does not scroll with the viewport.
                     let fixed = viewport && b.style.position == Position::Fixed;
                     let off = if fixed { pos } else { child_off };
@@ -1186,14 +1224,18 @@ impl<'a> Builder<'a> {
                     let top = viewport && b.order >= crate::layout::tree::TOP_ORDER;
                     let real = top || b.style.stacks(b.inline);
                     let z = if top { i32::MAX } else { b.style.z_index.unwrap_or(0) };
-                    out.push(Entry { frag: c, off, clips: clips.clone(), z, real });
+                    out.push(Entry { frag: c, off, clips: clips.clone(), z, order: b.order, real, parts: false });
                     if !real {
                         // The positioned boxes inside a positioned box without `z-index` belong to this context.
                         let o = c.origin();
                         let cpos = Point::new(off.x + o.x, off.y + o.y);
                         let clip = rect_clip(b, Rect::new(cpos.x, cpos.y, c.rect.width, c.rect.height));
                         clips.extend(clip.map(|c| (c, Radii::default())));
+                        let from = out.len();
                         self.collect(c, cpos, clips, out);
+                        if out.len() > from {
+                            defer_parts(c, cpos, from, clips, out);
+                        }
                         if clip.is_some() {
                             clips.pop();
                         }
@@ -1202,7 +1244,11 @@ impl<'a> Builder<'a> {
                 _ => {
                     let o = c.origin();
                     let cpos = Point::new(child_off.x + o.x, child_off.y + o.y);
+                    let from = out.len();
                     self.collect(c, cpos, clips, out);
+                    if out.len() > from {
+                        defer_parts(c, cpos, from, clips, out);
+                    }
                 }
             }
         }
@@ -1330,6 +1376,18 @@ impl<'a> Builder<'a> {
             TextFlow::Upright | TextFlow::Sideways => Rect::new(pos.x, pos.y + a.min(b), w, (a - b).abs()),
             TextFlow::SidewaysLeft => Rect::new(pos.x, pos.y + h - a.max(b), w, (a - b).abs()),
         };
+        let lit: &[Segment] = match (self.input.highlights, t.node) {
+            (Some(h), Some(n)) => h.text.get(&(n, t.src.0, t.src.1)).map_or(&[], |s| s),
+            _ => &[],
+        };
+        for s in lit {
+            for layer in &s.layers {
+                let color = layer.style.background_color.resolve(layer.style.color);
+                if !color.is_transparent() {
+                    self.items.push(DisplayItem::Rect { rect: part(s.from, s.to), color, radii: Radii::ZERO });
+                }
+            }
+        }
         let selected = mark.and_then(|m| m.range).map(|(a, b, background, color)| (part(a, b), background, color));
         if let Some((rect, background, _)) = selected {
             self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
@@ -1351,30 +1409,26 @@ impl<'a> Builder<'a> {
         }
         // The first shadow of the list is the top shadow. All shadows are below the text.
         for s in style.text_shadow.iter().rev() {
-            let color = s.color.resolve(style.color);
-            if color.is_transparent() {
-                continue;
-            }
-            let at = Point::new(pos.x + s.x, pos.y + s.y);
-            let start = self.items.len();
-            if s.blur > 0.0 {
-                let bounds = Rect::new(at.x, at.y, f.rect.width, f.rect.height);
-                self.items.push(DisplayItem::PushBlur { radius: s.blur, bounds });
-            }
-            self.text_items(f, t, at, Some(color));
-            if s.blur > 0.0 {
-                if self.items.len() == start + 1 {
-                    self.items.pop();
-                } else {
-                    self.items.push(DisplayItem::PopBlur);
-                }
-            }
+            self.text_shadow(f, t, pos, s, style.color, None);
         }
-        self.text_items(f, t, pos, None);
+        if lit.is_empty() {
+            self.text_items(f, t, pos, None);
+        } else {
+            self.highlighted(f, t, pos, lit, &part);
+        }
         // The emphasis marks.
         for c in &f.children {
             if let FragKind::Text(m) = &c.kind {
-                self.text(c, m, Point::new(pos.x + c.rect.x, pos.y + c.rect.y));
+                let at = Point::new(pos.x + c.rect.x, pos.y + c.rect.y);
+                let middle = Point::new(at.x + c.rect.width / 2.0, at.y + c.rect.height / 2.0);
+                let on = |s: &&Segment| {
+                    let r = part(s.from, s.to);
+                    if t.flow.is_vertical() { (r.y..r.bottom()).contains(&middle.y) } else { (r.x..r.right()).contains(&middle.x) }
+                };
+                match lit.iter().find(on).and_then(Segment::color) {
+                    Some(color) => self.text_items(c, m, at, Some(color)),
+                    None => self.text(c, m, at),
+                }
             }
         }
         if let Some((a, b, color)) = mark.and_then(|m| m.underline) {
@@ -1403,8 +1457,97 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Paints one shadow of a text fragment. `clip` is the part of the text that has the shadow.
+    fn text_shadow(&mut self, f: &Fragment, t: &TextFrag, pos: Point, s: &Shadow, current: Color, clip: Option<Rect>) {
+        let color = s.color.resolve(current);
+        if color.is_transparent() {
+            return;
+        }
+        let at = Point::new(pos.x + s.x, pos.y + s.y);
+        let start = self.items.len();
+        if s.blur > 0.0 {
+            let bounds = Rect::new(at.x, at.y, f.rect.width, f.rect.height);
+            self.items.push(DisplayItem::PushBlur { radius: s.blur, bounds });
+        }
+        if let Some(r) = clip {
+            self.items.push(DisplayItem::PushClip { rect: Rect::new(r.x + s.x, r.y + s.y, r.width, r.height), radii: Radii::ZERO });
+        }
+        self.text_items(f, t, at, Some(color));
+        if clip.is_some() {
+            self.items.push(DisplayItem::PopClip);
+        }
+        if s.blur > 0.0 {
+            if self.items.len() == start + 1 {
+                self.items.pop();
+            } else {
+                self.items.push(DisplayItem::PopBlur);
+            }
+        }
+    }
+
+    /// Paints a text fragment with highlighted parts (CSS Pseudo-Elements 4, section 3.7). Each part of the text is drawn
+    /// one time, with the color of its top highlight, in a clip: two colors on one edge would mix. `part` gives the
+    /// rectangle between two distances on the line.
+    fn highlighted(&mut self, f: &Fragment, t: &TextFrag, pos: Point, lit: &[Segment], part: &dyn Fn(f32, f32) -> Rect) {
+        // A glyph can be larger than its line.
+        let room = t.style.font_size * 2.0;
+        let length = if t.flow.is_vertical() { f.rect.height } else { f.rect.width };
+        let across = |r: Rect| match t.flow.is_vertical() {
+            true => Rect::new(r.x - room, r.y, r.width + room * 2.0, r.height),
+            false => Rect::new(r.x, r.y - room, r.width, r.height + room * 2.0),
+        };
+        let clip = |from: f32, to: f32| {
+            let (from, to) = (if from <= 0.0 { -room } else { from }, if to >= length { length + room } else { to });
+            across(part(from, to))
+        };
+        for s in lit {
+            for layer in &s.layers {
+                for shadow in layer.style.text_shadow.iter().rev() {
+                    self.text_shadow(f, t, pos, shadow, layer.style.color, Some(clip(s.from, s.to)));
+                }
+            }
+        }
+        // The parts with their colors. Neighbors with one color are one part.
+        let mut runs: Vec<(f32, f32, Option<Color>)> = Vec::new();
+        let mut add = |from: f32, to: f32, color: Option<Color>| match runs.last_mut() {
+            Some(last) if last.2 == color => last.1 = to,
+            _ if to > from => runs.push((from, to, color)),
+            _ => {}
+        };
+        let mut at = 0.0;
+        for s in lit {
+            add(at, s.from, None);
+            add(s.from, s.to, s.color());
+            at = s.to;
+        }
+        add(at, length, None);
+        let whole = runs.len() == 1;
+        for (from, to, color) in runs {
+            if !whole {
+                self.items.push(DisplayItem::PushClip { rect: clip(from, to), radii: Radii::ZERO });
+            }
+            self.text_items(f, t, pos, color);
+            if !whole {
+                self.items.push(DisplayItem::PopClip);
+            }
+        }
+        for s in lit {
+            for layer in s.layers.iter().filter(|l| !l.style.decorations.is_empty()) {
+                let own = TextFrag { style: layer.style.clone(), ..t.clone() };
+                self.items.push(DisplayItem::PushClip { rect: across(part(s.from, s.to)), radii: Radii::ZERO });
+                self.text_part(f, &own, pos, None, false);
+                self.items.push(DisplayItem::PopClip);
+            }
+        }
+    }
+
     /// Makes the items of a text fragment and of its decoration lines. A shadow gives its color to all of them.
     fn text_items(&mut self, f: &Fragment, t: &TextFrag, pos: Point, shadow: Option<Color>) {
+        self.text_part(f, t, pos, shadow, true);
+    }
+
+    /// `text_items`, or only the decoration lines if `glyphs` is false.
+    fn text_part(&mut self, f: &Fragment, t: &TextFrag, pos: Point, shadow: Option<Color>, glyphs: bool) {
         let style = &t.style;
         let (w, h) = (f.rect.width, f.rect.height);
         // The origin of the item, and the place of the baseline on the axis across the line.
@@ -1437,7 +1580,7 @@ impl<'a> Builder<'a> {
             lines = decoration::items(t, Rect::new(pos.x, pos.y, w, h), baseline, shadow, &gaps);
         }
         self.items.append(&mut lines.below);
-        if !blank {
+        if !blank && glyphs {
             self.items.push(item);
         }
         self.items.append(&mut lines.above);
@@ -1826,7 +1969,7 @@ impl<'a> Builder<'a> {
                 // The image moves with the content of a scroll container.
                 BgAttachment::Local => {
                     let scroll = self.scroll_of(f);
-                    let range = scroll_range(f).unwrap_or_default();
+                    let range = range_of(f, self.input).unwrap_or_default();
                     if *style.background_clip.get(i) == BgBox::BorderBox {
                         (clip, clip_radii) = box_of(BgBox::PaddingBox);
                     }

@@ -1,7 +1,7 @@
 //! The pages in `pages/` go through the full pipeline: parse, style, layout, display list, picture.
 //! The fonts are the fonts of the machine, so the tests read only pixels that do not depend on text.
 
-use gloria::host::{StdClock, TestEntropy};
+use gloria::host::{ManualClock, TestEntropy};
 use gloria::page::{Hosts, Page, Viewport};
 use gloria_ref::{load_page, render_page, CosmicText, FileNetwork, SharedText};
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ fn render_at(name: &str, ratio: f32) -> (Page, tiny_skia::Pixmap) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join(name);
     let html = std::fs::read_to_string(&path).expect("the page");
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(ManualClock::new()), Box::new(TestEntropy::new()));
     let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: ratio });
     load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
     let pixmap = render_page(&page, &text);
@@ -108,7 +108,7 @@ fn features_page() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("features.html");
     let html = std::fs::read_to_string(&path).expect("the page");
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(ManualClock::new()), Box::new(TestEntropy::new()));
     let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
     load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
     let pixmap = render_page(&page, &text);
@@ -825,7 +825,7 @@ fn widgets_page() {
 fn a_text_clip_has_the_shape_of_the_text() {
     let draw = |html: &str, style: &str| {
         let text = SharedText::new(CosmicText::new());
-        let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
+        let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(ManualClock::new()), Box::new(TestEntropy::new()));
         let mut page = Page::new(hosts, Viewport { width: 300.0, height: 120.0, device_pixel_ratio: 1.0 });
         page.load_html(&format!("<!doctype html><meta charset=utf-8><body style='margin:10px;font:30px sans-serif'><div style='{style}'>{html}</div>"), "http://a.test/");
         page.pump();

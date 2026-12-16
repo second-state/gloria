@@ -61,7 +61,9 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::LpNN
         | Syn::Size
         | Syn::BoxSize
+        | Syn::SizeLimit
         | Syn::Margin
+        | Syn::Inset
         | Syn::FontSize
         | Syn::BorderWidth
         | Syn::Spacing
@@ -295,7 +297,8 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             })
             .collect::<Vec<_>>()
             .join(", "),
-        Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(|size| size.strip_suffix(" auto").unwrap_or(size)).collect::<Vec<_>>().join(", "),
+        Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(size_words).collect::<Vec<_>>().join(", "),
+        Syn::Position2 | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
         Syn::Radius | Syn::BorderSpacing | Syn::SnapAlign => match components(&text)[..] {
             [a, b] if a == b => a.to_string(),
             _ => text,
@@ -312,6 +315,40 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         }
         Syn::SnapType => text.strip_suffix(" proximity").unwrap_or(&text).to_string(),
         _ => text,
+    }
+}
+
+fn size_one(s: &Size) -> String {
+    match s {
+        Size::Lp(l) => lp(*l),
+        _ => "auto".to_string(),
+    }
+}
+
+/// A size of a background image. One size is the width, and the text has the height too.
+fn size_words(text: &str) -> String {
+    match components(text)[..] {
+        ["auto", "auto"] => "auto".to_string(),
+        [one] if !matches!(one, "auto" | "cover" | "contain") => format!("{one} auto"),
+        _ => text.to_string(),
+    }
+}
+
+/// A position with both axes. The horizontal one is first.
+fn position_words(text: &str) -> String {
+    let parts = components(text);
+    let vertical = |p: &str| matches!(p, "top" | "bottom");
+    match parts[..] {
+        [one] if vertical(one) => format!("center {one}"),
+        [one] => format!("{one} center"),
+        [a, b] if vertical(a) || matches!(b, "left" | "right") => format!("{b} {a}"),
+        [_, _] => text.to_string(),
+        // The pairs of an edge and a distance.
+        _ if vertical(parts[0]) || parts[0] == "center" && !vertical(parts[1]) => {
+            let second = parts.iter().skip(1).position(|p| matches!(*p, "left" | "right" | "center")).map_or(parts.len(), |i| i + 1);
+            [&parts[second..], &parts[..second]].concat().join(" ")
+        }
+        _ => text.to_string(),
     }
 }
 
@@ -349,6 +386,7 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Quotes(pairs) => quotes_text(pairs),
+        Sv::Anchor(value) => value.text(),
         Sv::Tracks(list) if list.is_empty() => "none".to_string(),
         _ => return None,
     })
@@ -611,10 +649,24 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
                 join(&[(position, "outside"), (image, "none"), (ty, "disc")], "disc")
             }
         }
+        "position-try" if v[0] == "normal" => v[1].to_string(),
+        "position-try" => format!("{} {}", v[0], v[1]),
         "container" if v[1] == "normal" => v[0].to_string(),
         "container" => format!("{} / {}", v[0], v[1]),
+        "page-break-before" | "page-break-after" => match v[0] {
+            "page" => "always".to_string(),
+            "auto" | "avoid" | "left" | "right" => v[0].to_string(),
+            _ => return None,
+        },
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
         "text-decoration" => join(&[(v[0], "none"), (v[1], "auto"), (v[2], "solid"), (v[3], current.unwrap_or("currentcolor"))], "none"),
+        "text-box" => match (v[0], v[1]) {
+            ("none", "auto") => "normal".to_string(),
+            ("trim-both", "auto") => "trim-both".to_string(),
+            ("trim-both", edge) => edge.to_string(),
+            (trim, "auto") => trim.to_string(),
+            (trim, edge) => format!("{trim} {edge}"),
+        },
         "text-emphasis" if current.is_some() => v.join(" "),
         "text-emphasis" => join(&[(v[0], "none"), (v[1], "currentcolor")], "none"),
         "transition" => return transition(v),
@@ -766,7 +818,7 @@ fn layers(v: &[&str], mask: bool) -> Option<String> {
         let (position, size) = (get(1), get(2));
         if size != "auto" {
             parts.push(format!("{position} / {size}"));
-        } else if !matches!(position, "0% 0%" | "0px 0px" | "left top") {
+        } else if position != "0% 0%" {
             parts.push(position.to_string());
         }
         if get(3) != "repeat" {
@@ -1015,6 +1067,9 @@ fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String 
 /// A computed length with a percentage.
 pub fn lp(v: LP) -> String {
     let px = |v: f32| format!("{}px", number((v * 1000.0).round() / 1000.0));
+    if let Some(id) = v.formula_id() {
+        return super::math::formula_text(id);
+    }
     if v.percent == 0.0 {
         return if v.percent.is_sign_negative() && v.px == 0.0 { "0%".to_string() } else { px(v.px) };
     }
@@ -1152,15 +1207,11 @@ impl Computed<'_> {
     }
 
     fn size(&self, size: &BgSize) -> String {
-        let one = |s: &Size| match s {
-            Size::Lp(l) => lp(*l),
-            _ => "auto".to_string(),
-        };
         match size {
             BgSize::Cover => "cover".to_string(),
             BgSize::Contain => "contain".to_string(),
-            BgSize::Explicit(a, b) if b.is_auto() => one(a),
-            BgSize::Explicit(a, b) => format!("{} {}", one(a), one(b)),
+            BgSize::Explicit(a, b) if a.is_auto() && b.is_auto() => "auto".to_string(),
+            BgSize::Explicit(a, b) => format!("{} {}", size_one(a), size_one(b)),
         }
     }
 
@@ -1298,6 +1349,20 @@ impl Computed<'_> {
             P::AlignContent => kw(&s.align_content),
             P::BreakBefore => kw(&s.break_before),
             P::BreakAfter => kw(&s.break_after),
+            P::HangingPunctuation => s.inherited.text.hanging.text(),
+            P::TextBoxTrim => kw(&s.text_box_trim),
+            P::TextBoxEdge => match s.inherited.text.box_edge {
+                TextBoxEdge::Auto => "auto",
+                TextBoxEdge::Text => "text",
+                TextBoxEdge::TextAlphabetic => "text alphabetic",
+                TextBoxEdge::Cap => "cap text",
+                TextBoxEdge::CapAlphabetic => "cap alphabetic",
+                TextBoxEdge::Ex => "ex text",
+                TextBoxEdge::ExAlphabetic => "ex alphabetic",
+            }
+            .to_string(),
+            P::Orphans => s.inherited.text.orphans.0.to_string(),
+            P::Widows => s.inherited.text.widows.0.to_string(),
             P::JustifyItems => kw(&s.justify_items),
             P::JustifySelf => kw(&s.justify_self),
             P::GridTemplateColumns => tracks_text(&s.grid_template_columns, &|l| lp(*l)),
@@ -1324,6 +1389,13 @@ impl Computed<'_> {
             P::CounterSet => counters_text(&s.counter_set),
             P::ContainerType => kw(&s.container_type),
             P::ContainerName => names_text(&s.container_name),
+            P::AnchorName => AnchorValue::Names(s.anchor.names.clone()).text(),
+            P::AnchorScope => AnchorValue::Scope(s.anchor.scope.clone()).text(),
+            P::PositionAnchor => AnchorValue::Anchor(s.anchor.anchor.clone()).text(),
+            P::PositionArea => AnchorValue::Area(s.anchor.area).text(),
+            P::PositionTryFallbacks => AnchorValue::Tries(s.anchor.tries.clone()).text(),
+            P::PositionTryOrder => AnchorValue::Order(s.anchor.order).text(),
+            P::PositionVisibility => AnchorValue::Visibility(s.anchor.visibility).text(),
             P::ObjectFit => kw(&s.object_fit),
             P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.ratio) {
                 (_, None) => "auto".to_string(),
@@ -1360,7 +1432,7 @@ impl Computed<'_> {
                 DecorThickness::Lp(l) => lp(l),
             },
             P::TextDecorationSkipInk => kw(&s.inherited.text.skip_ink),
-            P::TextUnderlineOffset => self.size(&BgSize::Explicit(s.inherited.text.underline_offset, Size::Auto)),
+            P::TextUnderlineOffset => size_one(&s.inherited.text.underline_offset),
             P::TabSize => match s.inherited.text.tab_size {
                 TabSize::Number(n) => number(n),
                 TabSize::Px(v) => format!("{}px", number(v)),

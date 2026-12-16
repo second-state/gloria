@@ -1,0 +1,116 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><script src=lib.js></script>
+<style>body { margin: 0; font: 10px/30px blocks; width: 200px } p, div { margin: 0 } i { display: inline-block; width: 8px; height: 10px }</style><div id=all></div>
+<script>
+// Writes the place of each element with the class `x`, and of each text, relative to the container.
+const places = (c) => {
+    const walk = (n) => {
+        if (n.nodeType === 3) { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()].map((r) => round(r.x) + ':' + round(r.y)); }
+        if (n.nodeType !== 1) return [];
+        const own = n.className.includes && n.className.includes('x') || n.tagName === 'I' ? ['[' + [...n.getClientRects()].map((r) => round(r.x) + ':' + round(r.y) + '+' + round(r.height)).join('|') + ']'] : [];
+        return [...own, ...[...n.childNodes].flatMap(walk)];
+    };
+    return walk(c).join(' ');
+};
+const show = (name, html) => {
+    all.innerHTML = html + '<p class=x>A</p>';
+    out(name, '=', places(all));
+};
+test(() => {
+    out(CSS.supports('text-box-trim', 'trim-both'), '');
+    for (const trim of ['none', 'trim-start', 'trim-end', 'trim-both'])
+        for (const edge of ['auto', 'text', 'cap alphabetic', 'ex alphabetic', 'text alphabetic', 'cap text', 'ex text'])
+            show(`${trim} ${edge}`, `<p class=x style="text-box-trim:${trim};text-box-edge:${edge}">A<br>A</p>`);
+    const t = (css = '', tag = 'p') => `<${tag} class=x style="text-box:trim-both cap alphabetic;${css}">`;
+    for (const [name, html] of Object.entries({
+        small: t('line-height:6px') + 'A</p>',
+        one: t('line-height:10px') + 'A</p>',
+        size: t('font-size:20px') + 'A</p>',
+        leading: t('line-height:normal') + 'A<br>A</p>',
+        bigger: t() + 'A<span style="font-size:20px">B</span></p>',
+        biggerLine: t() + 'A<span style="line-height:60px">B</span></p>',
+        smaller: t() + '<span style="font-size:5px">B</span></p>',
+        image: t() + 'A<i style="height:40px"></i></p>',
+        imageTop: t() + 'A<i style="height:40px;vertical-align:top"></i></p>',
+        imageOnly: t() + '<i style="height:40px"></i></p>',
+        padding: t('padding:3px 0;border-top:2px solid') + 'A</p>',
+        height: t('height:40px') + 'A</p>',
+        minHeight: t('min-height:40px') + 'A</p>',
+        empty: t() + '</p>',
+        nested: t('', 'div') + '<div class=x><p class=x>A<br>A</p></div><p class=x>A<br>A</p></div>',
+        nestedMargin: t('', 'div') + '<p class=x style="margin:5px 0">A</p><p class=x style="margin:5px 0">A</p></div>',
+        nestedFont: t('', 'div') + '<p class=x style="font-size:20px;line-height:40px">A</p><p class=x>A</p></div>',
+        nestedEdge: t('', 'div') + '<p class=x style="text-box-edge:text">A</p><p class=x>A</p></div>',
+        nestedPadding: t('', 'div') + '<p class=x style="padding:4px 0">A</p></div>',
+        nestedEmpty: t('', 'div') + '<p class=x></p><p class=x>A</p><p class=x></p></div>',
+        nestedHeight: t('', 'div') + '<p class=x style="height:50px">A</p></div>',
+        nestedReplaced: t('', 'div') + '<i style="display:block"></i><p class=x>A</p></div>',
+        nestedTwice: t('', 'div') + t() + 'A</p><p class=x>A</p></div>',
+        nestedFlowRoot: t('', 'div') + '<p class=x style="display:flow-root">A</p></div>',
+        nestedFlex: t('', 'div') + '<div class=x style="display:flex">A</div></div>',
+        nestedFloat: t('', 'div') + '<p class=x style="float:left">A</p><p class=x>A</p></div>',
+        nestedBlock: t('', 'div') + 'A<p class=x>A</p>A</div>',
+        anonymous: t('', 'div') + '<p class=x>A</p>A</div>',
+        flowRoot: t('display:flow-root', 'div') + 'A</div>',
+        inlineBlock: 'A' + t('display:inline-block', 'span') + 'A</span>',
+        flexItem: '<div style="display:flex" class=x>' + t() + 'A</p></div>',
+        flex: t('display:flex', 'div') + 'A</div>',
+        grid: t('display:grid', 'div') + 'A</div>',
+        cell: '<div style="display:table" class=x><div style="display:table-cell;text-box:trim-both cap alphabetic" class=x>A</div></div>',
+        item: t('display:list-item', 'div') + 'A</div>',
+        absolute: t('position:absolute') + 'A</p>',
+        float: t('float:left') + 'A</p>',
+        floatInside: t() + '<i style="float:left"></i>A</p>',
+        innerEdge: '<div class=x style="text-box:trim-both ex alphabetic"><p class=x style="text-box-edge:text">A</p></div>',
+        innerEdge2: '<div class=x style="text-box:trim-both text"><p class=x style="text-box-edge:ex alphabetic">A</p></div>',
+        innerTrim: '<div class=x style="text-box:trim-both text"><p class=x style="text-box:trim-start ex alphabetic">A</p></div>',
+        innerTrim2: '<div class=x style="text-box:trim-both ex alphabetic"><p class=x style="text-box:trim-both text">A</p></div>',
+        paddingTop: t('', 'div') + '<p class=x style="padding-top:4px">A</p></div>',
+        paddingBottom: t('', 'div') + '<p class=x style="padding-bottom:4px">A</p></div>',
+        borderTop: t('', 'div') + '<p class=x style="border-top:1px solid">A</p></div>',
+        innerMin: t('', 'div') + '<p class=x style="min-height:50px">A</p></div>',
+        innerMax: t('', 'div') + '<p class=x style="max-height:15px">A</p></div>',
+        overflow: t('', 'div') + '<p class=x style="overflow:hidden">A</p></div>',
+        list: t('', 'ul') + '<li class=x>A</li><li class=x>A</li></ul>',
+        table: t('', 'div') + '<table class=x cellspacing=0 cellpadding=0><tr><td class=x>A</table></div>',
+        fieldset: t('margin:0;padding:0;border:0', 'fieldset') + 'A</fieldset>',
+        button: t('padding:0;border:0;font:inherit', 'button') + 'A</button>',
+        buttonHeight: t('padding:0;border:0;font:inherit;height:50px', 'button') + 'A</button>',
+        contents: t('', 'div') + '<div style="display:contents"><p class=x>A</p></div></div>',
+        break: t() + 'A<br></p>',
+        breaks: t() + '<br>A<br><br></p>',
+        pre: t('white-space:pre') + 'A\n</p>',
+        absFirst: t('', 'div') + '<b style="position:absolute" class=x>A</b><p class=x>A</p><b style="position:absolute" class=x>A</b></div>',
+        absInline: t() + '<b style="position:absolute" class=x>A</b>A<b style="position:absolute;top:0" class=x>A</b></p>',
+        absLine: t('line-height:20px') + 'A<b style="position:absolute" class=x>A</b><br>A<b style="position:absolute" class=x>A</b></p>',
+        inlineNested: 'A' + t('', 'span') + 'A<span class=x style="font-size:20px">A</span></span>',
+        inlineInherit: '<span class=x style="text-box-edge:ex alphabetic">A<span class=x style="text-box-trim:trim-start">A</span><span class=x style="text-box-trim:trim-end">A</span></span>',
+        inlineLine: '<p class=x>' + t('line-height:60px', 'span') + 'A</span></p>',
+        inlineWrap: t('width:20px') + t('', 'span') + 'A A A</span></p>',
+        bottomOnly: t('text-box-trim:trim-end', 'div') + '<p class=x style="margin-bottom:5px">A</p></div>',
+        negative: t('', 'div') + '<p class=x style="margin:-5px 0">A</p></div>',
+        clear: '<i style="float:left"></i>' + t('clear:left') + 'A</p>',
+        clearInside: t('', 'div') + '<i style="float:left"></i><p class=x style="clear:left">A</p></div>',
+        floatTall: t('width:20px') + '<i style="float:left;height:35px"></i>A A A</p>',
+        floatRoot: t('display:flow-root') + '<i style="float:left;height:35px"></i>A</p>',
+        inColumns: '<div style="columns:2;column-fill:auto;height:60px" class=x>' + t() + 'A<br>A<br>A<br>A</p></div>',
+        inline: 'A' + t('', 'span') + 'A</span>',
+        inlineText: 'A<span class=x style="text-box:trim-both text">A</span>',
+        inlinePadding: 'A' + t('padding:2px;border:1px solid', 'span') + 'A</span>',
+        firstLine: '<style>.f::first-line{font-size:20px}</style><p class="x f" style="text-box:trim-both cap alphabetic">A<br>A</p>',
+        vertical: t('writing-mode:vertical-rl;height:30px', 'div') + 'A<br>A</div>',
+        baseline: '<div style="display:flex;align-items:baseline" class=x>' + t() + 'A</p><p class=x style="font-size:20px">A</p></div>',
+        percent: t() + 'A<span class=x style="display:inline-block;height:5px;vertical-align:bottom">A</span></p>',
+        mixed: t('font-size:20px;line-height:30px') + 'A <span style="font-size:10px">B</span><br><span style="font-size:10px">B</span></p>',
+    })) show(name, html);
+    for (const v of ['trim-both cap alphabetic', 'auto', 'none', 'none auto', 'none cap', 'trim-both auto', 'normal', 'trim-start text', 'cap alphabetic trim-end', 'text', 'trim-both', 'trim-both cap', 'none text alphabetic']) {
+        all.innerHTML = '<p></p>';
+        const s = all.firstChild.style;
+        s.textBox = v;
+        out(v, '|', s.textBox, '|', s.textBoxTrim, '|', s.textBoxEdge, '|', style(all.firstChild, 'textBox'), '|', style(all.firstChild, 'textBoxTrim'), '|', style(all.firstChild, 'textBoxEdge'));
+    }
+    for (const v of ['auto', 'text', 'cap', 'ex', 'alphabetic', 'text text', 'text alphabetic', 'cap alphabetic', 'ex text', 'alphabetic cap', 'ideographic'])
+        out(v, CSS.supports('text-box-edge', v));
+    all.innerHTML = '<div style="text-box:trim-both ex text"><p></p></div>';
+    out(style('p', 'textBoxTrim'), style('p', 'textBoxEdge'));
+});
+</script>

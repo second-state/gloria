@@ -199,7 +199,9 @@
 
   // `AbstractRange` is the parent of `Range` and `StaticRange` (DOM Standard, section 5.3). Its getters read the
   // boundary points of the two kinds: `[start, start offset, end, end offset]`.
-  let rangeState, staticState, setRange;
+  let rangeState, staticState, setRange, rangeEdits, liveHandle, staticHandle;
+  // `r` is the host object of a range (`dom/ranges.rs`).
+  const stateOf = (r) => [$.rangeNode(r, 0), $.rangeOffset(r, 0), $.rangeNode(r, 1), $.rangeOffset(r, 1)];
   const points = (r) => {
     const p = rangeState(r) || staticState(r);
     if (p === null) throw new TypeError('Illegal invocation');
@@ -219,9 +221,10 @@
   // A static range does not follow the changes of the tree, and its boundary points are not checked: an offset
   // can be larger than the length of its node (DOM Standard, section 5.4).
   class StaticRange extends AbstractRange {
-    #s; #so; #e; #eo;
+    #r;
     static {
-      staticState = (r) => (r !== null && typeof r === 'object' && #s in r ? [r.#s, r.#so, r.#e, r.#eo] : null);
+      staticHandle = (r) => (r !== null && typeof r === 'object' && #r in r ? r.#r : null);
+      staticState = (r) => { const handle = staticHandle(r); return handle === null ? null : stateOf(handle); };
     }
     constructor(init) {
       if (arguments.length < 1) throw new TypeError('A StaticRange needs a StaticRangeInit');
@@ -235,9 +238,11 @@
       const sc = node(required('startContainer')), so = num(required('startOffset')) >>> 0;
       if ([sc, ec].some((n) => $.kind(n) === 2 || $.kind(n) === 10)) fail('InvalidNodeTypeError', 'A doctype or an attribute cannot be a boundary point');
       super(secret);
-      this.#s = sc; this.#so = so; this.#e = ec; this.#eo = eo;
+      this.#r = $.newRange(false, sc, so, ec, eo);
     }
   }
+  // The host object of a `Range` or of a `StaticRange`, or null (`highlight.js`).
+  S.rangeHandle = (r) => liveHandle(r) || staticHandle(r);
   tag(StaticRange, 'StaticRange');
   expose('StaticRange', StaticRange);
   // `InputEvent` (`dom.js`) checks the items of `targetRanges` with this function.
@@ -247,14 +252,22 @@
   };
 
   // The state of a range for Selection, and the brand check. A script can give a range its own members, so the
-  // bindings read the state from the private names and call the methods of `Range.prototype`.
+  // bindings read the state from the private names and call the methods of `Range.prototype`. The boundary points
+  // are in Rust, and they follow the changes of the tree (`dom/ranges.rs`).
   class Range extends AbstractRange {
-    #s; #so; #e; #eo;
+    #r;
     static {
-      rangeState = (r) => (r !== null && typeof r === 'object' && #s in r ? [r.#s, r.#so, r.#e, r.#eo] : null);
+      liveHandle = (r) => (r !== null && typeof r === 'object' && #r in r ? r.#r : null);
+      rangeState = (r) => { const handle = liveHandle(r); return handle === null ? null : stateOf(handle); };
       // Gives a range the boundary points of the selection of Rust.
-      setRange = (r, s, so, e, eo) => { r.#s = s; r.#so = so; r.#e = e; r.#eo = eo; };
+      setRange = (r, s, so, e, eo) => { r.#set(s, so, e, eo); };
+      rangeEdits = (r) => $.rangeEdits(r.#r);
     }
+    get #s() { return $.rangeNode(this.#r, 0); }
+    get #so() { return $.rangeOffset(this.#r, 0); }
+    get #e() { return $.rangeNode(this.#r, 1); }
+    get #eo() { return $.rangeOffset(this.#r, 1); }
+    #set(s, so, e, eo) { $.setRange(this.#r, s, so, e, eo); }
     #isCollapsed() { return this.#s === this.#e && this.#so === this.#eo; }
     #common() {
       let c = this.#s;
@@ -263,42 +276,40 @@
     }
     constructor() {
       super(secret);
-      this.#s = this.#e = doc;
-      this.#so = this.#eo = 0;
+      this.#r = $.newRange(true, doc, 0, doc, 0);
     }
     get commonAncestorContainer() { return this.#common(); }
     setStart(n, offset) {
       offset = point(n, offset);
-      if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#e, this.#eo) === 1) { this.#e = n; this.#eo = offset; }
-      this.#s = n; this.#so = offset;
+      if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#e, this.#eo) === 1) this.#set(n, offset, n, offset);
+      else this.#set(n, offset, this.#e, this.#eo);
     }
     setEnd(n, offset) {
       offset = point(n, offset);
-      if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#s, this.#so) === -1) { this.#s = n; this.#so = offset; }
-      this.#e = n; this.#eo = offset;
+      if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#s, this.#so) === -1) this.#set(n, offset, n, offset);
+      else this.#set(this.#s, this.#so, n, offset);
     }
     setStartBefore(n) { const p = parentOrFail(n); RP.setStart.call(this, p, index(n)); }
     setStartAfter(n) { const p = parentOrFail(n); RP.setStart.call(this, p, index(n) + 1); }
     setEndBefore(n) { const p = parentOrFail(n); RP.setEnd.call(this, p, index(n)); }
     setEndAfter(n) { const p = parentOrFail(n); RP.setEnd.call(this, p, index(n) + 1); }
     collapse(toStart = false) {
-      if (toStart) { this.#e = this.#s; this.#eo = this.#so; } else { this.#s = this.#e; this.#so = this.#eo; }
+      const p = points(this), i = toStart ? 0 : 2;
+      this.#set(p[i], p[i + 1], p[i], p[i + 1]);
     }
     selectNode(n) {
       const p = parentOrFail(n), i = index(n);
-      this.#s = this.#e = p;
-      this.#so = i; this.#eo = i + 1;
+      this.#set(p, i, p, i + 1);
     }
     selectNodeContents(n) {
       point(n, 0);
-      this.#s = this.#e = n;
-      this.#so = 0; this.#eo = length(n);
+      this.#set(n, 0, n, length(n));
     }
     compareBoundaryPoints(how, source) {
       how = num(how);
       if (rangeState(source) === null) throw new TypeError('The argument is not a Range');
       if (![0, 1, 2, 3].includes(how)) fail('NotSupportedError', 'The comparison is not one of the four constants');
-      if (rootOf(this.#s) !== rootOf(source.#s)) fail('WrongDocumentError', 'The two ranges are in different trees');
+      if (rootOf(this.#s) !== rootOf(points(source)[0])) fail('WrongDocumentError', 'The two ranges are in different trees');
       const [a, ao] = how === 0 || how === 3 ? [this.#s, this.#so] : [this.#e, this.#eo];
       const [b, bo] = how === 0 || how === 1 ? [source.#s, source.#so] : [source.#e, source.#eo];
       return compare(a, ao, b, bo);
@@ -326,7 +337,7 @@
     }
     cloneRange() {
       const r = new Range();
-      r.#s = this.#s; r.#so = this.#so; r.#e = this.#e; r.#eo = this.#eo;
+      r.#set(this.#s, this.#so, this.#e, this.#eo);
       return r;
     }
     detach() {}
@@ -339,9 +350,10 @@
     }
     toString() {
       let out = '';
+      const [s, so, e, eo] = points(this);
       for (const n of this.#nodes()) {
         if ($.kind(n) !== 3) continue;
-        const from = n === this.#s ? this.#so : 0, to = n === this.#e ? this.#eo : dataOf(n).length;
+        const from = n === s ? so : 0, to = n === e ? eo : dataOf(n).length;
         out += dataOf(n).substring(from, to);
       }
       return out;
@@ -379,7 +391,7 @@
       }
       const sub = (a, ao, b, bo) => {
         const r = new Range();
-        r.#s = a; r.#so = ao; r.#e = b; r.#eo = bo;
+        r.#set(a, ao, b, bo);
         return r.#contents(move);
       };
       if (first !== null && isData(first)) tree.appendChild(fragment, part(s, so, length(s)));
@@ -387,10 +399,7 @@
       for (const c of contained) tree.appendChild(fragment, move ? c : tree.clone(c, true));
       if (last !== null && isData(last)) tree.appendChild(fragment, part(e, 0, eo));
       else if (last !== null) tree.appendChild(tree.appendChild(fragment, tree.clone(last, false)), sub(last, 0, e, eo));
-      if (move) {
-        this.#s = this.#e = after[0];
-        this.#so = this.#eo = after[1];
-      }
+      if (move) this.#set(after[0], after[1], after[0], after[1]);
       return fragment;
     }
     cloneContents() { return this.#contents(false); }
@@ -403,17 +412,13 @@
       const collapsed = this.#isCollapsed();
       let ref = $.kind(s) === 3 ? s : childAt(s, this.#so);
       const parent = ref === null ? s : parentOf(ref);
-      if ($.kind(s) === 3) {
-        ref = P('Text').splitText.call(s, this.#so);
-        // The range is not live: the split moves the text after the start into the new node.
-        if (this.#e === s) { this.#e = ref; this.#eo -= this.#so; }
-      }
+      if ($.kind(s) === 3) ref = P('Text').splitText.call(s, this.#so);
       if (n === ref) ref = nextOf(ref);
       if (parentOf(n) !== null) tree.removeChild(parentOf(n), n);
       let offset = ref === null ? length(parent) : index(ref);
       offset += $.kind(n) === 11 ? length(n) : 1;
       tree.insertBefore(parent, n, ref);
-      if (collapsed) { this.#e = parent; this.#eo = offset; }
+      if (collapsed) this.#set(this.#s, this.#so, parent, offset);
     }
     surroundContents(parent) {
       node(parent);
@@ -450,10 +455,11 @@
       const out = [];
       const add = (list) => { for (let i = 0; i < list.length; i++) out.push(list[i]); };
       let outer = null;
+      const [s, so, e, eo] = points(this);
       for (const n of this.#nodes()) {
         if ($.kind(n) === 3) {
-          add($.textRects(n, n === this.#s ? this.#so : 0, n === this.#e ? this.#eo : dataOf(n).length));
-        } else if ($.kind(n) === 1 && (outer === null || !tree.contains(outer, n)) && compare(parentOf(n), index(n) + 1, this.#e, this.#eo) !== 1) {
+          add($.textRects(n, n === s ? so : 0, n === e ? eo : dataOf(n).length));
+        } else if ($.kind(n) === 1 && (outer === null || !tree.contains(outer, n)) && compare(parentOf(n), index(n) + 1, e, eo) !== 1) {
           add($.rects(n));
           outer = n;
         }
@@ -480,7 +486,8 @@
     #backward = false;
     // The epoch of the selection of Rust that this object has.
     #epoch = -1;
-    // The boundary points that Rust has, and true if a script has the Range object.
+    // The number of changes of the Range object that Rust has, and true if a script has that object. A change of
+    // the tree moves the selection of Rust and the Range object in the same way.
     #pushed = null;
     #watched = false;
     static { syncSelection = (s) => s.#sync(); }
@@ -489,8 +496,7 @@
       const r = this.#range;
       if (r !== null && this.#watched) {
         // A script changed the Range object of the selection: the selection of Rust follows.
-        const now = rangeState(r), was = this.#pushed;
-        if (was === null || now[0] !== was[0] || now[1] !== was[1] || now[2] !== was[2] || now[3] !== was[3]) {
+        if (rangeEdits(r) !== this.#pushed) {
           this.#backward = false;
           this.#push();
           return;
@@ -507,7 +513,7 @@
       if (backward) setRange(range, f, fo, a, ao); else setRange(range, a, ao, f, fo);
       this.#range = range;
       this.#backward = backward;
-      this.#pushed = rangeState(range);
+      this.#pushed = rangeEdits(range);
     }
     #push() {
       const r = this.#range;
@@ -518,7 +524,7 @@
       } else {
         const p = rangeState(r), b = this.#backward;
         // Rust takes only boundary points in the document that the page shows.
-        if ($.selSet(doc, p[b ? 2 : 0], p[b ? 3 : 1], p[b ? 0 : 2], p[b ? 1 : 3])) this.#pushed = p;
+        if ($.selSet(doc, p[b ? 2 : 0], p[b ? 3 : 1], p[b ? 0 : 2], p[b ? 1 : 3])) this.#pushed = rangeEdits(r);
         else { this.#range = null; this.#pushed = null; this.#watched = false; }
       }
       this.#epoch = $.selEpoch(doc);

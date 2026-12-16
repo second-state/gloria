@@ -60,14 +60,7 @@ impl Item<'_> {
 
 /// The alignment of an item on the cross axis.
 fn align(b: &LayoutBox, container: &ComputedStyle) -> AlignItems {
-    match b.style.align_self {
-        AlignSelf::Auto => container.align_items,
-        AlignSelf::Stretch => AlignItems::Stretch,
-        AlignSelf::FlexStart => AlignItems::FlexStart,
-        AlignSelf::FlexEnd => AlignItems::FlexEnd,
-        AlignSelf::Center => AlignItems::Center,
-        AlignSelf::Baseline => AlignItems::Baseline,
-    }
+    b.style.align_self.item(container.align_items)
 }
 
 /// True if the baseline of an item in a row takes part in the alignment of its line: an `auto` margin on the cross

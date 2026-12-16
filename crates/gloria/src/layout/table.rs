@@ -169,7 +169,8 @@ fn measure_columns<'a>(cx: &mut LayoutCx<'a>, grid: &Grid<'a>, h_spacing: f32) -
     for (i, w) in grid.col_styles.iter().enumerate() {
         if let Size::Lp(lp) = w {
             if lp.has_percent() {
-                cols.percent[i] = Some(lp.percent);
+                // A column with a formula of the width is an `auto` column.
+                cols.percent[i] = lp.formula_id().is_none().then_some(lp.percent);
             } else {
                 cols.min[i] = lp.px;
                 cols.max[i] = lp.px;
@@ -184,7 +185,9 @@ fn measure_columns<'a>(cx: &mut LayoutCx<'a>, grid: &Grid<'a>, h_spacing: f32) -
             cols.max[cell.col] = cols.max[cell.col].max(max);
             if let Size::Lp(lp) = cell.b.style.width {
                 if lp.has_percent() {
-                    cols.percent[cell.col] = Some(cols.percent[cell.col].unwrap_or(0.0).max(lp.percent));
+                    if lp.formula_id().is_none() {
+                        cols.percent[cell.col] = Some(cols.percent[cell.col].unwrap_or(0.0).max(lp.percent));
+                    }
                 } else {
                     cols.fixed[cell.col] = true;
                 }

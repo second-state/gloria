@@ -1,0 +1,29 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<body></body>
+<script src=lib.js></script><script>
+// Each line has the boundary points of a range after a change of the tree. Then the tree goes away.
+test(() => {
+const L=(n,f)=>{const q=document.createElement('div'); q.innerHTML='ab<b>cd</b>ef<i>gh</i>'; document.body.append(q); const r=new Range(); f(q,r); const nm=(x)=>x===q?'q':x.nodeType===3?'t:'+x.data:x.nodeName; out(n+' '+[nm(r.startContainer),r.startOffset,nm(r.endContainer),r.endOffset].join()); q.remove(); out('   '+[nm(r.startContainer),r.startOffset,nm(r.endContainer),r.endOffset].join()); };
+L('ins before',(q,r)=>{r.setStart(q,1);r.setEnd(q,3);q.prepend('x')});
+L('ins at',(q,r)=>{r.setStart(q,1);r.setEnd(q,3);q.insertBefore(document.createTextNode('x'),q.childNodes[1]);q.insertBefore(document.createTextNode('y'),q.childNodes[4])});
+L('remove in',(q,r)=>{r.setStart(q.childNodes[1].firstChild,1);r.setEnd(q,3);q.childNodes[1].remove()});
+L('data=',(q,r)=>{r.setStart(q.firstChild,1);r.setEnd(q.childNodes[2],2);q.firstChild.data='zzzz';q.childNodes[2].data='yy'});
+L('replaceData',(q,r)=>{r.setStart(q.firstChild,1);r.setEnd(q.childNodes[2],2);q.firstChild.insertData(0,'zz');q.childNodes[2].deleteData(0,1)});
+L('appendData',(q,r)=>{r.setStart(q.firstChild,2);r.setEnd(q.childNodes[2],2);q.firstChild.appendData('zz');q.childNodes[2].appendData('zz')});
+L('split',(q,r)=>{r.setStart(q.firstChild,2);r.setEnd(q,1);q.firstChild.splitText(1)});
+L('split2',(q,r)=>{r.setStart(q.firstChild,1);r.setEnd(q,1);q.firstChild.splitText(1)});
+L('normalize',(q,r)=>{q.firstChild.splitText(1);r.setStart(q.childNodes[1],1);r.setEnd(q,2);q.normalize()});
+L('normalize2',(q,r)=>{q.firstChild.splitText(1);r.setStart(q.childNodes[1],0);r.setEnd(q,1);q.normalize()});
+L('textContent',(q,r)=>{r.setStart(q.childNodes[1].firstChild,1);r.setEnd(q,4);q.textContent='u'});
+L('innerHTML',(q,r)=>{r.setStart(q.childNodes[1].firstChild,1);r.setEnd(q,4);q.childNodes[1].innerHTML='u<s>s</s>'});
+L('insertNode',(q,r)=>{r.setStart(q.firstChild,1);r.setEnd(q.childNodes[2],1);r.insertNode(document.createElement('u'))});
+L('insertNode2',(q,r)=>{r.setStart(q.firstChild,1);r.collapse(true);r.insertNode(document.createElement('u'))});
+L('insertNode3',(q,r)=>{r.setStart(q,1);r.setEnd(q,1);r.insertNode(document.createElement('u'))});
+L('extract',(q,r)=>{r.setStart(q.firstChild,1);r.setEnd(q.childNodes[3].firstChild,1);r.extractContents()});
+L('delete',(q,r)=>{r.setStart(q.firstChild,1);r.setEnd(q.childNodes[3].firstChild,1);r.deleteContents()});
+L('surround',(q,r)=>{r.setStart(q.firstChild,1);r.setEnd(q,3);r.surroundContents(document.createElement('u'))});
+L('move',(q,r)=>{r.setStart(q.childNodes[1].firstChild,1);r.setEnd(q,4);q.append(q.childNodes[1])});
+L('replaceWith',(q,r)=>{r.setStart(q.childNodes[1].firstChild,1);r.setEnd(q,4);q.childNodes[1].replaceWith('1','2')});
+L('sel',(q,r)=>{const z=getSelection();z.setBaseAndExtent(q.childNodes[2],2,q.firstChild,1);const y=z.getRangeAt(0);q.prepend('0');q.childNodes[1].insertData(0,'zz');r.setStart(z.anchorNode,z.anchorOffset);out([z.direction,y===z.getRangeAt(0),y.startOffset,y.endOffset,z.anchorOffset,z.focusOffset].join());r.setStart(y.startContainer,y.startOffset);r.setEnd(y.endContainer,y.endOffset);q.childNodes[1].data='new';out([z.direction,y.startOffset,y.endOffset,z.anchorOffset,z.focusOffset].join())});
+});
+</script>

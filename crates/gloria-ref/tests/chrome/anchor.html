@@ -1,0 +1,47 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+.cb{position:relative;width:200px;height:100px;border:2px solid;margin:3px 0 0 5px}
+.a{position:absolute;left:60px;top:40px;width:50px;height:20px;anchor-name:--a}
+.p{position:absolute;position-anchor:--a}
+.s{width:10px;height:6px}
+</style>
+<body></body>
+<script src=lib.js></script><script>
+test(() => {
+const box=(html)=>{document.body.innerHTML=html; return document.body.querySelector('.cb')};
+const at=(e,cb)=>{const r=e.getBoundingClientRect(),c=cb.getBoundingClientRect();return [r.x-c.x-cb.clientLeft,r.y-c.y-cb.clientTop,r.width,r.height].map((v)=>Math.round(v*100)/100).join(' ')};
+const one=(name,style,content='',cbs='',as='')=>{const cb=box(`<div class=cb style="${cbs}"><div class=a style="${as}"></div><div class=p style="${style}">${content}</div></div>`);const p=cb.querySelector('.p');out(name+': '+at(p,cb));return p;};
+// The functions of the inset properties.
+for (const side of ['left','right','center','start','end','self-start','self-end','inside','outside','25%','150%']) { one('left '+side,`left:anchor(${side});top:0;width:10px;height:6px`); one('right '+side,`right:anchor(${side});top:0;width:10px;height:6px`); }
+for (const side of ['top','bottom','center','start','self-end','inside','outside','25%','left']) { one('top '+side,`top:anchor(${side});left:0;width:10px;height:6px`); one('bottom '+side,`bottom:anchor(${side});left:0;width:10px;height:6px`); }
+one('rtl','left:anchor(start);right:anchor(end);height:5px','','direction:rtl'); one('rtl self','left:anchor(self-start);direction:rtl;height:5px;width:4px');
+one('both','left:anchor(left);right:anchor(right);top:anchor(bottom);bottom:0'); one('calc','left:calc(anchor(left) + 5px);top:min(anchor(bottom), 30px);width:4px;height:4px');
+one('fallback','left:anchor(--b left, 7px);top:anchor(--b top, anchor(bottom));width:4px;height:4px'); one('none','left:anchor(--b left);top:anchor(--b top);width:4px;height:4px'); one('percent','left:anchor(--b left, 10%);top:5px;width:4px;height:4px');
+one('size','width:anchor-size(width);height:anchor-size(height);left:0;top:0'); one('size 2','width:anchor-size(height);height:calc(anchor-size(width) / 2);left:anchor-size(block);top:anchor-size(self-inline)');
+one('size 3','width:max-content;min-width:anchor-size(inline);max-height:anchor-size(block);margin-left:anchor-size(height);margin-top:calc(anchor-size() * 2);left:0;top:0','<div style="height:50px;width:20px">'); one('size none','width:anchor-size(--b width);left:0;top:0;margin-left:anchor-size(--b width);min-width:anchor-size(--b width)','AA');
+one('relative','position:relative;left:anchor(left);top:anchor(top, 3px);width:anchor-size(width, 9px);height:3px'); one('static','position:static;width:anchor-size(width);height:3px;margin-left:anchor-size(width, 4px)');
+// The areas.
+const rows=['top','bottom','center','span-top','span-bottom','span-all'], cols=['left','right','center','span-left','span-right','span-all'];
+for (const r of rows) for (const c of cols) { one(`area ${r} ${c}`,`position-area:${r} ${c}`,'A'); }
+for (const v of ['top','left','start','end','center','start end','end span-start','span-end','block-start','inline-end','self-start','self-end self-start','x-start y-end','span-x-start y-start','self-block-end self-inline-start','span-self-inline-end']) { one('area '+v,`position-area:${v}`,'A'); one('area rtl '+v,`position-area:${v}`,'A','direction:rtl'); one('area self rtl '+v,`position-area:${v};direction:rtl`,'A'); one('area vertical '+v,`position-area:${v};writing-mode:vertical-rl`,'AAA'); one('area cb vertical '+v,`position-area:${v}`,'A','writing-mode:vertical-lr'); }
+for (const st of ['width:30px;height:10px','left:3px;top:4px','left:10%;right:5px;top:auto;bottom:2px','margin:3px 5px','margin:auto','margin-left:auto','width:100%;height:50%','justify-self:stretch;align-self:stretch','justify-self:start;align-self:start','justify-self:center;align-self:end','width:300px','justify-self:anchor-center;align-self:anchor-center','inset:0;margin:auto','width:fit-content;max-width:50%','height:80px','aspect-ratio:1;width:20px'])
+  for (const v of ['top left','bottom span-right','right','bottom','center']) one(`area ${v}; ${st}`,`position-area:${v};${st}`,'A');
+one('area no anchor','position-area:top left;position-anchor:--b','A'); one('area outside','position-area:top left','A','','left:-80px;top:120px'); one('area outside 2','position-area:bottom right','A','','left:-80px;top:120px'); one('area outside 3','position-area:center','A','','left:190px;top:-10px');
+one('area replaced','position-area:bottom right','<img style="width:5px;height:5px">');
+// The alignment of a box out of flow without an area.
+for (const st of ['justify-self:center;left:0;right:0','justify-self:end;left:10px;right:20px','justify-self:anchor-center','justify-self:anchor-center;left:0;right:100px','align-self:anchor-center','align-self:anchor-center;top:0;bottom:0;height:90px','align-self:center;top:0;bottom:0','align-self:end;top:10px;bottom:0;height:5px','justify-self:center;width:20px;left:0;right:0','justify-self:center;margin-left:auto;left:0;right:0','justify-self:stretch;left:0;right:0','justify-self:center;left:20px','justify-self:center;width:300px;left:0;right:0','justify-self:anchor-center;width:150px','justify-self:left;left:0;right:0','justify-self:right;left:0;right:0','justify-self:self-end;left:0;right:0;direction:rtl','align-self:baseline;top:0;bottom:0','justify-self:normal;left:0;right:0','justify-self:anchor-center;position-anchor:--b;left:0;right:0']) one('align '+st,st,'A');
+// Which box is the anchor.
+const pick=(name,html,style='')=>{const cb=box(`<div class=cb>${html}</div>`);const p=cb.querySelector('.p');out('pick '+name+': '+at(p,cb));};
+const n=(l,t,x='')=>`<div style="position:absolute;left:${l}px;top:${t}px;width:8px;height:5px;anchor-name:--a;${x}"></div>`, P=(x='')=>`<div class=p style="left:anchor(right);top:anchor(bottom);width:4px;height:4px;${x}"></div>`;
+pick('last',n(1,2)+n(20,30)+P()); pick('after',n(1,2)+P()+n(20,30)); pick('in flow after',P()+'<div style="width:33px;height:11px;anchor-name:--a"></div>');
+pick('nested','<div style="position:relative;left:5px">'+n(1,2)+'</div>'+P()); pick('inline','<div style="width:50px">AAA <span style="anchor-name:--a">AAA AA</span></div>'+P()); pick('inline flow','AA <b style="anchor-name:--a">A</b>'+P());
+pick('names','<div style="width:33px;height:11px;anchor-name:--b, --a"></div>'+P()); pick('in the box',P()+''); pick('self',`<div class=p style="anchor-name:--a;left:anchor(right, 3px);top:0;width:4px;height:4px"></div>`);
+pick('none',n(1,2)+P('position-anchor:none;left:anchor(left, 6px);top:anchor(--a top, 9px)')); pick('normal',n(1,2)+P('position-anchor:normal;left:anchor(left, 6px)')); pick('auto',n(1,2)+P('position-anchor:auto;left:anchor(left, 6px)'));
+pick('before','<style>#z::before{content:"";display:block;width:12px;height:9px;anchor-name:--a}</style><div id=z></div>'+P()); pick('hidden',n(1,2)+n(20,30,'display:none')+P()); pick('invisible',n(1,2)+n(20,30,'visibility:hidden')+P());
+pick('chain',n(1,2)+'<div class=p style="left:anchor(right);top:anchor(bottom);width:10px;height:10px;anchor-name:--c"></div>'+P('position-anchor:--c')); pick('float','<div style="float:right;width:33px;height:11px;anchor-name:--a"></div>'+P()); pick('scope','<div style="anchor-scope:--a">'+n(50,50)+'</div>'+n(1,2)+P()); pick('scope 2',n(1,2)+'<div style="anchor-scope:all">'+n(50,50)+P()+'</div>'); pick('scope 3',n(1,2)+'<div style="anchor-scope:all">'+P()+'</div>');
+pick('scroll','<div style="width:60px;height:40px;overflow:auto" id=sc><div style="height:200px;width:200px"><div style="width:33px;height:11px;margin:20px;anchor-name:--a"></div></div></div>'+P());
+pick('transform','<div style="transform:translate(10px,20px);width:33px;height:11px;anchor-name:--a"></div>'+P());
+pick('cb is the anchor','<div style="position:relative;anchor-name:--q;width:50px;height:20px">'+P('position-anchor:--q')+'</div>');
+pick('computed','<div style="width:33px;height:11px;anchor-name:--a"></div>'+P()); { const p=document.querySelector('.p'), c=getComputedStyle(p); out([c.left,c.right,c.top,c.bottom,c.width,c.positionAnchor,c.positionArea,c.marginLeft].join()); p.style.cssText='position-area:bottom right'; out([c.left,c.right,c.top,c.bottom,c.width,c.positionArea,c.justifySelf,c.alignSelf,c.marginLeft].join()); p.style.cssText='left:anchor(--q left);width:anchor-size(--q width);margin-left:anchor-size(width)'; out([c.left,c.right,c.width,c.marginLeft].join()); }
+});
+</script>
