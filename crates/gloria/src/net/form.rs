@@ -32,6 +32,9 @@ pub struct FormFile {
     /// The MIME type of the file. If it is empty, the encoder writes `application/octet-stream`.
     pub content_type: String,
     pub bytes: Vec<u8>,
+    /// The file is a selected file of a file control: the control and the index. Then `bytes` is empty, so that the
+    /// entry list makes no copy of a large file.
+    pub(crate) selected: Option<(crate::dom::NodeId, usize)>,
 }
 
 /// The value of an entry.
@@ -56,7 +59,7 @@ impl Entry {
 
     /// Makes an entry with a file value.
     pub fn file(name: &str, file_name: &str, content_type: &str, bytes: &[u8]) -> Entry {
-        let file = FormFile { name: file_name.to_string(), content_type: content_type.to_string(), bytes: bytes.to_vec() };
+        let file = FormFile { name: file_name.to_string(), content_type: content_type.to_string(), bytes: bytes.to_vec(), selected: None };
         Entry { name: name.to_string(), value: EntryValue::File(file) }
     }
 }
@@ -120,7 +123,13 @@ pub fn escape_multipart_name(input: &str) -> String {
 /// The `multipart/form-data` encoding of an entry list. The caller gives the boundary.
 /// The boundary must not occur in the data.
 pub fn encode_multipart(entries: &[Entry], boundary: &str) -> Vec<u8> {
-    let mut out = Vec::new();
+    encode_multipart_with(entries, boundary, &|file| &file.bytes)
+}
+
+/// `encode_multipart` with the function that gives the bytes of a file.
+pub(crate) fn encode_multipart_with<'a>(entries: &'a [Entry], boundary: &str, read: &dyn Fn(&'a FormFile) -> &'a [u8]) -> Vec<u8> {
+    let files = entries.iter().map(|e| if let EntryValue::File(f) = &e.value { read(f).len() } else { 0 });
+    let mut out = Vec::with_capacity(files.sum());
     for entry in entries {
         let name = escape_multipart_name(&normalize_newlines(&entry.name));
         out.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"").as_bytes());
@@ -136,7 +145,7 @@ pub fn encode_multipart(entries: &[Entry], boundary: &str) -> Vec<u8> {
                 out.extend_from_slice(
                     format!("; filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n").as_bytes(),
                 );
-                out.extend_from_slice(&file.bytes);
+                out.extend_from_slice(read(file));
             }
         }
         out.extend_from_slice(b"\r\n");
@@ -224,6 +233,18 @@ pub fn build_submission(
     entries: &[Entry],
     boundary: &str,
 ) -> FormSubmission {
+    build_submission_with(action, method, enctype, entries, boundary, &|file| &file.bytes)
+}
+
+/// `build_submission` with the function that gives the bytes of a file.
+pub(crate) fn build_submission_with<'a>(
+    action: &Url,
+    method: FormMethod,
+    enctype: FormEnctype,
+    entries: &'a [Entry],
+    boundary: &str,
+    read: &dyn Fn(&'a FormFile) -> &'a [u8],
+) -> FormSubmission {
     let mut url = action.clone();
     let get = |url: Url| FormSubmission { url, method: FormMethod::Get, body: None };
     match (action.scheme(), method) {
@@ -234,7 +255,7 @@ pub fn build_submission(
                     ("application/x-www-form-urlencoded".to_string(), encode_urlencoded(entries).into_bytes())
                 }
                 FormEnctype::Multipart => {
-                    (format!("multipart/form-data; boundary={boundary}"), encode_multipart(entries, boundary))
+                    (format!("multipart/form-data; boundary={boundary}"), encode_multipart_with(entries, boundary, read))
                 }
                 FormEnctype::TextPlain => ("text/plain".to_string(), encode_text_plain(entries).into_bytes()),
             };

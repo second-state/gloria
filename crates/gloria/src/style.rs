@@ -9,6 +9,14 @@ pub use crate::paint::BorderStyle;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod font;
+mod text;
+mod ui;
+
+pub use font::*;
+pub use text::*;
+pub use ui::*;
+
 /// Changes a specified value to the computed value of one property type.
 pub trait FromSv: Sized {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Self>;
@@ -30,10 +38,11 @@ macro_rules! keywords {
         }
     };
 }
+use keywords;
 
 keywords!(Display {
     None = "none", Block = "block", Inline = "inline", InlineBlock = "inline-block",
-    Flex = "flex" | "-webkit-box" | "-webkit-flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
+    Flex = "flex" | "-webkit-flex", InlineFlex = "inline-flex" | "-webkit-inline-flex", Grid = "grid", InlineGrid = "inline-grid",
     ListItem = "list-item", FlowRoot = "flow-root", Contents = "contents",
     Table = "table", InlineTable = "inline-table", TableRowGroup = "table-row-group",
     TableHeaderGroup = "table-header-group", TableFooterGroup = "table-footer-group", TableRow = "table-row",
@@ -42,6 +51,8 @@ keywords!(Display {
     RubyBaseContainer = "ruby-base-container", RubyTextContainer = "ruby-text-container",
     // The block container of a `ruby` box that is a float, an item of a flex container, and so on.
     BlockRuby = "block ruby",
+    // The old flexible boxes. They are specified values only: the cascade replaces them (`Cx::compute`).
+    WebkitBox = "-webkit-box", WebkitInlineBox = "-webkit-inline-box",
 });
 
 impl Display {
@@ -63,6 +74,8 @@ impl Display {
 keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
 keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
 keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
+// The types of a container for the size queries. `scroll-state` is not implemented.
+keywords!(ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" });
 keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
@@ -130,7 +143,6 @@ keywords!(UnicodeBidi {
     Normal = "normal", Embed = "embed", Isolate = "isolate" | "-webkit-isolate", BidiOverride = "bidi-override",
     IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
 });
-keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
 // The two longhands of `white-space` (CSS Text 4, section 3), and `text-wrap-style`.
 keywords!(WhiteSpaceCollapse {
     Collapse = "collapse", Preserve = "preserve", PreserveBreaks = "preserve-breaks", PreserveSpaces = "preserve-spaces",
@@ -359,15 +371,88 @@ impl FromSv for TransitionProperty {
     }
 }
 
+/// The value of `color-scheme` (CSS Color Adjustment 1, section 2.2), and the value of `<meta name=color-scheme>`.
+/// The default value is `normal`. The engine knows `light` and `dark`; it keeps no other name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColorSchemes(u8);
+
+impl ColorSchemes {
+    const LIGHT: u8 = 1;
+    const DARK: u8 = 2;
+    /// `dark` comes before `light`.
+    const DARK_FIRST: u8 = 4;
+    const ONLY: u8 = 8;
+    /// The list has no name that the engine knows.
+    const OTHER: u8 = 16;
+
+    /// The value of a list of names in lowercase that the parser accepted.
+    pub fn from_text(text: &str) -> ColorSchemes {
+        let mut bits = 0;
+        for name in text.split_ascii_whitespace() {
+            bits |= match name {
+                "normal" => 0,
+                "light" => ColorSchemes::LIGHT,
+                "dark" if bits & ColorSchemes::LIGHT == 0 => ColorSchemes::DARK | ColorSchemes::DARK_FIRST,
+                "dark" => ColorSchemes::DARK,
+                "only" => ColorSchemes::ONLY,
+                _ => ColorSchemes::OTHER,
+            };
+        }
+        if bits & (ColorSchemes::LIGHT | ColorSchemes::DARK) != 0 {
+            bits &= !ColorSchemes::OTHER;
+        }
+        ColorSchemes(bits)
+    }
+
+    pub fn text(self) -> String {
+        let has = |bit: u8| self.0 & bit != 0;
+        let mut names = match (has(ColorSchemes::LIGHT), has(ColorSchemes::DARK)) {
+            (true, true) if has(ColorSchemes::DARK_FIRST) => "dark light",
+            (true, true) => "light dark",
+            (_, true) => "dark",
+            // A list of unknown names has the used color scheme `light`.
+            (true, _) | (_, false) if self.0 != 0 => "light",
+            _ => "normal",
+        }
+        .to_string();
+        if has(ColorSchemes::ONLY) {
+            names.push_str(" only");
+        }
+        names
+    }
+
+    /// True if the used color scheme is dark. `page` has the color schemes of the document, and `prefers` is true
+    /// if the user prefers the dark one.
+    pub fn is_dark(self, page: ColorSchemes, prefers: bool) -> bool {
+        let list = if self.0 == 0 { page.0 } else { self.0 };
+        match (list & ColorSchemes::LIGHT != 0, list & ColorSchemes::DARK != 0) {
+            (true, true) => prefers,
+            (_, dark) => dark,
+        }
+    }
+}
+
+impl FromSv for ColorSchemes {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<ColorSchemes> {
+        match sv {
+            Sv::Kw(text) => Some(ColorSchemes::from_text(text)),
+            _ => None,
+        }
+    }
+}
+
 /// The value of a presentation property of SVG (`fill`, `stroke-width`, and the others): the text of the
 /// declaration, or `None` if no declaration gives a value. The SVG renderer parses the text (`crate::svg::style`).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SvgValue(pub Option<Rc<str>>);
 
 impl FromSv for SvgValue {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<SvgValue> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<SvgValue> {
         match sv {
-            Sv::Str(s) => Some(SvgValue(Some(Rc::from(s.as_str())))),
+            Sv::Str(s) => Some(SvgValue(Some(match crate::css::color::scheme_text(s, ctx.dark) {
+                Some(color) => color.into(),
+                None => Rc::from(s.as_str()),
+            }))),
             _ => None,
         }
     }
@@ -679,9 +764,9 @@ impl FromSv for Color {
 }
 
 impl FromSv for CssColor {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CssColor> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<CssColor> {
         match sv {
-            Sv::Color(c) => Some(c.clone()),
+            Sv::Color(c) => Some(c.in_scheme(ctx.dark)),
             _ => None,
         }
     }
@@ -689,9 +774,9 @@ impl FromSv for CssColor {
 
 /// `auto` is `None`.
 impl FromSv for Option<CssColor> {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<CssColor>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Option<CssColor>> {
         match sv {
-            Sv::Color(c) => Some(Some(c.clone())),
+            Sv::Color(c) => Some(Some(c.in_scheme(ctx.dark))),
             Sv::Kw(_) => Some(None),
             _ => None,
         }
@@ -852,8 +937,15 @@ pub enum BgImage {
     None,
     Url(String),
     Gradient(Rc<Gradient>),
-    /// `image-set()`: the options, and the index of the option that the device uses.
-    Set(Rc<[SetOption]>, usize),
+    Set(Rc<ImageSet>),
+}
+
+/// `image-set()`. `BgImage` has only a pointer to it: each style has a `BgImage`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageSet {
+    pub options: Vec<SetOption>,
+    /// The index of the option that the device uses.
+    pub used: usize,
 }
 
 /// One option of `image-set()`.
@@ -871,9 +963,29 @@ impl BgImage {
     /// The image that the device shows, and its pixel density.
     pub fn used(&self) -> (&BgImage, f32) {
         match self {
-            BgImage::Set(options, i) => options.get(*i).filter(|o| o.density > 0.0).map_or((&BgImage::None, 1.0), |o| (&o.image, o.density)),
+            BgImage::Set(set) => set.options.get(set.used).filter(|o| o.density > 0.0).map_or((&BgImage::None, 1.0), |o| (&o.image, o.density)),
             image => (image, 1.0),
         }
+    }
+
+    /// True if the image is a gradient with a color that depends on the color scheme.
+    fn has_scheme(&self) -> bool {
+        matches!(self, BgImage::Gradient(g) if g.stops.iter().any(|s| matches!(s, GradientStop::Color(c, _) if c.has_scheme())))
+    }
+
+    /// The image with the colors of a color scheme (`CssColor::in_scheme`).
+    fn in_scheme(&self, dark: bool) -> BgImage {
+        let BgImage::Gradient(g) = self else { return self.clone() };
+        if !self.has_scheme() {
+            return self.clone();
+        }
+        let mut g = (**g).clone();
+        for stop in &mut g.stops {
+            if let GradientStop::Color(c, _) = stop {
+                *c = c.in_scheme(dark);
+            }
+        }
+        BgImage::Gradient(Rc::new(g))
     }
 
     /// The URL of the image that the device shows, if it is an image of a URL. A URL that is only a fragment names
@@ -906,8 +1018,12 @@ fn select_option(options: &[SetOption], dppx: f32) -> usize {
 impl FromSv for BgImage {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<BgImage> {
         match sv {
-            Sv::Image(BgImage::Set(options, _)) => Some(BgImage::Set(options.clone(), select_option(options, ctx.dppx))),
-            Sv::Image(i) => Some(i.clone()),
+            Sv::Image(BgImage::Set(set)) => {
+                let mut set = ImageSet { used: select_option(&set.options, ctx.dppx), ..(**set).clone() };
+                set.options.iter_mut().for_each(|o| o.image = o.image.in_scheme(ctx.dark));
+                Some(BgImage::Set(Rc::new(set)))
+            }
+            Sv::Image(i) => Some(i.in_scheme(ctx.dark)),
             _ => None,
         }
     }
@@ -1014,7 +1130,7 @@ impl FromSv for Rc<[Shadow]> {
                         y: s.y.to_lp(ctx).px,
                         blur: s.blur.to_lp(ctx).px.max(0.0),
                         spread: s.spread.to_lp(ctx).px,
-                        color: s.color.clone(),
+                        color: s.color.in_scheme(ctx.dark),
                         inset: s.inset,
                     })
                     .collect(),
@@ -1149,7 +1265,7 @@ impl FromSv for Rc<[FilterFn<f32>]> {
                     FilterFn::Opacity(a) => FilterFn::Opacity(a.min(1.0)),
                     FilterFn::Saturate(a) => FilterFn::Saturate(*a),
                     FilterFn::Sepia(a) => FilterFn::Sepia(a.min(1.0)),
-                    FilterFn::DropShadow(x, y, b, c) => FilterFn::DropShadow(px(x), px(y), px(b).max(0.0), c.clone()),
+                    FilterFn::DropShadow(x, y, b, c) => FilterFn::DropShadow(px(x), px(y), px(b).max(0.0), c.in_scheme(ctx.dark)),
                     FilterFn::Url(u) => FilterFn::Url(u.clone()),
                 })
                 .collect(),
@@ -1313,7 +1429,7 @@ impl WillChange {
 
 impl FromSv for WillChange {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<WillChange> {
-        let Sv::Names(names) = sv else { return None };
+        let Sv::WillChange(names) = sv else { return None };
         Some(WillChange::new(names.clone()))
     }
 }
@@ -1411,6 +1527,15 @@ impl FromSv for CounterList {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CounterList> {
         match sv {
             Sv::Counters(list) => Some(list.clone().into()),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for Rc<[Rc<str>]> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<[Rc<str>]>> {
+        match sv {
+            Sv::Names(list) => Some(list.clone().into()),
             _ => None,
         }
     }
@@ -1605,6 +1730,11 @@ impl<T> Shared<T> {
         Shared(Rc::new(value))
     }
 
+    /// The address of the group: a key for a table of one pass. Two styles with one address have the same values.
+    pub(crate) fn address(&self) -> usize {
+        Rc::as_ptr(&self.0) as *const u8 as usize
+    }
+
     /// The part of the group that one owner counts (`ComputedStyle::list_bytes`). `lists` gives the bytes that
     /// the group owns outside of the structure.
     fn bytes(&self, initial: &Shared<T>, lists: impl FnOnce(&T) -> usize) -> usize {
@@ -1707,7 +1837,6 @@ pub struct ComputedStyle {
     pub text_shadow: Rc<[Shadow]>,
     pub interpolate_size: InterpolateSize,
     pub image_rendering: ImageRendering,
-    pub image_orientation: ImageOrientation,
     pub aspect_ratio: AspectRatio,
     pub unicode_bidi: UnicodeBidi,
 
@@ -1735,7 +1864,7 @@ pub struct ComputedStyle {
     pub text_wrap_style: TextWrapStyle,
     pub letter_spacing: f32,
     pub word_spacing: f32,
-    pub text_indent: LP,
+    pub text_indent: TextIndent,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     pub list_style_image: BgImage,
@@ -1756,10 +1885,8 @@ pub struct ComputedStyle {
 
     /// The custom properties (`--name`), inherited.
     pub custom: Rc<HashMap<String, String>>,
-    /// The text decoration lines that apply to the text of this box: its own lines and the lines of its ancestors.
-    pub decor_lines: DecorLines,
-    /// The color of the lines in `decor_lines`.
-    pub decor_color: Color,
+    /// The text decorations of the text of this box: the ones of its ancestors, then its own.
+    pub decorations: Rc<[Decoration]>,
     /// The space of the physical properties of this style. A style of the cascade has `Htb`: its properties
     /// are physical. The layout of a vertical formatting context reads a copy of the style in which the
     /// physical properties have the values of the logical sides (`crate::writing::logical_style`).
@@ -1792,12 +1919,17 @@ pub struct InheritedStyle {
     /// The value of `color` with its color space, if the value is not an sRGB color of the old forms
     /// (`color: oklch(...)`). `color` is this color in sRGB. Only the serialization reads this field.
     pub color_wide: Option<crate::css::color::AbsColor>,
-    pub text_emphasis_style: TextEmphasisStyle,
-    pub text_emphasis_color: CssColor,
     /// `-webkit-text-fill-color`: the color of the glyphs.
     pub text_fill_color: CssColor,
     /// `accent-color`. `auto` is `None`.
     pub accent_color: Option<CssColor>,
+    pub color_scheme: ColorSchemes,
+    /// True if the used color scheme of the element is dark. The cascade calculates it from `color_scheme`, from
+    /// the color schemes of the document, and from the preference of the user (`ColorSchemes::is_dark`).
+    pub dark: bool,
+    pub image_orientation: ImageOrientation,
+    pub text: Shared<TextStyle>,
+    pub font: Shared<FontProps>,
     // The presentation properties of SVG elements (`crate::svg::inline`).
     pub fill: SvgValue,
     pub stroke: SvgValue,
@@ -1923,6 +2055,9 @@ pub struct RarerStyle {
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
     pub counter_set: CounterList,
+    pub container_type: ContainerType,
+    /// `container-name`. An empty list is `none`.
+    pub container_name: Rc<[Rc<str>]>,
     /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
     /// The times are in milliseconds.
     pub transition_property: Layers<TransitionProperty>,
@@ -1972,6 +2107,18 @@ pub struct RarerStyle {
     pub will_change: WillChange,
     pub overflow_clip_margin: ClipMargin,
     pub zoom: crate::zoom::Zoom,
+    pub text_decoration_style: DecorStyle,
+    pub text_decoration_thickness: DecorThickness,
+    pub line_clamp: LineClamp,
+    pub webkit_line_clamp: LineClamp,
+    pub webkit_box_orient: BoxOrient,
+    /// The specified `display` was `-webkit-box` or `-webkit-inline-box`, and `display` is `flex` or `inline-flex`.
+    pub legacy_box: bool,
+    /// The same, but `-webkit-line-clamp` made `display` `flow-root` or `inline-block`.
+    pub legacy_clamp: bool,
+    pub resize: Resize,
+    pub scrollbar_gutter: ScrollbarGutter,
+    pub field_sizing: FieldSizing,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -1991,7 +2138,7 @@ fn images_bytes(layers: &Layers<BgImage>) -> usize {
 fn image_bytes(image: &BgImage) -> usize {
     match image {
         BgImage::Url(url) => url.capacity(),
-        BgImage::Set(options, _) => part(options, options.iter().map(|o| std::mem::size_of::<SetOption>() + image_bytes(&o.image) + o.kind.as_ref().map_or(0, String::capacity)).sum()),
+        BgImage::Set(set) => part(set, set.options.iter().map(|o| std::mem::size_of::<SetOption>() + image_bytes(&o.image) + o.kind.as_ref().map_or(0, String::capacity)).sum()),
         // The style sheet owns the gradient.
         _ => 0,
     }
@@ -2025,11 +2172,10 @@ thread_local! {
 impl InheritedStyle {
     fn list_bytes(&self) -> usize {
         let svg = |v: &SvgValue| v.0.as_ref().map_or(0, |s| part(s, s.len()));
-        let emphasis = match &self.text_emphasis_style {
-            TextEmphasisStyle::Str(s) => part(s, s.len()),
-            _ => 0,
-        };
-        emphasis + svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray)
+        // The group with the initial values counts nothing (`group_bytes`).
+        let text = INITIAL.with(|initial| self.text.bytes(&initial.inherited.text, TextStyle::list_bytes));
+        let font = INITIAL.with(|initial| self.font.bytes(&initial.inherited.font, FontProps::list_bytes));
+        svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text + font
     }
 }
 
@@ -2098,6 +2244,7 @@ impl RarerStyle {
             + counters(&self.counter_reset)
             + counters(&self.counter_increment)
             + counters(&self.counter_set)
+            + part(&self.container_name, self.container_name.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
             + layers_bytes(&self.transition_property)
             + layers_bytes(&self.transition_duration)
             + layers_bytes(&self.transition_delay)
@@ -2136,6 +2283,7 @@ impl ComputedStyle {
         };
         list_type
             + quotes
+            + part(&self.decorations, std::mem::size_of_val(&*self.decorations))
             + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
@@ -2206,6 +2354,8 @@ impl ComputedStyle {
             counter_reset: Rc::from(Vec::new()),
             counter_increment: Rc::from(Vec::new()),
             counter_set: Rc::from(Vec::new()),
+            container_type: ContainerType::Normal,
+            container_name: Rc::from(Vec::new()),
             transition_property: Layers::one(TransitionProperty::All),
             transition_duration: Layers::one(0.0),
             transition_delay: Layers::one(0.0),
@@ -2247,6 +2397,16 @@ impl ComputedStyle {
             will_change: WillChange::new(Rc::from(Vec::new())),
             overflow_clip_margin: ClipMargin { edge: BgBox::PaddingBox, distance: 0.0 },
             zoom: crate::zoom::Zoom(1.0),
+            text_decoration_style: DecorStyle::Solid,
+            text_decoration_thickness: DecorThickness::Auto,
+            line_clamp: LineClamp(0),
+            webkit_line_clamp: LineClamp(0),
+            webkit_box_orient: BoxOrient::Horizontal,
+            legacy_box: false,
+            legacy_clamp: false,
+            resize: Resize::None,
+            scrollbar_gutter: ScrollbarGutter::Auto,
+            field_sizing: FieldSizing::Fixed,
         };
         let rare = RareStyle {
             border_top_left_radius: [LP::ZERO; 2],
@@ -2296,10 +2456,13 @@ impl ComputedStyle {
         let inherited = InheritedStyle {
             color_wide: None,
             used_zoom: 1.0,
-            text_emphasis_style: TextEmphasisStyle::None,
-            text_emphasis_color: CssColor::Current,
             text_fill_color: CssColor::Current,
             accent_color: None,
+            image_orientation: ImageOrientation::FromImage,
+            color_scheme: ColorSchemes::default(),
+            dark: false,
+            text: Shared::new(TextStyle::new_initial()),
+            font: Shared::new(FontProps::new_initial()),
             fill: SvgValue::default(),
             stroke: SvgValue::default(),
             fill_opacity: SvgValue::default(),
@@ -2368,7 +2531,6 @@ impl ComputedStyle {
             text_shadow: Rc::from(Vec::new()),
             interpolate_size: InterpolateSize::NumericOnly,
             image_rendering: ImageRendering::Auto,
-            image_orientation: ImageOrientation::FromImage,
             aspect_ratio: AspectRatio { auto: true, ratio: None },
             unicode_bidi: UnicodeBidi::Normal,
             color: Color::BLACK,
@@ -2387,13 +2549,13 @@ impl ComputedStyle {
             appearance: Appearance::None,
             text_emphasis_position: TextEmphasisPosition::OverRight,
             text_underline_position: TextUnderlinePosition::Auto,
-            text_transform: TextTransform::None,
+            text_transform: TextTransform::NONE,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,
             letter_spacing: 0.0,
             word_spacing: 0.0,
-            text_indent: LP::ZERO,
+            text_indent: TextIndent::ZERO,
             list_style_type: ListStyleType::Style(CounterStyle::named("disc")),
             list_style_position: ListStylePosition::Outside,
             list_style_image: BgImage::None,
@@ -2411,8 +2573,7 @@ impl ComputedStyle {
             user_select: UserSelect::Auto,
             touch_action: TouchAction::AUTO,
             custom: Rc::new(HashMap::new()),
-            decor_lines: DecorLines(0),
-            decor_color: Color::BLACK,
+            decorations: Rc::from([]),
             space: crate::writing::Mode::Htb,
             physical: None,
             inherited: Shared::new(inherited),
@@ -2427,7 +2588,6 @@ impl ComputedStyle {
             color: parent.color,
             text_shadow: parent.text_shadow.clone(),
             image_rendering: parent.image_rendering,
-            image_orientation: parent.image_orientation,
             font_family: parent.font_family.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -2467,8 +2627,7 @@ impl ComputedStyle {
             user_select: UserSelect::Auto,
             touch_action: TouchAction::AUTO,
             custom: parent.custom.clone(),
-            decor_lines: parent.decor_lines,
-            decor_color: parent.decor_color,
+            decorations: parent.decorations.clone(),
             inherited: parent.inherited.clone(),
             ..ComputedStyle::initial()
         }
@@ -2484,7 +2643,7 @@ impl ComputedStyle {
             return false;
         }
         // The layout makes the style of the emphasis marks from the style of the text (`layout::ruby::Mark`).
-        if self.inherited.text_emphasis_style != TextEmphasisStyle::None && self != new {
+        if self.inherited.text.emphasis_style != TextEmphasisStyle::None && self != new {
             return false;
         }
         let mut s = self.clone();
@@ -2494,11 +2653,15 @@ impl ComputedStyle {
         copy!(s new
             color visibility cursor pointer_events user_select touch_action opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color background_color
-            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position
+            text_decoration_line text_decoration_color decorations text_underline_position
             appearance text_shadow interpolate_size image_rendering
         );
-        // The layout reads one property of this group. The others are properties of paint.
-        if s.inherited.text_emphasis_style != new.inherited.text_emphasis_style {
+        // The layout reads the groups `font` and `text`. The other properties of this group are properties of paint.
+        // The zoom is in the lengths, and it gives the natural size of an image too.
+        if s.inherited.font != new.inherited.font || s.inherited.used_zoom != new.inherited.used_zoom {
+            return false;
+        }
+        if s.inherited.text != new.inherited.text && !s.inherited.text.same_layout(&new.inherited.text) {
             return false;
         }
         s.inherited = new.inherited.clone();
@@ -2536,6 +2699,8 @@ impl ComputedStyle {
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
                 overflow_clip_margin
+                container_name
+                text_decoration_style text_decoration_thickness resize scrollbar_gutter
             );
             // These two make a containing block too, and they change seldom.
             if to.perspective.is_some() == from.perspective.is_some() {
@@ -2556,6 +2721,22 @@ impl ComputedStyle {
             s.unicode_bidi = UnicodeBidi::Isolate;
         }
         s
+    }
+
+    /// Gives an anonymous box the look of the button of a file control.
+    pub(crate) fn file_button(&mut self) {
+        (self.border_top_width, self.border_right_width, self.border_bottom_width, self.border_left_width) = (1.0, 1.0, 1.0, 1.0);
+        let solid = BorderStyle::Solid;
+        (self.border_top_style, self.border_right_style, self.border_bottom_style, self.border_left_style) = (solid, solid, solid, solid);
+        let (border, face) = if self.inherited.dark { (0x85, 0x6b) } else { (0x76, 0xef) };
+        let gray = CssColor::Rgba(Color::rgb(border, border, border));
+        self.border_top_color = gray.clone();
+        self.border_right_color = gray.clone();
+        self.border_bottom_color = gray.clone();
+        self.border_left_color = gray;
+        self.background_color = CssColor::Rgba(Color::rgb(face, face, face));
+        (self.padding_top, self.padding_bottom) = (LP::px(1.0), LP::px(1.0));
+        (self.padding_left, self.padding_right) = (LP::px(6.0), LP::px(6.0));
     }
 
     /// The style of the anonymous box for the content of a `fieldset` with a rendered legend: it has the properties
@@ -2590,6 +2771,11 @@ impl ComputedStyle {
                 }
             }
         }
+    }
+
+    /// The color of the caret (`caret-color`).
+    pub fn caret_color(&self) -> Color {
+        self.inherited.text.caret_color.as_ref().map_or(self.color, |c| c.resolve(self.color))
     }
 
     /// The color of the glyphs of the text.
@@ -2684,7 +2870,7 @@ impl ComputedStyle {
     }
 
     /// The containment of a box with this style: `contain` and `content-visibility`, for the kind of the box (CSS
-    /// Containment 2, section 3). `inline` is true for an inline box that is not atomic. This is the one function that
+    /// Containment 2, section 3), and `container-type` (CSS Conditional 5, section 4). `inline` is true for an inline box that is not atomic. This is the one function that
     /// the layout and the paint read: a new property that contains a box goes here.
     pub(crate) fn containment(&self, inline: bool) -> Contain {
         let mut bits = self.contain.0;
@@ -2693,6 +2879,11 @@ impl ComputedStyle {
             ContentVisibility::Auto => bits |= Contain::CONTENT,
             ContentVisibility::Hidden => bits |= Contain::STRICT,
         }
+        bits |= match self.container_type {
+            ContainerType::Normal => 0,
+            ContainerType::InlineSize => Contain::INLINE_SIZE | Contain::STYLE,
+            ContainerType::Size => Contain::SIZE | Contain::STYLE,
+        };
         if bits == 0 {
             return Contain(0);
         }

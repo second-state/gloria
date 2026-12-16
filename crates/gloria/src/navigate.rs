@@ -73,6 +73,7 @@ pub enum PageEvent {
     /// The user activated a date field or a color well. A host that has a picker shows it and gives the value
     /// to `Page::set_picked_value`. `value` is the value of the control, and `rect` is its border box in the
     /// viewport of the page. A host without a picker ignores the event: the user types a date as text.
+    /// For a file control, `value` is empty or a name, and the host answers with `Page::set_picked_files`.
     PickerRequested { node: NodeId, kind: crate::input::PickerKind, value: String, rect: crate::geom::Rect },
     /// The page did not load a document into a frame, and the frame shows nothing: the URL has a scheme that a
     /// frame does not show, the page has too many frames, or a header of the response forbids a frame. A frame

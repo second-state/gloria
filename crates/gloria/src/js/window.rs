@@ -236,7 +236,9 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
     let mut at = n;
     loop {
         let position = vm.style(at).map_or(Position::Static, |s| s.position);
-        let mut cur = vm.flat_parent_element(at);
+        // The box of an element of the top layer is a child of the viewport.
+        let top = vm.state(at).intersects(crate::dom::ElementState::TOP_LAYER);
+        let mut cur = vm.flat_parent_element(at).filter(|_| !top);
         while let Some(p) = cur {
             let found = match position {
                 Position::Fixed => vm.contains_fixed(p),

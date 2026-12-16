@@ -119,6 +119,7 @@ fn breakable(f: &Fragment) -> bool {
         && !s.makes_space()
         && !s.has_filter()
         && s.break_inside != BreakInside::Avoid
+        && !s.containment(false).has(Contain::SIZE | Contain::INLINE_SIZE)
 }
 
 /// Adds the atoms, the slices, and the forced breaks of a fragment. `oy` is the position of the border box of

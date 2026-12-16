@@ -327,7 +327,7 @@ fn a_decoration_line_of_vertical_text_is_vertical() {
     let p = vertical(&format!("<p style='text-decoration:underline'>{JA}</p>"));
     let lines: Vec<(Point, Point)> = p.display_list().items.iter().filter_map(|i| if let DisplayItem::Line { from, to, .. } = i { Some((*from, *to)) } else { None }).collect();
     // The line is at the left side of the cells.
-    assert_eq!(lines, [(Point::new(380.5, 0.0), Point::new(380.5, 60.0))]);
+    assert_eq!(lines, [(Point::new(381.0, 0.0), Point::new(381.0, 60.0))]);
 }
 
 #[test]

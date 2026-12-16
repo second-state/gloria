@@ -864,6 +864,10 @@ fn entry_values(vm: &mut Vm, entries: &[Entry]) -> R {
         let name = vm.str(&entry.name);
         let parts = match &entry.value {
             EntryValue::Text(text) => vec![name, vm.str(text)],
+            // The script gets the `File` object of the control.
+            EntryValue::File(form::FormFile { selected: Some((n, i)), .. }) => {
+                vec![name, crate::dom::files(vm, *n).get(*i).map_or(Value::NULL, |f| f.object)]
+            }
             EntryValue::File(file) => vec![name, vm.str(&file.name), vm.str(&file.content_type), new_buffer(vm, &file.bytes)?],
         };
         out.push(Value::obj(vm.new_array(parts)));
@@ -881,6 +885,26 @@ fn multipart_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let bytes = form::encode_multipart(&entries, &boundary);
     let values = vec![vm.str(&boundary), new_buffer(vm, &bytes)?];
     Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.setFiles(control, files)`: the selected files of a file control. A file is `[object, name, type, buffer]`.
+fn set_files(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = super::this_el(vm, arg(args, 0))?;
+    let mut files = Vec::new();
+    for item in list(vm, arg(args, 1))? {
+        let parts = list(vm, item)?;
+        let (name, content_type) = (string(vm, arg(&parts, 1))?, string(vm, arg(&parts, 2))?);
+        files.push(crate::dom::ControlFile { object: arg(&parts, 0), name, content_type, buffer: arg(&parts, 3) });
+    }
+    crate::dom::set_files(vm, el, files);
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.files(control)`: the `File` objects of the selected files.
+fn files(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = super::this_el(vm, arg(args, 0))?;
+    let list = crate::dom::files(vm, el).iter().map(|f| f.object).collect();
+    Ok(Value::obj(vm.new_array(list)))
 }
 
 fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -1171,6 +1195,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("multipartEncode", 1, multipart_encode),
         ("multipartDecode", 2, multipart_decode),
         ("formEntries", 2, form_entries),
+        ("setFiles", 2, set_files),
+        ("files", 1, files),
         ("blob", 3, blob),
         ("blobHold", 1, blob_hold),
         ("realmBlob", 1, realm_blob),

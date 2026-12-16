@@ -322,6 +322,20 @@ impl Page {
         self.store(n, &buffer, changed);
     }
 
+    /// Replaces the selection of a text control with text that the user dropped on it. The dropped text is the new
+    /// selection.
+    pub(crate) fn insert_dropped_text(&mut self, n: NodeId, text: &str) {
+        let mut buffer = self.buffer(n);
+        let start = buffer.anchor.min(buffer.focus);
+        let changed = buffer.insert(text, self.is_multiline(n), self.max_length(n));
+        buffer.anchor = start;
+        self.input.input_type = Some("insertFromDrop");
+        self.store_with(n, &buffer, changed, false);
+        if changed {
+            self.dispatch_event(n, crate::page::DomEvent::input("input", Some(text), "insertFromDrop", false));
+        }
+    }
+
     /// The text that the input method composes now, with the events of a composition (`compose`). The text
     /// shows at the caret with a line under it. In a text control it is not in the value; in an editing host it
     /// is in the document. `cursor` is the byte offset of the caret in the text. An empty text ends the
@@ -588,7 +602,7 @@ impl Page {
     }
 
     /// The offset in the value of a text control at a point of the viewport.
-    fn text_offset_at(&mut self, n: NodeId, x: f32, y: f32) -> Option<usize> {
+    pub(crate) fn text_offset_at(&mut self, n: NodeId, x: f32, y: f32) -> Option<usize> {
         let geom = self.box_of(n)?;
         let (layout, _) = self.text_layout(n, &geom)?;
         let scroll = self.input.scrolls.get(&n).copied().unwrap_or_default();
@@ -625,6 +639,15 @@ impl Page {
             buffer.focus = at.max(end);
         }
         self.store(n, &buffer, false);
+    }
+
+    /// Removes the selection of a text control that a drop moves. Returns true if the text changed.
+    pub(crate) fn delete_dragged_text(&mut self, n: NodeId) -> bool {
+        let mut buffer = self.buffer(n);
+        let changed = buffer.delete_selection();
+        self.input.input_type = Some("deleteByDrag");
+        self.store(n, &buffer, changed);
+        changed
     }
 
     /// Scrolls the text of the text control at a point. Returns true if the text moved.
@@ -680,6 +703,7 @@ impl Page {
                         },
                         selection: None,
                         caret: None,
+                        caret_color: style.caret_color(),
                         focused: false,
                         selection_background: None,
                         selection_color: None,
@@ -714,6 +738,7 @@ impl Page {
                 // A control without the focus keeps its selection and does not show it, as other browsers do.
                 selection: (has_selection && focused).then(|| (layout.to_display(start), layout.to_display(end))),
                 caret: (focused && editable && !has_selection && self.input.caret_on).then_some(caret),
+                caret_color: style.caret_color(),
                 focused,
                 scroll,
                 width: content.width,

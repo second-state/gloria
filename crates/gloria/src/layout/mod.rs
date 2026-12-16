@@ -2,6 +2,7 @@
 
 pub mod block;
 pub mod boxes;
+mod clamp;
 mod fieldset;
 pub mod flex;
 pub mod flip;
@@ -9,6 +10,7 @@ pub mod float;
 pub mod fragment;
 pub mod grid;
 pub mod inline;
+mod kana;
 pub mod linebreak;
 pub(crate) mod meter;
 pub mod multicol;
@@ -18,7 +20,7 @@ pub mod table;
 pub mod tree;
 
 use crate::geom::{Edges, Point, Rect, Size as GSize};
-use crate::host::{FontId, FontMetrics, FontQuery, TextHost};
+use crate::host::{FontId, FontMetrics, TextHost};
 use crate::style::*;
 use float::{FloatCtx, FloatRun};
 use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
@@ -148,7 +150,7 @@ pub struct AbsPending<'a> {
 pub struct LayoutCx<'a> {
     pub text: &'a mut dyn TextHost,
     pub viewport: GSize,
-    fonts: HashMap<(usize, u16, bool), FontId>,
+    fonts: HashMap<(usize, u16, bool, usize), FontId>,
     metrics: HashMap<(FontId, u32), FontMetrics>,
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
     /// The bytes of `widths` that the layout pass counts (`meter`).
@@ -199,7 +201,8 @@ type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport. `direction` is the principal direction of the
 /// document (`crate::direction::principal`): the direction of the viewport and of the initial containing block.
-pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSize, direction: Direction) -> Fragment {
+/// `top_layer` has the boxes of the top layer (`tree::Boxes`).
+pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction) -> Fragment {
     let mut cx = LayoutCx {
         text,
         viewport,
@@ -267,6 +270,17 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
     // The initial containing block has the size of the viewport.
     let icb = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     cx.resolve_abs(0, &mut view, icb, true);
+    // The containing block of a box of the top layer is the viewport or the initial containing block, and its
+    // fragment comes after the fragments of the document (CSS Positioned Layout 4, section 3.1).
+    let first = view.children.len();
+    for b in top_layer {
+        let rtl = direction == Direction::Rtl;
+        cx.push_abs(b, Point::new(if rtl { viewport.width } else { 0.0 }, 0.0), rtl);
+    }
+    cx.resolve_abs(0, &mut view, icb, true);
+    for b in view.children[first..].iter_mut().filter_map(|f| f.as_box_mut()).filter(|b| b.node.is_none()) {
+        b.role = "backdrop";
+    }
     flip::reframe(&mut view, mode, Mode::Htb, None);
     view.compute_overflow();
     // The table of the widths goes away with this function.
@@ -284,11 +298,11 @@ pub(super) fn parallel(b: &LayoutBox) -> bool {
 impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
         let italic = style.font_style == FontStyle::Italic;
-        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic);
+        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic, style.inherited.font.address());
         if let Some(f) = self.fonts.get(&key) {
             return *f;
         }
-        let id = self.text.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic, web_fonts: &[] });
+        let id = crate::font::font_of(self.text, style);
         self.fonts.insert(key, id);
         id
     }
@@ -584,7 +598,12 @@ impl<'a> LayoutCx<'a> {
     /// content (CSS Containment 2, section 3.1). `None`: the content gives the size.
     /// The rows and the columns of a text control, and the rows of a `select`, are not content.
     pub(super) fn contained(&self, b: &LayoutBox) -> (Option<f32>, Option<f32>) {
-        let (w, h) = b.style.contained_size(b.kind == BoxKind::Inline);
+        let (mut w, mut h) = b.style.contained_size(b.kind == BoxKind::Inline);
+        if b.children.is_empty() && (b.kind == BoxKind::Grid || b.style.is_multicol()) {
+            // The tracks and the columns give the size of a box without content (`LayoutBox::empty`).
+            w = w.filter(|_| b.style.contain_intrinsic_width.length.is_some());
+            h = h.filter(|_| b.style.contain_intrinsic_height.length.is_some());
+        }
         match &b.control {
             Some(Control::TextInput { .. } | Control::TextArea { .. }) => (None, None),
             Some(Control::Select { .. }) => (w, None),
@@ -779,7 +798,7 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let line = self.line_height(style);
         match &b.control {
-            Some(Control::TextInput { cols }) => (Some(*cols as f32 * self.measure(style, "0")), Some(line)),
+            Some(Control::TextInput { cols }) => (cols.map(|cols| cols as f32 * self.measure(style, "0")), Some(line)),
             Some(Control::TextArea { cols, rows }) => {
                 (Some(*cols as f32 * self.measure(style, "0")), Some(*rows as f32 * line))
             }
@@ -793,7 +812,7 @@ impl<'a> LayoutCx<'a> {
                 let pad = if *rows > 1 { 4.0 } else { 0.0 };
                 (Some(w.ceil() + pad), Some(*rows as f32 * line))
             }
-            Some(Control::Button) => (None, None),
+            Some(Control::Button | Control::Content) => (None, None),
             None => (None, None),
         }
     }
@@ -822,7 +841,11 @@ impl<'a> LayoutCx<'a> {
         if let Some(v) = self.intrinsic.get(&key) {
             return *v;
         }
-        let v = self.compute_intrinsic(b, height);
+        let mut v = self.compute_intrinsic(b, height);
+        if matches!(b.control, Some(Control::Content | Control::TextInput { cols: None })) {
+            // An empty control has room for the caret.
+            v = (v.0.max(1.0), v.1.max(1.0));
+        }
         self.intrinsic.insert(key, v);
         v
     }
@@ -834,7 +857,11 @@ impl<'a> LayoutCx<'a> {
         if let (Some(w), _) = self.control_size(b) {
             return (w, w);
         }
-        // The content of a box with size containment adds nothing. The box in an orthogonal flow has its own style.
+        // Size containment: the content of a box does not change its width. A grid keeps its tracks and a multi-column
+        // container keeps its columns. The box in an orthogonal flow has its own style.
+        if let Some(empty) = b.empty.as_ref().filter(|_| b.style.contain_intrinsic_width.length.is_none()) {
+            return self.compute_intrinsic(empty, height);
+        }
         if let (Some(w), false) = (self.contained(b).0, matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Orthogonal)) {
             return (w, w);
         }
@@ -1109,12 +1136,26 @@ impl<'a> LayoutCx<'a> {
         frag
     }
 
+    /// The height of a grid with size containment: its content does not change it, but its tracks give it a height.
+    fn contained_height(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight, dims: &Dims) -> BoxHeight {
+        let Some(empty) = b.empty.as_ref().filter(|_| b.kind == BoxKind::Grid && height.value().is_none() && self.contained(b).1.is_some() && b.style.contain_intrinsic_height.length.is_none()) else { return height };
+        if height == BoxHeight::Style && self.definite_height(&b.style, cb.height, dims).is_some() {
+            return height;
+        }
+        self.begin_measure();
+        let h = self.layout_box_as(empty, content_w, cb, height).rect.height - dims.bp_v();
+        self.end_measure();
+        // The height from a ratio is definite. Another height is not: the percentages in the content are `auto`.
+        if Ratio::of_style(&b.style).is_some() { BoxHeight::Fixed(h) } else { BoxHeight::Loose(h) }
+    }
+
     fn layout_box_kind(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
         if b.kind == BoxKind::Orthogonal {
             return self.layout_orthogonal(b, content_w, cb, height.value());
         }
         let mark = self.abs.len();
         let dims = self.dims(&b.style, cb.width);
+        let height = self.contained_height(b, content_w, cb, height, &dims);
         let mut frag = match &b.kind {
             BoxKind::Replaced(r) => {
                 let size = self.replaced_size(b, r, cb, &dims);

@@ -483,16 +483,16 @@ fn a_text_shadow_is_a_copy_of_the_text_below_the_text() {
         })
         .collect();
     let base = p.display_list().items.iter().find_map(|i| if let DisplayItem::Text { origin, .. } = i { Some(origin.y) } else { None }).expect("a text item");
-    // The last shadow of the list is first. A shadow with a blur is a group. The text is last.
+    // The last shadow of the list is first. A shadow with a blur is a group. The text is last, and an underline is below its text.
     let expected = [
         "blur 4 0 0".to_string(),
-        format!("text 0 {base} 0000ff"),
         "line 0000ff".to_string(),
+        format!("text 0 {base} 0000ff"),
         "end".to_string(),
-        format!("text 2 {} ff0000", base + 3.0),
         "line ff0000".to_string(),
-        format!("text 0 {base} 010203"),
+        format!("text 2 {} ff0000", base + 3.0),
         "line 010203".to_string(),
+        format!("text 0 {base} 010203"),
     ];
     assert_eq!(items, expected);
 }

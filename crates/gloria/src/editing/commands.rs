@@ -586,8 +586,8 @@ fn has_format(dom: &Dom, host: NodeId, n: NodeId, format: Format) -> bool {
     element.and_then(|e| dom.style(e)).is_some_and(|s| match format {
         Format::Bold => s.font_weight >= 600,
         Format::Italic => s.font_style != crate::style::FontStyle::Normal,
-        Format::Underline => s.decor_lines.0 & crate::style::DecorLines::UNDERLINE != 0,
-        Format::Strike => s.decor_lines.0 & crate::style::DecorLines::LINE_THROUGH != 0,
+        Format::Underline => s.decoration_lines().0 & crate::style::DecorLines::UNDERLINE != 0,
+        Format::Strike => s.decoration_lines().0 & crate::style::DecorLines::LINE_THROUGH != 0,
         Format::Subscript => s.vertical_align == crate::style::VerticalAlign::Sub,
         Format::Superscript => s.vertical_align == crate::style::VerticalAlign::Super,
     })

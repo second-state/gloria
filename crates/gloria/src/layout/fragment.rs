@@ -147,6 +147,8 @@ pub struct TextFrag {
     pub ascent: f32,
     /// Space added after each space character, on top of `word-spacing` (for `text-align: justify`).
     pub justify: f32,
+    /// Space added after each character (`text-justify`).
+    pub spread: f32,
     /// The text goes from right to left: its level in the Unicode Bidirectional Algorithm is odd. The text is in
     /// logical order.
     pub rtl: bool,

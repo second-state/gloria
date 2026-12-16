@@ -165,17 +165,17 @@
     let s = str(v);
     // The names of the pseudo-elements of CSS 2 and of the marker have no case.
     const low = s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
-    if (/^(::?(before|after|first-letter|first-line)|::marker)$/.test(low)) s = low;
+    if (/^(::?(before|after|first-letter|first-line)|::marker|::backdrop)$/.test(low)) s = low;
     if (/^:(before|after|first-letter|first-line)$/.test(s)) s = ':' + s;
     if (!/^::[a-zA-Z][a-zA-Z0-9-]*(\([^()]*\))?$/.test(s)) fail('SyntaxError', `'${s}' is not a pseudo-element`);
     return s;
   };
-  // The number of the part of an element for Rust: the element, the three pseudo-elements that have effects, and
+  // The number of the part of an element for Rust: the element, the four pseudo-elements that have effects, and
   // each other pseudo-element.
-  const PARTS = [null, '::marker', '::before', '::after'];
+  const PARTS = [null, '::marker', '::before', '::after', '::backdrop'];
   const partOf = (pseudo) => {
     const i = PARTS.indexOf(pseudo);
-    return i < 0 ? 4 : i;
+    return i < 0 ? 5 : i;
   };
   // The options of the constructor of `KeyframeEffect` or of `animate`: a duration, or a dictionary.
   const readOptions = (options, forAnimate) => {

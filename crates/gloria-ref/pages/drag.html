@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Drag and drop</title>
+<style>
+  body { margin: 0; font: 16px/24px sans-serif; color: #223 }
+  .list { position: absolute; top: 20px; width: 200px; height: 130px; box-sizing: border-box; padding: 8px; border: 2px dashed #9ab; border-radius: 8px }
+  #todo { left: 20px } #done { left: 260px }
+  .over { background: #e6f4ea; border-color: #2a7 }
+  .card { margin: 4px 0; padding: 4px 8px; border-radius: 6px; background: #dde6ff }
+  textarea { position: absolute; top: 170px; left: 260px; width: 200px; height: 60px; box-sizing: border-box; font: inherit }
+  p { position: absolute; top: 160px; left: 20px; width: 200px }
+</style>
+<div class=list id=todo>To do<div class=card draggable=true>First card</div><div class=card draggable=true>Second card</div></div>
+<div class=list id=done>Done</div>
+<p>Drag a card, a file, or <a href="drag.html">this link</a>.</p>
+<textarea id=note></textarea>
+<script>
+  let moving = null;
+  const add = (list, text) => list.append(Object.assign(document.createElement('div'), { className: 'card', draggable: true, textContent: text }));
+  addEventListener('dragstart', (e) => {
+    moving = e.target.closest?.('.card');
+    if (moving) e.dataTransfer.setData('text/plain', moving.textContent);
+  });
+  addEventListener('dragend', () => { moving = null; });
+  for (const list of document.querySelectorAll('.list')) {
+    list.ondragover = (e) => { e.preventDefault(); list.classList.add('over'); e.dataTransfer.dropEffect = moving ? 'move' : 'copy'; };
+    list.ondragleave = (e) => { if (!list.contains(e.relatedTarget)) list.classList.remove('over'); };
+    list.ondrop = (e) => {
+      e.preventDefault();
+      list.classList.remove('over');
+      if (moving) list.append(moving);
+      for (const file of e.dataTransfer.files) add(list, file.name);
+    };
+  }
+</script>

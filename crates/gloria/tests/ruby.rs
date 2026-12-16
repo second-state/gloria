@@ -419,13 +419,13 @@ fn text_underline_position_gives_the_place_of_the_underline() {
         let l = lines(&p)[0];
         if root.is_empty() { l.1 } else { l.0 }
     };
-    assert_eq!(at("", "text-underline-position:auto"), 18.5);
-    assert_eq!(at("", "text-underline-position:under"), 20.5);
-    assert_eq!(at("", "text-underline-position:right"), 18.5);
+    assert_eq!(at("", "text-underline-position:auto"), 18.0);
+    assert_eq!(at("", "text-underline-position:under"), 21.0);
+    assert_eq!(at("", "text-underline-position:right"), 18.0);
     let vertical = "writing-mode:vertical-rl";
-    assert_eq!(at(vertical, "text-underline-position:auto"), 380.5);
-    assert_eq!(at(vertical, "text-underline-position:left"), 380.5);
-    assert_eq!(at(vertical, "text-underline-position:under right"), 399.5);
+    assert_eq!(at(vertical, "text-underline-position:auto"), 381.0);
+    assert_eq!(at(vertical, "text-underline-position:left"), 381.0);
+    assert_eq!(at(vertical, "text-underline-position:under right"), 399.0);
 }
 
 #[test]

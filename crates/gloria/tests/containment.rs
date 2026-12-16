@@ -202,3 +202,44 @@ fn containment_changes_with_the_style() {
         h.page.check_incremental().expect(code);
     }
 }
+
+#[test]
+fn a_grid_and_a_multi_column_container_keep_their_tracks() {
+    // `contain` and `container-type` have one code path, so they give the same sizes.
+    for kind in ["contain:size", "container-type:size"] {
+        let grid = format!("<div id=a style='float:left;display:grid;grid:50px auto/60px auto;gap:5px;{kind}'><i>text</i><i>more</i><i>x</i></div>");
+        assert_eq!(size(&page(&grid), "a"), (65.0, 55.0), "{kind}");
+        let columns = format!("<div id=a style='float:left;columns:3 70px;column-gap:10px;{kind}'>text</div>");
+        assert_eq!(size(&page(&columns), "a"), (230.0, 0.0), "{kind}");
+        // An explicit size wins over the tracks.
+        for html in [grid, columns] {
+            assert_eq!(size(&page(&html.replace(kind, &format!("{kind};contain-intrinsic-size:30px 40px"))), "a"), (30.0, 40.0), "{kind}");
+        }
+        let table = format!("<canvas id=a width=50 height=20 style='{kind}'></canvas>");
+        assert_eq!(size(&page(&table), "a"), (0.0, 0.0), "{kind}");
+    }
+}
+
+#[test]
+fn the_margins_of_the_content_collapse_through_a_size() {
+    // The box has no formatting context of its own, so its margins are the margins of its content.
+    for (css, want) in [("contain:size", 20.0), ("contain:size;contain-intrinsic-size:30px 40px", 60.0)] {
+        let h = page(&format!("<div id=a style='{css}'><p style='margin:10px 0'>x</p></div><div id=b>y</div>"));
+        assert_eq!((h.rect("a").y, h.rect("b").y), (10.0, want), "{css}");
+    }
+}
+
+#[test]
+fn a_counter_starts_again_in_a_container() {
+    let texts = |html: &str| -> Vec<String> {
+        page(html).page.display_list().items.iter().filter_map(|i| if let DisplayItem::Text { text, .. } = i { Some(text.to_string()) } else { None }).collect()
+    };
+    for kind in ["contain:style", "container-type:inline-size", "container-type:size"] {
+        let html = format!(
+            "<style>.v::before{{content:counters(c,'-')}} .k{{counter-increment:c}}</style><div style='counter-reset:c 7'>
+             <div style='{kind}'><p class=v></p><p class='v k'></p><p class='v k'></p></div><p class='v k'></p></div>"
+        );
+        // The value from outside shows until the content changes the counter.
+        assert_eq!(texts(&html), ["7", "7-1", "7-2", "8"], "{kind}");
+    }
+}

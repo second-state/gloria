@@ -11,6 +11,7 @@
 //! - `select`: the selection of the document by the user, and its paint.
 //! - `picker`: the date fields, and the request for a picker of the host.
 //! - `pointer`: the capture of a pointer, and the events of the borders of the elements.
+//! - `drag`: drag and drop.
 //! - `touch`: the fingers of a touch screen: their events, the tap, and the scroll of a drag.
 //! - `slider`: the slider of a range control and the swatch of a color control.
 //! - `controls`: the activation of check boxes, buttons, `select`, and `details`, and the overlay of the page.
@@ -19,10 +20,12 @@ pub mod edit;
 pub mod text;
 
 mod controls;
+pub(crate) mod drag;
 pub(crate) mod editing;
 pub(crate) mod focus;
 pub(crate) mod gauge;
 mod history;
+mod parts;
 mod picker;
 pub(crate) mod pointer;
 mod rich;
@@ -30,8 +33,10 @@ pub(crate) mod select;
 mod slider;
 pub(crate) mod touch;
 
+pub use drag::{DragContent, DropEffect};
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
-pub use picker::PickerKind;
+pub(crate) use picker::host_files;
+pub use picker::{PickedFile, PickerKind};
 
 use crate::dom::{DomTree, Dom, NodeId};
 use crate::geom::{Edges, Point, Rect};
@@ -139,6 +144,8 @@ pub(crate) struct InputState {
     /// The next layout scrolls the page so that the element with the focus shows.
     pub reveal_focus: bool,
     pub drag: Option<Drag>,
+    /// The press that can start a drag and drop operation.
+    pub press: Option<drag::Press>,
     /// The selection that the pointer drags in the document.
     pub doc_drag: Option<select::DocDrag>,
     /// The modifier keys that are down for the pointer events (`Page::set_modifiers`).
@@ -149,6 +156,8 @@ pub(crate) struct InputState {
     pub histories: HashMap<NodeId, history::History>,
     /// The slider that the pointer drags.
     pub slider: Option<slider::SliderDrag>,
+    /// The thumb of a scroll bar or the resize handle that the pointer drags.
+    pub part: Option<parts::PartDrag>,
     /// The time, the place, and the count of the last press of the primary button.
     pub last_down: Option<(f64, Point, u32)>,
     /// The horizontal place that the caret keeps while it moves up and down.
@@ -179,10 +188,12 @@ impl InputState {
             reveal_caret: false,
             reveal_focus: false,
             drag: None,
+            press: None,
             doc_drag: None,
             modifiers: Modifiers::default(),
             selection_seen: 0,
             slider: None,
+            part: None,
             histories: HashMap::new(),
             last_down: None,
             input_type: None,
@@ -203,11 +214,13 @@ impl InputState {
         out.extend(self.rich_composition.as_ref().map(|c| c.start.node));
         out.extend(self.ime.as_ref().map(|c| c.target));
         out.extend(self.drag.as_ref().map(|d| d.node));
+        out.extend(self.press.as_ref().map(|p| p.node));
         if let Some(d) = &self.doc_drag {
             out.extend([d.base.0.node, d.base.1.node]);
             out.extend(d.root);
         }
         out.extend(self.slider.as_ref().map(|d| d.node));
+        out.extend(self.part.as_ref().and_then(|d| d.node()));
         out.extend(self.histories.keys().copied());
         out.extend(self.popup.as_ref().map(|p| p.select));
         out.extend(self.validation.as_ref().map(|v| v.0));
@@ -231,11 +244,17 @@ impl InputState {
         if self.drag.as_ref().is_some_and(|d| gone(&d.node)) {
             self.drag = None;
         }
+        if self.press.as_ref().is_some_and(|p| gone(&p.node)) {
+            self.press = None;
+        }
         if self.doc_drag.as_ref().is_some_and(|d| gone(&d.base.0.node) || gone(&d.base.1.node) || d.root.as_ref().is_some_and(gone)) {
             self.doc_drag = None;
         }
         if self.slider.as_ref().is_some_and(|d| gone(&d.node)) {
             self.slider = None;
+        }
+        if self.part.as_ref().and_then(|d| d.node()).is_some_and(|n| gone(&n)) {
+            self.part = None;
         }
         if self.popup.as_ref().is_some_and(|p| gone(&p.select)) {
             self.popup = None;
@@ -436,6 +455,9 @@ impl Page {
         if self.popup_pointer_move(x, y) {
             return;
         }
+        if self.part_pointer_move(x, y) {
+            return;
+        }
         let to = self.element_at(x, y);
         self.set_hover(to);
         if self.input.drag.is_some() {
@@ -458,9 +480,16 @@ impl Page {
         if button != PointerButton::Primary {
             return;
         }
+        // A finger does not hit a thin bar: the tap is for the content.
+        if self.touch.tap.is_none() && self.bar_pointer_down(x, y) {
+            return;
+        }
         self.set_chain(self.dom.document_data().active, crate::dom::ElementState::ACTIVE, false);
         self.set_chain(to, crate::dom::ElementState::ACTIVE, true);
         self.dom.document_data_mut().active = to;
+        if self.touch.tap.is_none() && self.handle_pointer_down(x, y) {
+            return;
+        }
 
         // The count of the presses at one place: 2 selects a word, 3 selects all.
         let now = self.c.hosts.clock.now();
@@ -474,6 +503,8 @@ impl Page {
         };
         self.input.last_down = Some((now, Point::new(x, y), count));
 
+        // A press on the selection or on a draggable element does not start a selection: a move can drag it.
+        self.input.press = to.and_then(|n| self.drag_press(n, Point::new(x, y), count));
         let target = to.and_then(|n| self.focus_target(n));
         // A press on a label moves the focus when the click activates the label, not before.
         let on_label = target.is_none() && to.is_some_and(|n| self.label_of(n).is_some());
@@ -482,13 +513,19 @@ impl Page {
             self.focus_element(target, ring);
         }
         match target.filter(|n| text_control_kind(&self.dom, *n).is_some()) {
+            _ if self.input.press.as_ref().is_some_and(|p| p.keeps_selection()) => {}
             Some(n) => {
                 // The selection is in the control now: the document shows none, as in other browsers.
                 self.input.doc_drag = None;
                 self.set_user_selection(None);
                 self.begin_selection(n, x, y, count);
             }
-            None => self.document_pointer_down(x, y, count, to),
+            None => {
+                self.document_pointer_down(x, y, count, to);
+                if self.input.press.is_some() {
+                    self.input.doc_drag = None;
+                }
+            }
         }
         if let Some(n) = to {
             if !self.slider_pointer_down(n, x) {
@@ -505,6 +542,8 @@ impl Page {
         }
         self.input.drag = None;
         self.input.doc_drag = None;
+        self.release_drag_press();
+        self.input.part = None;
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -517,8 +556,10 @@ impl Page {
 
     /// The default action of a pointer cancel: the press ends and nothing is clicked.
     pub fn pointer_cancel_default(&mut self) {
+        self.input.press = None;
         self.input.drag = None;
         self.input.doc_drag = None;
+        self.input.part = None;
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -534,6 +575,9 @@ impl Page {
             return true;
         }
         self.clear_validation();
+        if *key == Key::Escape && self.close_request() {
+            return true;
+        }
         if *key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
             return self.focus_next(modifiers.shift);
         }
@@ -575,6 +619,12 @@ impl Page {
 
     /// The work of `pump` after style and layout: `autofocus`, and the scroll that shows the element with the focus.
     pub(crate) fn input_after_update(&mut self) {
+        // The focus fixup (HTML Standard, section 6.6.6): an element that is inert now, or that has no box because an
+        // ancestor went away from the page, loses the focus.
+        let lost = |n: &NodeId| crate::toplayer::is_inert(&self.dom, *n) || self.dom.style(*n).is_none_or(|s| s.display == crate::style::Display::None);
+        if self.c.fragment.is_some() && self.dom.document_data().focus.is_some_and(|n| lost(&n)) {
+            self.focus_element(None, false);
+        }
         if self.input.autofocus && self.c.fragment.is_some() {
             self.input.autofocus = false;
             let first = self

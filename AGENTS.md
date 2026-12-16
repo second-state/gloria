@@ -385,7 +385,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`Page::scroll_events`; `docs/browser-design.md`, section 6; tests: `crates/gloria/tests/scroll_events.rs`).
   Scroll snapping, `scroll-behavior`, and `overscroll-behavior` are done (`scroll.rs`; `docs/browser-design.md`,
   section 6, "Scroll snapping and smooth scrolling"; tests: `tests/scroll_snap.rs`). A new scroll of a script or of
-  the page calls `Core::move_scroll`, and a new scroll of the user calls `Core::user_scrolled` after its write.
+  the page calls `Core::move_scroll`, and a new scroll of the user calls `Core::user_scrolled` after its write. A gesture that holds the scroll (a finger, the
+  thumb of a scroll bar) is in `Page::holds_scroll`.
   After them `Page::media_events` dispatches `change` at the `MediaQueryList` objects if `Core::device` changed: a new
   setting that a media query reads must be a field of `css::sheet::Device` (tests: `tests/media_query_list.rs`).
   `gloria-ref --touch --do "swipe 200,600 200,200; tap 50,50; shot a.png"` operates a page with a finger.
@@ -395,7 +396,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is a view of it. `editing::geom::Map` maps a point to a boundary point and a range to rectangles; it reads
   `TextFrag.src`, so a new place that makes a text fragment must give the bytes of its text node. The highlight
   is in `paint::build::SelectionPaint`. `user-select` and `::selection` are done. The `copy`, `cut`, and `paste`
-  events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent` and `DataTransfer`).
+  events come only from `Page::copy`, `cut`, and `paste` (`js/editing.js` has `ClipboardEvent`, and `js/transfer.js` has `DataTransfer`).
   Scripts have `navigator.clipboard` in a secure context (`docs/browser-design.md`, section 7, "The clipboard for
   scripts"; tests: `tests/clipboard_api.rs`). A new way for a script to the clipboard asks `clipboard_allowed` of
   `js/editing.rs`. `policy::potentially_trustworthy` is the one function that decides if a URL is trustworthy
@@ -405,6 +406,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Selection.modify` and the arrow keys move the focus with `Map::moved`; `left` and `right` are moves on the
   screen (`Map::visual_step`), also in bidirectional text. A boundary point at a change of the direction has its
   place in the fragment with the direction of the block (`Map::text_place`).
+- Drag and drop is done in the page and from outside (`crates/gloria/src/input/drag.rs`, `js/drag.rs`, `js/transfer.js`;
+  `docs/browser-design.md`, section 7, "Drag and drop"; `docs/embedding.md`, section 4.7; tests:
+  `crates/gloria/tests/drag.rs`). The state and the data of the operation are in Rust (`Page::dnd`), as text and bytes:
+  no object goes from one document to another. A drag of the page goes only to documents with the origin of its source
+  (`Page::drag_hit`): a new path that gives the data to a document must keep this check. Only `drop` gives the data to a
+  script; each other event after `dragstart` uses `Access::Protected`. A press that can start a drag is
+  `InputState::press`: a new default action of a press must leave the selection alone if `Press::keeps_selection`.
 - Editing hosts are done: `contenteditable`, `designMode`, the keys, the input events, undo and redo, the editing
   commands, and the paste (`docs/browser-design.md`, section 7, "Editing hosts", has the lists of the input types
   and of the commands; tests: `crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).
@@ -433,8 +441,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
     A new kind of picker must need the user activation, as `request_picker` does.
-  - `input type=file` selects no file. The design has the proposal for the host interface ("The files of a file
-    control: a proposal"): a script must never read a path.
+  - `input type=file` takes the files that the host gives (`Page::set_picked_files`; `docs/browser-design.md`,
+    section 12, "The files of a file control"; `docs/embedding.md`, section 4.6; tests: `tests/file_control.rs`). A script
+    must never read a path: a new way for a file into the page goes through `picker::host_files`, which keeps only the
+    name. The bytes are one time in the heap, in a buffer that no script gets (`dom::ControlFile`), and in the Blob
+    budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list.
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
   - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
@@ -445,6 +456,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `ComputedStyle::fieldset_content`: a new property of a container that the layout reads must be in that list. The
   first child of such a box is the legend, and `overflow` does not clip it (`paint::build::is_fieldset`). The tests are
   `crates/gloria/tests/fieldset.rs` and `tests/pages/fieldset-legend.html`.
+- The top layer is done: popovers, modal dialogs, `inert`, the light dismiss, the commands of the buttons, and
+  `CloseWatcher` (`crates/gloria/src/toplayer.rs`, `js/popover.js`, `js/toplayer.rs`; `docs/browser-design.md`,
+  section 12, "The top layer", has the rules and what is not done; tests: `tests/popover.rs`, `tests/dialog_modal.rs`).
+  The list of the top layer is in `DocumentData.top`, and the states `MODAL` and `POPOVER_OPEN` of an element follow
+  it: change both only with `toplayer::add` and `toplayer::take_out`. The boxes of the top layer are not in the box of
+  their parent (`tree::Boxes::top`), so code that walks the boxes or the fragments of a document reads the children of
+  the viewport too. New code that gives an element the focus or an event of the pointer asks `toplayer::is_inert`.
+  A new thing that the Escape key closes is a watcher of `js/popover.js`.
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`
@@ -495,6 +514,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`CssColor::Expr`) and each use calculates it, so `CssColor` is not `Copy`. The display list has sRGB colors with
   8 bits: `CssColor::resolve` maps a color into the gamut (CSS Color 4, section 13.2). The tests are the unit tests
   of the module and `crates/gloria/tests/css_color.rs`.
+- The color scheme is done (`docs/browser-design.md`, section 5, "The color scheme"; tests:
+  `crates/gloria/tests/color_scheme.rs`): `Page::set_color_scheme`, `Page::set_contrast`, `color-scheme`, `light-dark()`,
+  `<meta name=color-scheme>`, and the dark look of the canvas, the controls, and the scroll bars. The used color scheme
+  of an element is `style.inherited.dark`. A new color of the style sheet of the engine (`css/ua.rs`) uses
+  `light-dark()`, and code that paints with a color of its own reads `inherited.dark`. A computed value that holds a
+  color comes from `CssColor::in_scheme`. A new setting of the user is a field of `page::Prefs`: the frames get it too.
 - Bidirectional text is done (`crates/gloria/src/bidi/`, `direction.rs`, `layout/inline.rs`; `docs/browser-design.md`,
   section 6, "Inline layout", has the rules and what is not done for `direction: rtl`). `bidi` is UAX 9 of Unicode
   17.0.0; `scripts/gen-bidi-tables.py` writes `bidi/tables.rs`, and `tests/bidi_conformance.rs` runs the two test files
@@ -532,6 +557,23 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   has its static position from the alignment (`AbsPending::anchor`). After a change of this code, run
   `crates/gloria-ref/tests/flex_grid.rs`: it compares 297 cases with the rectangles of Chrome.
   To add a case, use `flex_grid.py` of that directory.
+- The text properties are done: tab stops, `text-align-last`, `text-justify`, `hanging` and `each-line` of
+  `text-indent`, `hyphenate-character`, `full-width`, `line-clamp` (`layout/clamp.rs`), and the thickness, the offset,
+  the style, and the gaps of the decorations (`paint/decoration.rs`; `docs/browser-design.md`, section 6, "Inline
+  layout", and section 7, "Text decorations"; tests: `crates/gloria/tests/text_props.rs`). The rare inherited properties
+  are in the group `inherited.text` (`style/text.rs`). A tab is a unit of its own (`linebreak::TAB`), and its width
+  comes from its place in the line: a new loop that adds the widths of units calls `tab_width`. The place of a
+  character in a text fragment has `TextFrag::justify` and `TextFrag::spread`.
+- The font properties of CSS Fonts 4 are done (`style/font.rs`, `docs/browser-design.md`, section 6, "Font properties"; tests:
+  `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/pages/text.html`). They go to the host as `FontSettings`
+  (`TextHost::font_with`), and only if one is not initial. `TextHost::font_abilities` says what the host reads, and
+  `CSS.supports` follows it. Code that needs the font of a style calls `font::font_of`, never `TextHost::font`. The page applies
+  `font-size-adjust` itself (`PageText::adjusted`): a new display list item with a font must be in `PageText::finish`.
+- The scroll bars and the resize handle are parts of a box that the user drags (`paint/build/parts.rs`,
+  `input/parts.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests: `crates/gloria/tests/ui_props.rs`).
+  `find_parts` finds them in the paint order, also under a transform. `caret-color`, `scrollbar-color`, `scrollbar-gutter` (no
+  effect: the bars take no space), `resize`, and `field-sizing` are done (`style/ui.rs`). A new place that paints a caret uses
+  `ComputedStyle::caret_color`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
@@ -550,6 +592,29 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   multi-column container, and a box with a transform or a filter do not break between columns. The first column
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
+- The math functions of CSS Values 4 are done (`crates/gloria/src/css/math.rs`; `docs/browser-design.md`, section 5,
+  "The math functions", has the rules and the limits; tests: `crates/gloria/tests/css_math.rs`). A new value parser
+  reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,
+  `parse_integer`, `parse_percentage`, `parse_time`, `parse_angle`), never with `expect_number` of cssparser: these
+  functions take a math function and move its result into the range. A new unit goes into `math::UNITS`. A `Ctx` is
+  made with `Ctx::new`. `LP` can have a step: code that reads `lo` and `hi` asks `LP::step` first.
+- `@scope` is done (`cascade::ScopeRoots`; `docs/browser-design.md`, section 5, "Scoped rules"; tests:
+  `crates/gloria/tests/css_scope.rs`). A selector in an `@scope` rule is parsed with `select::parse_scoped_selectors`
+  and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
+  `Cx::add_matches`, which examines the scope. `selector()` in a condition of `@supports` reads `select::has_effect`:
+  a new pseudo-class or pseudo-element that parses and has no effect must be false there. CSS nesting is not done.
+- Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
+  (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
+  properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the
+  computed value as text. New code that resolves a custom property uses `custom::Customs`. The animator calculates the
+  custom properties before the other properties: an effect on a custom property makes the style of the cascade again
+  (`again` of `Animator::restyle`), and the property of a transition is an `animate::Name`.
+- Container queries are done (`crates/gloria/src/css/container.rs`; `docs/browser-design.md`, section 5, "Container
+  queries", has the loop of the styles and the layout, its limit, and the rules; tests:
+  `crates/gloria/tests/container_queries.rs`). The cascade reads the sizes of the last layout, and `Core::update_pass`
+  gives new styles to the elements that read a size that changed. New code of the cascade that reads the size of a
+  container calls `container::note_read`, or the element keeps an old style. The size containment and the style
+  containment of a container come from `ComputedStyle::containment`.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
   and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:
@@ -605,7 +670,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Containment is done: `contain`, `content-visibility`, `contain-intrinsic-size`, `will-change`, and `overflow-clip-margin`
   (`docs/browser-design.md`, section 6, "Containment"; tests: `crates/gloria/tests/containment.rs`).
   `ComputedStyle::containment` is the one function that gives the containment of a box, and `LayoutCx::contained` gives
-  the size in place of the content. New code that finds a size from the content reads `contained`. New code that asks
+  the size in place of the content. New code that finds a size from the content reads `contained`, and it uses
+  `LayoutBox::empty` if the box has one (a grid and a multi-column container). New code that asks
   for a scroll container uses `ComputedStyle::scrolls`; `clips_overflow` is true for `overflow: clip` too.
   `content-visibility: auto` never skips the content.
 - `zoom` is done (`crates/gloria/src/zoom.rs`; `docs/browser-design.md`, section 5, "Zoom"; tests:

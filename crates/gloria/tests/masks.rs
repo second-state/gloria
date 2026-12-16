@@ -153,3 +153,29 @@ fn the_density_of_image_set_gives_the_natural_size() {
     let rect = h.page.display_list().items.iter().find_map(|i| if let DisplayItem::Gradient { rect, .. } = i { Some(*rect) } else { None });
     assert_eq!(rect, Some(Rect::new(a.x, a.y, 40.0, 20.0)));
 }
+
+#[test]
+fn the_colors_of_a_mask_follow_the_color_scheme() {
+    let g = "linear-gradient(light-dark(red, transparent), lime)";
+    for (scheme, color) in [("light", "rgb(255, 0, 0)"), ("dark", "rgba(0, 0, 0, 0)")] {
+        for (value, text) in [
+            (g.to_string(), format!("linear-gradient({color}, rgb(0, 255, 0))")),
+            (format!("image-set({g} 1x)"), format!("image-set(linear-gradient({color}, rgb(0, 255, 0)) 1dppx)")),
+        ] {
+            let mut h = page(&format!("<div id=e style='color-scheme:{scheme};width:40px;height:20px;background:red;mask-image:{value}'>x</div>"));
+            assert_eq!(js(&mut h, "getComputedStyle(e).maskImage"), text, "{scheme}");
+            assert_eq!(rects(&masks(&h)[0]), [[(0.0, 0.0, 40.0, 20.0)]], "{scheme} {value}");
+        }
+    }
+}
+
+#[test]
+fn a_mask_contains_the_decorations_of_the_text() {
+    let h = page(&format!("<p style='margin:0;width:100px;mask-image:{G};text-decoration:underline wavy red'>text</p><u>x</u>"));
+    let items = &h.page.display_list().items;
+    let at = |f: &dyn Fn(&DisplayItem) -> bool| items.iter().position(f);
+    let push = at(&|i| matches!(i, DisplayItem::PushEffect { mask: Some(_), .. })).unwrap();
+    let pop = at(&|i| matches!(i, DisplayItem::PopEffect)).unwrap();
+    let inside = items[push + 1..pop].iter().filter(|i| !matches!(i, DisplayItem::Text { .. })).count();
+    assert!(inside > 0, "the line is in the group");
+}

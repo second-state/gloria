@@ -13,8 +13,10 @@
 //! The engine does not read a font file. The host gets the bytes (`TextHost::add_font`).
 
 use crate::css::font_face::{FontDisplay, FontFaceRule, FontSource};
-use crate::host::{FontError, FontFormats, FontId, FontMetrics, FontQuery, Glyph, TextHost, WebFontFace, WebFontId};
+use crate::host::{FontAbilities, FontError, FontFormats, FontId, FontMetrics, FontQuery, FontSettings, Glyph, TextHost, WebFontFace, WebFontId};
 use crate::layout::fragment::{FragKind, Fragment};
+use crate::paint::DisplayItem;
+use crate::style::{ComputedStyle, FontSizeAdjust};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -54,9 +56,33 @@ const GENERIC: [&str; 14] = [
     "math", "-apple-system", "blinkmacsystemfont",
 ];
 
-/// How well a face fits a weight and a style: a smaller value is a better fit (CSS Fonts Level 4, section 5.2).
-/// The style counts first, then the weight.
-fn rank(face_weight: (u16, u16), face_italic: bool, weight: u16, italic: bool) -> (bool, u8, u16) {
+/// What the font matching compares: the width in percent, the style, and the weight.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Wanted {
+    pub width: f32,
+    pub italic: bool,
+    pub weight: u16,
+}
+
+impl Wanted {
+    pub(crate) fn of(style: &ComputedStyle) -> Wanted {
+        Wanted { width: style.inherited.font.stretch.0, italic: style.font_style == crate::style::FontStyle::Italic, weight: style.font_weight }
+    }
+}
+
+/// How well a face fits: a smaller value is a better fit (CSS Fonts Level 4, section 5.2). The width counts first,
+/// then the style, then the weight.
+fn rank(face_width: (f32, f32), face_weight: (u16, u16), face_italic: bool, wanted: &Wanted) -> (u8, u32, bool, u8, u16) {
+    let Wanted { width, italic, weight } = *wanted;
+    let narrower = width <= 100.0;
+    // A normal or narrow width takes a narrower face first, and a wide one takes a wider face first.
+    let (width_class, width_distance) = if width < face_width.0 {
+        (if narrower { 2 } else { 1 }, face_width.0 - width)
+    } else if width > face_width.1 {
+        (if narrower { 1 } else { 2 }, width - face_width.1)
+    } else {
+        (0, 0.0)
+    };
     let (low, high) = face_weight;
     let (class, distance) = if (low..=high).contains(&weight) {
         (0, 0)
@@ -76,7 +102,7 @@ fn rank(face_weight: (u16, u16), face_italic: bool, weight: u16, italic: bool) -
     } else {
         (2, weight - high)
     };
-    (face_italic != italic, class, distance)
+    (width_class, (width_distance * 100.0) as u32, face_italic != italic, class, distance)
 }
 
 /// A font of the document that the host has.
@@ -85,6 +111,7 @@ pub(crate) struct LoadedFace {
     id: WebFontId,
     /// The family name in lower case.
     family: String,
+    width: (f32, f32),
     weight: (u16, u16),
     italic: bool,
 }
@@ -218,7 +245,7 @@ impl FontSet {
         }
         self.families = families;
         let loaded = self.matched().map(|(_, f)| f).filter_map(|f| match f.state {
-            FaceState::Loaded(id) => Some(LoadedFace { id, family: f.rule.family.to_ascii_lowercase(), weight: f.rule.weight, italic: f.rule.italic }),
+            FaceState::Loaded(id) => Some(LoadedFace { id, family: f.rule.family.to_ascii_lowercase(), width: f.rule.width, weight: f.rule.weight, italic: f.rule.italic }),
             _ => None,
         });
         self.loaded = Rc::new(loaded.collect());
@@ -235,9 +262,9 @@ impl FontSet {
         self.files < MAX_FONT_FILES && self.bytes < MAX_FONT_BYTES && self.matched().any(|(_, f)| f.state == FaceState::Unloaded)
     }
 
-    /// The faces of a family list that fit a weight and a style best: for each family of the document before the
+    /// The faces of a family list that fit best: for each family of the document before the
     /// first generic family, the faces with the best rank.
-    fn best(&self, families: &[String], weight: u16, italic: bool) -> Vec<usize> {
+    fn best(&self, families: &[String], wanted: &Wanted) -> Vec<usize> {
         let mut out = Vec::new();
         for name in families {
             let name = name.to_ascii_lowercase();
@@ -245,7 +272,7 @@ impl FontSet {
                 break;
             }
             let Some(faces) = self.families.get(&name) else { continue };
-            let of = |i: &usize| rank(self.at(*i).rule.weight, self.at(*i).rule.italic, weight, italic);
+            let of = |i: &usize| rank(self.at(*i).rule.width, self.at(*i).rule.weight, self.at(*i).rule.italic, wanted);
             let Some(best) = faces.iter().map(&of).min() else { continue };
             out.extend(faces.iter().copied().filter(|i| of(i) == best));
         }
@@ -258,16 +285,16 @@ impl FontSet {
     pub(crate) fn scan(&self, root: &Fragment) -> Vec<FaceId> {
         let mut wanted: Vec<usize> = Vec::new();
         // The faces of each font selection that are not loaded. The key has the address of the family list.
-        let mut selections: HashMap<(usize, u16, bool), Vec<usize>> = HashMap::new();
+        let mut selections: HashMap<(usize, u16, bool, u32), Vec<usize>> = HashMap::new();
         // A list of work, not recursion: the tree can be deep.
         let mut work: Vec<&Fragment> = vec![root];
         while let Some(f) = work.pop() {
             work.extend(f.children.iter());
             let FragKind::Text(t) = &f.kind else { continue };
-            let italic = t.style.font_style == crate::style::FontStyle::Italic;
-            let key = (Rc::as_ptr(&t.style.font_family) as *const u8 as usize, t.style.font_weight, italic);
+            let query = Wanted::of(&t.style);
+            let key = (Rc::as_ptr(&t.style.font_family) as *const u8 as usize, query.weight, query.italic, query.width.to_bits());
             let faces = selections.entry(key).or_insert_with(|| {
-                let mut faces = self.best(&t.style.font_family, t.style.font_weight, italic);
+                let mut faces = self.best(&t.style.font_family, &query);
                 faces.retain(|i| self.at(*i).state == FaceState::Unloaded);
                 faces
             });
@@ -288,14 +315,14 @@ impl FontSet {
     /// The faces of the set that a font and a text select (CSS Font Loading, "find the matching font faces"):
     /// for each family before the first generic family, the faces with the best fit whose ranges have a
     /// character of the text. The faces are in the order of the set.
-    pub(crate) fn matching(&self, families: &[String], weight: u16, italic: bool, text: &str) -> Vec<FaceId> {
+    pub(crate) fn matching(&self, families: &[String], wanted: &Wanted, text: &str) -> Vec<FaceId> {
         // The characters in order: a range finds a character with a binary search, so a long text with many
         // faces does not take long.
         let mut chars: Vec<u32> = text.chars().map(|c| c as u32).collect();
         chars.sort_unstable();
         chars.dedup();
         let has = |(first, last): &(u32, u32)| chars.get(chars.partition_point(|c| c < first)).is_some_and(|c| c <= last);
-        let mut found = self.best(families, weight, italic);
+        let mut found = self.best(families, wanted);
         found.retain(|i| self.at(*i).rule.ranges.iter().any(has));
         found.sort_unstable();
         found.dedup();
@@ -507,11 +534,32 @@ pub(crate) struct PageText {
     faces: Rc<Vec<LoadedFace>>,
     /// Each font that the page gave to the host, and the token of its document.
     owned: Vec<(WebFontId, Weak<()>)>,
+    /// The fonts of text with `font-size-adjust`: the font of the host and the factor of the size. The id of an
+    /// entry is `ADJUSTED` and its index. `finish` replaces it in a display list, so the host does not see it.
+    adjusted: Vec<(FontId, f32)>,
+}
+
+const ADJUSTED: u32 = 1 << 31;
+
+/// The font of a style.
+pub(crate) fn font_of(host: &mut dyn TextHost, style: &ComputedStyle) -> FontId {
+    let italic = style.font_style == crate::style::FontStyle::Italic;
+    let query = FontQuery { families: &style.font_family, weight: style.font_weight, italic, web_fonts: &[] };
+    let props = &style.inherited.font;
+    let font = match props.settings() {
+        Some(settings) => host.font_with(&query, &settings),
+        None => host.font(&query),
+    };
+    match props.size_adjust {
+        FontSizeAdjust::ExHeight(v) => host.adjusted(font, v),
+        _ => font,
+    }
 }
 
 impl PageText {
     pub(crate) fn new(host: Box<dyn TextHost>) -> PageText {
-        PageText { host, faces: Rc::default(), owned: Vec::new() }
+        crate::css::properties::set_font_abilities(host.font_abilities(), host.font_formats());
+        PageText { host, faces: Rc::default(), owned: Vec::new(), adjusted: Vec::new() }
     }
 
     /// The interface for the code that measures text.
@@ -528,6 +576,40 @@ impl PageText {
         if !self.owned.is_empty() {
             self.sweep();
         }
+    }
+
+    /// The font of the host and the size for a text of the page.
+    fn real(&self, font: FontId, size: f32) -> (FontId, f32) {
+        match font.0.checked_sub(ADJUSTED).and_then(|i| self.adjusted.get(i as usize)) {
+            Some((font, factor)) => (*font, size * factor),
+            None => (font, size),
+        }
+    }
+
+    /// Gives the text items of a display list the fonts of the host.
+    pub(crate) fn finish(&self, items: &mut [DisplayItem]) {
+        if self.adjusted.is_empty() {
+            return;
+        }
+        for item in items {
+            if let DisplayItem::Text { font, size, .. } = item {
+                (*font, *size) = self.real(*font, *size);
+            }
+        }
+    }
+
+    /// The fonts of the document for a query: for each family in order, the fonts with the best rank. A later rule
+    /// comes first: it draws the characters that two rules have (CSS Fonts Level 4, section 4.5).
+    fn faces_for(&self, query: &FontQuery, width: f32) -> Vec<WebFontId> {
+        let wanted = Wanted { width, italic: query.italic, weight: query.weight };
+        let mut ids: Vec<WebFontId> = Vec::new();
+        for name in if self.faces.is_empty() { &[] } else { query.families } {
+            let name = name.to_ascii_lowercase();
+            let of = |f: &LoadedFace| rank(f.width, f.weight, f.italic, &wanted);
+            let Some(best) = self.faces.iter().filter(|f| f.family == name).map(of).min() else { continue };
+            ids.extend(self.faces.iter().rev().filter(|f| f.family == name && of(f) == best).map(|f| f.id));
+        }
+        ids
     }
 
     fn sweep(&mut self) {
@@ -565,44 +647,56 @@ impl Drop for PageText {
 
 impl TextHost for PageText {
     fn font(&mut self, query: &FontQuery) -> FontId {
-        if self.faces.is_empty() {
-            return self.host.font(query);
-        }
-        // For each family of the query in order: the fonts of the document with the best rank. A later rule
-        // comes first: it draws the characters that two rules have (CSS Fonts Level 4, section 4.5).
-        let mut ids: Vec<WebFontId> = Vec::new();
-        for name in query.families {
-            let name = name.to_ascii_lowercase();
-            let of = |f: &LoadedFace| rank(f.weight, f.italic, query.weight, query.italic);
-            let Some(best) = self.faces.iter().filter(|f| f.family == name).map(of).min() else { continue };
-            ids.extend(self.faces.iter().rev().filter(|f| f.family == name && of(f) == best).map(|f| f.id));
-        }
-        self.host.font(&FontQuery { families: query.families, weight: query.weight, italic: query.italic, web_fonts: &ids })
+        let web_fonts = &self.faces_for(query, 100.0);
+        self.host.font(&FontQuery { web_fonts, ..*query })
+    }
+    fn font_with(&mut self, query: &FontQuery, settings: &FontSettings) -> FontId {
+        let query = FontQuery { web_fonts: &self.faces_for(query, settings.width), ..*query };
+        if self.host.font_abilities() == FontAbilities::NONE { self.host.font(&query) } else { self.host.font_with(&query, settings) }
+    }
+    fn font_abilities(&self) -> FontAbilities {
+        self.host.font_abilities()
+    }
+    fn adjusted(&mut self, font: FontId, ex_height: f32) -> FontId {
+        const SIZE: f32 = 100.0;
+        let factor = ex_height * SIZE / self.host.metrics(font, SIZE).x_height.max(1.0);
+        let entry = (font, factor);
+        let index = self.adjusted.iter().position(|a| *a == entry).unwrap_or_else(|| {
+            self.adjusted.push(entry);
+            self.adjusted.len() - 1
+        });
+        FontId(ADJUSTED + index as u32)
     }
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {
+        let (font, size) = self.real(font, size);
         self.host.metrics(font, size)
     }
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
+        let (font, size) = self.real(font, size);
         self.host.measure(font, size, text)
     }
     fn shape(&mut self, font: FontId, size: f32, text: &str) -> Vec<Glyph> {
+        let (font, size) = self.real(font, size);
         self.host.shape(font, size, text)
     }
     fn font_formats(&self) -> FontFormats {
         self.host.font_formats()
     }
     fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<crate::host::OutlineCommand>> {
+        let (font, size) = self.real(font, size);
         self.host.outline(font, size, text, letter_spacing, word_spacing)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::rank;
+    use super::{rank, Wanted};
 
     #[test]
     fn the_rank_follows_the_font_matching_of_css() {
-        let pick = |faces: &[(u16, u16)], weight: u16| *faces.iter().min_by_key(|f| rank(**f, false, weight, false)).unwrap();
+        let wanted = |width: f32, weight: u16, italic: bool| Wanted { width, italic, weight };
+        const NORMAL: (f32, f32) = (100.0, 100.0);
+        let pick = |faces: &[(u16, u16)], weight: u16| *faces.iter().min_by_key(|f| rank(NORMAL, **f, false, &wanted(100.0, weight, false))).unwrap();
         let all = [(100, 100), (300, 300), (400, 400), (500, 500), (700, 700), (900, 900)];
         assert_eq!(pick(&all, 400), (400, 400));
         assert_eq!(pick(&all, 600), (700, 700));
@@ -618,6 +712,13 @@ mod tests {
         // A range has each of its weights.
         assert_eq!(pick(&[(100, 900), (700, 700)], 650), (100, 900));
         // The style counts before the weight.
-        assert!(rank((400, 400), true, 700, true) < rank((700, 700), false, 700, true));
+        assert!(rank(NORMAL, (400, 400), true, &wanted(100.0, 700, true)) < rank(NORMAL, (700, 700), false, &wanted(100.0, 700, true)));
+        // The width counts before the style. A narrow width takes a narrower face first, a wide one a wider face.
+        let width = |faces: &[f32], w: f32| *faces.iter().min_by_key(|f| rank((**f, **f), (400, 400), false, &wanted(w, 400, false))).unwrap();
+        assert_eq!(width(&[50.0, 100.0], 75.0), 50.0);
+        assert_eq!(width(&[50.0, 100.0], 110.0), 100.0);
+        assert_eq!(width(&[75.0, 125.0], 100.0), 75.0);
+        assert_eq!(width(&[75.0, 125.0], 101.0), 125.0);
+        assert!(rank((75.0, 75.0), (400, 400), false, &wanted(75.0, 400, true)) < rank(NORMAL, (400, 400), true, &wanted(75.0, 400, true)));
     }
 }

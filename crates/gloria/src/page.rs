@@ -5,9 +5,10 @@
 //! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
 //! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
-use crate::css::cascade::{Origin, RuleSet, Scopes};
+use crate::css::cascade::{Origin, RuleSet, Scopes, Sheets};
 use crate::css::invalidate;
-use crate::css::sheet::{parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
+pub use crate::css::sheet::{ColorScheme, Contrast};
+use crate::css::sheet::{parse_page_stylesheet, parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
 use crate::css::ua::{self, QUIRKS_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
@@ -22,6 +23,7 @@ use crate::input::touch::TouchState;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::cache::{CacheMode, CacheUse, HttpCache, Start};
 use crate::net::url::{Url, MAX_URL_LEN};
+use crate::paint::build::parts::Parts;
 use crate::paint::build::{build_within, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::script_time::{whole_steps, EngineClock, ScriptTime};
@@ -201,6 +203,21 @@ impl DomEvent {
         self
     }
 
+    /// The init dictionary of the event for the bindings.
+    pub(crate) fn init(&self, vm: &mut Vm) -> gloria_js::ObjId {
+        let init = js::events::event_init(vm);
+        for (name, field) in &self.fields {
+            let v = match field {
+                EventField::Bool(b) => Value::bool(*b),
+                EventField::Number(n) => Value::num(*n),
+                EventField::Text(s) => vm.str(s),
+                EventField::Node(n) => js::nv(*n),
+            };
+            vm.data(init, name, v, WEC);
+        }
+        init
+    }
+
     /// A mouse event or a pointer event at a point of the viewport. It bubbles and it is cancelable.
     pub fn pointer(interface: &'static str, kind: &str, x: f32, y: f32, button: PointerButton, pressed: bool) -> DomEvent {
         let number = match button {
@@ -336,6 +353,9 @@ pub(crate) struct DocSheet {
     edited: Option<Rc<str>>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
     scope: Option<NodeId>,
+    /// The scoping root of an `@scope` rule without a start: the parent element of the element. For an adopted
+    /// sheet, and for an element at the top of a shadow tree, it is the root element or the host.
+    owner: Option<NodeId>,
 }
 
 pub(crate) enum Pending {
@@ -835,7 +855,6 @@ frame_core! {
     slots: Vec<SheetSlot> = Vec::new(),
     free_slots: Vec<usize> = Vec::new(),
     file_count: usize = 0,
-    top_slots: Vec<usize> = Vec::new(),
     doc_sheets: Vec<DocSheet> = Vec::new(),
     loads: HashMap<RequestId, Load> = HashMap::new(),
     outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
@@ -861,7 +880,10 @@ frame_core! {
     dirty: bool = false,
     seen_tree: Option<u64> = None,
     rules: Option<Rc<RuleSet>> = None,
+    registered: Vec<Rc<crate::css::registered::Registration>> = Vec::new(),
+    registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
+    containers: crate::css::container::Containers = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
     timers: std::collections::BTreeMap<u32, Timer> = Default::default(),
@@ -870,6 +892,7 @@ frame_core! {
     time_origin: f64 = 0.0,
     parser: Option<DocumentParser> = None,
     actions: VecDeque<Action> = VecDeque::new(),
+    acting: bool = false,
     dynamic_scripts: Vec<NodeId> = Vec::new(),
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     referrer: String = String::new(),
@@ -888,6 +911,8 @@ frame_core! {
     scroll_ends: ScrollTargets = Default::default(),
     motion: crate::scroll::Motion = Default::default(),
     media_device: Option<Device> = None,
+    prefs: Prefs = Prefs::default(),
+    schemes: crate::style::ColorSchemes = Default::default(),
     sheet_done: Vec<(usize, bool)> = Vec::new(),
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
@@ -900,6 +925,9 @@ frame_core! {
 
 /// The largest number of `@import` steps from a sheet of the document.
 const MAX_IMPORT_DEPTH: u32 = 8;
+/// The largest number of actions (`Action`) that the page does after one task. The others wait for the next `pump`:
+/// a listener that navigates to a fragment for each `popstate` event would not let the page end.
+const MAX_ACTIONS: usize = 100;
 
 /// The default number of interpreter steps for one task (one script, one callback of a timer, one event).
 pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
@@ -1161,7 +1189,6 @@ pub(crate) struct Core {
     free_slots: Vec<usize>,
     /// The number of the last file of a sheet (`SheetFile::id`).
     file_count: usize,
-    top_slots: Vec<usize>,
     doc_sheets: Vec<DocSheet>,
     pub(crate) loads: HashMap<RequestId, Load>,
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
@@ -1170,6 +1197,8 @@ pub(crate) struct Core {
     pub(crate) images: Vec<Image>,
     /// The SVG documents of the page and their drawings. The paint asks for drawings through a shared reference.
     pub(crate) svgs: RefCell<crate::svg::inline::Store>,
+    /// The gaps of the underlines of the page.
+    pub(crate) ink: RefCell<crate::paint::decoration::InkCache>,
     image_urls: HashMap<String, ImageState>,
     /// The URLs of the images whose bytes came from another origin (`Load::foreign`).
     tainted_images: HashSet<String>,
@@ -1219,14 +1248,23 @@ pub(crate) struct Core {
     seen_tree: Option<u64>,
     /// The rule set of the last cascade pass (`Core::rule_set`).
     rules: Option<Rc<RuleSet>>,
+    /// The custom properties that the scripts of the document registered (`CSS.registerProperty`), and their memory in
+    /// the Blob budget.
+    pub(crate) registered: Vec<Rc<crate::css::registered::Registration>>,
+    pub(crate) registered_charges: Vec<crate::budget::Charge>,
     /// The rule sets of the shadow trees (`Core::scope_rule_sets`).
     scope_rules: Scopes,
+    /// The sizes of the containers of the container queries, and the elements that read them.
+    pub(crate) containers: crate::css::container::Containers,
     quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
     pub(crate) animator: crate::animate::Animator,
-    /// True if the user asked for less motion (`Page::set_reduced_motion`).
-    pub(crate) reduced_motion: bool,
+    /// What the user prefers. The host states it for the document of the page, and each frame gets it from the
+    /// document around it (`Page::update_child_frames`).
+    pub(crate) prefs: Prefs,
+    /// The color schemes of `<meta name=color-scheme>` (`Core::collect`).
+    pub(crate) schemes: crate::style::ColorSchemes,
     pub(crate) clipboard: crate::input::editing::PageClipboard,
     /// The number of `Page::set_touch_points`. `DomState::touch_points` is the copy for the bindings.
     pub(crate) touch_points: u32,
@@ -1249,6 +1287,8 @@ pub(crate) struct Core {
     /// `document.write` gives its text to the parser while a script runs.
     pub(crate) parser: Option<DocumentParser>,
     pub(crate) actions: VecDeque<Action>,
+    /// `Page::frame_work` does the actions now.
+    pub(crate) acting: bool,
     /// The `script` elements that a script put into the document and that the page must load or run.
     pub(crate) dynamic_scripts: Vec<NodeId>,
     pub(crate) task: Option<Task>,
@@ -1396,6 +1436,34 @@ fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
 /// True if the source of an `img` element comes from `srcset` or from a `picture` element.
 fn image_set(dom: &Dom, node: NodeId) -> bool {
     dom.has_attr(node, "srcset") || dom.parent(node).is_some_and(|p| dom.is_html(p, "picture"))
+}
+
+/// What the user of the device prefers: the values of the media features `prefers-*`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Prefs {
+    pub reduced_motion: bool,
+    pub color_scheme: ColorScheme,
+    pub contrast: Contrast,
+}
+
+/// The color schemes that the first `<meta name=color-scheme>` element of the document gives.
+pub(crate) fn document_schemes(dom: &Dom) -> crate::style::ColorSchemes {
+    schemes_of(dom, &dom.descendants(dom.document()))
+}
+
+fn schemes_of(dom: &Dom, nodes: &[NodeId]) -> crate::style::ColorSchemes {
+    nodes.iter().find_map(|n| meta_schemes(dom, *n)).unwrap_or_default()
+}
+
+/// The color schemes of an element `<meta name=color-scheme>` (HTML Standard, section 4.2.5.1). `None`: the element
+/// is another element, or its content is not a value of `color-scheme`.
+fn meta_schemes(dom: &Dom, n: NodeId) -> Option<crate::style::ColorSchemes> {
+    if !dom.is_html(n, "meta") || !dom.attr(n, "name")?.eq_ignore_ascii_case("color-scheme") || dom.containing_shadow_root(n).is_some() {
+        return None;
+    }
+    let mut input = cssparser::ParserInput::new(dom.attr(n, "content")?);
+    let text = crate::css::properties::parse_color_scheme(&mut cssparser::Parser::new(&mut input)).ok()?;
+    Some(crate::style::ColorSchemes::from_text(&text))
 }
 
 /// The referrer policy of a `<meta name=referrer>` element of the current document (see `Core::policy`).
@@ -1663,7 +1731,7 @@ impl Core {
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
-        let mut sheet = parse_stylesheet(css, self.quirks);
+        let mut sheet = parse_page_stylesheet(css, self.quirks, crate::font::page_formats(self.hosts.text.font_formats()));
         sheet.resolve_urls(base);
         sheet.enter_layers(layers);
         for rule in &mut sheet.rules {
@@ -1860,15 +1928,17 @@ impl Core {
         }
     }
 
-    fn flatten(&self, slot: usize, out: &mut Vec<Rc<Stylesheet>>) {
+    /// Adds the sheets of a slot: the imported sheets first. `owner` is `DocSheet::owner`: it is in the list only
+    /// for a sheet that reads it, so that two shadow trees with the same sheets have one rule set.
+    fn flatten(&self, slot: usize, owner: Option<NodeId>, out: &mut Sheets) {
         if crate::guard::stack_low() {
             return;
         }
         for &i in &self.slots[slot].imports {
-            self.flatten(i, out);
+            self.flatten(i, owner, out);
         }
         if let Some(s) = &self.slots[slot].sheet {
-            out.push(s.clone());
+            out.push((Origin::Author, s.clone(), owner.filter(|_| s.implicit_scope)));
         }
     }
 
@@ -2020,9 +2090,9 @@ impl Core {
         self.refresh_base(dom);
         self.title.clear();
         let old = std::mem::take(&mut self.doc_sheets);
-        self.top_slots.clear();
         let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string();
         let mut has_title = false;
+        self.schemes = schemes_of(dom, &nodes);
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
             if dom.is_html(n, "title") && !has_title && scope.is_none() {
@@ -2062,10 +2132,8 @@ impl Core {
                 };
                 let file = is_link.then_some(slot);
                 let (slot, edited) = if is_link { self.edited_slot(dom, n, slot, &media, &old) } else { (slot, None) };
-                if scope.is_none() {
-                    self.top_slots.push(slot);
-                }
-                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope });
+                let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
+                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
@@ -2100,10 +2168,11 @@ impl Core {
                     self.install_sheet(slot, &text, &base, media, 0, &ImportLayers::default());
                     slot
                 });
-                if scope.is_none() {
-                    self.top_slots.push(slot);
-                }
-                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope });
+                let owner = match scope {
+                    Some(root) => dom.shadow_host(root),
+                    None => dom.children(root).find(|c| dom.is_element(*c)),
+                };
+                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope, owner });
             }
         }
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
@@ -2121,29 +2190,28 @@ impl Core {
         }
         let device = self.device();
         // The sheets of each shadow root, in the order of the tree.
-        type Sheets = Vec<(Origin, Rc<Stylesheet>)>;
         let mut sheets: Vec<(NodeId, Sheets)> = Vec::new();
         for s in self.doc_sheets.iter().filter(|s| s.scope.is_some()) {
             let root = s.scope.expect("a sheet of a shadow tree");
-            let mut list = Vec::new();
-            self.flatten(s.slot, &mut list);
-            let list = list.into_iter().map(|sheet| (Origin::Author, sheet));
-            match sheets.iter_mut().find(|(r, _)| *r == root) {
-                Some((_, all)) => all.extend(list),
-                None => sheets.push((root, list.collect())),
-            }
+            let i = sheets.iter().position(|(r, _)| *r == root).unwrap_or_else(|| {
+                sheets.push((root, Sheets::new()));
+                sheets.len() - 1
+            });
+            self.flatten(s.slot, s.owner, &mut sheets[i].1);
         }
         let mut changed: Vec<NodeId> = Vec::new();
         let mut sets: HashMap<NodeId, Rc<RuleSet>> = HashMap::new();
         for (root, list) in sheets {
             // The shadow trees with the same sheets have one rule set.
-            let old = self.scope_rules.sets.get(&root).filter(|set| set.is_for(&list, device));
+            // An `@property` rule of a shadow tree registers nothing: only the rule set of the document has a registry
+            // that the cascade reads.
+            let old = self.scope_rules.sets.get(&root).filter(|set| set.is_for(&list, device, &[]));
             let set = match old {
                 Some(set) => set.clone(),
                 None => {
                     changed.push(root);
-                    let same = sets.values().chain(self.scope_rules.sets.values()).find(|set| set.is_for(&list, device));
-                    same.cloned().unwrap_or_else(|| Rc::new(RuleSet::new(&list, device)))
+                    let same = sets.values().chain(self.scope_rules.sets.values()).find(|set| set.is_for(&list, device, &[]));
+                    same.cloned().unwrap_or_else(|| Rc::new(RuleSet::new(&list, device, &[])))
                 }
             };
             sets.insert(root, set);
@@ -2174,8 +2242,11 @@ impl Core {
             width: self.viewport.width,
             height: self.viewport.height,
             device_pixel_ratio: self.viewport.device_pixel_ratio,
-            reduced_motion: self.reduced_motion,
+            reduced_motion: self.prefs.reduced_motion,
             touch: self.touch_points > 0,
+            color_scheme: self.prefs.color_scheme,
+            contrast: self.prefs.contrast,
+            schemes: self.schemes,
         }
     }
 
@@ -2187,26 +2258,24 @@ impl Core {
     /// The rule set of the style sheets of the page for the device of now. The page keeps it until a style sheet
     /// or the device changes; then all elements need new styles.
     fn rule_set(&mut self) -> Rc<RuleSet> {
-        let mut sheets = vec![(Origin::UserAgent, self.ua_sheet.clone())];
+        let mut sheets: Sheets = vec![(Origin::UserAgent, self.ua_sheet.clone(), None)];
         if self.quirks {
-            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone()));
+            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone(), None));
         }
-        let mut author = Vec::new();
-        for &slot in &self.top_slots {
-            self.flatten(slot, &mut author);
+        for s in self.doc_sheets.iter().filter(|s| s.scope.is_none()) {
+            self.flatten(s.slot, s.owner, &mut sheets);
         }
-        sheets.extend(author.into_iter().map(|s| (Origin::Author, s)));
         let device = self.device();
         if let Some(rules) = &self.rules {
-            if rules.is_for(&sheets, device) {
+            if rules.is_for(&sheets, device, &self.registered) {
                 return rules.clone();
             }
         }
         self.style_dirty = true;
         // A new size of the viewport changes the lengths, and most sizes give no media query a new answer.
         let mut rules = self.rules.take();
-        let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device));
-        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device)));
+        let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device, &self.registered));
+        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device, &self.registered)));
         self.rules = Some(rules.clone());
         rules
     }
@@ -2291,6 +2360,7 @@ impl Core {
     /// element gets its style in one more pass.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         self.update_pass(dom);
+        self.animator.end_update();
         for _ in 0..2 {
             let moved = self.animator.take_stale();
             if moved.is_empty() {
@@ -2300,6 +2370,7 @@ impl Core {
                 crate::dom::request_restyle(dom, n);
             }
             self.update_pass(dom);
+            self.animator.end_update();
         }
     }
 
@@ -2354,6 +2425,7 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
+        self.animator.begin_update();
         if self.style_dirty {
             self.style_dirty = false;
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
@@ -2361,7 +2433,7 @@ impl Core {
             self.drop_layout();
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
-            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
+            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator), &mut self.containers);
             crate::policy::report_styles(dom, self);
             if self.styles_refused(dom, foreign) {
                 return;
@@ -2370,47 +2442,40 @@ impl Core {
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.script_clock(), self.time_origin);
-            crate::layout::meter::begin(self.style_room(dom, foreign));
-            let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
-            crate::policy::report_styles(dom, self);
-            if self.styles_refused(dom, foreign) {
+            if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
             }
-            styled = changed.iter().map(|c| c.node).collect();
-            // Layout runs only if a new style can give a different box tree or a different fragment tree.
-            let mut room = crate::layout::TRANSFORM_WALK;
-            let pairs: Option<Vec<Vec<_>>> = changed
-                .into_iter()
-                .map(|mut c| match (c.old, c.new) {
-                    (Some(old), Some(new))
-                        if !c.pseudo
-                            && old.same_layout(&new)
-                            && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
-                    {
-                        c.pseudo_paint.push((old, new));
-                        Some(c.pseudo_paint)
-                    }
-                    _ => None,
-                })
-                .collect();
-            let pairs = pairs.map(|lists| lists.concat());
-            match pairs {
-                Some(pairs) => self.patch_styles(&pairs),
-                None => self.layout_dirty = true,
+        }
+        self.load_style_images(dom, &styled);
+        let mut laid_out = self.layout_pass(dom, &rules, foreign);
+        // The sizes of the containers after the layout: the elements that read another size get new styles
+        // (`css::container`). The limit ends a document whose containers nest deeper, or whose sizes do not settle.
+        for _ in 0..crate::css::container::MAX_PASSES {
+            let Some(f) = self.fragment.as_ref().filter(|_| !self.containers.is_current()) else { break };
+            let roots: Vec<(NodeId, bool)> = self.containers.update(dom, f).into_iter().map(|n| (n, false)).collect();
+            if roots.is_empty() {
+                break;
             }
-        }
-        // The background images of the new computed styles.
-        let mut wanted = Vec::new();
-        for n in styled {
-            // Also the images of list markers and of generated content.
-            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
-            for style in dom.style(n).into_iter().chain(pseudos) {
-                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            self.animator.repeat_update();
+            let mut styled = Vec::new();
+            if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
+                return;
             }
+            self.load_style_images(dom, &styled);
+            laid_out |= self.layout_pass(dom, &rules, foreign);
         }
-        for target in wanted {
-            self.load_image(&target);
+        if laid_out && !self.layout_refused {
+            self.measure_content();
+            self.limit_scrolls(dom);
+            self.scroll_to(self.scroll.x, self.scroll.y);
+            self.snap_again(dom);
+            self.paint_dirty = true;
         }
+    }
+
+    /// Makes the fragment tree for the styles of now. Returns false if it is current.
+    fn layout_pass(&mut self, dom: &mut Dom, rules: &RuleSet, foreign: bool) -> bool {
+        let laid_out = self.layout_dirty;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
         for _ in 0..3 {
             if !self.layout_dirty {
@@ -2420,13 +2485,13 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             crate::layout::meter::begin(self.layout_held.room(foreign));
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules: &rules, scopes: &self.scope_rules };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules };
             let size = Size::new(self.viewport.width, self.viewport.height);
-            let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
+            let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
-            let fragment = root.as_ref().map(|root| crate::layout::layout_document(root, self.hosts.text.as_mut(), size, direction));
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.as_mut(), size, direction));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
-            drop(root);
+            let derived = boxes.map(|b| b.derived);
             let (bytes, over) = crate::layout::meter::end();
             if over {
                 drop((fragment, derived));
@@ -2434,6 +2499,7 @@ impl Core {
                 break;
             }
             self.layout_refused = false;
+            self.containers.layout_changed();
             self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes, foreign));
             self.derived = derived.unwrap_or_default();
             self.fragment = fragment;
@@ -2442,13 +2508,59 @@ impl Core {
                 crate::layout::store_rects(dom, f);
                 self.has_sticky = crate::layout::sticky::any(f);
             }
-            self.measure_content();
-            self.limit_scrolls(dom);
-            self.scroll_to(self.scroll.x, self.scroll.y);
-            self.snap_again(dom);
-            self.paint_dirty = true;
             self.load_used_fonts();
         }
+        laid_out
+    }
+
+    /// Loads the images of the new computed styles of the elements: the background images, and the images of list markers
+    /// and of generated content.
+    fn load_style_images(&mut self, dom: &Dom, styled: &[NodeId]) {
+        let mut wanted = Vec::new();
+        for &n in styled {
+            // Also the images of list markers and of generated content.
+            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+            for style in dom.style(n).into_iter().chain(pseudos) {
+                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            }
+        }
+        for target in wanted {
+            self.load_image(&target);
+        }
+    }
+
+    /// Computes the styles of a part of the document (`RuleSet::restyle`), and puts the elements whose style changed on
+    /// `styled`. Layout runs after it only if it can give another result. Returns false if the page refused the styles.
+    fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
+        crate::layout::meter::begin(self.style_room(dom, foreign));
+        let changed = rules.restyle(dom, &self.scope_rules, roots, Some(&mut self.animator), &mut self.containers);
+        crate::policy::report_styles(dom, self);
+        if self.styles_refused(dom, foreign) {
+            return false;
+        }
+        styled.extend(changed.iter().map(|c| c.node));
+        // Layout runs only if a new style can give a different box tree or a different fragment tree.
+        let mut room = crate::layout::TRANSFORM_WALK;
+        let pairs: Option<Vec<Vec<_>>> = changed
+            .into_iter()
+            .map(|mut c| match (c.old, c.new) {
+                (Some(old), Some(new))
+                    if !c.pseudo
+                        && old.same_layout(&new)
+                        && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
+                {
+                    c.pseudo_paint.push((old, new));
+                    Some(c.pseudo_paint)
+                }
+                _ => None,
+            })
+            .collect();
+        let pairs = pairs.map(|lists| lists.concat());
+        match pairs {
+            Some(pairs) => self.patch_styles(&pairs),
+            None => self.layout_dirty = true,
+        }
+        true
     }
 
     /// The bytes that a pass of the cascade can make. The nodes own their computed styles, and a node is in
@@ -2589,11 +2701,10 @@ impl Core {
         Some(boxes)
     }
 
-    /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
-    /// The search follows the paint order (`paint::build::hit_test`).
-    fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
+    /// Runs a hit test on the fragment tree. `scrollbars`: the test finds the scroll bars too.
+    fn with_hit_input<T>(&self, dom: &Dom, scrollbars: bool, f: impl FnOnce(&Fragment, &PaintInput) -> T) -> Option<T> {
         self.update_sticky(dom);
-        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        let root = self.current_fragment(dom)?;
         let input = PaintInput {
             dom,
             background: &|_| None,
@@ -2601,15 +2712,38 @@ impl Core {
             svg: &|_, _, _| None,
             canvas: &|_| None,
             outline: &|_, _| None,
+            ink: &|_, _| Rc::from([]),
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
             frames: &HashMap::new(),
-            scrollbars: false,
+            scrollbars,
             selection: &Default::default(),
         };
-        let path = crate::paint::build::hit_test(root, &input, x, y);
-        path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect()
+        Some(f(root, &input))
+    }
+
+    /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
+    /// The search follows the paint order (`paint::build::hit_test`).
+    fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
+        self.with_hit_input(dom, false, |root, input| {
+            let path = crate::paint::build::hit_test(root, input, x, y);
+            // A point on a backdrop belongs to its element: the next child of the viewport.
+            let backdrop = path.last().filter(|f| f.as_box().is_some_and(|b| b.role == "backdrop"));
+            let element = backdrop.and_then(|f| root.children.iter().skip_while(|c| !std::ptr::eq(*c, *f)).nth(1)?.as_box()?.node);
+            let mut hits: Vec<Hit> =
+                path.iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect();
+            if let Some(h) = hits.last_mut().filter(|_| element.is_some()) {
+                h.node = element;
+            }
+            hits
+        })
+        .unwrap_or_default()
+    }
+
+    /// The scroll bar or the resize handle at a point of the viewport (`paint::build::parts::find_parts`).
+    pub(crate) fn parts_at(&self, dom: &Dom, x: f32, y: f32, of: Option<Option<NodeId>>) -> Option<Parts> {
+        self.with_hit_input(dom, self.scrollbars, |root, input| crate::paint::build::parts::find_parts(root, input, x, y, of)).flatten()
     }
 
     pub(crate) fn hit_test(&self, dom: &Dom, x: f32, y: f32) -> Option<NodeId> {
@@ -2825,6 +2959,10 @@ pub struct Page {
     pub(crate) frame_stack: Vec<(u32, u16, usize)>,
     /// The interaction state and the navigation state of the frames that are not the current frame.
     pub(crate) sides: HashMap<u32, (InputState, NavState)>,
+    /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
+    pub(crate) file_requests: Vec<(NodeId, u64)>,
+    /// The drag and drop operation that runs now (`crate::input::drag`).
+    pub(crate) dnd: Option<crate::input::drag::Operation>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
     pub(crate) frame_loaded: Vec<u32>,
     /// The frames that the page must unload because their navigation went to a document that they must not show:
@@ -2907,13 +3045,13 @@ impl Page {
             slots: Vec::new(),
             free_slots: Vec::new(),
             file_count: 0,
-            top_slots: Vec::new(),
             doc_sheets: Vec::new(),
             loads: HashMap::new(),
             outbox: Vec::new(),
             next_request,
             images: Vec::new(),
             svgs: RefCell::default(),
+            ink: RefCell::default(),
             image_urls: HashMap::new(),
             tainted_images: HashSet::new(),
             canvas_seen: 0,
@@ -2943,11 +3081,15 @@ impl Page {
             dirty: false,
             seen_tree: None,
             rules: None,
+            registered: Vec::new(),
+            registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
+            containers: Default::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
-            reduced_motion: false,
+            prefs: Prefs::default(),
+            schemes: Default::default(),
             clipboard: Default::default(),
             touch_points: 0,
             scrollbars: true,
@@ -2960,6 +3102,7 @@ impl Page {
             time_origin,
             parser: None,
             actions: VecDeque::new(),
+            acting: false,
             dynamic_scripts: Vec::new(),
             task: None,
             history_length: 0,
@@ -3030,6 +3173,8 @@ impl Page {
             nav_policy: None,
             frame: 0,
             frame_stack: Vec::new(),
+            file_requests: Vec::new(),
+            dnd: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),
@@ -3150,6 +3295,7 @@ impl Page {
         held.extend(c.motion.nodes());
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
+        held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
         held
     }
@@ -3222,6 +3368,7 @@ impl Page {
             gloria_js::builtins::promise::run_jobs(vm)?;
             // A `details` element that opened or closed in this task gets its `toggle` event in a later task.
             js::shadow::details_signals(vm)?;
+            js::toplayer::popover_signals(vm)?;
             // A promise that is rejected and has no handler after the jobs: the page reports it.
             for _ in 0..8 {
                 let unhandled = vm.take_unhandled_rejections();
@@ -3349,8 +3496,18 @@ impl Page {
         if !unloading {
             self.drop_discarded_entries();
         }
+        // An event of an action runs a task, and the task can ask for an action. The outer loop does it, so a
+        // listener that navigates again and again does not make the stack grow. While the document unloads, the
+        // actions of its listeners run here: a navigation has no effect then.
+        if self.c.acting && !unloading {
+            return;
+        }
+        let outer = self.c.acting;
         let mut kept = VecDeque::new();
-        while let Some(action) = self.c.actions.pop_front() {
+        for _ in 0..MAX_ACTIONS {
+            let Some(action) = self.c.actions.pop_front() else { break };
+            // An action can give the frame another document, with another `Core`.
+            self.c.acting = true;
             match action {
                 action @ Action::PushState { .. } if unloading => kept.push_back(action),
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
@@ -3379,6 +3536,8 @@ impl Page {
                 Action::ReportValidity(node, message) => self.show_validation(node, message),
             }
         }
+        self.c.acting = outer;
+        kept.append(&mut self.c.actions);
         self.c.actions = kept;
     }
 
@@ -3389,6 +3548,7 @@ impl Page {
             let d = dom.document_data();
             (d.focus.filter(gone), d.hover.filter(gone), d.active.filter(gone))
         };
+        let select = self.input.popup.as_ref().map(|p| p.select).filter(gone);
         self.input.forget(&gone);
         if self.nav.target.as_ref().is_some_and(gone) {
             self.nav.target = None;
@@ -3405,6 +3565,9 @@ impl Page {
         }
         self.c.dynamic_scripts.retain(|n| !gone(n));
         self.c.animator.forget(&gone);
+        if let Some(n) = select {
+            self.dom.set_state(n, ElementState::PICKER_OPEN, false);
+        }
         if focus.is_some() || hover.is_some() || active.is_some() {
             // The focus fixup of the HTML Standard: the document has no focused element. No event fires.
             for (n, state) in [(focus, ElementState::FOCUS), (focus, ElementState::FOCUS_VISIBLE), (hover, ElementState::HOVER), (active, ElementState::ACTIVE)] {
@@ -3498,16 +3661,7 @@ impl Page {
         }
         self.task(move |vm| {
             let target = target.map_or(Value::obj(vm.realm.global), NodeId::value);
-            let init = js::events::event_init(vm);
-            for (name, field) in &event.fields {
-                let v = match field {
-                    EventField::Bool(b) => Value::bool(*b),
-                    EventField::Number(n) => Value::num(*n),
-                    EventField::Text(s) => vm.str(s),
-                    EventField::Node(n) => js::nv(*n),
-                };
-                vm.data(init, name, v, WEC);
-            }
+            let init = event.init(vm);
             js::events::fire_with(vm, target, event.interface, &event.kind, init, true)
         })
         .unwrap_or(true)
@@ -3563,7 +3717,7 @@ impl Page {
         Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone() }
     }
 
-    fn run_later(&mut self) {
+    pub(crate) fn run_later(&mut self) {
         if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
             for Later { frame, request, kind, asker, own } in std::mem::take(&mut self.later) {
                 // The frame can have a new document since the request: an earlier navigation of this list, or a
@@ -3667,7 +3821,6 @@ impl Page {
         core.title.clear();
         core.slots.clear();
         core.free_slots.clear();
-        core.top_slots.clear();
         core.doc_sheets.clear();
         core.images.clear();
         core.svgs.borrow_mut().clear();
@@ -4100,6 +4253,7 @@ impl Page {
     pub fn pump(&mut self) -> Pump {
         debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
         self.run_later();
+        self.drag_tick();
         self.sync_all_frames();
         // A script of one frame can ask for work in each other frame.
         self.each_frame(false, |page| page.frame_work());
@@ -4179,19 +4333,20 @@ impl Page {
         // The messages that the tasks of this call sent go to the host now.
         self.c.drive_sockets();
         let next_timer = self.min_over_frames(|page| {
-            let scrolled = !page.c.scrolled.order.is_empty() || (!page.touch_scrolls() && page.c.scroll_ends.order.iter().any(|t| !page.c.motion.moves(*t)));
+            let scrolled = !page.c.scrolled.order.is_empty() || (!page.holds_scroll() && page.c.scroll_ends.order.iter().any(|t| !page.c.motion.moves(*t)));
             let script_timer = if page.c.frame_requested || scrolled || page.c.media_device.is_some_and(|d| d != page.c.device()) { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
             let effect_timer = page.c.animator.next_wake().map(|t| page.c.time.wake_for(t));
             let scroll_timer = page.c.motion.next_wake(page.c.clock_now());
-            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer].into_iter().flatten().reduce(f64::min)
+            let actions = (!page.c.actions.is_empty()).then(|| page.c.clock_now());
+            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
         let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
-        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer()].into_iter().flatten().reduce(f64::min);
+        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -4279,7 +4434,7 @@ impl Page {
         self.resource_events();
         self.advance();
         self.run_timers();
-        let finger = self.touch_scrolls();
+        let finger = self.holds_scroll();
         self.c.tick_scrolls(&mut self.dom, finger);
         self.scroll_events();
         self.media_events();
@@ -4325,14 +4480,14 @@ impl Page {
     /// next frame. Each scroll is at its end at once, except the scroll of a finger that is on the screen.
     fn scroll_events(&mut self) {
         // A target stays in `scroll_ends` between its two events: a root of the collector.
-        if !self.touch_scrolls() {
+        if !self.holds_scroll() {
             self.scroll_end_events(true);
         }
         for _ in 0..self.c.scrolled.order.len() {
             let Some(target) = self.c.scrolled.take() else { break };
             self.c.scroll_ends.add(target);
             self.fire_scroll(target, "scroll");
-            if !self.touch_scrolls() {
+            if !self.holds_scroll() {
                 self.scroll_end_events(false);
             }
         }
@@ -4509,9 +4664,32 @@ impl Page {
     /// Tells the page if the user asked for less motion. The value is the answer of the media query
     /// `(prefers-reduced-motion: reduce)`. The page still runs transitions and animations: a style sheet turns
     /// them off with the media query.
+    ///
+    /// Call this function, `set_color_scheme`, and `set_contrast` for the document of the page. The documents of the
+    /// frames get the values at the next `pump`.
     pub fn set_reduced_motion(&mut self, reduce: bool) {
-        if self.c.reduced_motion != reduce {
-            self.c.reduced_motion = reduce;
+        self.set_prefs(Prefs { reduced_motion: reduce, ..self.c.prefs });
+    }
+
+    /// Tells the page which color scheme the user prefers: the answer of the media query
+    /// `(prefers-color-scheme: dark)`. The start value is `Light`.
+    ///
+    /// A document is dark only if it says that it supports the dark color scheme, with the property
+    /// `color-scheme` or with `<meta name=color-scheme>`. Then the canvas, the form controls, the scroll bars, and
+    /// the system colors are dark.
+    pub fn set_color_scheme(&mut self, color_scheme: ColorScheme) {
+        self.set_prefs(Prefs { color_scheme, ..self.c.prefs });
+    }
+
+    /// Tells the page which contrast the user prefers: the answer of the media feature `prefers-contrast`. The
+    /// page changes no color: a style sheet uses the media feature.
+    pub fn set_contrast(&mut self, contrast: Contrast) {
+        self.set_prefs(Prefs { contrast, ..self.c.prefs });
+    }
+
+    pub(crate) fn set_prefs(&mut self, prefs: Prefs) {
+        if self.c.prefs != prefs {
+            self.c.prefs = prefs;
             self.c.style_dirty = true;
         }
     }
@@ -4596,6 +4774,7 @@ impl Page {
                 };
                 let host = RefCell::new(core.hosts.text.as_mut());
                 let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
+                let ink = |item: &DisplayItem, band: (f32, f32)| crate::paint::decoration::gaps(&core.ink, &outline, item, band);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
@@ -4603,6 +4782,7 @@ impl Page {
                     svg: &svg,
                     canvas: &canvas,
                     outline: &outline,
+                    ink: &ink,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
@@ -4614,7 +4794,10 @@ impl Page {
                     Some((mut list, bytes)) => {
                         core.list_charge = Some(crate::budget::Charge::force(&core.layout_held, bytes * copies, foreign));
                         // The canvas of a frame has no color of its own: the document around the frame shows through it.
-                        if !top && !crate::paint::build::has_canvas_color(f, &self.dom) {
+                        // The canvas is opaque if its color scheme is not the color scheme of the `iframe` element
+                        // (CSS Color Adjustment 1, section 2.4). The element gives the frame its preference.
+                        let same = crate::paint::build::is_dark(&self.dom) == (core.prefs.color_scheme == ColorScheme::Dark);
+                        if !top && same && !crate::paint::build::has_canvas_color(f, &self.dom) {
                             list.background = Color::TRANSPARENT;
                         }
                         list
@@ -4649,6 +4832,8 @@ impl Page {
         let mut overlay = Vec::new();
         self.paint_overlay(&mut overlay);
         self.c.list.items.extend(overlay);
+        let core = &mut *self.c;
+        core.hosts.text.finish(&mut core.list.items);
         if top {
             // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
             let core = &mut *self.c;
@@ -4826,7 +5011,7 @@ impl Page {
     pub fn scroll_to(&mut self, x: f32, y: f32) {
         let from = self.c.scroll;
         self.c.scroll_to(x, y);
-        let finger = self.touch_scrolls();
+        let finger = self.holds_scroll();
         self.c.user_scrolled(&self.dom, None, from, finger, crate::scroll::Intent::End);
     }
 
@@ -4855,8 +5040,6 @@ impl Page {
     /// from nothing, and compares them with the state that the page has. Returns the first difference.
     #[doc(hidden)]
     pub fn check_incremental(&mut self) -> Result<(), String> {
-        const PSEUDOS: [Pseudo; 7] =
-            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
         type Styles = Vec<(NodeId, Vec<Option<Rc<crate::style::ComputedStyle>>>)>;
         fn fragment_styles(f: &Fragment, out: &mut Vec<Rc<crate::style::ComputedStyle>>) {
             if crate::guard::stack_low() {
@@ -4877,7 +5060,7 @@ impl Page {
                 .composed_descendants(dom.document())
                 .into_iter()
                 .filter(|n| dom.is_element(*n))
-                .map(|n| (n, std::iter::once(dom.style(n)).chain(PSEUDOS.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
+                .map(|n| (n, std::iter::once(dom.style(n)).chain(Pseudo::ALL.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
                 .collect();
             let mut fragments = Vec::new();
             if let Some(f) = &page.c.fragment {
@@ -4895,6 +5078,7 @@ impl Page {
         let dirty = self.c.dirty;
         let incremental = snapshot(self);
         self.c.style_dirty = true;
+        self.c.containers = Default::default();
         self.update();
         self.c.dirty = dirty;
         let full = snapshot(self);
@@ -4937,6 +5121,9 @@ impl Page {
     /// The cursor for a point of the viewport. `cursor: auto` gives the cursor of a link, of a text field, or the default.
     pub fn cursor_at(&self, x: f32, y: f32) -> Cursor {
         let dom: &Dom = &self.dom;
+        if let Some(cursor) = self.part_cursor(x, y) {
+            return cursor;
+        }
         let Some(mut n) = self.hit_test(x, y) else { return Cursor::Default };
         if !dom.is_element(n) {
             match dom.flat_parent_element(n) {
@@ -5018,14 +5205,23 @@ impl Page {
         }
         let old = self.c.scroll;
         let to = self.viewport_scroll_range().clamp(Point::new(old.x + dx, old.y + dy));
-        self.c.scroll_to(to.x, to.y);
+        self.scroll_viewport(to, false);
         if self.c.scroll == old {
             // The frame around this document does not get the scroll.
             let (stop_x, stop_y) = self.overscroll_stops(None);
             return (dx != 0.0 || dy != 0.0) && (dx == 0.0 || stop_x) && (dy == 0.0 || stop_y);
         }
-        self.c.user_scrolled(&self.dom, None, old, false, crate::scroll::Intent::Direction);
         true
+    }
+
+    /// Scrolls the viewport for the user. `finger` is true while a finger scrolls or the pointer drags the thumb.
+    pub(crate) fn scroll_viewport(&mut self, to: Point, finger: bool) {
+        let old = self.c.scroll;
+        self.c.scroll_to(to.x, to.y);
+        if self.c.scroll != old {
+            let intent = if finger { crate::scroll::Intent::End } else { crate::scroll::Intent::Direction };
+            self.c.user_scrolled(&self.dom, None, old, finger, intent);
+        }
     }
 
     /// `overscroll-behavior` of a scroll container, or of the viewport: true for an axis whose scroll does not go
@@ -5043,7 +5239,7 @@ impl Page {
     }
 
     /// Scrolls one scroll container in its range. Returns true if its offset changed.
-    /// `finger` is true while a finger scrolls.
+    /// `finger` is true while a finger scrolls or the pointer drags the thumb.
     pub(crate) fn scroll_box(&mut self, node: NodeId, range: crate::paint::build::ScrollRange, dx: f32, dy: f32, finger: bool) -> bool {
         let old = self.dom.scroll_offset(node);
         let new = range.clamp(Point::new(old.x + dx, old.y + dy));
@@ -5093,6 +5289,28 @@ impl Page {
         }
     }
 
+    /// A press outside of a popover closes it (HTML Standard, "light dismiss"): the bindings have the rules. `down`:
+    /// the pointer is down now, else it is up. As in Chrome, it closes after `mouseup` and before `click`.
+    /// Returns true if a dialog closed: then the press gives no `click` event.
+    fn light_dismiss(&mut self, down: bool, hit: Option<NodeId>, at: Point) -> bool {
+        if !self.dom.document_data().top.can_close() {
+            return false;
+        }
+        let target = hit.filter(|n| self.dom.is_connected(*n));
+        self.task(move |vm| {
+            let args = [Value::bool(down), js::nv(target), Value::num(at.x as f64), Value::num(at.y as f64)];
+            js::hook(vm, "lightDismiss", &args).map(|v| v == Value::TRUE)
+        })
+        .unwrap_or(false)
+    }
+
+    /// The Escape key asks to close the popover, the dialog, or the `CloseWatcher` that opened last. Returns true
+    /// if there is one.
+    pub(crate) fn close_request(&mut self) -> bool {
+        self.dom.document_data().top.can_close()
+            && self.task(|vm| js::hook(vm, "closeRequest", &[]).map(|v| v == Value::TRUE)).unwrap_or(false)
+    }
+
     /// The element that gets the events of the keyboard: the element with the focus, or the body.
     pub(crate) fn key_target(&self) -> Option<NodeId> {
         let dom: &Dom = &self.dom;
@@ -5107,7 +5325,10 @@ impl Page {
     pub fn handle_event(&mut self, event: InputEvent) {
         self.run_later();
         self.busy += 1;
-        self.route_event(event);
+        // The events of the mouse and of the keys belong to the drag and drop operation while it runs.
+        if !self.drag_event(&event) {
+            self.route_event(event);
+        }
         self.busy -= 1;
         self.run_later();
     }
@@ -5123,7 +5344,9 @@ impl Page {
                 self.fire_mouse(hit, "move", Point::new(x, y), PointerButton::Primary, pressed);
                 self.update_layout();
                 // ==== default action ====
-                self.pointer_move_default(x, y);
+                if !self.start_drag(Point::new(x, y)) {
+                    self.pointer_move_default(x, y);
+                }
             }
             InputEvent::PointerLeave => {
                 self.mouse_moves_over(None, 0.0, 0.0);
@@ -5142,12 +5365,14 @@ impl Page {
                     self.pointer_state(MOUSE).down = true;
                 }
                 let go = self.fire_mouse(hit, "down", Point::new(x, y), button, true);
+                self.light_dismiss(true, hit, Point::new(x, y));
                 self.update_layout();
                 // ==== default action ====
                 if go {
                     self.pointer_down_default(x, y, button);
-                } else if button == PointerButton::Primary {
-                    // A canceled `mousedown` stops the move of the focus and the selection. The `click` comes.
+                } else if button == PointerButton::Primary && !(self.touch.tap.is_none() && self.bar_pointer_down(x, y)) {
+                    // A canceled `mousedown` stops the move of the focus and the selection. The `click` comes. It
+                    // does not stop a scroll bar, as in Chrome.
                     let to = self.element_at(x, y);
                     let old = self.dom.document_data().active;
                     self.set_chain(old, ElementState::ACTIVE, false);
@@ -5160,11 +5385,12 @@ impl Page {
                 self.hold(&captured.into_iter().collect::<Vec<_>>());
                 let hit = self.element_at(x, y);
                 self.fire_mouse(hit, "up", Point::new(x, y), button, false);
+                let dismissed = self.light_dismiss(false, hit, Point::new(x, y));
                 self.update_layout();
                 // ==== default action ====
                 // The result is the element that the pointer clicked. The activation behavior runs after the
                 // `click` event, if no listener canceled it (`after_task`).
-                if let Some(target) = self.pointer_up_default(x, y, button) {
+                if let Some(target) = self.pointer_up_default(x, y, button).filter(|_| !dismissed) {
                     // The element that captured the mouse gets the `click` too.
                     let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
                     let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);

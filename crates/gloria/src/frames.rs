@@ -21,7 +21,7 @@ use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::{Url, MAX_URL_LEN};
-use crate::page::{Core, Creator, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::page::{ColorScheme, Core, Creator, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Prefs, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
 use crate::worker::Home;
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
@@ -477,6 +477,7 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         third_party,
         csp: Rc::new(csp),
         viewport: Viewport { width: 300.0, height: 150.0, device_pixel_ratio: core.viewport.device_pixel_ratio },
+        prefs: prefs_of(vm, core, element),
         time_origin: core.time.now_ms(),
         style_dirty: true,
         ..Default::default()
@@ -493,6 +494,18 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
     vm.document_data_mut().ready_state = ReadyState::Complete;
     vm.leave_realm(from);
     Some(realm)
+}
+
+/// What the user prefers, for the document of a frame. The color scheme is the used color scheme of the `iframe`
+/// element (CSS Color Adjustment 1, section 2.1). Before the first styles of the document around the frame, it is
+/// the color scheme that its `meta` element gives.
+fn prefs_of(dom: &Dom, core: &Core, element: NodeId) -> Prefs {
+    let prefers = core.prefs.color_scheme == ColorScheme::Dark;
+    let dark = match dom.style(element).or_else(|| dom.style(dom.root_element()?)) {
+        Some(style) => style.inherited.dark,
+        None => prefers && crate::page::document_schemes(dom).is_dark(Default::default(), prefers),
+    };
+    Prefs { color_scheme: if dark { ColorScheme::Dark } else { ColorScheme::Light }, ..core.prefs }
 }
 
 /// The numbers of a page for the tests of the GC.
@@ -914,6 +927,7 @@ impl Page {
             url: url.to_string(),
             base_url: url.to_string(),
             viewport: old.viewport,
+            prefs: old.prefs,
             sandbox,
             doc_id,
             origin,
@@ -1213,10 +1227,12 @@ impl Page {
         for (id, element) in kids {
             let content = boxes.get(&element).map(|b| b.content());
             let focused = has_focus && focus == Some(element);
+            let prefs = prefs_of(&self.dom, &self.c, element);
             let list = self.in_frame(id, |page| {
                 if let Some(r) = content {
                     page.apply_viewport(Viewport { width: r.width.max(0.0), height: r.height.max(0.0), device_pixel_ratio: ratio });
                 }
+                page.set_prefs(prefs);
                 if page.c.has_focus != focused {
                     page.c.has_focus = focused;
                     page.c.paint_dirty = true;
@@ -1259,6 +1275,21 @@ impl Page {
         self.c.frames.iter().find(|f| f.element == focus && f.parent == me && f.realm.is_some()).map(|f| (f.id, f.element))
     }
 
+    /// This frame or a child frame in which the pointer drags a scroll bar or a resize handle, and the place of its
+    /// viewport in the viewport of this frame. For a deeper frame, the result is the child frame that contains it.
+    fn part_frame(&mut self) -> Option<(u32, Point)> {
+        if self.input.part.is_some() {
+            return Some((self.frame, Point::default()));
+        }
+        if crate::guard::stack_low() {
+            return None;
+        }
+        let id = self.child_ids().into_iter().find(|id| self.in_frame(*id, |page| page.part_frame().is_some()) == Some(true))?;
+        let element = self.c.frames.iter().find(|f| f.id == id)?.element;
+        let content = self.box_of(element)?.content();
+        Some((id, Point::new(content.x, content.y)))
+    }
+
     fn child_ids(&self) -> Vec<u32> {
         let me = self.frame;
         self.c.frames.iter().filter(|f| f.parent == me && f.realm.is_some()).map(|f| f.id).collect()
@@ -1280,6 +1311,19 @@ impl Page {
             InputEvent::Touch { id, x, y, phase } => {
                 self.touch(id, x, y, phase);
                 true
+            }
+            // The document in which the user drags a scroll bar or a resize handle gets the events.
+            InputEvent::PointerMove { x, y } | InputEvent::PointerUp { x, y, .. } if self.touch.tap.is_none() && self.part_frame().is_some() => {
+                let Some((id, origin)) = self.part_frame() else { return false };
+                if id == self.frame {
+                    return self.handle_local(event);
+                }
+                let (x, y) = (x - origin.x, y - origin.y);
+                let inner = match event {
+                    InputEvent::PointerUp { button, .. } => InputEvent::PointerUp { x, y, button },
+                    _ => InputEvent::PointerMove { x, y },
+                };
+                self.in_frame(id, move |page| page.route_event(inner)).unwrap_or(false)
             }
             // The element that captured the mouse gets the events, also over a child frame.
             InputEvent::PointerMove { .. } | InputEvent::PointerUp { .. } if self.touch.tap.is_none() && self.captured(MOUSE).is_some() => self.handle_local(event),

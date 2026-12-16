@@ -266,10 +266,7 @@ fn parse_entries(input: &mut Parser, in_repeat: bool) -> PR<TrackList<Len>> {
                     } else if keyword(i, "auto-fit") {
                         (Some(true), 1)
                     } else {
-                        let n = i.expect_integer().map_err(|_| ())?;
-                        if n < 1 {
-                            return Err(());
-                        }
+                        let n = super::values::parse_integer(i, 1)?;
                         (None, n as usize)
                     };
                     i.expect_comma().map_err(|_| ())?;
@@ -334,10 +331,7 @@ fn parse_subgrid_names(input: &mut Parser) -> PR<TrackList<Len>> {
                     let count = if keyword(i, "auto-fill") {
                         None
                     } else {
-                        let n = i.expect_integer().map_err(|_| ())?;
-                        if n < 1 {
-                            return Err(());
-                        }
+                        let n = super::values::parse_integer(i, 1)?;
                         Some(n as usize)
                     };
                     i.expect_comma().map_err(|_| ())?;
@@ -464,7 +458,7 @@ pub fn parse_grid_line(input: &mut Parser) -> PR<GridLine> {
     let (mut span, mut number, mut name) = (false, None::<i32>, None::<String>);
     for _ in 0..3 {
         if number.is_none() {
-            if let Ok(n) = input.try_parse(|i| i.expect_integer()) {
+            if let Ok(n) = input.try_parse(|i| super::values::parse_integer(i, i32::MIN)) {
                 number = Some(n);
                 continue;
             }

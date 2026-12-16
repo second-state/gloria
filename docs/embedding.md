@@ -168,6 +168,9 @@ pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, p
 
 pub trait TextHost {
     fn font(&mut self, query: &FontQuery) -> FontId;
+    // The other font properties of CSS. The defaults are for a host that ignores them.
+    fn font_with(&mut self, query: &FontQuery, _settings: &FontSettings) -> FontId { self.font(query) }
+    fn font_abilities(&self) -> FontAbilities { FontAbilities::NONE }
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     fn shape(&mut self, _font: FontId, _size: f32, _text: &str) -> Vec<Glyph> { Vec::new() }
@@ -177,6 +180,14 @@ pub trait TextHost {
     fn remove_font(&mut self, _font: WebFontId) {}
     // The text of a canvas. The default is for a host that gives no outlines.
     fn outline(&mut self, _font: FontId, _size: f32, _text: &str, _letter_spacing: f32, _word_spacing: f32) -> Option<Vec<OutlineCommand>> { None }
+}
+
+pub struct FontSettings {
+    pub width: f32,                        // font-stretch in percent
+    pub features: Vec<([u8; 4], u32)>,     // font-feature-settings, font-variant, font-kerning
+    pub variations: Vec<([u8; 4], f32)>,   // font-variation-settings
+    pub optical_size: bool,                // font-optical-sizing
+    pub synthesis: FontSynthesis,          // font-synthesis: weight, style, small_caps
 }
 
 pub enum OutlineCommand { MoveTo(f32, f32), LineTo(f32, f32), QuadTo(f32, f32, f32, f32), CurveTo(f32, f32, f32, f32, f32, f32), Close }
@@ -198,6 +209,19 @@ The contract:
 - The page calls `measure` many times in one layout. The page caches the results for one layout only: a host
   with slow shaping keeps its own cache.
 - The page does not call `shape` now. Do not implement it.
+
+The other font properties are optional too (`font_with`, `font_abilities`). The page calls `font_with` in place of `font`
+only for a style that uses such a property. A host that implements it does this:
+
+- `font_abilities` gives the parts of `FontSettings` that the host reads, joined with `with`: `WIDTH`, `FEATURES`,
+  `VARIATIONS`, `OPTICAL_SIZE`, `SYNTHESIS`. `CSS.supports` is true only for the properties of these parts.
+- The same query with the same settings must return the same id. `measure`, `outline`, and the drawing of text with this
+  id use the settings.
+- A later entry of a tag in `features` and `variations` replaces an earlier one.
+- If a font has no small capitals (`smcp`, `c2sc`), the host can make them from smaller capitals. `synthesis.small_caps` says if
+  the style permits it. `synthesis.weight` and `synthesis.style` say it for bold and oblique glyphs.
+- The host uses the ids below 2^31. The page uses the others, and the host does not see them.
+- A host that wraps a `TextHost` in another type must forward the two functions.
 
 Web fonts (`@font-face`) are optional. A host that does not implement the three functions shows each text in
 the fonts that it has, and the page asks for no font file. A host that implements them does this:
@@ -299,14 +323,15 @@ draws only `Horizontal` shows a page without vertical writing modes correctly.
 - The enum is `#[non_exhaustive]`. A host must ignore an item that it does not know.
 - The page draws the form controls, the caret, the selection, the open list of a `select`, and the message of
   the form validation with these items. The host draws no controls of its own.
-- The scroll bars of the viewport and of the scroll containers are rectangles in the list. They take no space in
+- The scroll bars of the viewport and of the scroll containers are rectangles in the list. The resize handle of a box is
+  two `Line` items. The user drags them with the usual pointer events, and `Page::cursor_at` gives their cursor. They take no space in
   the layout. A host that draws its own scroll bars calls `Page::set_scrollbars(false)` and draws the bar of the
   viewport from `scroll_offset`, `scroll_range`, and `viewport`.
 
 **The text of a canvas.** `outline` is optional. A script draws text on a `canvas` with `fillText` and
 `strokeText`, and the page draws it into the bitmap of the canvas itself, so it needs the shapes of the glyphs.
 The page also uses `outline` for `background-clip: text`: the display list then has a `PushClipPolygon` item with the
-outlines of the text, and no new kind of item.
+outlines of the text, and no new kind of item. An underline has gaps where an outline crosses it.
 
 
 - `outline` gives the outline of a text on one line as a list of `OutlineCommand`. The coordinates are CSS pixels,
@@ -491,6 +516,13 @@ of the request; the script then gets an exception. The page keeps the events of 
 `Page::set_reduced_motion(bool)` tells the page that the user of the device asked for less motion. Then the media
 query `(prefers-reduced-motion: reduce)` matches, and the style sheet of a page can turn its animations off. The
 page does not stop animations itself.
+
+`Page::set_color_scheme(ColorScheme)` tells the page that the user prefers a light or a dark color scheme. The start
+value is `Light`. The media feature `prefers-color-scheme` has this value. Only a page that states that it supports
+the dark color scheme (the property `color-scheme`, or `<meta name=color-scheme>`) gets a dark canvas, dark form controls,
+and dark scroll bars; `DisplayList::background` is then the dark color. `Page::set_contrast(Contrast)` gives the media
+feature `prefers-contrast` its value. The host can call these functions at each time: the next `pump` gives the new styles,
+and `matchMedia` gives its `change` event.
 
 `Page::set_online(bool)` sets `navigator.onLine` and sends the `online` or `offline` event to the scripts. The
 page does not stop requests while the value is false.
@@ -869,7 +901,7 @@ or a suggestion of the keyboard. Select the word first. The scripts get input ev
 ```rust
 impl Page { pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool; }
 
-pub enum PickerKind { Date, Month, Week, Time, DateTimeLocal, Color }
+pub enum PickerKind { Date, Month, Week, Time, DateTimeLocal, Color, Files { multiple: bool, accept: String } }
 ```
 
 The page has no picker of its own. A date or time control is a text field: the user can type `2024-02-29` or
@@ -890,8 +922,61 @@ How to show a picker:
 A date or time control also gives a `TextInputState` of the kind `Text` while it has the focus. A host that shows
 a picker for it can leave its keyboard hidden for that control.
 
-A file control is not connected to the host: the page has no files (docs/browser-design.md, section 12, has the
-proposal).
+### 4.6 The files of a file control
+
+```rust
+impl Page {
+    pub fn set_picked_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool;
+    pub fn cancel_picker(&mut self, node: NodeId) -> bool;
+}
+
+pub struct PickedFile { pub name: String, pub mime_type: String, pub last_modified: f64, pub bytes: Vec<u8> }
+```
+
+A click on `<input type=file>` gives `PickerRequested` with the kind `Files { multiple, accept }`. A host without files
+ignores the event: the control then stays empty.
+
+1. Show the file picker of the host. `accept` is the text of the attribute, for example `.pdf,image/*`: use it as a filter.
+   `rect` is empty if the page hides its control.
+2. Read the files that the user selected. Give each one as a `PickedFile`: the name, the MIME type (empty if it is not
+   known), the time in milliseconds since 1970, and the bytes. **Do not give a path**: the page keeps only the part of the
+   name after the last `/` or `\`.
+3. Call `page.set_picked_files(node, files)`. The page owns the bytes and makes no copy. Without `multiple`, give one file.
+4. The result is false, and nothing changes, if the document of the control went away, if the control is disabled, if the list has too many files, or
+   if the page has no memory: the bytes count in `Page::set_blob_limit` (default 256 MiB; a frame of another origin has at
+   most one half). Compare the size of the files with that limit before you read them.
+5. When the user closes the picker without a selection, call `page.cancel_picker(node)`: the page fires `cancel`.
+
+The scripts of the page can read the bytes after this call. Thus give only files that the user selected.
+
+### 4.7 Drag and drop
+
+A drag inside of the page needs nothing from the host: the page makes it from the pointer events (section 4.1). Send each
+`PointerMove` while the button is down, and `PointerCancel` if the window loses the pointer. While a drag runs, `pump` asks
+for a call each 350 ms.
+
+A drag from outside of the page, for example a file of the desktop, uses three functions:
+
+```rust
+impl Page {
+    pub fn drag_over(&mut self, x: f32, y: f32, content: &DragContent) -> DropEffect;
+    pub fn drag_leave(&mut self);
+    pub fn drop_content(&mut self, x: f32, y: f32, content: DragContent) -> DropEffect;
+}
+
+pub struct DragContent { pub data: Vec<(String, String)>, pub files: Vec<PickedFile> }
+pub enum DropEffect { None, Copy, Link, Move }
+```
+
+1. Call `drag_over` for each move of the drag over the page. `data` has the formats (`text/plain`, `text/html`,
+   `text/uri-list`), and `files` has one item for each file with its MIME type. The strings, the names, and the bytes can be
+   empty: no script reads them before the drop. Show the result with the pointer: with `None`, the place takes no drop.
+2. When the drag leaves the page, or the user cancels it, call `drag_leave`.
+3. When the user drops, read the files and call `drop_content` with all data. The rules for `PickedFile` are in section 4.6.
+   With the result `None`, the page did not take the data. The page never navigates to a dropped file or URL.
+
+Do not send pointer events for such a drag. A host without drag and drop does not call these functions. The page does not
+tell the host about a drag that goes out of the page.
 
 ## 5. Scrolling
 
@@ -959,7 +1044,7 @@ impl Page {
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder (`replacement`, `x-user-defined`). The page read it as windows-1252. GBK, Big5, Shift_JIS, and the other encodings of the Encoding Standard have a decoder. | Nothing. |
 | `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
 | `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
-| `PickerRequested { node, kind, value, rect }` | The user activated a date field or a color well. `kind` is `Date`, `Month`, `Week`, `Time`, `DateTimeLocal`, or `Color`; `value` is the value of the control; `rect` is its border box in the viewport. | Section 4.5, or nothing. |
+| `PickerRequested { node, kind, value, rect }` | The user activated a date field or a color well. `kind` is `Date`, `Month`, `Week`, `Time`, `DateTimeLocal`, `Color`, or `Files { multiple, accept }`; `value` is the value of the control; `rect` is its border box in the viewport. | Section 4.5, section 4.6, or nothing. |
 
 <!-- minimal_host: events -->
 ```rust
@@ -1306,6 +1391,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | Part | State |
 |---|---|
 | `TextHost` (`font`, `metrics`, `measure`) | Expected to stay. |
+| `TextHost::font_with`, `font_abilities`, `FontSettings`, `FontAbilities`, `FontSynthesis` | New. `FontSettings` can get fields. |
 | `TextHost::shape`, `Glyph` | Expected to change: not used now. A glyph run item can replace it. |
 | `TextHost::font_formats`, `add_font`, `remove_font`, `FontQuery::web_fonts` | New. `WebFontFace` can get fields when `@font-face` gets descriptors. |
 | `TextHost::outline`, `OutlineCommand` | New. It can get the web fonts of the page. |
@@ -1324,6 +1410,8 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `take_dirty` | Expected to change: it will give a smaller region. |
 | `InputEvent`, `Key`, `Modifiers` | Expected to stay. New variants can come. |
 | `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
+| `drag_over`, `drag_leave`, `drop_content`, `DragContent`, `DropEffect` | New. An event for a drag that leaves the page can come. |
+| `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |

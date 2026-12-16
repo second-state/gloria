@@ -83,17 +83,79 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         crate::css::sheet::supports_declaration(&first, &value)
     } else {
         // The text is a condition of `@supports`, or one declaration without its parentheses.
-        crate::css::sheet::supports_text(&first) || crate::css::sheet::supports_text(&format!("({first})"))
+        use crate::host::TextHost;
+        let fonts = core(vm).map_or(crate::host::FontFormats::NONE, |c| crate::font::page_formats(c.hosts.text.font_formats()));
+        crate::css::sheet::page_supports(&first, fonts) || crate::css::sheet::page_supports(&format!("({first})"), fonts)
     };
     Ok(Value::bool(ok))
 }
 
-/// `$.selectorValid(text)`: true if the text is a list of selectors for a style rule.
+/// `$.selectorValid(text, scoped)`: true if the text is a list of selectors for a style rule. `scoped`: the rule is in
+/// an `@scope` rule.
 fn selector_valid(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let mut input = cssparser::ParserInput::new(&text);
-    let ok = crate::css::select::parse_selectors(&mut cssparser::Parser::new(&mut input)).is_ok();
+    let parse = if arg(args, 1) == Value::TRUE { crate::css::select::parse_scoped_selectors } else { crate::css::select::parse_selectors };
+    let ok = parse(&mut cssparser::Parser::new(&mut input)).is_ok();
     Ok(Value::bool(ok))
+}
+
+/// `$.scopeRule(text)`: the two selector lists in the prelude of an `@scope` rule, each a text or `null`. The result is
+/// `null` if the text is not such a rule.
+fn scope_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(bounds) = crate::css::sheet::scope_rule_bounds(&text) else { return Ok(Value::NULL) };
+    let values = bounds.iter().map(|b| b.as_ref().map_or(Value::NULL, |text| vm.str(text))).collect();
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.containerRule(text)`: the condition, the name, and the query of an `@container` rule. The result is `null` if the
+/// text is not such a rule.
+fn container_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(texts) = crate::css::container::rule_texts(&text) else { return Ok(Value::NULL) };
+    let values = texts.iter().map(|t| vm.str(t)).collect();
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.propertyRule(text)`: `[cssText, name, syntax, inherits, initialValue]` of an `@property` rule, or `null` if the
+/// text is not such a rule. The initial value is `null` if the rule has none.
+fn property_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(r) = crate::css::sheet::parse_property_rule(&text) else { return Ok(Value::NULL) };
+    let initial = r.initial.as_ref().map_or(Value::NULL, |text| vm.str(text));
+    let values = vec![vm.str(&r.css_text()), vm.str(&r.name), vm.str(&r.syntax_text), Value::bool(r.inherits), initial];
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.registerProperty(name, syntax, inherits, initialValue)`: registers a custom property in the document of the
+/// caller. `initialValue` is `null` if the script gave none. The result is `null`, or the name of the exception.
+fn register_property(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    use crate::css::registered::{Registration, MAX_PROPERTY_RULES};
+    let name = string(vm, arg(args, 0))?;
+    let syntax = string(vm, arg(args, 1))?;
+    let initial = match arg(args, 3) {
+        v if v.is_nullish() => None,
+        v => Some(string(vm, v)?),
+    };
+    let bytes = name.len() + syntax.len() + initial.as_ref().map_or(0, String::len);
+    vm.tick(bytes as u64 / super::BYTES_PER_STEP + 1)?;
+    let foreign = super::worker::foreign(vm);
+    let Some(c) = core(vm) else { return Ok(Value::NULL) };
+    if c.registered.iter().any(|r| *r.name == *name) {
+        return Ok(vm.str("InvalidModificationError"));
+    }
+    let Some(registration) = Registration::new(&name, &syntax, arg(args, 2) == Value::TRUE, initial.as_deref()) else {
+        return Ok(vm.str("SyntaxError"));
+    };
+    let charge = crate::budget::Charge::take(&c.blob_held, 2 * bytes + std::mem::size_of::<Registration>(), foreign);
+    let (Some(charge), true) = (charge, c.registered.len() < MAX_PROPERTY_RULES) else {
+        return vm.range_err("The document has too many registered properties");
+    };
+    c.registered.push(std::rc::Rc::new(registration));
+    c.registered_charges.push(charge);
+    c.style_dirty = true;
+    Ok(Value::NULL)
 }
 
 /// `$.counterRule(text)`: the text of an `@counter-style` rule with its valid descriptors, or `null` if the text
@@ -228,7 +290,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 1, selector_valid), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 2, selector_valid), ("scopeRule", 1, scope_rule), ("containerRule", 1, container_rule), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

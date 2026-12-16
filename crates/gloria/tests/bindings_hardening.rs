@@ -711,6 +711,50 @@ try {
     g.querySelector('g').ownerSVGElement.nodeName + ' ' + g1.tabIndex + ' ' + g.querySelector('select').tabIndex);
   g.querySelector('dialog').showModal();
   g.querySelector('dialog').close('v');
+  // The files of a file control.
+  const picker = own(document.createElement('input'));
+  picker.type = 'file';
+  picker.name = 'file';
+  const upload = document.createElement('form');
+  upload.append(picker);
+  say('files ' + picker.files.length + ' ' + picker.value + ' ' + picker.files.item(0) + ' ' + new FormData(upload).get('file').size);
+  picker.files = picker.files;
+  picker.value = '';
+  let names = 0;
+  for (const f of structuredClone(picker.files)) names++;
+  // The popovers, the commands of the buttons, the dialogs, and the close watchers.
+  const top = document.createElement('div');
+  top.innerHTML = '<div id=pop popover><button popovertarget=pop2>in</button><input autofocus></div><div id=pop2 popover>2</div><div id=pop3 popover=hint>3</div>' +
+    '<button id=inv popovertarget=pop>b</button><button id=com type=button commandfor=mod command=show-modal value=z>c</button><dialog id=mod closedby=any><form method=dialog><button value=f>x</button></form></dialog>';
+  document.body.appendChild(top);
+  own(top);
+  const pop = top.querySelector('#pop'), pop2 = top.querySelector('#pop2'), pop3 = top.querySelector('#pop3'), inv = top.querySelector('#inv'), com = top.querySelector('#com'), mod = top.querySelector('#mod');
+  for (const t of ['beforetoggle', 'toggle', 'command', 'cancel', 'close']) top.addEventListener(t, P((e) => say(t + ' ' + e.target.id + ' ' + (e.newState || e.command) + ' ' + (e.source && e.source.id))), true);
+  pop.showPopover();
+  pop2.showPopover(D({ source: pop.firstChild }));
+  pop3.togglePopover(true);
+  pop.togglePopover(D({ force: false }));
+  inv.click();
+  say('popover ' + pop.matches(':popover-open') + ' ' + pop.popover + ' ' + inv.popoverTargetElement.id + ' ' + inv.popoverTargetAction);
+  pop.popover = 'manual';
+  pop.hidePopover();
+  inv.popoverTargetElement = own(pop2);
+  inv.popoverTargetAction = 'show';
+  com.click();
+  say('command ' + mod.open + ' ' + mod.matches(':modal') + ' ' + mod.closedBy + ' ' + com.command + ' ' + com.type + ' ' + com.commandForElement.id);
+  mod.requestClose('r');
+  com.commandForElement = own(pop3);
+  com.command = 'toggle-popover';
+  com.click();
+  say('dialog ' + mod.returnValue + ' ' + mod.open + ' ' + pop3.matches(':popover-open'));
+  say(new CommandEvent('command', D({ command: '--x', source: com })).command + new ToggleEvent('toggle', D({ newState: 'open', source: com })).source.id);
+  const watch = own(new CloseWatcher(D({ signal: new AbortController().signal })));
+  watch.oncancel = P((e) => say('watcher cancel ' + e.cancelable));
+  watch.onclose = P(() => say('watcher close'));
+  watch.requestClose();
+  new CloseWatcher().destroy();
+  top.inert = true;
+  top.inert = false;
   g1.lastChild.remove();
   const table = g.querySelector('table');
   table.insertRow();
@@ -937,6 +981,21 @@ try {
   ssh.replaceSync('@starting-style { p { color: red } }');
   const sb = own(ssh.cssRules[0]);
   say('own starting rule ' + sb.cssRules.length + ' ' + (own(sb.cssRules[0]).parentRule === sb));
+  const scopeSheet = own(new CSSStyleSheet());
+  scopeSheet.replaceSync('@scope (p) to (.x) { b { color: red } }');
+  const scopeRule = own(scopeSheet.cssRules[0]);
+  say('own scope rule ' + scopeRule.start + ' ' + scopeRule.end + ' ' + scopeRule.insertRule('> i { top: 0 }', 1) + ' ' + scopeRule.cssRules.length);
+  own(scopeRule.cssRules[1]).selectorText = ':scope > u';
+  scopeRule.deleteRule(0);
+  say('own scope rule2 ' + scopeRule.cssText + ' ' + CSS.supports('selector(a:has(b))') + CSS.supports('font-format(woff2)'));
+  CSS.registerProperty({ name: '--own-length', syntax: '<length>', inherits: false, initialValue: '2px' });
+  scopeSheet.replaceSync('@property --own-number { syntax: "<number>"; inherits: true; initial-value: 1 }');
+  const propertyRule = own(scopeSheet.cssRules[0]);
+  say('own property rule ' + [propertyRule.name, propertyRule.syntax, propertyRule.inherits, propertyRule.initialValue, propertyRule.cssText].join());
+  scopeSheet.replaceSync('@container own (width > 1px) { b { color: red } }');
+  const containerRule = own(scopeSheet.cssRules[0]);
+  say('own container rule ' + [containerRule.conditionText, containerRule.containerName, containerRule.containerQuery, containerRule.insertRule('i { top: 0 }', 1), containerRule.cssRules.length].join());
+  containerRule.deleteRule(0);
   const csh = own(new CSSStyleSheet());
   csh.replaceSync('@layer l { @counter-style cs { system: cyclic; symbols: a b; suffix: ")" } }');
   const cr = own(own(csh.cssRules[0]).cssRules[0]);
@@ -1003,6 +1062,19 @@ try {
   const srs = own(new StaticRange(D({ startContainer: rg.firstChild, startOffset: 1, endContainer: rg.lastChild, endOffset: 0 })));
   const sre = own(new InputEvent('beforeinput', D({ targetRanges: L(srs) })));
   const idt = own(new DataTransfer());
+  idt.setData('text/plain', 'q');
+  const idi = own(idt.items), idf = own(new File(L('abc'), 'd.txt'));
+  const idv = own(idi.add(idf)), ids = own(idi.add('s', 'a/b'));
+  ids.getAsString(() => 0);
+  say('transfer items ' + idi.length + ' ' + idv.kind + idv.type + ' ' + idv.getAsFile().size + ' ' + ids.kind + ids.type + ' ' + idt.files.length + ' ' + idt.types.length + ' ' + idt.getData('url'));
+  idi.remove(2);
+  idt.setData('x/y', 'q');
+  idt.clearData('x/y');
+  idt.setDragImage(rg, 0, 0);
+  const dge = own(new DragEvent('drop', D({ dataTransfer: idt, clientX: 3 })));
+  say('drag ' + dge.dataTransfer.items.length + ' ' + dge.clientX + ' ' + rg.draggable);
+  rg.draggable = false;
+  idi.clear();
   idt.setData('text/plain', 'q');
   say('input transfer ' + own(new InputEvent('input', D({ dataTransfer: idt }))).dataTransfer.getData('text/plain'));
   const cme = own(new CompositionEvent('compositionupdate', D({ data: 'ni', bubbles: true })));
@@ -1460,7 +1532,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "window names true 2 true false", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue } } 8 color 8 margin-right important true",
-        "own style rule2 border: 1px solid red; 1px solid red ", "own computed true -webkit-text-fill-color accent-color 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
+        "own style rule2 border: 1px solid red; 1px solid red ", "own computed true -webkit-box-orient -webkit-line-clamp 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own byob 104 105 false", "own byob2 33 1", "own byob3 true 0", "own auto 107 1", "own byte tee ab", "own byte tee2 97",

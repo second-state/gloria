@@ -22,6 +22,8 @@ pub(super) struct Plane {
     pub bounds: Rect,
     /// The result of the hit test in this plane.
     pub found: Option<*const Fragment>,
+    /// The scroll bar or the resize handle that `find_parts` found in this plane.
+    pub parts: Option<super::build::parts::Parts>,
 }
 
 /// The order in which the planes paint: from the back to the front. Two planes that cross each other are not cut:

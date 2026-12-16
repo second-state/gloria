@@ -3,7 +3,7 @@
 use super::block::Flow;
 use super::float::{FloatCtx, FloatRun};
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, Slice, TextFrag};
-use super::linebreak::{cluster_start, is_wide, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR};
+use super::linebreak::{cluster_start, is_wide, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR, TAB};
 use super::tree::{BoxKind, LayoutBox};
 use super::{AbsPending, Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
@@ -81,7 +81,8 @@ enum Unit<'a> {
     /// if a line ends after the word.
     Word { text: String, width: f32, run: usize, break_before: bool, level: u8, src: (u32, u32), shy: bool },
     /// White space. `collapsible` space goes away at the two ends of a line. `solid`: the space is one preserved
-    /// space of `break-spaces`; it takes room on its line, and a line can break after it.
+    /// space of `break-spaces`; it takes room on its line, and a line can break after it. A preserved tab is a
+    /// space unit with the text `TAB`: the line that it is on gives it its width (`tab_width`).
     Space { text: String, width: f32, run: usize, collapsible: bool, solid: bool, level: u8, src: (u32, u32) },
     /// A forced line break. A `br` element with `clear` moves the next line below the floats. The second part
     /// is the place of the break in the document: the run of the text or of the `br` element, and the byte
@@ -132,8 +133,20 @@ struct Collector<'a, 'c> {
 /// reads if the layout pass is above its limit.
 const TEXT_PART: usize = 64 * 1024;
 
-/// The text that shows at the end of a line that ends after a soft hyphen.
-const HYPHEN: &str = "-";
+/// The width of a tab at the distance `at` from the start edge of the block container: it ends at a tab stop, and
+/// it is not narrower than one half of the width of a `0` (CSS Text 3, section 4.2).
+fn tab_width(cx: &mut LayoutCx, style: &ComputedStyle, at: f32) -> f32 {
+    let size = match style.inherited.text.tab_size {
+        TabSize::Number(n) => n * cx.measure(style, " "),
+        TabSize::Px(v) => v,
+    };
+    if size <= 0.0 {
+        return 0.0;
+    }
+    let least = (cx.measure(style, "0") - style.letter_spacing) / 2.0;
+    let stop = ((at + least) / size).ceil() * size;
+    if stop > at { stop - at } else { size }
+}
 
 fn space_mode(style: &ComputedStyle) -> SpaceMode {
     use WhiteSpaceCollapse as C;
@@ -295,6 +308,10 @@ impl<'a> Collector<'a, '_> {
                 match seg.kind {
                     SegKind::Word => self.push(Unit::Raw { text: seg.text, run, break_before: seg.break_before, src, first: seg.first }),
                     SegKind::Space => {
+                        let mut seg = seg;
+                        if style.text_transform.full_width && seg.text != TAB {
+                            seg.text = seg.text.replace(' ', "\u{3000}");
+                        }
                         let width = self.cx.measure(style, &seg.text);
                         self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse, solid: mode.break_spaces, level: 0, src });
                     }
@@ -553,6 +570,7 @@ fn resolve_paragraph<'a>(
     drop(classes);
     drop(brackets);
     let levels = resolved.levels;
+    let first_unit = out.len();
     for (u, start) in paragraph.drain(..).zip(starts) {
         match u {
             Unit::Word { text, width, run, break_before, src, shy, .. } => {
@@ -582,7 +600,18 @@ fn resolve_paragraph<'a>(
                 }
             }
             Unit::Space { text, width, run, collapsible, solid, src, .. } => {
-                let level = levels.get(start).copied().unwrap_or(resolved.level);
+                let mut level = levels.get(start).copied().unwrap_or(resolved.level);
+                if text == TAB {
+                    // Rule L1: a tab and the spaces before it have the level of the paragraph.
+                    level = resolved.level;
+                    for unit in out[first_unit..].iter_mut().rev() {
+                        match unit {
+                            Unit::Space { level, .. } => *level = resolved.level,
+                            Unit::Open(_) | Unit::Close(_) => {}
+                            _ => break,
+                        }
+                    }
+                }
                 out.push(Unit::Space { text, width, run, collapsible, solid, level, src });
             }
             Unit::Atomic { b, frag, dims, break_before, abs, .. } => {
@@ -666,7 +695,8 @@ struct Leaf<'a> {
 
 enum LeafKind<'a> {
     /// A word or a space: the unit has the text.
-    Text { unit: usize, run: usize, space: bool, pair: Option<usize> },
+    /// `spread`: the space of the justification is after each character.
+    Text { unit: usize, run: usize, space: bool, pair: Option<usize>, spread: bool },
     /// Empty space in a ruby base or in an annotation.
     Gap,
     Atom { b: &'a LayoutBox, frag: Fragment, dims: Dims, abs: (usize, usize), v: AtomV },
@@ -691,15 +721,17 @@ struct Content<'c, 'a> {
     runs: &'c [Run],
     boxes: &'c [IBox<'a>],
     pairs: &'c [Pair<'a>],
+    /// The indent of the first line of the paragraph, and the indent of the other lines.
+    indents: (f32, f32),
 }
 
 /// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. It breaks
 /// the lines as the loop of `layout_inline` does: change the two together. `None`: more than `BALANCE_LINES`
 /// lines, a float, a part without a break opportunity that is wider than the line, or an inline box whose end is
 /// after `full`, the end of the line box.
-fn count_lines(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32, full: f32) -> Option<usize> {
-    let Content { units, runs, boxes, pairs } = *content;
-    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indent);
+fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> Option<usize> {
+    let Content { units, runs, boxes, pairs, indents } = *content;
+    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indents.0);
     let mut last_break: Option<usize> = None;
     let (mut has_content, mut after_solid) = (false, false);
     let mut shy_before: Option<usize> = None;
@@ -731,6 +763,13 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32, fu
                 }
                 edge
             }
+            Unit::Space { text, run, solid: true, .. } if text == TAB => {
+                if after_solid && has_content {
+                    last_break = Some(place());
+                }
+                (has_content, after_solid, shy_before) = (true, true, None);
+                tab_width(cx, &runs[*run].style, w)
+            }
             Unit::Space { width, solid: true, .. } => {
                 if after_solid && has_content {
                     last_break = Some(place());
@@ -738,9 +777,15 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32, fu
                 (has_content, after_solid, shy_before) = (true, true, None);
                 *width
             }
-            Unit::Space { width, collapsible, .. } => {
+            Unit::Space { text, run, width, collapsible, .. } => {
                 (after_solid, shy_before) = (false, None);
-                if has_content || !*collapsible { *width } else { 0.0 }
+                if text == TAB {
+                    tab_width(cx, &runs[*run].style, w)
+                } else if has_content || !*collapsible {
+                    *width
+                } else {
+                    0.0
+                }
             }
             Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) => {
                 let (width, break_before, shy) = match unit {
@@ -752,7 +797,7 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32, fu
                     _ => unreachable!(),
                 };
                 let hyphen_fits = match shy_before {
-                    Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, HYPHEN) <= avail + 0.01,
+                    Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, runs[run].style.inherited.text.hyphenate_character.text()) <= avail + 0.01,
                     _ => true,
                 };
                 if break_before && has_content && hyphen_fits {
@@ -772,7 +817,7 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32, fu
                 if lines > BALANCE_LINES {
                     break None;
                 }
-                (start, j, w, last_break) = (at, at, 0.0, None);
+                (start, j, w, last_break) = (at, at, indents.1, None);
                 (has_content, after_solid, shy_before) = (false, false, None);
             }
             _ => {
@@ -790,15 +835,15 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32, fu
 
 /// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
 /// of lines that it has in the width `avail`. `None`: the paragraph has the lines of `auto`.
-fn balanced_width(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32) -> Option<f32> {
-    let lines = count_lines(cx, content, indent, avail, avail).filter(|n| *n > 1)?;
+fn balanced_width(cx: &mut LayoutCx, content: &Content, avail: f32) -> Option<f32> {
+    let lines = count_lines(cx, content, avail, avail).filter(|n| *n > 1)?;
     let (mut low, mut high) = (0.0, avail);
     for _ in 0..BALANCE_TRIES {
         if high - low <= 0.5 || super::meter::over() {
             break;
         }
         let middle = (low + high) / 2.0;
-        match count_lines(cx, content, indent, middle, avail) {
+        match count_lines(cx, content, middle, avail) {
             Some(n) if n == lines => high = middle,
             _ => low = middle,
         }
@@ -875,6 +920,8 @@ pub fn layout_inline<'a>(
     // The largest width of the lines of the paragraph, and true if the next line starts a paragraph.
     let mut limit = f32::INFINITY;
     let mut new_para = true;
+    // True if a forced line break is before the line in work.
+    let mut after_forced = false;
     // For the max-content width: the floats next to the line in work.
     let mut beside = FloatRun::default();
 
@@ -889,12 +936,14 @@ pub fn layout_inline<'a>(
             (l - origin.x, r - origin.x)
         };
         let (mut left, mut right) = band(floats, y);
-        let indent = if first_line && !annotation { style.text_indent.resolve(cb.width) } else { 0.0 };
+        // The lines that `text-indent` names. `hanging` puts the indent on all other lines.
+        let indent_of = |named: bool| if named != style.text_indent.hanging && !annotation { style.text_indent.length.resolve(cb.width) } else { 0.0 };
+        let indent = indent_of(first_line || (after_forced && style.text_indent.each_line));
         if balance && !annotation && std::mem::take(&mut new_para) {
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
-            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs };
-            let width = if alone { balanced_width(cx, &content, indent, right - left) } else { None };
+            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)) };
+            let width = if alone { balanced_width(cx, &content, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
         }
         let mut w = indent;
@@ -911,6 +960,8 @@ pub fn layout_inline<'a>(
         let mut after_solid = false;
         // The ruby pair around the unit: the line has the width of the pair already.
         let mut in_pair: Option<usize> = None;
+        // The tab that has its width.
+        let mut tab_at: Option<usize> = None;
         let mut j = i;
         while j < units.len() {
             let avail = if annotation { f32::INFINITY } else { (right - left).min(limit) };
@@ -964,6 +1015,22 @@ pub fn layout_inline<'a>(
                 Unit::Gap { width, .. } => w += *width,
                 Unit::Open(k) => w += boxes[*k].start_edge(),
                 Unit::Close(k) => w += boxes[*k].end_edge(),
+                Unit::Space { text, run, .. } if text == TAB && tab_at != Some(j) => {
+                    // The position of the tab in the block container gives its width. Then the tab is a space.
+                    let before = if !width.is_finite() {
+                        0.0
+                    } else if para_levels.get(para).is_some_and(|l| l % 2 == 1) {
+                        width - right
+                    } else {
+                        left
+                    };
+                    let tab = tab_width(cx, &runs[*run].style, before + w);
+                    if let Unit::Space { width, .. } = &mut units[j] {
+                        *width = tab;
+                    }
+                    tab_at = Some(j);
+                    continue;
+                }
                 Unit::Space { width: sw, solid: true, .. } => {
                     // A space of `break-spaces` does not hang at the end of a line: it must fit. The line can
                     // end after each such space, but not between a word and the first space after it.
@@ -1011,7 +1078,7 @@ pub fn layout_inline<'a>(
                     };
                     // The hyphen of a soft hyphen must fit on the line, if the line has another place to end.
                     let hyphen_fits = match shy_before {
-                        Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, HYPHEN) <= avail + 0.01,
+                        Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, runs[run].style.inherited.text.hyphenate_character.text()) <= avail + 0.01,
                         _ => true,
                     };
                     shy_before = shy;
@@ -1121,6 +1188,7 @@ pub fn layout_inline<'a>(
             },
         );
         i = end;
+        after_forced = forced;
         if forced {
             para += 1;
             new_para = true;
@@ -1362,8 +1430,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             match u {
                 Unit::Open(_) | Unit::Close(_) | Unit::Abs(_) | Unit::Float(_) | Unit::Done => {}
                 Unit::Word { text, width, run, shy, .. } if *shy => {
-                    text.push_str(HYPHEN);
-                    *width += cx.measure(&runs[*run].style, HYPHEN);
+                    let style = &runs[*run].style;
+                    let hyphen = style.inherited.text.hyphenate_character.text();
+                    text.push_str(hyphen);
+                    *width += cx.measure(style, hyphen);
                     *shy = false;
                     break;
                 }
@@ -1577,16 +1647,41 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     // Pass 2: the widths, for the alignment.
     let mut content_width = 0.0f32;
     let mut hang_width = 0.0f32;
+    // The alignment of the last line, and of a line before a forced line break, is `text-align-last`.
+    let align = match style.inherited.text.text_align_last {
+        _ if !is_last && !forced => style.text_align,
+        TextAlignLast::Auto if style.text_align == TextAlign::Justify => TextAlign::Start,
+        TextAlignLast::Auto => style.text_align,
+        TextAlignLast::Start => TextAlign::Start,
+        TextAlignLast::End => TextAlign::End,
+        TextAlignLast::Left => TextAlign::Left,
+        TextAlignLast::Right => TextAlign::Right,
+        TextAlignLast::Center => TextAlign::Center,
+        TextAlignLast::Justify => TextAlign::Justify,
+    };
+    // `text-align: justify` gives each opportunity of the line the same space. An opportunity is after a space, and
+    // after a character that `stretches` accepts. The content before a tab keeps its width.
+    let text_justify = style.inherited.text.text_justify;
+    let stretches = |text: &str| match text_justify {
+        TextJustify::Auto => text.chars().all(is_wide),
+        TextJustify::InterCharacter => true,
+        TextJustify::None | TextJustify::InterWord => false,
+    };
     let mut spaces = 0usize;
+    let mut stretch_from = start;
     {
         let mut seen = false;
         let mut depth = 0usize;
         for (idx, u) in units[start..end].iter().enumerate() {
             let idx = start + idx;
             match u {
-                Unit::Word { width, .. } => {
+                Unit::Word { width, text, .. } => {
                     content_width += width;
                     seen = true;
+                    if align == TextAlign::Justify && depth == 0 && stretches(text) {
+                        // No space is after the last character of the line.
+                        spaces += text.chars().count().saturating_sub(usize::from(last_content == Some(idx)));
+                    }
                 }
                 Unit::Atomic { frag: Some(frag), dims, .. } => {
                     content_width += frag.rect.width + dims.margin.horizontal();
@@ -1601,8 +1696,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     } else if !*collapsible || inside {
                         content_width += width;
                         // The justification does not change a ruby pair.
-                        if inside && depth == 0 {
-                            spaces += text.len();
+                        if text == TAB {
+                            (spaces, stretch_from) = (0, idx + 1);
+                        } else if inside && depth == 0 {
+                            spaces += text.chars().count();
                         }
                     }
                 }
@@ -1630,14 +1727,14 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     // Content that is too long for the line is at the start of the line, and it overflows at the end (CSS
     // Text 3, section 6.1): to the left in a paragraph from right to left.
     let over = if rtl && container_width.is_finite() { (avail - content_width).min(0.0) } else { 0.0 };
-    let offset = over + match style.text_align {
+    let offset = over + match align {
         TextAlign::Right => free,
         TextAlign::Left => 0.0,
         TextAlign::Start => start_offset,
         TextAlign::End => free - start_offset,
         TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
         TextAlign::Justify => {
-            if !is_last && !forced && spaces > 0 {
+            if spaces > 0 && text_justify != TextJustify::None {
                 justify = free / spaces as f32;
                 0.0
             } else {
@@ -1700,10 +1797,12 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     for idx in start..end {
         let node = stack.last().copied();
         match &mut units[idx] {
-            Unit::Word { width, run, level, .. } => {
+            Unit::Word { text, width, run, level, .. } => {
                 seen = true;
                 prev_level = *level;
-                let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: false, pair: in_pair }, width: *width, level: *level, node };
+                let spread = justify != 0.0 && idx >= stretch_from && in_pair.is_none() && stretches(text);
+                let stretched = if spread { justify * text.chars().count().saturating_sub(usize::from(last_content == Some(idx))) as f32 } else { 0.0 };
+                let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: false, pair: in_pair, spread }, width: *width + stretched, level: *level, node };
                 add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
             }
             Unit::Space { text, width, run, collapsible, level, .. } => {
@@ -1714,10 +1813,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         hang_left -= w;
                         w
                     } else {
-                        *width + if inside && in_pair.is_none() { justify * text.len() as f32 } else { 0.0 }
+                        *width + if inside && in_pair.is_none() && idx >= stretch_from { justify * text.chars().count() as f32 } else { 0.0 }
                     };
                     prev_level = *level;
-                    let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: true, pair: in_pair }, width: w, level: *level, node };
+                    let spread = justify != 0.0 && idx >= stretch_from && in_pair.is_none() && text_justify == TextJustify::InterCharacter;
+                    let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: true, pair: in_pair, spread }, width: w, level: *level, node };
                     add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
                     if !*collapsible {
                         seen = true;
@@ -1834,6 +1934,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         flow: Option<TextFlow>,
         /// The outermost ruby pair around the text.
         pair: Option<usize>,
+        /// The space of the justification after each space, and after each character.
+        justify: (f32, f32),
     }
     // The form of a text with the style of a run.
     let flow_of = |run: usize, text: &str| -> Option<TextFlow> {
@@ -1854,7 +1956,6 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let run = &runs[p.run];
         let shift = frames.last().map_or(0.0, |f| f.shift);
         let rtl = p.level % 2 == 1;
-        let justify = if p.pair.is_some() { 0.0 } else { justify };
         let top = shift + run.metrics.ascent;
         let make = |cx: &mut LayoutCx, text: String, x: f32, width: f32, src: (u32, u32), flow: TextFlow| {
             let marks = match &run.mark {
@@ -1862,7 +1963,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     // The marks are outside of the annotations of the pair.
                     let own = Extent { top, bottom: run.metrics.descent - shift };
                     let extent = p.pair.and_then(|k| extents.get(&k)).copied().unwrap_or(own);
-                    mark.fragments(cx, &run.style, &text, width, justify, rtl, extent, top)
+                    mark.fragments(cx, &run.style, &text, width, p.justify, rtl, extent, top)
                 }
                 None => Vec::new(),
             };
@@ -1874,7 +1975,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     node: run.node,
                     font: run.font,
                     ascent: run.metrics.ascent,
-                    justify: if p.hang { 0.0 } else { justify },
+                    justify: p.justify.0,
+                    spread: p.justify.1,
                     rtl,
                     flow,
                     src,
@@ -2031,13 +2133,20 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 flush(&mut pending, &mut frames, &mut line_children, cx);
                 x += leaf.width;
             }
-            LeafKind::Text { unit, run, pair, .. } => {
+            LeafKind::Text { unit, run, pair, spread, .. } => {
                 let (Unit::Word { text, src, .. } | Unit::Space { text, src, .. }) = &units[*unit] else { unreachable!() };
                 let src = *src;
                 let flow = flow_of(*run, text);
                 let hang = apart && *unit >= hang_from;
+                let justify = match (*spread, hang || pair.is_some() || *unit < stretch_from) {
+                    (_, true) => (0.0, 0.0),
+                    (true, _) => (0.0, justify),
+                    (false, _) => (justify, 0.0),
+                };
+                // The host draws a fragment with its own widths, and it does not know the width of a tab.
+                let tab = text == TAB;
                 match &mut pending {
-                    Some(p) if p.run == *run && p.level == leaf.level && p.hang == hang && flow.is_some() && p.flow == flow => {
+                    Some(p) if p.run == *run && p.level == leaf.level && p.hang == hang && flow.is_some() && p.flow == flow && p.justify == justify && !tab && p.text != TAB => {
                         // In a run from right to left, the visual order is the reverse of the logical order.
                         if leaf.level % 2 == 1 {
                             p.text.insert_str(0, text);
@@ -2049,7 +2158,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     }
                     _ => {
                         flush(&mut pending, &mut frames, &mut line_children, cx);
-                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src, hang, flow, pair: *pair });
+                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src, hang, flow, pair: *pair, justify });
                     }
                 }
                 x += leaf.width;
@@ -2096,7 +2205,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
             LeafKind::Mark { run, at } => {
                 flush(&mut pending, &mut frames, &mut line_children, cx);
-                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at), hang: false, flow: flow_of(*run, ""), pair: None });
+                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at), hang: false, flow: flow_of(*run, ""), pair: None, justify: (0.0, 0.0) });
                 flush(&mut pending, &mut frames, &mut line_children, cx);
             }
             LeafKind::Empty => {}
@@ -2118,39 +2227,80 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     {
         // The content of the line is wider than the line: an ellipsis replaces the end of the content. The end
         // is at the left in a paragraph from right to left.
-        const ELLIPSIS: &str = "\u{2026}";
-        let width = cx.measure(style, ELLIPSIS);
-        let mut first = true;
-        let limit = if rtl { left + width } else { right - width };
-        if let Some(end) = cut_line(cx, &mut line_children, limit, rtl, &mut first) {
-            let dots = Fragment::new(
-                Rect::new(if rtl { end - width } else { end }, baseline - strut.ascent, width, strut.ascent + strut.descent),
-                FragKind::Text(Box::new(TextFrag {
-                    text: ELLIPSIS.to_string(),
-                    style: b.style.clone(),
-                    node: None,
-                    font: cx.font(style),
-                    ascent: strut.ascent,
-                    justify: 0.0,
-                    rtl: false,
-                    flow: crate::writing::text_flow(style, '\u{2026}'),
-                    src: (0, 0),
-                })),
-                Vec::new(),
-            );
-            // The children of a line are in visual order.
-            if rtl {
-                line_children.insert(0, dots);
-            } else {
-                line_children.push(dots);
-            }
-        }
+        ellipsize(cx, &b.style, &mut line_children, (left, right), baseline, rtl);
     }
 
     let line_width = if container_width.is_finite() { container_width } else { content_width };
     let fragment =
         Fragment::new(Rect::new(0.0, y, line_width, line_height), FragKind::Line, line_children);
     Some(Line { fragment, baseline, content_width })
+}
+
+/// Puts an ellipsis after the content of a line that ends a clamped block container, and returns the baseline of the
+/// line. `style` is the style of the block container of the line.
+pub(super) fn put_ellipsis(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, line: &mut Fragment) -> f32 {
+    // The text gives the baseline. The boxes of a line without text do not need an exact one.
+    let mut found = None;
+    let mut work: Vec<(&Fragment, f32)> = line.children.iter().rev().map(|c| (c, 0.0)).collect();
+    while let Some((f, y)) = work.pop() {
+        match &f.kind {
+            FragKind::Text(t) => {
+                found = Some(y + f.rect.y + t.ascent);
+                break;
+            }
+            FragKind::Box(b) if b.inline => work.extend(f.children.iter().rev().map(|c| (c, y + f.rect.y))),
+            _ => {}
+        }
+    }
+    let m = cx.metrics(style);
+    let baseline = found.unwrap_or((line.rect.height - m.ascent - m.descent) / 2.0 + m.ascent);
+    let rtl = style.direction == Direction::Rtl;
+    let width = cx.measure(style, ELLIPSIS);
+    // Content that is not at the start of the line moves, if the ellipsis needs the room.
+    let (start, end) = line.children.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), c| (a.min(c.rect.x), b.max(c.rect.right())));
+    let full = line.rect.width;
+    let (room, need) = if rtl { (full - end, width - start) } else { (start, end + width - full) };
+    if start.is_finite() && need > 0.0 && room > 0.0 {
+        let shift = need.min(room) * if rtl { 1.0 } else { -1.0 };
+        line.children.iter_mut().for_each(|c| c.rect.x += shift);
+    }
+    ellipsize(cx, style, &mut line.children, (0.0, full), baseline, rtl);
+    baseline
+}
+
+const ELLIPSIS: &str = "\u{2026}";
+
+/// Puts an ellipsis at the end of the content of a line between the two edges. Content that has no room goes away.
+fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, children: &mut Vec<Fragment>, (left, right): (f32, f32), baseline: f32, rtl: bool) {
+    let width = cx.measure(style, ELLIPSIS);
+    let m = cx.metrics(style);
+    let mut first = true;
+    let limit = if rtl { left + width } else { right - width };
+    let end = cut_line(cx, children, limit, rtl, &mut first)
+        .or_else(|| children.iter().map(|c| if rtl { c.rect.x } else { c.rect.right() }).reduce(|a, b| if rtl { a.min(b) } else { a.max(b) }))
+        .unwrap_or(if rtl { right } else { left });
+    let dots = Fragment::new(
+        Rect::new(if rtl { end - width } else { end }, baseline - m.ascent, width, m.ascent + m.descent),
+        FragKind::Text(Box::new(TextFrag {
+            text: ELLIPSIS.to_string(),
+            style: style.clone(),
+            node: None,
+            font: cx.font(style),
+            ascent: m.ascent,
+            justify: 0.0,
+            spread: 0.0,
+            rtl: false,
+            flow: crate::writing::text_flow(style, '\u{2026}'),
+            src: (0, 0),
+        })),
+        Vec::new(),
+    );
+    // The children of a line are in visual order.
+    if rtl {
+        children.insert(0, dots);
+    } else {
+        children.push(dots);
+    }
 }
 
 /// Removes the content of a line beyond `limit` (`text-overflow: ellipsis`): the content at the right of the

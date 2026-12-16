@@ -324,7 +324,7 @@ impl Core {
         while let Some((n, mut map, mut space)) = open.pop() {
             steps += 1;
             let Some(s) = dom.style(n) else { continue };
-            if s.position == Position::Fixed {
+            if s.position == Position::Fixed || dom.state(n).intersects(crate::dom::ElementState::TOP_LAYER) {
                 continue;
             }
             let rect = dom.layout_rect(n);

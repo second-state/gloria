@@ -9,6 +9,7 @@ use crate::geom::Rect;
 use crate::navigate::PageEvent;
 use crate::page::Page;
 use crate::style::Visibility;
+use std::collections::HashSet;
 
 /// The value of the `tabindex` attribute, if the rules for parsing integers give a number in the range of `i32`.
 fn tab_index(dom: &Dom, n: NodeId) -> Option<i32> {
@@ -30,7 +31,7 @@ pub(crate) fn has_default_summary(dom: &Dom, n: NodeId) -> bool {
 /// True if the element can get the focus: it has a box, it is not disabled, and it is a link with `href`,
 /// a form control, the `summary` of a `details`, or an element with `tabindex`.
 pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
-    if !dom.is_element(n) || dom.layout_rect(n).is_none() || forms::is_disabled(dom, n) {
+    if !dom.is_element(n) || dom.layout_rect(n).is_none() || forms::is_disabled(dom, n) || crate::toplayer::is_inert(dom, n) {
         return false;
     }
     if dom.style(n).is_some_and(|s| s.visibility != Visibility::Visible) {
@@ -50,6 +51,7 @@ pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
 /// The elements that the Tab key visits, in order: first the elements with a positive `tabindex` in the order of
 /// the numbers, then the other focusable elements in tree order. An element with a negative `tabindex` is not in
 /// the list. Of the radio buttons of one group, only the checked one is in the list, or the first one.
+/// The elements of a popover that a button opened come after that button.
 pub fn sequential_focus_order(dom: &Dom) -> Vec<NodeId> {
     let mut positive: Vec<(i32, NodeId)> = Vec::new();
     let mut rest = Vec::new();
@@ -69,6 +71,17 @@ pub fn sequential_focus_order(dom: &Dom) -> Vec<NodeId> {
             Some(i) if i > 0 => positive.push((i, n)),
             _ => rest.push(n),
         }
+    }
+    for (popover, source) in dom.document_data().top.sources() {
+        let below: HashSet<NodeId> = dom.flat_descendants(popover).into_iter().collect();
+        let inside = |n: &NodeId| *n == popover || below.contains(n);
+        if inside(&source) || !rest.contains(&source) {
+            continue;
+        }
+        let (moved, mut others): (Vec<NodeId>, Vec<NodeId>) = rest.into_iter().partition(inside);
+        let at = others.iter().position(|n| *n == source).map_or(others.len(), |i| i + 1);
+        others.splice(at..at, moved);
+        rest = others;
     }
     // The sort is stable: elements with the same number stay in tree order.
     positive.sort_by_key(|(i, _)| *i);
@@ -160,7 +173,7 @@ impl Page {
             self.dom.set_state(old, ElementState::FOCUS_VISIBLE, false);
         }
         if self.input.popup.as_ref().is_some_and(|p| Some(p.select) != now) {
-            self.input.popup = None;
+            self.close_popup();
         }
         self.input.drag = None;
         self.input.column = None;

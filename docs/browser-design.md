@@ -382,20 +382,20 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 
 ### Parsing
 
-- A media query reads the width, the height, the aspect ratio, the resolution, the orientation, and
-  `prefers-reduced-motion`; other features have a fixed answer. A length can be a math function (`calc()`,
-  `min()`, `max()`, `clamp()`). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
+- A media query reads the width, the height, the aspect ratio, the resolution, the orientation,
+  `prefers-reduced-motion`, `prefers-color-scheme`, and `prefers-contrast`; other features have a fixed answer. A
+  length and a number can be a math function ("The math functions"). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
   nested parentheses are read (Media Queries 4, section 3).
 - A `MediaQueryList` gives `change` (`MediaQueryListEvent`) when its answer is not the answer of the last frame
   (CSSOM View, section 4.2; `Page::media_events`, `hooks.mediaUpdate` in `js/dom.js`). The step runs only after a
-  change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`, or
-  `Page::set_touch_points`. It is after the scroll events and before the animation frame callbacks, in the order in
-  which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away. The
-  color scheme is always `light`: the host has no setting for it. The tests are
-  `crates/gloria/tests/media_query_list.rs`.
+  change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`,
+  `Page::set_color_scheme`, `Page::set_contrast`, or `Page::set_touch_points`. It is after the scroll events and before the animation frame callbacks, in the order in
+  which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away.
+  The tests are `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
-  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), and `@starting-style` (the section
+  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), `@property` (the section
+  "Registered custom properties"), `@container` (the section "Container queries"), and `@starting-style` (the section
   "Transitions and animations"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
@@ -417,7 +417,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 The order, from low to high:
 
 1. user-agent declarations
-2. author declarations (in order of the cascade layer, then of specificity, then of source order)
+2. author declarations (in order of the cascade layer, then of specificity, then of the scoping proximity, then of
+   source order)
 3. the `style` attribute
 4. author `!important` declarations, then the `style` attribute `!important`
 5. user-agent `!important` declarations
@@ -468,6 +469,39 @@ There is no user style sheet.
 - **Limits.** Two `style` elements with the same text in one shadow tree have one sheet: their anonymous layers are
   one layer. `CSS.supports('at-rule(@layer)')` is false: `at-rule()` is not implemented.
 
+### Scoped rules
+
+`@scope` is done (CSS Cascade 6, section 2.5; tests: `crates/gloria/tests/css_scope.rs`, with the values of Chrome).
+
+- **The parser.** `sheet::Scope` has the selectors of the start, the selectors of the limits (`to (...)`), and the
+  `@scope` rule around it. Each style rule has its innermost scope. `select::parse_scoped_selectors` parses the
+  selectors in an `@scope` rule, the limits, and the start in another `@scope` rule: `:scope` and `&` are the scoping
+  root, and a selector can start with a combinator. A selector without `:scope` and without `&` gets the part
+  `:where(:scope) ` at its front, so it does not match the root itself. A prelude with a selector that is not valid
+  or that has a pseudo-element makes the rule not valid. The declarations directly in the block are a rule for the
+  root without specificity.
+- **The scoping roots.** An element has a list of roots for each scope: itself and its ancestors that match the start,
+  without the roots below which it or an ancestor of it is a limit. `cascade::ScopeRoots` makes the list of an
+  element from the list of its parent, and it keeps the lists for the pass. Thus the work for an element is the
+  number of its roots, also for `@scope` rules in `@scope` rules. An element has at most 64 roots for one rule
+  (`MAX_SCOPE_ROOTS`): the nearest ones. The cascade examines the roots only for a rule whose index key fits the
+  element, so a page without `@scope` does nothing.
+- **The proximity.** The rule applies with the nearest root with which its selector matches. The number of steps to this
+  root is in the cascade key between the specificity and the order: the nearest root wins, and each scoped rule wins
+  over a rule without a scope with the same specificity.
+- **A scope without a start.** The root is the parent element of the `style` or `link` element, the host for an element
+  at the top of a shadow tree, and the root element or the host for an adopted sheet. The list of the sheets of a rule
+  set has this node (`cascade::Sheets`), so a move of the element makes a new rule set.
+- **Shadow trees.** The host can be a root, with `:host` in the start or without a start. For `::slotted()` the
+  element of the scope is the slot, and for `::part()` it is the host.
+- **Changes.** `Features::add_scope` records the names of the start and of the limits with the reach of a subtree.
+- **The CSSOM.** `CSSScopeRule` has `start`, `end`, and the members of `CSSGroupingRule`. The declarations directly in
+  the block are a `CSSRule` in `cssRules`: `CSSNestedDeclarations` is not defined.
+- **Limits.** `@scope` in a style rule is not valid, because the engine has no nested style rules.
+
+In `querySelector`, `querySelectorAll`, `matches`, and `closest`, `:scope` is the element of the call
+(`Matcher::set_scope`).
+
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
 sheet changes or a media query has a new answer (`RuleSet::set_device`). Each selector is in a list of the rule set: the list of the
 id, of the first class, of the element name, or of the first attribute of its rightmost compound selector. A
@@ -483,7 +517,7 @@ For each element the cascade:
 
 1. collects the matching rules of the rule set, in cascade order;
 2. sorts the declarations;
-3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
+3. computes the custom properties (`css::custom`: inherited from the parent, then the declared ones, with `var()` substitution and cycle detection; the section "Registered custom properties" has the rules for a registered one);
 4. starts from the inherited properties of the parent and the initial values of the others;
 5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here, and `revert` and
    `revert-layer` roll back first (the section "Cascade layers"). `font-size` is applied first, because `em`
@@ -600,6 +634,7 @@ roots of the new pass:
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
 | The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
 | An effect changes an inherited property | The descendants of the element |
+| The layout gives a container another size | The elements that read the size ("Container queries") |
 
 The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
 `:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
@@ -613,7 +648,7 @@ the effects of an element only when the element has no box or is not in the docu
 
 **Layout or not.** `ComputedStyle::same_layout` compares the old and the new style. The styles have the same layout
 if they are different only in: `color`, the border colors, the radii, the background properties, `opacity`,
-`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, `text-decoration-line`, `text-decoration-color`,
+`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, the text decorations,
 `clip-path`, the transform properties, `object-position`, `cursor`, `pointer-events`, and the transition and
 animation properties. Each other property counts as a layout property. If all new styles of a pass have the same
 layout, the fragment tree stays. `tree::patch_styles` gives each fragment of an element its new style, and makes
@@ -633,15 +668,42 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 
 ### Computed values
 
-- A length is absolute (`px`) after the cascade. `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`, `Q`
-  are resolved. `ex` is 0.5 em and `ch` is 0.5 em: the cascade does not ask the Text interface.
-- A value that can hold a percentage is `LengthPercentage { px, percent }`. `calc()` with lengths and percentages reduces to this pair.
+- A length is absolute (`px`) after the cascade. `math::UNITS` has the table of the units. `ex` and `ch` are 0.5 em,
+  `cap` is 0.7 em, and `ic` is 1 em; `rex`, `rch`, `rcap`, and `ric` are the same parts of the font size of the root
+  element. The units of a container are in the section "Container queries". `lh` is the line height of the element, and `rlh` is the one of the root element; for `line-height: normal`
+  they are 1.2 times the font size. The cascade does not ask the Text interface. In `font-size` and `line-height`,
+  `em` and `lh` read the parent.
+- A value that can hold a percentage is `LP { px, percent, lo, hi }`. `calc()` with lengths and percentages reduces to
+  this value ("The math functions").
 - `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows. This is also the
   rule for a color expression with `currentColor` in it (see "Colors").
 - `line-height` keeps a number as a number, so that it inherits as a factor.
 - `display` is changed for floats, for absolutely positioned boxes, for flex items, and for the root element (CSS 2.2 section 9.7).
   A child of an element with `display: contents` reads the `display` of the box above that element: in a flex
   or grid container it is a flex item or a grid item.
+
+### The math functions
+
+`css::math` has the functions of CSS Values 4, section 10: `calc()`, `min()`, `max()`, `clamp()` (also with `none`),
+`round()` with the four strategies, `mod()`, `rem()`, `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()`,
+`atan2()`, `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`, `abs()`, `sign()`, and the constants `e`, `pi`, `infinity`,
+`-infinity`, and `NaN`. The tests are `crates/gloria/tests/css_math.rs`.
+
+- **The type.** The parser makes a tree and checks its type: the exponents of the length, the angle, the time, and the
+  percentage. Thus `calc(100vw / 1px)` is a number, and `calc(1px * 1px)` does not parse. Each property that takes a
+  number, an integer, a length, a percentage, an angle, or a time takes a math function of that type.
+- **The range.** The result of a function goes into the range of the property: `width: calc(-5px)` is 0px, and
+  `z-index: calc(1.5)` is 2. NaN is zero. An infinite length is 33554432px, as in Chrome.
+- **Percentages.** The layout knows the base of a percentage, so the computed value must be a function of the base.
+  `LP` holds `px + percent * base` with one lower and one upper limit (`min()`, `max()`, `clamp()` of one percentage and
+  lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). A function that `LP` cannot
+  hold does not parse, and `CSS.supports` is false for it: `abs(10% - 5px)`, `calc(round(down, 100%, 7px) + 5px)`.
+  There are two approximations: `min()` and `max()` of two percentages that also have lengths compare only the lengths,
+  and a sum of two percentages loses the limits.
+- **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
+  `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
+- A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
+- **Not implemented.** `progress()`, `random()`, `sibling-index()`, and the typed arithmetic of two percentages.
 
 ### Colors
 
@@ -650,14 +712,14 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 | Form | State |
 |---|---|
 | Names, hex numbers, `transparent`, `currentColor` | done |
-| The system colors of CSS Color 4 and the old names of CSS 2 | done, with fixed values of a light color scheme |
+| The system colors of CSS Color 4 and the old names of CSS 2 | done, with one value for a light and one for a dark color scheme |
 | `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
 | `lab()`, `lch()`, `oklab()`, `oklch()` | done |
 | `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
-| `none` as a component; `calc()`, `min()`, `max()`, `clamp()` in a component | done |
+| `none` as a component; the math functions in a component | done |
 | `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
 | The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
-| `light-dark()` | the first color: the engine has only the light color scheme |
+| `light-dark()` | done; only with two colors, not with two images |
 | `color-mix()` with more than two colors, `display-p3-linear`, `color-contrast()`, `contrast-color()`, `device-cmyk()`, `@color-profile` | do not parse |
 
 - The conversions follow the sample code of CSS Color 4 (`conversions.js`). The matrices in `css/color.rs` are copies
@@ -670,6 +732,8 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   parse. An expression with `currentColor` stays as a tree (`color::Node`), and each use calculates it with the color of
   the element. Thus the value follows a change of `color`, and it inherits as an expression. For the `color` property,
   `currentColor` is the inherited color, and the cascade calculates the expression.
+- `light-dark()` and a system color are nodes of the specified value only. `CssColor::in_scheme` replaces them in the
+  cascade with the color for the used color scheme of the element (see "The color scheme").
 - A component expression of a relative color is a list of steps in postfix order, not a tree: a long `calc()` makes no
   deep recursion. One component has at most 256 steps. The nesting of color functions has the limit of each
   declaration value (`css::MAX_NESTING`).
@@ -693,6 +757,28 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   expression; `fill: color-mix(in srgb, currentColor, red)` does not parse. A canvas takes all forms, and it
   serializes `fillStyle` as an sRGB color.
 
+### The color scheme
+
+CSS Color Adjustment 1. The tests are `crates/gloria/tests/color_scheme.rs`; their values are the ones of Chrome.
+
+- The host states the preference of the user with `Page::set_color_scheme`. The start value is `Light`. The answer of
+  `prefers-color-scheme` is this value (`css::sheet::Device`).
+- `color-scheme` is inherited. `ColorSchemes::is_dark` gives the used color scheme of an element: the preference of the
+  user if the list has it, else the one scheme that the list has. `normal` is the list of the first
+  `<meta name=color-scheme>` element of the document, or `light` without one. Thus a page that does not know the dark
+  color scheme is light for each user. The computed value keeps `light`, `dark`, and `only`; it drops other names.
+- `ComputedStyle::inherited.dark` is the used color scheme. The cascade calculates it before the other properties
+  (step 3 of `apply_declarations`), because `light-dark()` and the system colors need it. It is a property of paint.
+- The text of the root element is white in the dark scheme: the initial value of `color` is `CanvasText`. An element
+  with another color scheme than its parent keeps the color that it inherits, as in Chrome.
+- The style sheet of the engine gives the controls and the links their colors with `light-dark()`. The page paints
+  the track of a slider and of a gauge, the list of a `select`, the validation message, and the thumbs of the scroll
+  bars in the color scheme of their element. Code that paints a control with a color of its own reads `inherited.dark`.
+- The canvas has the color scheme of the root element: white, or `#121212` (`paint::build::canvas_color`).
+- The document of a frame prefers the used color scheme of its `iframe` element (`frames::prefs_of`). Its canvas is
+  transparent if the two color schemes are the same, else it is opaque.
+- `prefers-contrast` is only an answer for a style sheet (`Page::set_contrast`): the page changes no color.
+
 ### Properties
 
 Round 1 (this round):
@@ -701,7 +787,10 @@ Round 1 (this round):
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
-`font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
+`font-weight`, `font-style`, `font-stretch` (also with the name `font-width`), the six `font-variant-*` properties, `font-kerning`, `font-feature-settings`,
+`font-variation-settings`, `font-optical-sizing`, `font-size-adjust`, the three `font-synthesis-*` properties, `line-height`, `text-align`, `text-align-last`, `text-justify`, `text-decoration-line`, `text-decoration-style`,
+`text-decoration-color`, `text-decoration-thickness`, `text-decoration-skip-ink`, `text-underline-offset`, `text-transform`, `tab-size`, `hyphenate-character`,
+`line-clamp`, `-webkit-line-clamp`, `-webkit-box-orient`,
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
@@ -713,7 +802,7 @@ Round 1 (this round):
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `scroll-behavior`, `overscroll-behavior`, `scroll-snap-type`, `scroll-snap-align`,
 `scroll-snap-stop`, `scroll-padding`, `scroll-margin` (section 6, "Scroll snapping and smooth scrolling"), `contain`, `content-visibility`,
-`contain-intrinsic-width`, `contain-intrinsic-height`, `will-change`, `overflow-clip-margin` (section 6, "Containment"), `zoom` ("Zoom" below), `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`contain-intrinsic-width`, `contain-intrinsic-height`, `will-change`, `overflow-clip-margin` (section 6, "Containment"), `zoom` ("Zoom" below), `-webkit-text-fill-color`, `accent-color`, `caret-color`, `appearance`, `resize`, `field-sizing`, `scrollbar-width`, `scrollbar-color`, `scrollbar-gutter`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -757,7 +846,7 @@ hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
-`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
+`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
 `outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`.
@@ -785,8 +874,8 @@ the block does not stay. A write that changes nothing does not write the attribu
 
 - **The text of a value** keeps the units and the names of the author, in one form (`css::serialize`): lower-case
   keywords, `0px` for `0`, `rgb(255, 0, 0)` for `#f00`, one space between the components, and double quotes. The
-  parser of the longhands gives the text of each component (`properties::parse_with_sources`). `calc()` stays as it
-  is: the engine does not simplify it. The text of a custom property does not change.
+  parser of the longhands gives the text of each component (`properties::parse_with_sources`). A math function
+  gives its simplified calculation (`math::text`). The text of a custom property does not change.
 - **`var()`.** A shorthand with `var()` has no longhand values. The longhands read as an empty string, the
   shorthand reads as its text, and `cssText` writes the shorthand one time, before the longhands that override it.
   The state of the block is its text, so `removeProperty` of one longhand of such a shorthand has no effect.
@@ -836,8 +925,10 @@ has the code.
 
 - **The cascade.** `Cx::compute` takes the zoom out of the style of the parent (`ComputedStyle::without_zoom`), computes
   the style with the lengths of the style sheet, and multiplies each length by the zoom (`apply_zoom`). Thus `em`, `rem`,
-  the viewport units, `inherit`, and the keywords have the correct factor. `ComputedStyle::used_zoom` is the product of the
-  zooms, from 0.0001 to 10000. A page without `zoom` does one comparison for each style.
+  `lh`, the viewport units, the container units, `inherit`, and the keywords have the correct factor.
+  `ComputedStyle::used_zoom` is the product of the zooms, from 0.0001 to 10000. A page without `zoom` does one comparison
+  for each style. The computed value of a registered custom property has no zoom. The box records its text decoration
+  after the zoom (`ComputedStyle::decorate`), so a descendant with another zoom keeps the thickness of the line.
 - **The list of the lengths** is in `scale_lengths`. A new property with a length must be in it.
 - **The layout and the paint** read lengths that have the zoom. Only a natural size of an image, of a `canvas`, and of
   a form control, and a length in a gradient get the factor there. A drawing of an inline `svg` element gets the zoom as
@@ -855,17 +946,104 @@ The tests are `crates/gloria/tests/zoom.rs`.
 `css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
-`supports` is false for them. The list now: `display: -webkit-box`,
-`hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
-a gradient in `list-style-image`, the style of a line in
-`text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
+`supports` is false for them. The list now: `hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
+a gradient in `list-style-image`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
 regions).
 `text-combine-upright: digits` does not parse.
+For the font properties, the answer depends on the host (section 6, "Font properties").
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: `@container`, `::first-line`.
+`css::sheet::supports_condition` evaluates a condition (CSS Conditional 3, section 6). A function that the engine does
+not know is false, so `not foo(x)` is true; a text that is not a condition is false.
+
+- `selector(S)` is true if `S` is one complex selector and each part of it has an effect (`select::has_effect`). It is
+  false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and `:indeterminate`, which
+  match no element, for `&`, and for an alternative of `:is()` that is not valid.
+- `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
+- `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
+
+Later rounds: `::first-line`.
+
+### Container queries
+
+`css/container.rs` has the container queries of CSS Conditional 5: `container-type` (`normal`, `inline-size`, `size`),
+`container-name`, `container`, `@container` with size features and `style()`, and the units `cqw`, `cqh`, `cqi`, `cqb`,
+`cqmin`, and `cqmax`. The tests are `crates/gloria/tests/container_queries.rs`; the expected values come from Chrome.
+
+- **The condition.** The size features are `width`, `height`, `inline-size`, `block-size`, `aspect-ratio`, and
+  `orientation`, with `min-`, `max-`, and the range syntax. A length can be a math function; `em` is the font size of
+  the container. `style(--x: 1)` compares the tokens of the two values, or the computed values of a registered property;
+  `style(--x)` and a range (`style(--x > 5)`) are there too. An unknown part makes the query false, also with `not`.
+- **The container.** It is the nearest ancestor in the flat tree that has the name and each axis that the query reads.
+  An element is not its own container, but it is the container of its pseudo-elements. A box of a table, an inline box,
+  and an element without a box are no containers for a size query. Each element with a style is one for `style()`.
+  `Cx::levels` has the containers around the element in work, and each level keeps the answers of its queries.
+- **The units.** A unit reads the nearest container that has its axis. `cqi` and `cqb` follow the writing mode of the
+  element. Without a container, the base is the small viewport.
+- **The loop.** A query needs the layout, and the layout needs the styles. `Core::update_pass` computes the styles with
+  the sizes of the last layout (`Containers::sizes`; a size that is not known makes the query false), and then the
+  layout. `Containers::update` reads the new sizes from the fragment tree, in steps of 1/64 px. Only the elements that
+  read a size that changed (`Containers::readers`) get new styles, and layout runs again only if a new style can change
+  it (`ComputedStyle::same_layout`).
+- **The end of the loop.** Size containment keeps the content of a container from its size, so each pass makes at least
+  one more nested level final. An update has at most 16 passes after the first one (`MAX_PASSES`). The next update
+  continues with containers that nest deeper: until then, their content has the styles for the sizes of the pass before.
+  Thus one update costs at most 17 layouts of the document, and no work is exponential in the depth. A document without
+  a reader of a size has one pass, and one without a container does no work for the containers.
+- **Transitions.** The passes of one update are one style change event. `Animator::begin_update` keeps the style before
+  the update of each element that gets a style more than one time: a transition starts from that style, and a transition
+  or an animation that only a pass in the middle wanted gives no event.
+- **Containment.** `container-type` has no code of its own in the layout: `ComputedStyle::containment` gives the bits for
+  size containment and for style containment (section 6, "Containment").
+- **The zoom.** A query and a container unit read the size of the content without the `zoom` of the container, and `em` in
+  a query is the font size without it. The length of a container unit then gets the zoom of its element.
+- **The formatting context.** A container has an independent formatting context: it contains its floats, and the
+  margins of its content do not collapse through it. It does not break between columns. As in Chrome, it has no layout
+  containment: it is not the containing block of its `absolute` and `fixed` boxes (the standard removed this).
+- **The CSSOM.** `CSSContainerRule` has `containerName`, `containerQuery`, and `conditionText`; for a list of conditions
+  the first two are empty. A `@keyframes` rule and an `@property` rule in `@container` have effect without the condition.
+
+Not implemented: `scroll-state()` and `container-type: scroll-state` (the query is false, and the value does not parse);
+`style()` with a property that is not a custom property (false, as in Chrome); `CSSContainerRule.conditions`.
+
+### Registered custom properties
+
+`css/registered.rs` has CSS Properties and Values API Level 1: the `@property` rule and `CSS.registerProperty`. The tests
+are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
+
+- **The registry.** The rule set of the document has the registrations (`cascade::RuleSet`, `registered::Registry`): the
+  `@property` rules whose media queries match, then the registrations of the scripts. The last one for a name wins, and a
+  later cascade layer wins. An `@property` rule in the sheet of a shadow tree registers nothing, as in Chrome. A
+  registration of a script stays while the document lives. A document without a registration does no work for this.
+- **The syntax.** All data types of the standard, `|`, `+`, `#`, identifiers, and `*`. A rule or a call with a syntax that
+  is not valid, with an initial value that is not valid for the syntax, or with an initial value that depends on an
+  element (`em`, `rem`, `lh`, a container unit, `var()`) registers nothing.
+- **The computed value.** `ComputedStyle::custom` keeps the computed value as text: a length is in pixels, a math function
+  has its result, and a color has its serialization. `var()` puts this text into a declaration. A value that is not valid
+  for the syntax is `unset`. A property with `inherits: false` has its initial value in each element without a
+  declaration (`Registry::reset_own`). A length in an initial value follows the size of the viewport.
+- **The units of the font.** A value with `em` needs the font size of the element, and the font size can need a custom
+  property. `Cx::font_units` first calculates the font size without the registered properties that have such a unit, then
+  the line height, and then these properties. If the font size reads one of them, the two are in a cycle: the
+  declaration of the font size and the value of the property are not valid.
+- **Transitions and animations.** `Animator::restyle` calculates the custom properties first (`compile_custom`,
+  `compose_custom`). If an effect changes one, the cascade makes the style of the element again with the new values
+  (the argument `again`), so a declaration with `var()` follows the animation, also in another custom property and in a
+  keyframe. The base style of the element stays without the effects: a transition of `width` goes to the width without
+  the transition of `--x`. `tick` asks for a new style of an element whose custom properties changed
+  (`dom::request_restyle`), because descendants can inherit them. A property without a registration changes at the middle of an animation, and
+  it has no transition. `transition-property: all` does not name the custom properties, as in Chrome.
+- **The values between two values.** Numbers, lengths, percentages, angles, times, resolutions, integers, colors (in
+  sRGB), transform functions, and lists with the same number of items. Other values change at the middle, and they have a
+  transition only with `allow-discrete`. Two transform lists with different functions become matrices.
+- **The limits.** A sheet has at most 4096 `@property` rules, and the scripts of a document register at most 4096
+  properties (a `RangeError` above this). The registrations of the scripts count in the Blob budget.
+
+Not implemented: the absolute URL in the computed value of `<url>` and `<image>` (`var()` makes the URL absolute where the
+declaration uses it); the lengths in a computed `<image>` keep their units, as in Chrome; `iterationComposite:
+'accumulate'` for a custom property; `composite: 'accumulate'` for a transform list is `add`.
 
 ### Counter styles
 
@@ -956,7 +1134,7 @@ is a transition or an animation.
 `steps()`, `step-start`, `step-end`, or `linear()` with stops (CSS Easing 2; at most 4096 stops). The properties with values that the
 engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
-`letter-spacing`, `word-spacing`, `text-indent`, the gaps, `column-count` (an integer), `column-width`, the width
+`letter-spacing`, `word-spacing`, `text-indent`, `text-decoration-thickness`, `text-underline-offset`, the gaps, `column-count` (an integer), `column-width`, the width
 and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
 `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `perspective`, `perspective-origin`,
 `object-position`, `border-spacing`, `filter`, `backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
@@ -1014,7 +1192,7 @@ value changes at the middle of the transition, after the timing function. Such a
 each other one: it has the four events, an `Animation` object (`CSSTransition`), and the faster reverse. The
 `Animator` holds its two values as the two styles that have them (`animate::Value::Discrete`), and it compares
 them with `Prop::same`. With `transition-property: all`, `restyle` compares each longhand only if the style has
-`allow-discrete` or the element has a transition that runs. A custom property has no transition.
+`allow-discrete` or the element has a transition that runs.
 
 `display` is the exception (CSS Display 4, section 2.9): between `none` and another value, the box shows while
 the progress is between 0 and 1. Thus an element that changes to `display: none` with a transition of `display`
@@ -1203,12 +1381,12 @@ Animations 2 and CSS Transitions 2.
 
 Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and the group effects (they are not
 defined); effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
-(`pseudoElement` keeps its value, and the effect has its timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
+(`pseudoElement` keeps its value, and the effect has its timing but shows nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
 API is not in the global scope of a worker.
 
-Not implemented: `overlay`; the special steps of `content-visibility` (it changes as the other discrete properties); a transition of a custom property;
+Not implemented: `overlay`; the special steps of `content-visibility` (it changes as the other discrete properties);
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
 interpolation of gradients, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
@@ -1362,13 +1540,12 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   - The content language is the nearest `lang` attribute in the flat tree. It is Chinese or Japanese if the value
     starts with `zh` or `ja`. The box tree reads it only for a text with a character that depends on it.
 - `hyphens: manual` (and `auto`): U+00AD is a break opportunity (class BA). It is never drawn. If a line ends after
-  it, the word shows U+002D at its end, and the hyphen must fit on the line if the line has another place to end.
+  it, the word shows the text of `hyphenate-character` at its end (`auto` is U+002D), and the hyphen must fit on the line if the line has another place to end.
   The min-content width has the hyphen. `hyphens: none`: U+00AD is not an opportunity.
 - `overflow-wrap: anywhere` and `break-word` permit a break between two typographic character units when a word is
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
-- Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
-  `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
+- Not done: `white-space-trim`, `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
 - A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
   each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
   `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line and hang.
@@ -1376,6 +1553,33 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   than the box breaks between two clusters. A line of a text control is a byte range of the value, so the
   caret, the selection, and the hit test read the same lines. The place after the last character of a line
   that ends at an opportunity is the start of the next line: the End key stops before that character.
+
+**Tabs, alignment, and the indent.**
+
+- A preserved tab is a unit and a text fragment of its own (`linebreak::TAB`). The line that it is on gives it its
+  width (`inline::tab_width`): it ends at the next tab stop. The stops start at the start edge of the content of the
+  block container, and their distance is `tab-size`: a length, or a number of spaces with their `letter-spacing` and
+  `word-spacing`. A tab that would be narrower than one half of a `0` goes to the stop after that. No text item
+  has a tab. A tab has the level of its paragraph (UAX 9, rule L1).
+- `text-align-last` aligns the last line and each line before a forced line break.
+- `text-justify`: `auto` gives space to the spaces and to each ideograph, kana, and hangul character, `inter-word`
+  only to the spaces, and `inter-character` to each character. The space after a character is `TextFrag::spread`,
+  and the display list has it in `letter_spacing`. The content before a tab keeps its width.
+- `text-indent` has `hanging` (the indent is on all other lines) and `each-line` (also after a forced line break).
+- `text-transform` has `full-width` and `full-size-kana` (`layout/kana.rs`).
+- Not done: the tab stops of a text control (a tab has the width that the font gives it), `hanging-punctuation`,
+  `text-box-trim`, and `text-align: justify-all`. They do not parse.
+
+**`line-clamp`** (`layout/clamp.rs`; CSS Overflow 4, section 5). `display: -webkit-box` with
+`-webkit-box-orient: vertical` and a `-webkit-line-clamp` is a block container that makes a formatting context (the
+cascade gives it `flow-root`, as Chrome does). The standard `line-clamp` does the same for each block container.
+After the layout of the content, `clamp::apply` finds the line with the number, also in the blocks that share the
+formatting context. If content with a height is after the line, the boxes end after the line, and the line gets an
+ellipsis (`inline::put_ellipsis`). The margins after the line go away, and a float does not make the box higher.
+The lines after the clamp stay for `-webkit-line-clamp`: they overflow the box, and `overflow: hidden` hides them.
+`line-clamp` removes them. Without a clamp, `-webkit-box` is a flex container with one axis.
+A line in a float, a flex container, a table, or another formatting context does not count.
+`line-clamp` with a string or with `no-ellipsis` does not parse. The tests are `crates/gloria/tests/text_props.rs`.
   A text control does not read `white-space`: its lines wrap always, and a soft hyphen shows no hyphen.
   The tests are in `crates/gloria/tests/interaction_edit.rs`.
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
@@ -1409,7 +1613,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   order. An inline box gets one fragment for each sequence of its leaves that are next to each other in visual order.
   The start edge (margin, border, padding) of a box is on the fragment with its first content in logical order, and
   the end edge on the fragment with its last. The start edge of a box with `direction: rtl` is its right edge.
-- `text-align: start` and `end`, the last line of `justify`, and `text-indent` follow the direction of the paragraph.
+- `text-align: start` and `end`, `text-align-last: auto` with `justify`, and `text-indent` follow the direction of the paragraph.
 - A text fragment and a text item have one level. `rtl` is true for an odd level: the text is in logical order, and the
   host draws it from right to left (section 7, "The display list").
 - A text control lays out its value with the same algorithm (`input::text::visual_runs`), and its alignment
@@ -1758,7 +1962,7 @@ The limits:
 - `Selection.modify` with `left` and `right` moves along the line in a vertical line, and with `line` it moves
   to the next line of the block.
 - A wheel event keeps its axes: a vertical wheel does not scroll a `vertical-rl` document on the horizontal axis.
-- The flow-relative values of `float`, `clear`, `caption-side`, and `resize` are not done. `text-align` has
+- The flow-relative values of `float`, `clear`, and `caption-side` are not done. `text-align` has
   `start` and `end`; `left` is the top end of a vertical line, and the bottom end for `sideways-lr`.
 - `glyph-orientation-vertical` is not done.
 
@@ -1838,7 +2042,7 @@ The limits:
   line does not break between the bases that it spans.
 - `writing-mode` of a `ruby` or `rb` element has no effect. An `rt` element with another writing mode is an
   orthogonal flow.
-- `text-underline-position: from-font` and `text-decoration-skip-ink` are not done.
+- `text-underline-position: from-font` is not done.
 - A string of `text-emphasis-style` draws its first typographic character unit only.
 
 The tests are `crates/gloria/tests/ruby.rs`, the pages `tests/pages/ruby-*.html` and `emphasis.html`, the cases
@@ -1994,7 +2198,7 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
   `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. A box with
   `position: fixed` gets no special case.
-- The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
+- The display list has the scroll bars (`Builder::bars` in `paint/build/parts.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
   and `clip` have no bar. The viewport has the bars of `auto`, or of the `overflow` of the root element (of `body` if
@@ -2004,7 +2208,24 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
   the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
   host that draws its own.
-- The bars do not take pointer events: a drag of the thumb is not implemented.
+- `scrollbar-color` gives the colors of the thumb and of the track. The track then shows also for `overflow: auto`. The
+  bars take no space, so `scrollbar-gutter` has no effect on the layout.
+- The user drags the thumb, and a press on the track scrolls by 0.875 of the scrollport, as in Chrome
+  (`input/parts.rs`). The margins of a bar are a part of it. The press gives `pointerdown` and `mousedown` to the
+  element, and no `click`. It moves no focus and no selection, and a listener that cancels `mousedown` does not stop
+  it. A finger does not hit a bar: it scrolls the content. A press that stays on the track does not repeat.
+  The two scrolls are scrolls of the user: they move the offset at once, also with `scroll-behavior: smooth`. While the
+  user holds the thumb, the container does not snap and `scrollend` waits (`Page::holds_scroll`). A press on the track
+  is a scroll with a direction for scroll snapping.
+- A scroll container with `resize` has a handle of 15 by 15 pixels in the corner at the bottom side and at the end
+  side (`Builder::parts`). A `textarea` has `resize: both`, and an `input` has no handle. A drag with the mouse or with a
+  finger writes `width` and `height` into the `style` attribute, as Chrome does. The border box does not get smaller than
+  the handle. The limits of the style (`min-width` and the others) apply in the layout and not to the new value.
+- `paint::build::parts::find_parts` finds a part with the hit test of the paint order, so a transform, a clip, and a box
+  above the part apply. During a drag, the document that has the part gets the pointer events, also when the
+  pointer is over another frame (`Page::part_frame`). A new part that the user drags is a variant of `Part` and of
+  `PartDrag`.
+- The tests are `crates/gloria/tests/ui_props.rs`.
 
 ### Scroll snapping and smooth scrolling
 
@@ -2022,7 +2243,7 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   position in its direction, and `scroll-snap-stop: always` stops only such a scroll. `proximity` snaps if the
   position is nearer than a third of the snapport (the value of Chrome). An area that is larger than the snapport
   has each offset at which it fills the snapport as a snap position. An area must show on the other axis after the snap.
-- **The user.** A container with snap positions follows the wheel and the finger. 150 ms after the last scroll it
+- **The user.** A container with snap positions follows the wheel, the finger, and the thumb of its scroll bar. 150 ms after the last scroll it
   goes to a snap position with a smooth scroll (`scroll::REST`). `scrollend` waits for the end.
 - **A change of the layout** keeps the areas of each container (`Core::snap_again`): the offset follows the area. A
   container that did not scroll goes to its nearest snap position.
@@ -2159,6 +2380,30 @@ place of the attributes of the `img` (`srcset::dimension_source`).
 `image-rendering` is an inherited property. `pixelated` and `crisp-edges` give `Sampling::Nearest` in the `Image`
 item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
 list marker images, and to the images of `content`.
+
+### Font properties
+
+A `FontQuery` has the families, the weight, and the style. The other font properties are in the group
+`inherited.font` (`style/font.rs`). If one of them does not have its initial value, `font::font_of` gives the host a
+`FontSettings` (`TextHost::font_with`): the width, the OpenType features, the axes, the optical size, and the synthesis.
+A page that does not use them makes no settings, and a host that does not implement `font_with` ignores them.
+
+- `font-kerning` and the `font-variant-*` properties become features. `font-feature-settings` is last in the list, so
+  it has priority.
+- `TextHost::font_abilities` says which parts the host reads. `CSS.supports` is false for a property whose part the host
+  does not read (`properties::FONT_ABILITIES`). The abilities are those of the last page that the thread made.
+- `font-stretch` selects a face of the page (`@font-face` with `font-stretch`) before the style and the weight
+  (`font::rank`), so it has an effect also if the host does not read the width of its own fonts.
+- `font-size-adjust` is in the page: the x-height of `TextHost::metrics` gives a factor for the size. `PageText` gives
+  such text a font id of its own (from 2^31), and `PageText::finish` writes the font and the size of the host into
+  the display list. The computed `font-size` stays. `from-font` has no effect on the first font.
+- `font-synthesis` is not a longhand of `font`. The other properties are: `font` gives them their initial values.
+- The font of a 2D context of a canvas uses only the families, the weight, and the style.
+
+The reference backend reads the width, the features, and the synthesis. cosmic-text has no interface for the axes, and
+it makes no bold glyphs. The backend makes small capitals with 0.7 of the size for a font without `smcp` or `c2sc`.
+The tests are `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/tests/render.rs`, and the page
+`crates/gloria-ref/pages/text.html`.
 
 ### Web fonts
 
@@ -2431,19 +2676,23 @@ The tests are `crates/gloria/tests/masks.rs`, `tests/shapes.rs`, and `a_mask_mul
 Change 1). The results are the ones of Chrome.
 
 - **One function.** `ComputedStyle::containment` gives the kinds of containment of a box from `contain` and
-  `content-visibility`, for the kind of the box: an inline box, a row, and a ruby box have only style containment, and a
-  table and a cell have no size containment. The layout and the paint read only this function. A new property that
-  contains a box (`container-type`, for example) adds its bits there.
+  `content-visibility`, and from `container-type`, for the kind of the box: an inline box, a row, and a ruby box have
+  only style containment, and a table and a cell have no size containment. The layout and the paint read only this
+  function. A new property that contains a box adds its bits there.
 - **Size.** `ComputedStyle::contained_size` gives the width and the height in place of the content, in the space of the
   style. The layout reads it through `LayoutCx::contained`, in `compute_intrinsic` (the widths), `auto_height`, and
   `content_height` (the heights), so each layout mode has it. The content gets its layout as usual. `aspect-ratio` does
   not grow with the content. A replaced element has no natural size and no natural ratio; a `canvas` keeps the ratio
-  of its attributes. The rows and the columns of a text control are not content.
+  of its attributes. The rows and the columns of a text control are not content. A grid keeps its fixed tracks and its
+  gaps, and a multi-column container keeps the width of its columns: such a box has a copy without content
+  (`LayoutBox::empty`), and the size of the copy is the size in place of the content. An explicit
+  `contain-intrinsic-size` wins over the copy.
 - **Layout.** The box makes a BFC and a stacking context, it contains its `absolute` and `fixed` boxes, it has no
   baseline, and its content is not in the scrollable overflow of the boxes around it.
 - **Paint.** The same, but the box keeps its baseline, and it clips its content at the padding box.
-- **Style.** A counter that the content changes is a new counter in the element, and the level of the quotation marks
-  is after the element as before it (`Counters::floor`).
+- **Style.** The content shows the value of a counter from outside until it changes the counter. The change makes a new
+  counter in the element that starts at 0. After the element, the counters and the level of the quotation marks are as
+  before it (`Counters::enter_children`, `leave_children`).
 - **`content-visibility: hidden`** adds each kind of containment, and the box tree gives the content no boxes. Thus the
   layout and the paint do no work for the content. A script gets no rectangle for it (Chrome gives the rectangle of a
   layout that it makes for this), `focus()` does nothing for it, and `innerText` is empty.
@@ -3097,6 +3346,26 @@ text. The tests are `crates/gloria/tests/text_clip.rs`, and `a_text_clip_has_the
 decoration lines, the shadows, the emphasis marks, and the caret use `color`. A `webkit`-cased name of a style object
 (`webkitTextFillColor`) is the name with `-webkit-`.
 
+### Text decorations
+
+`ComputedStyle::decorations` has one `Decoration` for each box with a decoration around the text (at most 8): the
+lines, the style, the color, the thickness, the offset, and the font size of that box. Thus the line of a box has one
+place and one thickness across its children. `paint/decoration.rs` makes the items:
+
+- The thickness is a whole number of pixels: `auto` and `from-font` are one tenth of the font size. A percentage is a
+  part of the font size.
+- The underline starts one half of its thickness below the baseline, or at `text-underline-offset`. The overline ends
+  at the top of the text. The middle of the line through the text is one third of the ascent above the baseline.
+- The underline and the overline are below the text in the paint order, and the line through the text is above it.
+- `solid`, `double`, `dotted`, and `dashed` are `Line` items (`double` is two of them). `wavy` is a `Rect` item in a
+  `PushClipPolygon` with the shape of the wave. A wave with more than 4096 steps is a straight line.
+- `text-decoration-skip-ink`: the underline has gaps where a glyph crosses it. The page reads the glyphs from
+  `TextHost::outline`, so a host without outlines gets a line without gaps. `auto` has no gaps below text with
+  ideographs, kana, or hangul. `Core::ink` keeps the gaps of 1024 texts. Upright text and an overline have no gaps.
+- The shape of a wave is not in the clip of `background-clip: text`.
+
+The sizes are the ones of Chrome. The tests are in `crates/gloria/tests/text_props.rs`.
+
 ### Border images
 
 `border-image` has no display item of its own. `paint/border_image.rs` calculates the pieces: a part of the image and
@@ -3158,7 +3427,10 @@ Chrome, and `crates/gloria-ref/pages/transforms.html`.
   below 1 pixel is 1 pixel.
 - **The geometry.** `paint::build::Map` maps a box to the page for `getBoundingClientRect`, `Page::boxes`, and the
   popups; new code that follows the transforms of the ancestors uses it. The scrollable overflow has the bounds of the
-  planes (`fragment::planes`).
+  planes (`fragment::planes`). A box of the top layer is a child of the viewport: the space and the transforms of its
+  parent do not apply to it.
+- **The hit test and the parts.** Each plane has its own result of the hit test and of the search for a scroll bar or a
+  resize handle (`Plane::found`, `Plane::parts`), and the nearest plane to the viewer wins.
 - **Interpolation.** `rotate3d()` with one axis interpolates the angle; two axes take the short way between the two
   rotations. `perspective()` interpolates the inverse of the distance. Other lists become matrices, whose parts are
   those of CSS Transforms 2, section 13.
@@ -3298,6 +3570,9 @@ The input of the user:
 | Shift with an arrow key, Home, or End | The focus moves. Ctrl or Alt moves by a word. |
 | Ctrl+A or Meta+A, `Page::select_all` | All of the document, or all of the editing host or text control with the focus. |
 
+A press on the selection and a press on a link, an image, or a draggable element start no new selection: a move can
+start a drag ("Drag and drop", below).
+
 A press in a text control, on a label, or on an element with `user-select: none` starts no selection. A press in a
 text control collapses the selection of the document. A drag does not leave the document of the press: the frames
 of a page have their own selections.
@@ -3320,13 +3595,68 @@ document, one time in the `pump` after one or more changes, also for a change by
 
 The clipboard: `Page::copy`, `cut`, and `paste` (and Ctrl+C, Ctrl+X, Ctrl+V) act in the document that gets the keys.
 Each dispatches a `ClipboardEvent` (`copy`, `cut`, `paste`) at the element with the focus or at the body, with a
-`DataTransfer` (`js/editing.js`). The data has `text/plain` and `text/html`. If no listener cancels a `copy` event,
+`DataTransfer` (`js/transfer.js`). The data has `text/plain` and `text/html`. If no listener cancels a `copy` event,
 the text and the HTML of the selection go to the clipboard; if a listener cancels it, the data that the listener
 put into the `DataTransfer` goes to the clipboard. The `DataTransfer` of a `paste` event is read-only. After the
 dispatch the object gives no data. A script cannot start one of these events with data of the clipboard: the
-events come only from the functions of `Page` that the host calls for the user. `DataTransfer.files` and `items` are not defined. One object holds at most 16 MiB of text.
+events come only from the functions of `Page` that the host calls for the user.
+One object holds at most 16 Mi characters of text and 1024 items (a file of the clipboard is not implemented: `paste` gives text and HTML).
 The HTML of a selection is the serialization of its nodes with the inline elements around its start; it has no
 `script` element.
+
+### Drag and drop
+
+`crates/gloria/src/input/drag.rs`, `js/drag.rs`, and `js/transfer.js` (HTML Standard, section 6.11); tests:
+`crates/gloria/tests/drag.rs`. One operation runs at a time. Its state and its data are in Rust (`drag::Operation`): the
+data is text and bytes, and each event gets a new `DataTransfer` object in the realm of its document.
+
+**The start.** A press of the primary button can start a drag, and a move by a distance starts it:
+
+| The press is on | Distance | `dragstart` goes to | Data |
+|---|---|---|---|
+| The selection of the document | 3px | The text node | `text/html`, `text/plain` |
+| The selection of the text control with the focus, not of a password field | 3px | The control | `text/plain` |
+| An element with `draggable=true` | 3px | The element | None: a listener of `dragstart` gives it |
+| An `img` with a source | 5px | The image | `text/uri-list`, `text/html` |
+| An `a` with a URL | 40px | The link | `text/uri-list`, `text/plain`, `text/html` |
+
+The first row that matches wins, then the nearest element. In an editing host only the selection and an element with
+`draggable=true` are draggable. A listener that cancels `mousedown`, `pointerdown`, or `dragstart` stops the drag. After
+`dragstart` the page dispatches `pointercancel`; the operation gets the events of the mouse until its end, so no
+`mousemove`, `mouseup`, or `click` comes. A release on the selection without a drag collapses the selection.
+
+**The steps.** For each move, and each 350 ms without a move: `drag` at the source; if the pointer is over another
+element, `dragenter` at the new element and `dragleave` at the old one; then `dragover`. A canceled `dragover` takes the
+drop with `dropEffect`, if `effectAllowed` permits it. Without a listener:
+
+| Element | Takes | `inputType` |
+|---|---|---|
+| A text control that the user can change | `text/plain`, or the first URL | `insertFromDrop` |
+| An editing host | `text/html` (cleaned as for a paste), or the text | `insertFromDrop` |
+| A file control | One file, or more with `multiple` | `input` and `change` events |
+
+A selection of a text control or of an editing host moves: the source gets the input events `deleteByDrag` first. The
+Ctrl key or the Alt key (`Page::set_modifiers`) copies. A drop of a selection on itself does nothing.
+
+**The end.** The release of the button gives `drop` (or `dragleave` if the place takes no drop) and then `dragend` with
+the operation that the drop did. The Escape key and `InputEvent::PointerCancel` end the operation without a drop. If the
+document of the source goes away, the operation ends without events at the source.
+
+**The data.** `DataTransfer` has `items`, `files`, `types`, `getData`, `setData`, and `clearData`. A listener of
+`dragstart` writes the data, a listener of `drop` reads it, and the other events are in the protected mode: a script sees
+the kinds and the types. After the dispatch the object has no data. The data of a drag counts in the Blob budget of
+the document of the source; without room, no drag starts.
+
+**Other origins.** A drag that started in the page goes only to documents with the origin of its document, as in Chrome: a
+page cannot get data out of a frame of another origin, or put data into it, with a drag of the user. Such a document gets
+no event. A sandboxed frame has its own origin. A drop from outside of the page goes to the document at its place.
+
+**From outside.** `Page::drag_over`, `drag_leave`, and `drop_content` ([embedding.md](embedding.md), section 4.7). Without
+a listener and without a control that takes the data, nothing occurs: the page does not navigate to a dropped file or URL.
+
+Not implemented: a drag out of the page, an image of the drag (`setDragImage` checks its arguments and does nothing), the
+caret at the place of the drop, the scroll at the edge of a scroll container, a drag with a finger, the file of a dragged
+image, and `webkitGetAsEntry`.
 
 ### The clipboard for scripts
 
@@ -3377,7 +3707,7 @@ An edit is one task with three steps (`js::editing::edit`):
 
 The events are `InputEvent` objects. `getTargetRanges()` of a `beforeinput` event has one `StaticRange`: the range
 that the edit changes (for a deletion at a collapsed selection: the content that goes away). The `input` event
-and the history events have no ranges. The events of a paste (`insertFromPaste`) and of a replacement
+and the history events have no ranges. The events of a paste (`insertFromPaste`), of a drop (`insertFromDrop`), and of a replacement
 (`insertReplacementText`) have `data` null and a `dataTransfer` object with the plain text (`text/plain`) and the
 HTML (`text/html`) of the content (Input Events, section 5.1.3). The object is in the read-only mode. The HTML
 is the HTML of the clipboard before the page removes the elements that run code: it is data for the listener.
@@ -3555,7 +3885,7 @@ The tests are `crates/gloria/tests/composition_events.rs`.
 Not implemented: the commands `insertBrOnReturn`, `enableObjectResizing`, `enableInlineTableEditing`,
 `enableAbsolutePositionEditor`, `contentReadOnly`, `decreaseFontSize`, `increaseFontSize`, and `heading`
 (other browsers removed them or never had them); a value format for the text that the user types next at a
-collapsed selection; the drop of dragged content (and `dataTransfer` of `insertFromDrop`); and spelling. A text control in an editing host edits as a text control.
+collapsed selection; and spelling. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
 
@@ -3712,6 +4042,8 @@ impl Page {
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
     pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
     pub fn set_reduced_motion(&mut self, reduce: bool);          // the answer of `(prefers-reduced-motion: reduce)`
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme);     // the answer of `prefers-color-scheme`; `Light` at the start
+    pub fn set_contrast(&mut self, contrast: Contrast);          // the answer of `prefers-contrast`
     pub fn set_touch_points(&mut self, points: u32);             // the fingers that the touch screen sees; 0 at the start
     pub fn touch_scrolls(&self) -> bool;                         // a finger scrolls now
     pub fn content_size(&self) -> Size;
@@ -3779,7 +4111,13 @@ impl Page {
     pub fn undo(&mut self) -> bool; pub fn redo(&mut self) -> bool;         // false: the history has no edit
     pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
     pub fn validation_message(&self) -> Option<(NodeId, &str)>;
+    pub fn set_picked_files(&mut self, node: NodeId, files: Vec<PickedFile>) -> bool;   // the files of a picker of the host
+    pub fn cancel_picker(&mut self, node: NodeId) -> bool;                              // the user selected no file
     pub fn set_picked_value(&mut self, node: NodeId, value: &str) -> bool;   // the value of a picker of the host
+    // A drag from outside of the page (section 7, "Drag and drop").
+    pub fn drag_over(&mut self, x: f32, y: f32, content: &DragContent) -> DropEffect;
+    pub fn drag_leave(&mut self);
+    pub fn drop_content(&mut self, x: f32, y: f32, content: DragContent) -> DropEffect;
     // Navigation.
     pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
     pub fn can_go_back(&self) -> bool; pub fn can_go_forward(&self) -> bool;
@@ -3820,7 +4158,7 @@ pub enum PageEvent {
     OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },   // the first problem of the control
-    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color
+    PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color, Files { multiple, accept }
 }
 ```
 
@@ -3836,6 +4174,11 @@ pub enum PageEvent {
   for the caret, the selection, and the hit test, and the text scrolls in the control. The layout tree keeps one text child
   in the control only for the baseline. The display list builder does not paint the children of such a control; it puts
   the items of the page into the clip of the padding box.
+- `field-sizing: content` gives a text control the size of its value, or of its placeholder if the value is empty, and at
+  least 1 pixel for the caret. The text child then has the full text (`Control::Content` of `layout/tree.rs`). A drop-down
+  list has the width of its selected option, and a list box has all its rows. The attributes `size`, `cols`, and `rows` have
+  no effect.
+- A form control with `display: block` and `width: auto` has its own width, not the width of its container.
 - The drop-down list of a `select` and the message of the validation are items that the page adds at the end of the
   display list, in viewport coordinates. The host draws nothing of its own for them.
 - `navigate::decode_bytes` is the only function that makes text from the bytes of a document. It has UTF-8, UTF-16, and
@@ -5555,7 +5898,7 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `dropfile X,Y PATH...`, `droptext X,Y TEXT`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
   `--touch` states a touch screen before the load.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
@@ -5614,12 +5957,11 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - For vertical writing modes, the parts that are not done are in section 6, "Vertical writing". For bidirectional
   text, the parts of `direction: rtl` that are not done are in section 6, "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
   and Myanmar text without spaces.
-- For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
-  "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
-  a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
+- For fonts: `font-variant-emoji`, `font-palette`, `font-language-override`, the functions of `font-variant-alternates`, and the
+  metrics of `font-size-adjust` other than `ex-height`. Font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
+  "Web fonts", the descriptors `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
+  a text control (section 6, "Web fonts").
 - A generic `monospace` family does not make the default font size 13px.
-- `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
-- Tab characters in `white-space: pre` are spaces.
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
   grid, and a table do not break between columns; `orphans` and `widows`).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
@@ -5632,8 +5974,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- A drag of the thumb of a scroll bar, and a press on the track. `scrollbar-color`, `scrollbar-gutter`, and the
-  other `::-webkit-scrollbar` pseudo-elements. A positioned box in a scroll container that has no stacking context
+- The other `::-webkit-scrollbar` pseudo-elements, the scroll bars of a `textarea`, `caret-shape`, and `resize` of an `iframe`.
+  `caret-color` and `scrollbar-color` have no transition. A positioned box in a scroll container that has no stacking context
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
@@ -5795,7 +6137,7 @@ Implemented:
   text controls of the page have no target ranges.
 - The network interfaces (`js/net.js`, `js/net.rs`; the tests are `tests/dom_url.rs`, `tests/net_fetch.rs`,
   `tests/net_fetch_rules.rs`, `tests/net_xhr.rs`):
-  - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`,
+  - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileList`, `FileReader`, `TextEncoder`, `TextDecoder`,
     `URL.createObjectURL`.
   - `fetch`, `Request`, `Response`, `Headers`, the body functions (`text`, `json`, `arrayBuffer`, `bytes`, `blob`,
     `formData`), `body` as a `ReadableStream`, a `ReadableStream` as the body of a new `Response`, an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
@@ -5869,7 +6211,9 @@ Implemented:
 - `isTrusted` is true for each event that the page makes, also when a function of the bindings dispatches it: such a
   function uses `S.dispatch`, never `dispatchEvent`. The event of `element.click()` is not trusted. A navigation to a
   fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
-  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A method that dispatches a
+  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
+  of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
+  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. A method that dispatches a
   trusted event checks the interface of `this`, and `initEvent` makes an event not trusted (tests:
   `crates/gloria/tests/input_review.rs`).
 
@@ -6019,9 +6363,9 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText` (only as the class of `CSSContainerRule`), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
@@ -6058,8 +6402,7 @@ Notes on the table:
   `select` element, and of a `legend` the form owner of its parent `fieldset` element. The default value override
   of an `output` element is in the bindings; the reset of a form resets it (`js::internals::queue_form_resets`).
   The tests are `tests/dom_elements.rs`.
-- `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
-  rest of the document are not implemented.
+- The popovers, the dialogs, the commands of the buttons, and `CloseWatcher` are in "The top layer" below.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
   interface gives the seed of `Math.random`, the boundary of a multipart body, the names of `blob:` URLs, the keys
   of `crypto.subtle.generateKey`, and the seed of RSA-OAEP.
@@ -6071,6 +6414,58 @@ Notes on the table:
 - An error that no code of the page handles, and a promise that is rejected without a handler, give
   `PageEvent::ScriptError` and a line in the console log. Both have the URL, the line, and the column
   ("The positions of errors" in section 9).
+
+### The top layer
+
+HTML Standard, sections 4.10.6 (the commands), 4.11.4 (`dialog`), 6.3 (`inert`), 6.10 (the close watchers), and 6.12
+(popovers); CSS Positioned Layout 4, "Top Layer". The state is in Rust (`crates/gloria/src/toplayer.rs`,
+`DocumentData.top`), and the algorithms that call scripts are in `js/popover.js`. The expected logs of the tests are the
+logs of Chrome 159. The tests are `crates/gloria/tests/popover.rs` and `tests/dialog_modal.rs`.
+
+**The list.** Each document has a list of the elements of its top layer: the modal dialogs and the popovers that show
+(`auto`, `hint`, `manual`). A hint popover whose parent is an auto popover is in the list of the auto popovers. An
+element that goes out of the tree leaves the list without events, and the popovers over it leave it too.
+
+**The style.** An element of the top layer has the state `MODAL` or `POPOVER_OPEN` (`ElementState`). The cascade gives
+it `position: absolute` in place of `static` and `relative`, `display: block` in place of `contents`, and the style of
+its `::backdrop`. The default styles are in `css/ua.rs`, as in the standard.
+
+**The boxes.** `tree::build_all` puts the boxes of the top layer into a list of their own (`Boxes::top`): the box of a
+backdrop, then the box of its element. The viewport lays them out after the document, so no ancestor clips them, and
+no transform or opacity of an ancestor applies. Their `order` starts at `TOP_ORDER`: the paint and the hit test put them
+over each `z-index` of the document. A press on a backdrop has the element of the backdrop as its target.
+
+**Inert content.** `toplayer::is_inert` is the one check: the `inert` attribute of an element or of an ancestor in the
+flat tree, and all elements outside of the topmost modal dialog. An inert element is not in the hit test, it cannot
+have the focus, and it loses the focus at the next update of the layout. An element that loses its box loses the focus
+too. A script can still call `click()`.
+
+**The focus.** A popover moves the focus only to an element with `autofocus`. A dialog gives the focus to such an element,
+or to its first element that can have it, or to itself. The focus goes back to the element that had it. The Tab key
+goes from the button of a popover into the popover, and then to the element after the button
+(`input::focus::sequential_focus_order`).
+
+**The close requests.** The Escape key goes to the page as `keydown`, then to a drop-down list, and then to the last group
+of the close watchers (`Page::close_request`). A popover, a dialog that permits it (`closedby`), and an object
+`CloseWatcher` each have a watcher. A new group needs an action of the user, so one press closes all things that a
+script opened without one. `cancel` can be canceled only one time for each action of the user. The host has no other
+close request: a host with a button "back" sends the Escape key.
+
+**The light dismiss.** A press that starts and ends outside of a popover hides it after `mouseup` and before `click`. A
+press on its button does not. A dialog with `closedby=any` closes in the same way, and the press gives no `click`.
+
+**The commands.** `commandfor` and `command` work for `show-popover`, `hide-popover`, `toggle-popover`, `show-modal`,
+`close`, `request-close`, and for a name that starts with `--` (only the event). A button of a form with a command and
+without a `type` does nothing, as in Chrome.
+
+Not implemented: CSS Anchor Positioning (`anchor-name`, `position-anchor`, `anchor()`, `anchor-size()`, `position-area`,
+`position-try-fallbacks`). `CSS.supports` is false for each of them, so a page uses its script. A part of it is worse than
+nothing: a popover is in the top layer and its anchor scrolls with the document, so the place of the popover must follow
+the scroll offset without a layout, and the fallbacks are selected again when the space changes.
+
+Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
+the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
+parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
 
 ### `crypto.subtle`
 
@@ -6287,8 +6682,6 @@ Not implemented:
 
 - The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
-- A file control has no files: `input.files` is `null`, a click does nothing, and the entry of the control is an
-  empty file. The proposal for the interface of the host is below ("The files of a file control: a proposal").
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
@@ -6296,25 +6689,31 @@ Not implemented:
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.
 
-### The files of a file control: a proposal
+### The files of a file control
 
-Not implemented. This is the design that fits the picker request, for a decision of the owner.
+`crates/gloria/src/input/picker.rs`, `dom::ControlFile`, and `S.files` of `js/net.js`; tests:
+`crates/gloria/tests/file_control.rs`. The page has no picker and reads no file: the host does both.
 
-- The request: `PageEvent::PickerRequested` with the new kind `PickerKind::Files { multiple: bool, accept: String }`,
-  after a user activation of the control.
-- The answer: `Page::set_picked_files(node, files: Vec<PickedFile>) -> bool`, with
-  `PickedFile { name: String, mime_type: String, last_modified: f64, bytes: Vec<u8> }`. The host reads the files. The
-  engine gets bytes, and it never gets a path.
-- What a script sees: `input.files` (a `FileList` of `File` objects), `input.value` as `C:\fakepath\name`, and the
-  `input` and `change` events. `name` must be a file name without a directory: the page removes each part before
-  the last `/` or `\`. No interface gives a script a path of the device.
-- Memory: the bytes belong to the budget of the Blob objects of the document (`budget.rs`), so a foreign document
-  holds at most its half. A call above the budget returns false.
-- The entry list gives each file as a file entry; `multipart/form-data` sends the bytes. The other encoding types
-  send the name.
-- The work that this needs: the `FileList` interface, the files in `dom::ElementData` with a `budget::Charge`,
-  the entries of `forms::entry_list`, a reset that clears the files, and an attack test that no member gives a path.
-  The size of this work is the reason why it is not in this round.
+- The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
+  of the document, so `input.click()` opens a picker only in or after an event of the user. The control can be hidden:
+  then `rect` is empty.
+- The answer: `Page::set_picked_files(node, files)`, or `Page::cancel_picker(node)` for the `cancel` event. The files
+  replace the old ones. The `accept` attribute is a hint for the picker: the page does not compare the files with it, as
+  in other browsers.
+- **No path.** The engine gets bytes and a name. The page removes each part of the name before the last `/` or `\`.
+  `input.value` is `C:\fakepath\name`, and `webkitRelativePath` is empty.
+- **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
+  `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
+  makes the only copy: the body of the request. The entry list names the control and the index of the file
+  (`FormFile::selected`).
+- **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
+  document has at most one half. They also count for the heap limit. A selection above a limit changes nothing.
+- A script can set `input.files` to a `FileList` (of another control, or of a `DataTransfer`), and `input.value` to the
+  empty text. These changes give no event.
+- The control shows a button and the name of the file, or the number of the files.
+
+Not implemented: `capture`, `webkitdirectory`, `webkitEntries`, `showPicker()`, `::file-selector-button`, and the event
+`formdata`.
 
 ## 13. Open choices
 

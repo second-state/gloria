@@ -9,6 +9,8 @@ use std::rc::Rc;
 /// A specified value of a longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sv {
+    /// The tags of `font-feature-settings` and `font-variation-settings`.
+    Tags(Vec<([u8; 4], f32)>),
     Kw(String),
     Len(Len),
     Num(f32),
@@ -30,7 +32,7 @@ pub enum Sv {
     /// `overflow-clip-margin`.
     ClipMargin(BgBox, Len),
     /// `will-change`: the names, in the case of the source. An empty list is `auto`.
-    Names(Rc<[Rc<str>]>),
+    WillChange(Rc<[Rc<str>]>),
     /// `clip`: `auto`, or the four offsets of `rect()`. An offset without a value is `auto`.
     ClipRect(Option<[Option<Len>; 4]>),
     Transform(Vec<TransformOp<Len>>),
@@ -48,6 +50,8 @@ pub enum Sv {
     AutoFlow(GridAutoFlow),
     Content(Vec<ContentItem>),
     Counters(Vec<(String, i32)>),
+    /// `container-name`. An empty list is `none`.
+    Names(Vec<Rc<str>>),
     Quotes(Vec<(String, String)>),
     /// `aspect-ratio`: the `auto` keyword and the ratio.
     Ratio(bool, Option<f32>),
@@ -140,12 +144,8 @@ impl Sv {
 fn resolve_image(image: &mut BgImage, resolve: &dyn Fn(&mut String)) {
     match image {
         BgImage::Url(url) => resolve(url),
-        BgImage::Set(options, _) => {
-            // The options have no set in them.
-            let mut list = options.to_vec();
-            list.iter_mut().for_each(|o| if let BgImage::Url(url) = &mut o.image { resolve(url) });
-            *options = list.into();
-        }
+        // The options have no set in them.
+        BgImage::Set(set) => Rc::make_mut(set).options.iter_mut().for_each(|o| if let BgImage::Url(url) = &mut o.image { resolve(url) }),
         BgImage::None | BgImage::Gradient(_) => {}
     }
 }
@@ -191,10 +191,13 @@ pub enum Syn {
     BoxSize,
     Margin,
     Color,
+    /// The value of `color-scheme`.
+    ColorScheme,
     /// `auto` or a color.
     AutoColor,
-    Num,
     NumNN,
+    /// A number or a percentage.
+    Alpha,
     Int,
     ZIndex,
     LineHeight,
@@ -235,6 +238,29 @@ pub enum Syn {
     Content,
     VAlign,
     DecorLine,
+    /// `text-decoration-thickness`: `auto`, `from-font`, or a length.
+    DecorThickness,
+    /// `auto` or a length.
+    AutoLp,
+    /// `tab-size`: a number or a length that is not negative.
+    TabSize,
+    /// `text-indent`: a length, `hanging`, and `each-line`.
+    Indent,
+    /// `auto` or a string.
+    AutoString,
+    /// `scrollbar-color`: `auto` or two colors.
+    TwoColors,
+    /// `scrollbar-gutter`.
+    Gutter,
+    /// `none` or an integer that is 1 or more.
+    LineClamp,
+    /// One word of the first list alone, or words of the groups in each order, at most one of each group. The value
+    /// has the words in the order of the groups.
+    Words(&'static [&'static str], &'static [&'static [&'static str]]),
+    FontStretch,
+    /// `normal`, or a list of OpenType tags with their values: features (true), or axes of a variable font.
+    Tags(bool),
+    SizeAdjust,
     TouchAction,
     /// `scroll-snap-type`: the keywords, without `proximity`.
     SnapType,
@@ -268,6 +294,8 @@ pub enum Syn {
     ListType,
     /// A list of counters. The number is the value of a counter without a number.
     Counters(i32),
+    /// `container-name`: `none`, or the names of a container.
+    ContainerNames,
     Quotes,
     Ratio,
     /// A list with commas of items of a transition or animation property.
@@ -404,7 +432,7 @@ properties! {
     OverflowX, "overflow-x", overflow_x, false, kw!(Overflow);
     OverflowY, "overflow-y", overflow_y, false, kw!(Overflow);
     ZIndex, "z-index", z_index, false, Syn::ZIndex;
-    Opacity, "opacity", opacity, false, Syn::Num;
+    Opacity, "opacity", opacity, false, Syn::Alpha;
     BackgroundColor, "background-color", background_color, false, Syn::Color;
     BackgroundImage, "background-image", background_image, false, Syn::Layers(LayerSyn::Image);
     BackgroundPosition, "background-position", background_position, false, Syn::Layers(LayerSyn::Position);
@@ -428,9 +456,21 @@ properties! {
     MaskMode, "mask-mode", mask_mode, false, Syn::Layers(LayerSyn::MaskMode);
     TextDecorationLine, "text-decoration-line", text_decoration_line, false, Syn::DecorLine;
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
+    TextDecorationStyle, "text-decoration-style", text_decoration_style, false, kw!(DecorStyle);
+    TextDecorationThickness, "text-decoration-thickness", text_decoration_thickness, false, Syn::DecorThickness;
+    TextDecorationSkipInk, "text-decoration-skip-ink", inherited.text.skip_ink, true, kw!(SkipInk);
+    TextUnderlineOffset, "text-underline-offset", inherited.text.underline_offset, true, Syn::AutoLp;
+    LineClamp, "line-clamp", line_clamp, false, Syn::LineClamp;
+    WebkitLineClamp, "-webkit-line-clamp", webkit_line_clamp, false, Syn::LineClamp;
+    WebkitBoxOrient, "-webkit-box-orient", webkit_box_orient, false, kw!(BoxOrient);
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
     TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
     ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
+    ScrollbarGutter, "scrollbar-gutter", scrollbar_gutter, false, Syn::Gutter;
+    ScrollbarColor, "scrollbar-color", inherited.text.scrollbar_color, true, Syn::TwoColors;
+    CaretColor, "caret-color", inherited.text.caret_color, true, Syn::AutoColor;
+    Resize, "resize", resize, false, kw!(Resize);
+    FieldSizing, "field-sizing", field_sizing, false, kw!(FieldSizing);
     FlexDirection, "flex-direction", flex_direction, false, kw!(FlexDirection);
     FlexWrap, "flex-wrap", flex_wrap, false, kw!(FlexWrap);
     FlexGrow, "flex-grow", flex_grow, false, Syn::NumNN;
@@ -494,9 +534,11 @@ properties! {
     CounterReset, "counter-reset", counter_reset, false, Syn::Counters(0);
     CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
     CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
+    ContainerType, "container-type", container_type, false, kw!(ContainerType);
+    ContainerName, "container-name", container_name, false, Syn::ContainerNames;
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
-    ImageOrientation, "image-orientation", image_orientation, true, kw!(ImageOrientation);
+    ImageOrientation, "image-orientation", inherited.image_orientation, true, kw!(ImageOrientation);
     ObjectPosition, "object-position", object_position, false, Syn::Position2;
     AspectRatio, "aspect-ratio", aspect_ratio, false, Syn::Ratio;
     TransitionProperty, "transition-property", transition_property, false, Syn::Items(ItemSyn::TransitionProperty);
@@ -518,6 +560,21 @@ properties! {
     FontSize, "font-size", font_size, true, Syn::FontSize;
     FontWeight, "font-weight", font_weight, true, Syn::FontWeight;
     FontStyle, "font-style", font_style, true, kw!(FontStyle);
+    FontStretch, "font-stretch", inherited.font.stretch, true, Syn::FontStretch;
+    FontVariantLigatures, "font-variant-ligatures", inherited.font.ligatures, true, Syn::Words(&["normal", "none"], LIGATURES);
+    FontVariantCaps, "font-variant-caps", inherited.font.caps, true, Syn::Words(&["normal"], CAPS);
+    FontVariantAlternates, "font-variant-alternates", inherited.font.alternates, true, Syn::Words(&["normal"], &[&["historical-forms"]]);
+    FontVariantNumeric, "font-variant-numeric", inherited.font.numeric, true, Syn::Words(&["normal"], NUMERIC);
+    FontVariantEastAsian, "font-variant-east-asian", inherited.font.east_asian, true, Syn::Words(&["normal"], EAST_ASIAN);
+    FontVariantPosition, "font-variant-position", inherited.font.position, true, Syn::Words(&["normal"], &[&["sub", "super"]]);
+    FontKerning, "font-kerning", inherited.font.kerning, true, kw!(FontKerning);
+    FontFeatureSettings, "font-feature-settings", inherited.font.features, true, Syn::Tags(true);
+    FontVariationSettings, "font-variation-settings", inherited.font.variations, true, Syn::Tags(false);
+    FontOpticalSizing, "font-optical-sizing", inherited.font.optical_sizing, true, kw!(FontSwitch);
+    FontSizeAdjust, "font-size-adjust", inherited.font.size_adjust, true, Syn::SizeAdjust;
+    FontSynthesisWeight, "font-synthesis-weight", inherited.font.synthesis_weight, true, kw!(FontSwitch);
+    FontSynthesisStyle, "font-synthesis-style", inherited.font.synthesis_style, true, kw!(FontSwitch);
+    FontSynthesisSmallCaps, "font-synthesis-small-caps", inherited.font.synthesis_small_caps, true, kw!(FontSwitch);
     LineHeight, "line-height", line_height, true, Syn::LineHeight;
     TextAlign, "text-align", text_align, true, kw!(TextAlign);
     Direction, "direction", direction, true, kw!(Direction);
@@ -526,18 +583,22 @@ properties! {
     TextCombineUpright, "text-combine-upright", text_combine_upright, true, kw!(TextCombine);
     RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
     RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
-    TextEmphasisStyle, "text-emphasis-style", inherited.text_emphasis_style, true, Syn::Emphasis;
+    TextEmphasisStyle, "text-emphasis-style", inherited.text.emphasis_style, true, Syn::Emphasis;
     TextFillColor, "-webkit-text-fill-color", inherited.text_fill_color, true, Syn::Color;
-    TextEmphasisColor, "text-emphasis-color", inherited.text_emphasis_color, true, Syn::Color;
+    TextEmphasisColor, "text-emphasis-color", inherited.text.emphasis_color, true, Syn::Color;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
-    TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
+    TextTransform, "text-transform", text_transform, true, Syn::Words(&["none"], &[&["capitalize", "uppercase", "lowercase"], &["full-width"], &["full-size-kana"]]);
     WhiteSpaceCollapse, "white-space-collapse", white_space_collapse, true, kw!(WhiteSpaceCollapse);
     TextWrapMode, "text-wrap-mode", text_wrap_mode, true, kw!(TextWrapMode);
     TextWrapStyle, "text-wrap-style", text_wrap_style, true, kw!(TextWrapStyle);
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;
     WordSpacing, "word-spacing", word_spacing, true, Syn::Spacing;
-    TextIndent, "text-indent", text_indent, true, Syn::Lp;
+    TextIndent, "text-indent", text_indent, true, Syn::Indent;
+    TabSize, "tab-size", inherited.text.tab_size, true, Syn::TabSize;
+    TextAlignLast, "text-align-last", inherited.text.text_align_last, true, kw!(TextAlignLast);
+    TextJustify, "text-justify", inherited.text.text_justify, true, kw!(TextJustify);
+    HyphenateCharacter, "hyphenate-character", inherited.text.hyphenate_character, true, Syn::AutoString;
     ListStyleType, "list-style-type", list_style_type, true, Syn::ListType;
     ListStylePosition, "list-style-position", list_style_position, true, kw!(ListStylePosition);
     ListStyleImage, "list-style-image", list_style_image, true, Syn::Image;
@@ -553,6 +614,7 @@ properties! {
     Hyphens, "hyphens", hyphens, true, kw!(Hyphens);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
     AccentColor, "accent-color", inherited.accent_color, true, Syn::AutoColor;
+    ColorScheme, "color-scheme", inherited.color_scheme, true, Syn::ColorScheme;
     Appearance, "appearance", appearance, false, kw!(Appearance);
     UserSelect, "user-select", user_select, false, kw!(UserSelect);
     TouchAction, "touch-action", touch_action, false, Syn::TouchAction;
@@ -717,7 +779,21 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
             P::FontSize,
             P::LineHeight,
             P::FontFamily,
+            P::FontVariantLigatures,
+            P::FontVariantCaps,
+            P::FontVariantAlternates,
+            P::FontVariantNumeric,
+            P::FontVariantEastAsian,
+            P::FontVariantPosition,
+            P::FontStretch,
+            P::FontKerning,
+            P::FontFeatureSettings,
+            P::FontVariationSettings,
+            P::FontOpticalSizing,
+            P::FontSizeAdjust,
         ],
+        "font-variant" => FONT_VARIANT.to_vec(),
+        "font-synthesis" => vec![P::FontSynthesisWeight, P::FontSynthesisStyle, P::FontSynthesisSmallCaps],
         "flex" => vec![P::FlexGrow, P::FlexShrink, P::FlexBasis],
         "flex-flow" => vec![P::FlexDirection, P::FlexWrap],
         "gap" => vec![P::RowGap, P::ColumnGap],
@@ -734,9 +810,10 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "text-wrap" => vec![P::TextWrapMode, P::TextWrapStyle],
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
+        "container" => vec![P::ContainerName, P::ContainerType],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
-        "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
+        "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
         "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
@@ -745,11 +822,25 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
 }
 
 /// The shorthands, in lexicographical order. `shorthand` gives the longhands of each.
-pub const SHORTHANDS: [&str; 64] = [
+/// The longhands of `font-variant`, in the order of its serialization.
+const FONT_VARIANT: [Prop; 6] = [
+    Prop::FontVariantLigatures, Prop::FontVariantCaps, Prop::FontVariantAlternates, Prop::FontVariantNumeric,
+    Prop::FontVariantEastAsian, Prop::FontVariantPosition,
+];
+const LIGATURES: &[&[&str]] = &[
+    &["common-ligatures", "no-common-ligatures"], &["discretionary-ligatures", "no-discretionary-ligatures"],
+    &["historical-ligatures", "no-historical-ligatures"], &["contextual", "no-contextual"],
+];
+const CAPS: &[&[&str]] = &[&["small-caps", "all-small-caps", "petite-caps", "all-petite-caps", "unicase", "titling-caps"]];
+const NUMERIC: &[&[&str]] =
+    &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
+const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
+
+pub const SHORTHANDS: [&str; 67] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
-    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "flex", "flex-flow", "font", "gap",
+    "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "scroll-margin", "scroll-margin-block",
@@ -830,6 +921,32 @@ thread_local! {
     static SOURCES: std::cell::RefCell<Option<Vec<(Sv, String)>>> = const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// What the Text interface of the last page of the thread does with fonts: its abilities, and if it loads fonts.
+    static HOST_FONTS: std::cell::Cell<(crate::host::FontAbilities, bool)> = const { std::cell::Cell::new((crate::host::FontAbilities::NONE, false)) };
+}
+
+/// The font properties that have an effect only if the host has the ability.
+const FONT_ABILITIES: [(&[Prop], crate::host::FontAbilities); 5] = [
+    (&[P::FontStretch], crate::host::FontAbilities::WIDTH),
+    (
+        &[
+            P::FontVariantLigatures, P::FontVariantCaps, P::FontVariantAlternates, P::FontVariantNumeric, P::FontVariantEastAsian,
+            P::FontVariantPosition, P::FontKerning, P::FontFeatureSettings,
+        ],
+        crate::host::FontAbilities::FEATURES,
+    ),
+    (&[P::FontVariationSettings], crate::host::FontAbilities::VARIATIONS),
+    (&[P::FontOpticalSizing], crate::host::FontAbilities::OPTICAL_SIZE),
+    (&[P::FontSynthesisWeight, P::FontSynthesisStyle, P::FontSynthesisSmallCaps], crate::host::FontAbilities::SYNTHESIS),
+];
+
+/// Tells `has_effect` what the host of a new page does with fonts. The hosts of the pages of one thread usually
+/// have one Text interface, so the value belongs to the thread.
+pub(crate) fn set_font_abilities(abilities: crate::host::FontAbilities, formats: crate::host::FontFormats) {
+    HOST_FONTS.with(|h| h.set((abilities, formats != crate::host::FontFormats::NONE)));
+}
+
 /// Runs the parser of a component. In `with_sources`, the component and its text go into the list: the serialization
 /// of a specified value keeps the units and the names of colors, and `Sv` does not have them.
 pub(super) fn sourced(input: &mut Parser, parse: impl FnOnce(&mut Parser) -> PR<Sv>) -> PR<Sv> {
@@ -864,6 +981,9 @@ pub fn parse_with_sources(name: &str, text: &str) -> Option<(Vec<(Prop, PValue)>
 pub fn canonical_name(name: &str) -> &str {
     let name = match name {
         "word-wrap" => "overflow-wrap",
+        "font-width" => "font-stretch",
+        // Not `line-clamp`: the two have different rules (`ComputedStyle::clamp`).
+        "-webkit-line-clamp" => return name,
         "-webkit-hyphens" | "-moz-hyphens" | "-ms-hyphens" => "hyphens",
         "-webkit-line-break" => "line-break",
         "-webkit-text-emphasis" => "text-emphasis",
@@ -1030,26 +1150,17 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }),
         Syn::Margin => kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)),
         Syn::Color => parse_color(input).map(Sv::Color),
+        Syn::ColorScheme => parse_color_scheme(input).map(Sv::Kw),
         Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
-        Syn::Num => parse_number(input).map(Sv::Num),
+        Syn::Alpha => parse_number_or_percent(input).map(Sv::Num),
         Syn::NumNN => {
-            parse_number(input).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) })
+            parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num)
         }
-        Syn::Int => input
-            .expect_integer()
-            .map(|i| Sv::Num(i as f32))
-            .map_err(|_| ()),
-        Syn::ZIndex => kw(input, &["auto"]).or_else(|_| {
-            input
-                .expect_integer()
-                .map(|i| Sv::Num(i as f32))
-                .map_err(|_| ())
-        }),
+        Syn::Int => parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32)),
+        Syn::ZIndex => kw(input, &["auto"]).or_else(|_| parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32))),
         Syn::LineHeight => kw(input, &["normal"]).or_else(|_| {
             input
-                .try_parse(|i| {
-                    parse_number(i).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) })
-                })
+                .try_parse(|i| parse_number_in(i, 0.0, f32::INFINITY).map(Sv::Num))
                 .or_else(|_| parse_len_nonneg(input, true).map(Sv::Len))
         }),
         Syn::Families => parse_families(input).map(Sv::Families),
@@ -1082,13 +1193,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 .map(Sv::Len)
         }),
         Syn::FontWeight => kw(input, &["normal", "bold", "bolder", "lighter"]).or_else(|_| {
-            parse_number(input).and_then(|n| {
-                if (1.0..=1000.0).contains(&n) {
-                    Ok(Sv::Num(n))
-                } else {
-                    Err(())
-                }
-            })
+            parse_number_in(input, 1.0, 1000.0).map(Sv::Num)
         }),
         Syn::BorderWidth => kw(input, &["thin", "medium", "thick"]).or_else(|_| {
             parse_len_nonneg(input, false)
@@ -1265,13 +1370,23 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             let mut list = Vec::new();
             while let Ok(name) = input.try_parse(|i| i.expect_ident_cloned()) {
-                let n = input.try_parse(|i| i.expect_integer()).unwrap_or(default);
+                let n = input.try_parse(|i| parse_integer(i, i32::MIN)).unwrap_or(default);
                 list.push((name.to_string(), n));
             }
             if list.is_empty() {
                 return Err(());
             }
             Ok(Sv::Counters(list))
+        }
+        Syn::ContainerNames => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Names(Vec::new()));
+            }
+            let mut list: Vec<Rc<str>> = Vec::new();
+            while let Ok(name) = input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|s| if super::container::is_name(s) { Ok(Rc::from(&**s)) } else { Err(()) })) {
+                list.push(name);
+            }
+            if list.is_empty() { Err(()) } else { Ok(Sv::Names(list)) }
         }
         Syn::Quotes => kw(input, &["auto", "none"]).or_else(|_| {
             let mut pairs = Vec::new();
@@ -1286,11 +1401,9 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }),
         Syn::Ratio => {
             let ratio = |i: &mut Parser| -> PR<f32> {
-                let w = parse_number(i)?;
-                let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { parse_number(i)? } else { 1.0 };
-                if w < 0.0 || h < 0.0 {
-                    return Err(());
-                }
+                let side = |i: &mut Parser| parse_number_in(i, 0.0, f32::INFINITY);
+                let w = side(i)?;
+                let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { side(i)? } else { 1.0 };
                 Ok(w / h)
             };
             let mut auto = ident_in(input, |s| s == "auto").is_ok();
@@ -1381,7 +1494,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }
         Syn::WillChange => {
             if ident_in(input, |s| s == "auto").is_ok() {
-                return Ok(Sv::Names(Rc::from(Vec::new())));
+                return Ok(Sv::WillChange(Rc::from(Vec::new())));
             }
             let mut names: Vec<Rc<str>> = Vec::new();
             loop {
@@ -1391,7 +1504,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 }
                 names.push(Rc::from(&**name));
                 if input.try_parse(|i| i.expect_comma()).is_err() {
-                    return Ok(Sv::Names(Rc::from(names)));
+                    return Ok(Sv::WillChange(Rc::from(names)));
                 }
             }
         }
@@ -1406,6 +1519,66 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             Ok(if percent.is_some() { Sv::Len(Len::Pct(value)) } else { Sv::Num(value) })
         }
+        Syn::DecorThickness => kw(input, &["auto", "from-font"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::TwoColors => kw(input, &["auto"]).or_else(|_| {
+            Ok(Sv::List(vec![parse_longhand(Syn::Color, input, false)?, parse_longhand(Syn::Color, input, false)?]))
+        }),
+        Syn::Gutter => kw(input, &["auto"]).or_else(|_| {
+            let both = ident_in(input, |s| s == "both-edges").is_ok();
+            ident_in(input, |s| s == "stable")?;
+            let both = both || ident_in(input, |s| s == "both-edges").is_ok();
+            Ok(kwv(if both { "stable both-edges" } else { "stable" }))
+        }),
+        Syn::AutoLp => kw(input, &["auto"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::TabSize => input
+            .try_parse(|i| parse_number(i).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) }))
+            .or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
+        Syn::Indent => {
+            let (mut length, mut words) = (None, Vec::new());
+            loop {
+                if let Ok(word) = ident_in(input, |s| matches!(s, "hanging" | "each-line")) {
+                    let word = Sv::Kw(word);
+                    if words.contains(&word) {
+                        return Err(());
+                    }
+                    words.push(word);
+                } else if length.is_none() && !input.is_exhausted() {
+                    length = Some(Sv::Len(parse_len(input, true, quirk)?));
+                } else {
+                    break;
+                }
+            }
+            let length = length.ok_or(())?;
+            Ok(if words.is_empty() { length } else { Sv::List([vec![length], words].concat()) })
+        }
+        Syn::AutoString => kw(input, &["auto"]).or_else(|_| input.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())),
+        Syn::LineClamp => kw(input, &["none"]).or_else(|_| match input.expect_integer() {
+            Ok(i) if i >= 1 => Ok(Sv::Num(i as f32)),
+            _ => Err(()),
+        }),
+        Syn::Words(alone, groups) => kw(input, alone).or_else(|_| {
+            let mut found: Vec<Option<String>> = vec![None; groups.len()];
+            while let Ok(word) = ident_in(input, |s| groups.iter().any(|g| g.contains(&s))) {
+                let group = groups.iter().position(|g| g.contains(&word.as_str())).ok_or(())?;
+                if found[group].replace(word).is_some() {
+                    return Err(());
+                }
+            }
+            let words: Vec<String> = found.into_iter().flatten().collect();
+            if words.is_empty() { Err(()) } else { Ok(Sv::Kw(words.join(" "))) }
+        }),
+        Syn::FontStretch => super::font_face::parse_stretch(input).map(Sv::Num).ok_or(()),
+        Syn::Tags(features) => kw(input, &["normal"]).or_else(|_| {
+            let entry = if features { super::font_face::feature_entry } else { super::font_face::variation_entry };
+            input.parse_comma_separated(entry).map(Sv::Tags).map_err(|_| ())
+        }),
+        Syn::SizeAdjust => kw(input, &["none", "from-font"]).or_else(|_| {
+            let named = ident_in(input, |s| s == "ex-height").is_ok();
+            if named && ident_in(input, |s| s == "from-font").is_ok() {
+                return Ok(kwv("from-font"));
+            }
+            parse_number(input).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) })
+        }),
         Syn::TouchAction => {
             use crate::style::TouchAction as T;
             let first = ident_in(input, |s| T::bits(s).is_some())?;
@@ -1488,10 +1661,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
-        Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| match input.expect_integer() {
-            Ok(i) if i >= 1 => Ok(Sv::Num(i as f32)),
-            _ => Err(()),
-        }),
+        Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| parse_integer(input, 1).map(|i| Sv::Num(i as f32))),
         Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
         Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
@@ -1737,7 +1907,7 @@ fn parse_image_set(input: &mut Parser) -> PR<BgImage> {
         }
         options.push(SetOption { image, density: density.unwrap_or(1.0), kind });
         if input.is_exhausted() {
-            return Ok(BgImage::Set(options.into(), 0));
+            return Ok(BgImage::Set(Rc::new(ImageSet { options, used: 0 })));
         }
         input.expect_comma().map_err(|_| ())?;
     }
@@ -1836,7 +2006,7 @@ fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
         if !conic {
             return parse_len(i, true, false);
         }
-        if let Ok(p) = i.try_parse(|i| i.expect_percentage()) {
+        if let Ok(p) = i.try_parse(parse_percentage) {
             return Ok(Len::Pct(p));
         }
         parse_angle(i).map(|degrees| Len::Pct(degrees / 360.0))
@@ -1939,7 +2109,7 @@ fn parse_position_edges(input: &mut Parser) -> PR<(Len, Len)> {
         let offset = input.try_parse(|i| parse_len(i, true, false)).ok();
         offsets += usize::from(offset.is_some());
         // The distance from the right edge or from the bottom edge is `100% - offset`.
-        let from_end = |o: Len| Len::Calc(Box::new(Calc::Sub(Box::new(Calc::Len(Len::Pct(1.0))), Box::new(Calc::Len(o)))));
+        let from_end = |o: Len| Len::Calc(Box::new(super::math::Calc::from_end(&[o])));
         let value = match (word.as_str(), offset) {
             ("left" | "top", o) => o.unwrap_or(Len::Pct(0.0)),
             (_, Some(o)) => from_end(o),
@@ -2074,6 +2244,28 @@ fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
     })
 }
 
+/// Parses `normal`, or a list of color schemes with `only` at one of its ends (CSS Color Adjustment 1, section
+/// 2.2). The text of the value has `only` at the end. The content of `<meta name=color-scheme>` has this syntax too.
+pub(crate) fn parse_color_scheme(input: &mut Parser) -> PR<String> {
+    let mut names = Vec::new();
+    while !input.is_exhausted() {
+        names.push(parse_ident(input)?);
+    }
+    if names == ["normal"] {
+        return Ok("normal".to_string());
+    }
+    let only = names.len() > 1 && (names[0] == "only" || names[names.len() - 1] == "only");
+    if only && names[0] == "only" {
+        names.rotate_left(1);
+    }
+    let list = &names[..names.len() - usize::from(only)];
+    let bad = |name: &String| ["normal", "only", "inherit", "initial", "unset", "revert", "revert-layer", "default"].contains(&name.as_str());
+    if list.is_empty() || list.iter().any(bad) {
+        return Err(());
+    }
+    Ok(names.join(" "))
+}
+
 /// Parses `none` or a list of filter functions (Filter Effects 1, section 5). `none` is an empty list.
 pub fn parse_filters(input: &mut Parser) -> PR<Vec<FilterFn<Len>>> {
     if ident_in(input, |s| s == "none").is_ok() {
@@ -2126,11 +2318,6 @@ pub fn parse_filters(input: &mut Parser) -> PR<Vec<FilterFn<Len>>> {
         return Err(());
     }
     Ok(list)
-}
-
-/// Parses a number or a percentage. 50% is 0.5.
-fn parse_number_or_percent(input: &mut Parser) -> PR<f32> {
-    input.try_parse(|i| i.expect_percentage()).map_err(|_| ()).or_else(|_| parse_number(input))
 }
 
 /// Parses a `transform` list. The computed value of a function of three dimensions is the function of two
@@ -2333,18 +2520,6 @@ fn parse_border_image(input: &mut Parser, out: &mut Out) -> PR<()> {
     Ok(())
 }
 
-/// Parses a time. The result is in milliseconds.
-fn parse_time(input: &mut Parser) -> PR<f32> {
-    match input.next().map_err(|_| ())?.clone() {
-        Token::Dimension { value, ref unit, .. } => match unit.to_ascii_lowercase().as_str() {
-            "s" => Ok(value * 1000.0),
-            "ms" => Ok(value),
-            _ => Err(()),
-        },
-        _ => Err(()),
-    }
-}
-
 /// The timing function of a text, or `None` if the text is not one.
 pub fn easing_from_text(text: &str) -> Option<Easing> {
     if super::nests_too_deep(text) {
@@ -2390,7 +2565,7 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                 Ok(Easing::CubicBezier(p[0], p[1], p[2], p[3]))
             }
             "steps" => {
-                let count = i.expect_integer().map_err(|_| ())?;
+                let count = parse_integer(i, 1)?;
                 let position = if i.try_parse(|i| i.expect_comma()).is_ok() {
                     match parse_ident(i)?.as_str() {
                         "jump-start" | "start" => StepPosition::Start,
@@ -2402,7 +2577,7 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                 } else {
                     StepPosition::End
                 };
-                if count < 1 || (count < 2 && position == StepPosition::None) {
+                if count < 2 && position == StepPosition::None {
                     return Err(());
                 }
                 Ok(Easing::Steps(count as u32, position))
@@ -2411,7 +2586,7 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
                 // Each stop: a number, and zero to two percentages before or after it.
                 let mut stops: Vec<(f32, Option<f32>)> = Vec::new();
                 loop {
-                    let percent = |i: &mut Parser| i.try_parse(|i| i.expect_percentage()).ok();
+                    let percent = |i: &mut Parser| i.try_parse(parse_percentage).ok();
                     let mut inputs: Vec<f32> = Vec::new();
                     inputs.extend(percent(i));
                     inputs.extend(percent(i));
@@ -2472,13 +2647,17 @@ fn parse_item(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
 }
 
 fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
-    let non_negative = |n: f32| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) };
     match item {
-        ItemSyn::Time => parse_time(input).map(Sv::Num),
-        ItemSyn::TimeNN => parse_time(input).and_then(non_negative),
+        ItemSyn::Time => parse_time(input, f32::NEG_INFINITY).map(Sv::Num),
+        ItemSyn::TimeNN => parse_time(input, 0.0).map(Sv::Num),
         ItemSyn::Easing => parse_easing(input).map(Sv::Easing),
         ItemSyn::TransitionProperty => {
-            let name = parse_ident(input)?;
+            let name = input.expect_ident().map_err(|_| ())?.clone();
+            // The names of custom properties have a case.
+            if name.starts_with("--") {
+                return Ok(Sv::Kw(name.to_string()));
+            }
+            let name = name.to_ascii_lowercase();
             if is_wide_keyword(&name) {
                 return Err(());
             }
@@ -2500,7 +2679,7 @@ fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
         }
         ItemSyn::Count => ident_in(input, |s| s == "infinite")
             .map(|_| Sv::Num(f32::INFINITY))
-            .or_else(|_| parse_number(input).and_then(non_negative)),
+            .or_else(|_| parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num)),
         ItemSyn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
     }
 }
@@ -2672,6 +2851,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "transition" => parse_transition(input, out),
         "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "container" => {
+            // `<'container-name'> [ / <'container-type'> ]?`.
+            let names = parse_longhand(Syn::ContainerNames, input, quirk)?;
+            let ty = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(kw!(ContainerType), input, quirk)? } else { Sv::Kw("normal".to_string()) };
+            out.push((P::ContainerName, names));
+            out.push((P::ContainerType, ty));
+            Ok(())
+        }
         "columns" => {
             // `<'column-width'> || <'column-count'>`. `auto` is a value of each of the two.
             let (mut width, mut count, mut autos) = (None, None, 0);
@@ -2892,10 +3079,27 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "border-image" => parse_border_image(input, out),
         "mask" => parse_mask(input, out),
         "font" => {
-            let (mut style, mut weight) = (None, None);
+            let (mut style, mut weight, mut caps, mut width) = (None, None, None, None);
             for _ in 0..4 {
-                if ident_in(input, |s| matches!(s, "normal" | "small-caps")).is_ok() {
+                if ident_in(input, |s| s == "normal").is_ok() {
                     continue;
+                }
+                if caps.is_none() {
+                    caps = ident_in(input, |s| s == "small-caps").ok();
+                    if caps.is_some() {
+                        continue;
+                    }
+                }
+                if width.is_none() {
+                    // Only the keywords: a percentage is the font size.
+                    let word = |s: &str| super::font_face::WIDTHS.iter().find(|w| w.0 == s);
+                    let state = input.state();
+                    width = ident_in(input, |s| word(s).is_some()).ok().and_then(|s| word(&s)).map(|w| w.1);
+                    if width.is_some() {
+                        input.reset(&state);
+                        width = sourced(input, |i| super::font_face::parse_stretch(i).map(Sv::Num).ok_or(())).ok().map(|_| width.unwrap_or(100.0));
+                        continue;
+                    }
                 }
                 if style.is_none() {
                     if let Ok(v) =
@@ -2925,6 +3129,56 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             out.push((P::FontSize, size));
             out.push((P::LineHeight, line_height));
             out.push((P::FontFamily, family));
+            for p in FONT_VARIANT {
+                let caps = caps.take_if(|_| p == P::FontVariantCaps);
+                out.push((p, Sv::Kw(caps.unwrap_or_else(|| "normal".to_string()))));
+            }
+            out.push((P::FontStretch, width.map_or_else(|| kwv("normal"), Sv::Num)));
+            for p in [P::FontKerning, P::FontFeatureSettings, P::FontVariationSettings, P::FontOpticalSizing, P::FontSizeAdjust] {
+                out.push((p, kwv(match p { P::FontKerning | P::FontOpticalSizing => "auto", P::FontSizeAdjust => "none", _ => "normal" })));
+            }
+            Ok(())
+        }
+        "font-variant" => {
+            let mut found: [Vec<(usize, String)>; 6] = Default::default();
+            let alone = ident_in(input, |s| matches!(s, "normal" | "none")).ok();
+            let groups = |p: P| if let Syn::Words(_, groups) = p.syntax() { groups } else { &[] };
+            let place = |s: &str| FONT_VARIANT.iter().enumerate().find_map(|(i, p)| groups(*p).iter().position(|g| g.contains(&s)).map(|g| (i, g)));
+            while let Ok(word) = ident_in(input, |s| alone.is_none() && place(s).is_some()) {
+                let (i, group) = place(&word).ok_or(())?;
+                if found[i].iter().any(|(g, _)| *g == group) {
+                    return Err(());
+                }
+                found[i].push((group, word));
+            }
+            if alone.is_none() && found.iter().all(Vec::is_empty) {
+                return Err(());
+            }
+            for (p, mut words) in FONT_VARIANT.into_iter().zip(found) {
+                words.sort();
+                let text = words.into_iter().map(|w| w.1).collect::<Vec<_>>().join(" ");
+                let none = p == P::FontVariantLigatures && alone.as_deref() == Some("none");
+                out.push((p, Sv::Kw(if none { "none".to_string() } else if text.is_empty() { "normal".to_string() } else { text })));
+            }
+            Ok(())
+        }
+        "font-synthesis" => {
+            const WORDS: [(P, &str); 3] = [(P::FontSynthesisWeight, "weight"), (P::FontSynthesisStyle, "style"), (P::FontSynthesisSmallCaps, "small-caps")];
+            let mut on = Vec::new();
+            if ident_in(input, |s| s == "none").is_err() {
+                while let Ok(word) = ident_in(input, |s| WORDS.iter().any(|w| w.1 == s)) {
+                    if on.contains(&word) {
+                        return Err(());
+                    }
+                    on.push(word);
+                }
+                if on.is_empty() {
+                    return Err(());
+                }
+            }
+            for (p, word) in WORDS {
+                out.push((p, kwv(if on.iter().any(|w| w == word) { "auto" } else { "none" })));
+            }
             Ok(())
         }
         "flex" => {
@@ -3054,48 +3308,20 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "text-decoration" => {
-            let (mut line, mut color) = (None, None);
-            let mut any = false;
-            for _ in 0..4 {
-                if line.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::DecorLine, i, false)) {
-                        line = Some(v);
-                        any = true;
-                        continue;
-                    }
-                }
-                if ident_in(input, |s| {
-                    matches!(
-                        s,
-                        "solid" | "double" | "dotted" | "dashed" | "wavy" | "auto" | "from-font"
-                    )
-                })
-                .is_ok()
-                {
-                    any = true;
-                    continue;
-                }
-                if color.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {
-                        color = Some(v);
-                        any = true;
-                        continue;
-                    }
-                }
-                if input.try_parse(|i| parse_len(i, true, false)).is_ok() {
-                    any = true;
-                    continue;
-                }
-                break;
+            const PARTS: [Prop; 4] = [P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor];
+            let mut found = [const { None }; 4];
+            while !input.is_exhausted() {
+                let next = PARTS.iter().zip(&mut found).find_map(|(p, slot)| {
+                    let value = input.try_parse(|i| parse_longhand(p.syntax(), i, false)).ok()?;
+                    slot.is_none().then(|| *slot = Some(value))
+                });
+                next.ok_or(())?;
             }
-            if !any {
+            if found.iter().all(Option::is_none) {
                 return Err(());
             }
-            out.push((P::TextDecorationLine, line.unwrap_or(Sv::DecorLines(0))));
-            out.push((
-                P::TextDecorationColor,
-                color.unwrap_or(Sv::Color(CssColor::Current)),
-            ));
+            let initial = [Sv::DecorLines(0), kwv("auto"), kwv("solid"), Sv::Color(CssColor::Current)];
+            out.extend(PARTS.into_iter().zip(found.into_iter().zip(initial).map(|(v, initial)| v.unwrap_or(initial))));
             Ok(())
         }
         _ => Err(()),
@@ -3311,15 +3537,16 @@ pub fn parse_property(
 /// The parser accepts some values that the engine does not implement, so that a page does not lose the other
 /// declarations of a fallback. `CSS.supports` and `@supports` must give false for them: a page that gets true
 /// takes the branch for a feature that is not there. Add a value here when the parser maps it to another value.
-pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
-    let lower = value.to_ascii_lowercase();
-    let has = |word: &str| lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == word);
-    match canonical_name(&name.to_ascii_lowercase()) {
-        // The style of the line is read and dropped.
-        "text-decoration" if ["wavy", "double", "dotted", "dashed"].iter().any(|w| has(w)) => return false,
-        _ => {}
-    }
+pub fn has_effect(decls: &[Declaration]) -> bool {
+    use crate::host::FontAbilities as A;
     decls.iter().all(|d| match &d.decl {
+        // The initial value is in the shorthands, and it needs no ability of the host.
+        Decl::Longhand(p, PValue::Value(Sv::Kw(k))) if FONT_ABILITIES.iter().any(|(list, _)| list.contains(p)) && matches!(k.as_str(), "normal" | "auto") => true,
+        // The page itself selects the width of a web font.
+        Decl::Longhand(P::FontStretch, _) => HOST_FONTS.with(|h| h.get().0.contains(A::WIDTH) || h.get().1),
+        Decl::Longhand(p, _) if FONT_ABILITIES.iter().any(|(list, _)| list.contains(p)) => {
+            HOST_FONTS.with(|h| FONT_ABILITIES.iter().all(|(list, ability)| !list.contains(p) || h.get().0.contains(*ability)))
+        }
         // The paint does not draw an SVG filter.
         Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(_))),
         // Only an image from a URL is a list marker.
@@ -3328,9 +3555,8 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         Decl::Longhand(P::MaskImage, PValue::Value(Sv::List(layers))) => !layers.iter().any(|l| matches!(l, Sv::Image(BgImage::Url(u)) if u.starts_with('#'))),
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
-            (P::Display, "-webkit-box")
                 // The layout of each value of `text-wrap-style` is the layout of `auto`.
-                | (P::TextWrapStyle, "stable" | "pretty")
+                (P::TextWrapStyle, "stable" | "pretty")
                 // There is no dictionary for hyphenation.
                 | (P::Hyphens, "auto")
                 // Only a forced break between columns has an effect, and `break-inside` only for columns.

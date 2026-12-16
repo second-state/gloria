@@ -111,14 +111,14 @@ fn a_dialog_opens_and_closes() {
     let mut h = harness("<!doctype html><body><dialog id=d>text</dialog></body>");
     assert_eq!(
         eval(&mut h, "const d = document.getElementById('d'); const before = getComputedStyle(d).display; d.showModal(); globalThis.closed = 0; d.onclose = () => closed++;
-            try { d.showModal(); } catch (e) { var name = e.name; }
+            try { d.showModal(); d.close(); d.show(); d.showModal(); } catch (e) { var name = e.name; }
             return [d instanceof HTMLDialogElement, 'closedBy' in HTMLDialogElement.prototype, before, d.open, getComputedStyle(d).display, name]"),
-        r#"[true,false,"none",true,"block","InvalidStateError"]"#
+        r#"[true,true,"none",true,"block","InvalidStateError"]"#
     );
     assert_eq!(eval(&mut h, "const d = document.getElementById('d'); d.close('yes'); return [d.open, d.returnValue, d.hasAttribute('open')]"), r#"[false,"yes",false]"#);
     h.clock.advance(1.0);
     h.settle();
-    assert_eq!(eval(&mut h, "return closed"), "1");
+    assert_eq!(eval(&mut h, "return closed"), "2");
 }
 
 /// A page has one sheet for each theme, and a script disables the sheets of the themes that it does not show.

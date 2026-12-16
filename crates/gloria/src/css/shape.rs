@@ -1,7 +1,8 @@
 //! The parser of the basic shapes: `clip-path` and `shape-outside` (CSS Shapes 1 and 2, CSS Masking 1).
 
 use super::properties::{ident_in, parse_position};
-use super::values::{parse_angle, parse_len, parse_len_nonneg, Calc, Len, PR};
+use super::math::Calc;
+use super::values::{parse_angle, parse_len, parse_len_nonneg, Len, PR};
 use crate::shape::{Form, PathCommand, Shape, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
 use crate::svg::path::Scan;
 use cssparser::Parser;
@@ -113,8 +114,7 @@ fn function(name: &str, i: &mut Parser) -> PR<Form<Len>> {
 
 /// `100%` minus the lengths.
 fn from_end(lengths: &[Len]) -> Len {
-    let calc = |l: &Len| Box::new(Calc::Len(l.clone()));
-    Len::Calc(lengths.iter().fold(calc(&Len::Pct(1.0)), |sum, l| Box::new(Calc::Sub(sum, calc(l)))))
+    Len::Calc(Box::new(Calc::from_end(lengths)))
 }
 
 /// One to four values give four values, as in `margin`.

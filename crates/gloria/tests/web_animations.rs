@@ -988,11 +988,11 @@ fn a_navigation_drops_the_animations_of_the_old_document() {
 
 #[test]
 fn the_limits_of_the_design_hold() {
-    // A custom property in a keyframe changes nothing, and `getKeyframes` gives it.
+    // A custom property in a keyframe changes the properties that read it, and `getKeyframes` gives it.
     let mut h = page("<div id=a style='--w:10px;width:var(--w)'></div>");
     eval(&mut h, &format!("{A} window.x = a.animate({{ '--w': ['200px', '200px'] }}, {{ duration: 1000, fill: 'both' }})"));
     h.page.pump();
-    assert_eq!(h.rect("a").width, 10.0);
+    assert_eq!(h.rect("a").width, 200.0);
     assert_eq!(eval(&mut h, "x.effect.getKeyframes()[0]['--w']"), "200px");
     // The computed style has the text of the properties that an animation changes.
     let mut h = page("<div id=a style='transform:translate(5px, 10%) rotate(90deg);box-shadow:1px 2px 3px 4px red inset;border-radius:4px;rotate:10deg;scale:2;translate:3px 4px'></div>");

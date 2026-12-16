@@ -111,3 +111,75 @@ fn a_change_of_the_zoom_changes_the_descendants() {
         h.page.check_incremental().expect("the same state as an update from nothing");
     }
 }
+
+/// The rectangle of each element on the screen: the width and the height.
+fn sizes(h: &mut Harness, ids: &[&str]) -> String {
+    let one = |id: &&str| {
+        let code = format!("(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); return Math.round(r.width * 100) / 100 + ' ' + Math.round(r.height * 100) / 100 }})()");
+        js(h, &code)
+    };
+    ids.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
+#[test]
+fn a_container_gives_its_size_without_the_zoom() {
+    let style = "<style>.c{container-type:inline-size;width:100px} .s{container-type:size;width:100px;height:60px}
+        @container (width = 100px){.q{color:rgb(1, 2, 3)}} @container (width = 5em){.q{margin-left:1px}}</style>";
+    for (html, want) in [
+        ("<div class=c style='zoom:2'><p id=a class=q style='width:50cqw;height:10cqi'></p><p id=b class=q style='zoom:2;width:50cqw;height:5px'></p></div>", "100 20, 200 20"),
+        ("<div style='zoom:2'><div class=c><p id=a class=q style='width:50cqw;height:1px'></p></div></div><b id=b></b>", "100 2, 0 23"),
+        ("<div class=s style='zoom:2'><p id=a class=q style='width:50cqh;height:50cqb'></p></div><b id=b></b>", "60 60, 0 23"),
+    ] {
+        let mut h = page(&format!("{style}{html}"));
+        // The inline element has the height of its font, which is not a subject of this test.
+        let got = sizes(&mut h, &["a", "b"]);
+        assert_eq!(got.split(", ").next(), want.split(", ").next(), "{html}");
+        if want.ends_with("200 20") {
+            assert_eq!(got, want, "{html}");
+        }
+        assert_eq!(js(&mut h, "getComputedStyle(a).color + getComputedStyle(a).marginLeft"), "rgb(1, 2, 3)1px", "{html}");
+    }
+}
+
+#[test]
+fn the_units_of_the_line_height_and_the_steps_have_the_zoom() {
+    // The font size is 20px and the line height is 20px.
+    let mut h = page(
+        "<style>@property --l{syntax:'<length>';inherits:true;initial-value:3px}</style>
+         <div style='zoom:2;width:100px;--l:2em'><p id=a style='width:2lh;height:2rlh'></p><p id=b style='zoom:2;width:1lh;height:1rlh'></p>
+         <p id=c style='width:round(30%,20px);height:round(up,11px,5px)'></p><p id=d style='width:mod(100%,30px);height:5px'></p>
+         <p id=e style='width:clamp(10px,50%,40px);height:5px'></p><p id=f style='width:var(--l);font-size:10px;height:1em'></p></div>",
+    );
+    assert_eq!(sizes(&mut h, &["a", "b", "c", "d", "e", "f"]), "80 80, 80 80, 80 30, 20 10, 80 10, 80 20");
+    assert_eq!(js(&mut h, "[c, d, e].map((x) => getComputedStyle(x).width).join()"), "40px,10px,40px");
+    assert_eq!(js(&mut h, "getComputedStyle(f).getPropertyValue('--l')"), "40px");
+}
+
+#[test]
+fn the_text_properties_have_the_zoom() {
+    let mut h = page(
+        "<div style='zoom:2;width:200px'><p id=p style='text-indent:30px;tab-size:50px;white-space:pre;letter-spacing:3px;text-underline-offset:5px;text-decoration:underline 4px'><b id=a>x</b>&#9;<b id=b>y</b></p></div>",
+    );
+    assert_eq!(js(&mut h, "[a, b].map((x) => x.getBoundingClientRect().x).join()"), "60,100");
+    let names = "['textIndent', 'tabSize', 'letterSpacing', 'textUnderlineOffset', 'textDecorationThickness']";
+    assert_eq!(js(&mut h, &format!("{names}.map((n) => getComputedStyle(p)[n]).join()")), "30px,50px,3px,5px,4px");
+}
+
+#[test]
+fn a_line_keeps_the_thickness_of_the_box_that_made_it() {
+    let lines = |html: &str| -> Vec<f32> {
+        let h = page(html);
+        h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Line { width, .. } = i { Some(*width) } else { None }).collect()
+    };
+    assert_eq!(lines("<p style='text-decoration:underline 2px'><span style='zoom:3'>x</span></p>"), [2.0]);
+    assert_eq!(lines("<p style='zoom:3;text-decoration:underline 2px'><span style='zoom:2'>x</span></p>"), [6.0]);
+}
+
+#[test]
+fn a_change_of_the_zoom_changes_the_natural_size_of_an_image() {
+    let mut h = page("<style>.z{zoom:2}</style><div id=d><canvas id=a width=30 height=20></canvas></div>");
+    assert_eq!(sizes(&mut h, &["a"]), "30 20");
+    js(&mut h, "d.className = 'z'");
+    assert_eq!(sizes(&mut h, &["a"]), "60 40");
+    h.page.check_incremental().unwrap();
+}

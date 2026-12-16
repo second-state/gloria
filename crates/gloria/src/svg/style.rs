@@ -71,7 +71,8 @@ pub fn parse_color(text: &str) -> Option<CssColor> {
     if !parser.is_exhausted() {
         return None;
     }
-    match color {
+    // The cascade gave a presentation property the color of its color scheme. An SVG file is light.
+    match color.in_scheme(false) {
         CssColor::Expr(_) => None,
         CssColor::Abs(c) => Some(CssColor::Rgba(c.to_color())),
         color => Some(color),

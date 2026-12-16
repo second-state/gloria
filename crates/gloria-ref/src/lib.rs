@@ -68,6 +68,12 @@ impl TextHost for SharedText {
     fn font(&mut self, query: &FontQuery) -> FontId {
         self.0.borrow_mut().font(query)
     }
+    fn font_with(&mut self, query: &FontQuery, settings: &gloria::host::FontSettings) -> FontId {
+        self.0.borrow_mut().font_with(query, settings)
+    }
+    fn font_abilities(&self) -> gloria::host::FontAbilities {
+        self.0.borrow().font_abilities()
+    }
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {
         self.0.borrow_mut().metrics(font, size)
     }

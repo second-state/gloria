@@ -332,3 +332,69 @@ fn many_planes_have_the_order_of_their_centers() {
     // The plane 27 has the largest distance: 27 * 37 = 999.
     assert_hits(&format!("<div class=s style='transform-style:preserve-3d'>{planes}</div>"), &[(50, 50)], "p27");
 }
+
+/// A scroll container of 100 by 100 pixels with a content of 400 pixels.
+fn scroller(id: &str, css: &str) -> String {
+    format!("<div id={id} class=c style='overflow:auto;{css}'><div style='height:400px'></div></div>")
+}
+
+#[test]
+fn the_thumb_follows_the_pointer_through_the_perspective() {
+    // The projection makes the box two times larger: the thumb of the bar is at the right side.
+    let mut h = page(&format!("<div class=s style='perspective:100px;perspective-origin:0 0'>{}</div>", scroller("x", "left:0;top:0;transform-origin:0 0;transform:translateZ(50px)")));
+    assert_eq!(eval(&mut h, "x.getBoundingClientRect().width"), "200");
+    h.down(190.0, 20.0);
+    h.moved(190.0, 68.0);
+    // 24 of the 72 pixels of the free track.
+    assert_eq!(eval(&mut h, "Math.round(x.scrollTop)"), "100");
+    h.up(190.0, 68.0);
+    // A turned box: the pointer is at the place where the bar shows.
+    let mut h = page(&format!("<div class=s style='perspective:200px'>{}</div>", scroller("x", "transform:rotateY(40deg)")));
+    let r: Vec<f32> = eval(&mut h, "(() => { const r = x.getBoundingClientRect(); return [r.right, r.y + r.height / 2].join() })()").split(',').map(|v| v.parse().unwrap()).collect();
+    h.click(r[0] - 3.0, r[1]);
+    assert_ne!(eval(&mut h, "x.scrollTop"), "0");
+}
+
+#[test]
+fn the_nearest_plane_has_the_scroll_bar() {
+    let space = |a: &str, b: &str| format!("<div class=s style='transform-style:preserve-3d'>{}{}</div>", scroller("a", a), scroller("b", b));
+    let tops = |html: &str| {
+        let mut h = page(html);
+        h.click(145.0, 140.0);
+        eval(&mut h, "[a, b].map((x) => x.scrollTop > 0).join()")
+    };
+    assert_eq!(tops(&space("", "")), "false,true");
+    assert_eq!(tops(&space("transform:translateZ(1px)", "")), "true,false");
+    // A plane without a bar that is nearer to the viewer covers the bar.
+    let cover = format!("{}<div id=b class=c style='transform:translateZ(9px)'></div>", scroller("a", "transform:translateZ(1px)"));
+    assert_eq!(tops(&format!("<div class=s style='transform-style:preserve-3d'>{cover}</div>")), "false,false");
+    assert_eq!(tops(&format!("<div class=s style='transform-style:preserve-3d'>{}</div>", cover.replace("9px", "0"))), "true,false");
+    // The back of a box has no bar.
+    assert_eq!(tops(&space("", "backface-visibility:hidden;transform:rotateY(180deg)")), "true,false");
+    // The user does not operate the bar of an inert box.
+    assert_eq!(tops(&format!("<div inert>{}</div>", space("", ""))), "false,false");
+}
+
+#[test]
+fn a_dialog_is_not_in_the_space_of_its_parent() {
+    for parent in ["perspective:100px", "transform-style:preserve-3d;transform:rotateY(60deg)", "transform:scale(2)", "contain:paint;width:20px;height:20px"] {
+        let mut h = page(&format!(
+            "<style>dialog{{border:0;padding:0;margin:0;left:10px;top:20px;width:40px;height:30px}}</style>
+             <div id=p style='{parent}'><dialog id=d style='transform:translateZ(50px)'>x</dialog><button>y</button></div>"
+        ));
+        let code = "d.showModal(); (() => { const r = d.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, document.elementFromPoint(15, 45).id].join(' ') })()";
+        assert_eq!(eval(&mut h, code), "10 20 40 30 d", "{parent}");
+        // The backdrop covers the viewport, and a point on it belongs to the dialog.
+        assert_eq!(eval(&mut h, "document.elementFromPoint(300, 200).id"), "d", "{parent}");
+        assert_eq!(matrices(&h).1, 0, "{parent}");
+    }
+}
+
+#[test]
+fn an_animated_custom_property_keeps_the_box_in_the_space() {
+    let mut h = page(
+        "<style>@property --l{syntax:'<length>';inherits:true;initial-value:0px} @keyframes k{from,to{--l:5px}}</style>
+         <div style='perspective:100px;perspective-origin:0 0;width:100px'><div id=x style='animation:k 1s paused;width:50px;height:50px;transform-origin:0 0;transform:translateZ(50px);overflow-x:scroll'></div></div>",
+    );
+    assert_eq!(eval(&mut h, "x.getBoundingClientRect().width + getComputedStyle(x).overflowY + getComputedStyle(x).getPropertyValue('--l')"), "100auto5px");
+}

@@ -50,7 +50,10 @@ impl Scale for f32 {
 impl Scale for LP {
     fn scale(&mut self, f: f32) {
         self.px *= f;
-        self.lo *= f;
+        // The code of a rounding (`LP::stepped`) is not a limit. `hi` is its step then.
+        if !self.lo.is_nan() {
+            self.lo *= f;
+        }
         self.hi *= f;
     }
 }
@@ -95,6 +98,28 @@ impl Scale for Size {
 impl Scale for LineHeight {
     fn scale(&mut self, f: f32) {
         if let LineHeight::Px(v) = self {
+            v.scale(f);
+        }
+    }
+}
+
+impl Scale for TabSize {
+    fn scale(&mut self, f: f32) {
+        if let TabSize::Px(v) = self {
+            v.scale(f);
+        }
+    }
+}
+
+impl Scale for TextIndent {
+    fn scale(&mut self, f: f32) {
+        self.length.scale(f);
+    }
+}
+
+impl Scale for DecorThickness {
+    fn scale(&mut self, f: f32) {
+        if let DecorThickness::Lp(v) = self {
             v.scale(f);
         }
     }
@@ -266,7 +291,7 @@ impl ComputedStyle {
         }
     }
 
-    /// Multiplies each length of the style by `f`. A new property with a length must be in one of the lists. A group
+    /// Multiplies each length of the style by `f`. The `decorations` keep the lengths of the boxes that made them. A new property with a length must be in one of the lists. A group
     /// with the initial values stays shared: its lengths have no effect.
     fn scale_lengths(&mut self, f: f32) {
         scale!(self, f;
@@ -275,6 +300,10 @@ impl ComputedStyle {
             border_top_width border_right_width border_bottom_width border_left_width
             vertical_align text_shadow font_size line_height letter_spacing word_spacing text_indent border_spacing
         );
+        let text = &self.inherited.text;
+        if matches!(text.tab_size, TabSize::Px(_)) || matches!(text.underline_offset, Size::Lp(_)) {
+            scale!(self.inherited.text, f; tab_size underline_offset);
+        }
         if self.has_initial_rare() {
             return;
         }
@@ -294,7 +323,7 @@ impl ComputedStyle {
             grid_template_columns grid_template_rows grid_auto_columns grid_auto_rows clip_path shape_outside shape_margin clip
             perspective perspective_origin scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left
             scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left
-            contain_intrinsic_width contain_intrinsic_height overflow_clip_margin
+            contain_intrinsic_width contain_intrinsic_height overflow_clip_margin text_decoration_thickness
         );
     }
 }

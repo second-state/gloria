@@ -378,7 +378,7 @@ impl Page {
         }
         // The caret of the editing host.
         let Some(place) = map.place(&self.dom, self.c.hosts.text.as_mut(), focus) else { return out };
-        let color = editing::element_of(&self.dom, focus.node).and_then(|e| self.dom.style(e)).map_or(Color::BLACK, |s| s.color);
+        let color = editing::element_of(&self.dom, focus.node).and_then(|e| self.dom.style(e)).map_or(Color::BLACK, |s| s.caret_color());
         match (place.leaf.and_then(|at| map.leaf_key(at)), place.boxed) {
             (Some((key, rect)), _) => {
                 out.text.entry(key).or_insert_with(TextMark::default).caret = Some((place.along_in(rect), color));

@@ -7,6 +7,7 @@
 //! The display list has sRGB colors with 8 bits for each channel. `AbsColor::to_color` makes such a color:
 //! a color that is not in the sRGB gamut goes through the gamut mapping of CSS Color 4, section 13.2.
 
+use super::math::{self, Fun};
 use super::values::PR;
 use super::MAX_NESTING;
 use crate::geom::Color;
@@ -663,9 +664,8 @@ enum Op {
     Sub,
     Mul,
     Div,
-    Min(u16),
-    Max(u16),
-    Clamp,
+    /// A math function (`super::math`) with the number of its arguments.
+    Call(Fun, u16),
 }
 
 /// A component of a color function.
@@ -696,36 +696,42 @@ fn run(ops: &[Op], channels: &[f64; 4]) -> PR<(f64, Unit)> {
                     _ => return Err(()),
                 });
             }
-            Op::Min(n) | Op::Max(n) => {
+            Op::Call(fun, n) => {
                 let n = n as usize;
                 if n == 0 || stack.len() < n {
                     return Err(());
                 }
                 let items = stack.split_off(stack.len() - n);
-                if items.iter().any(|i| i.1 != items[0].1) {
-                    return Err(());
-                }
-                let values = items.iter().map(|i| i.0);
-                let v = if matches!(op, Op::Min(_)) { values.fold(f64::INFINITY, f64::min) } else { values.fold(f64::NEG_INFINITY, f64::max) };
-                stack.push((v, items[0].1));
-            }
-            Op::Clamp => {
-                let (hi, v, lo) = (stack.pop().ok_or(())?, stack.pop().ok_or(())?, stack.pop().ok_or(())?);
-                if hi.1 != v.1 || lo.1 != v.1 {
-                    return Err(());
-                }
-                stack.push((v.0.min(hi.0).max(lo.0), v.1));
+                let unit = items[0].1;
+                let mut values: Vec<f64> = items.iter().map(|i| i.0).collect();
+                let numbers = unit == Unit::Number;
+                let unit = match fun {
+                    _ if items.iter().any(|i| i.1 != unit) => return Err(()),
+                    Fun::Min | Fun::Max | Fun::Clamp | Fun::Hypot | Fun::Abs => unit,
+                    Fun::Step(_) if n == 2 || numbers => unit,
+                    Fun::Sign => Unit::Number,
+                    Fun::Sin | Fun::Cos | Fun::Tan if unit == Unit::Degrees => Unit::Number,
+                    Fun::Sin | Fun::Cos | Fun::Tan if numbers => {
+                        values[0] = values[0].to_degrees();
+                        unit
+                    }
+                    Fun::Atan2 => Unit::Degrees,
+                    Fun::Asin | Fun::Acos | Fun::Atan if numbers => Unit::Degrees,
+                    Fun::Pow | Fun::Sqrt | Fun::Log | Fun::Exp if numbers => unit,
+                    _ => return Err(()),
+                };
+                stack.push((math::calculate(fun, &values), unit));
             }
         }
     }
     match stack.as_slice() {
-        [v] => Ok(*v),
+        [(v, unit)] => Ok((if v.is_nan() { 0.0 } else { *v }, *unit)),
         _ => Err(()),
     }
 }
 
 /// A relative color: `rgb(from <color> ...)` and the other functions with `from`.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Relative {
     origin: Node,
     func: Func,
@@ -743,7 +749,7 @@ enum HueMethod {
 }
 
 /// `color-mix()`.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mix {
     space: Space,
     hue: HueMethod,
@@ -754,11 +760,15 @@ pub struct Mix {
     alpha_factor: f64,
 }
 
-/// A color expression. The parser calculates each part that has no `currentColor`, so a tree that stays has
-/// `currentColor` in it. The depth of a tree is not more than `MAX_NESTING`.
-#[derive(Debug, PartialEq)]
+/// A color expression. The parser calculates each part that is a constant, so a tree that stays has
+/// `currentColor`, `light-dark()`, or a system color in it. The depth of a tree is not more than `MAX_NESTING`.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Current,
+    /// A system color: its value in a light and in a dark color scheme.
+    System(Color, Color),
+    /// `light-dark()`: the color for a light and for a dark color scheme.
+    LightDark(Box<[Node; 2]>),
     /// A color. `legacy` is true for a name, a hex number, `rgb()`, `hsl()`, and `hwb()` that are not
     /// relative: such a color has the serialization `rgb(r, g, b)`.
     Abs { color: AbsColor, legacy: bool },
@@ -772,13 +782,58 @@ impl Node {
         match self {
             Node::Current => current,
             Node::Abs { color, .. } => *color,
+            // The cascade calls `CssColor::in_scheme`: a computed style has no such node.
+            Node::System(light, _) => (*light).into(),
+            Node::LightDark(pair) => pair[0].eval(current),
             Node::Relative(r) => r.eval(r.origin.eval(current)),
             Node::Mix(m) => m.eval(m.colors[0].eval(current), m.colors[1].eval(current)),
         }
     }
 
+    /// True if the value of the expression is different in a light and in a dark color scheme.
+    fn has_scheme(&self) -> bool {
+        match self {
+            Node::System(..) | Node::LightDark(_) => true,
+            Node::Current | Node::Abs { .. } => false,
+            Node::Relative(r) => r.origin.has_scheme(),
+            Node::Mix(m) => m.colors.iter().any(Node::has_scheme),
+        }
+    }
+
+    /// The expression in one color scheme: without `light-dark()` and without system colors.
+    fn in_scheme(&self, dark: bool) -> Node {
+        match self {
+            Node::System(light, dark_color) => legacy(if dark { *dark_color } else { *light }),
+            Node::LightDark(pair) => pair[usize::from(dark)].in_scheme(dark),
+            Node::Current | Node::Abs { .. } => self.clone(),
+            Node::Relative(r) => Relative { origin: r.origin.in_scheme(dark), func: r.func, comps: r.comps.clone(), alpha: r.alpha.clone() }.into(),
+            Node::Mix(m) => Mix { colors: [m.colors[0].in_scheme(dark), m.colors[1].in_scheme(dark)], ..(**m).clone() }.into(),
+        }
+    }
+
     fn constant(&self) -> bool {
         matches!(self, Node::Abs { .. })
+    }
+}
+
+impl From<Relative> for Node {
+    /// The value of a relative color with a constant origin, or the expression.
+    fn from(relative: Relative) -> Node {
+        if !relative.origin.constant() {
+            return Node::Relative(Box::new(relative));
+        }
+        Node::Abs { color: relative.eval(relative.origin.eval(Color::BLACK.into())), legacy: false }
+    }
+}
+
+impl From<Mix> for Node {
+    /// The value of a mix of two constants, or the expression.
+    fn from(mix: Mix) -> Node {
+        if !mix.colors.iter().all(Node::constant) {
+            return Node::Mix(Box::new(mix));
+        }
+        let black: AbsColor = Color::BLACK.into();
+        Node::Abs { color: mix.eval(mix.colors[0].eval(black), mix.colors[1].eval(black)), legacy: false }
     }
 }
 
@@ -905,7 +960,8 @@ pub enum CssColor {
     Rgba(Color),
     /// A color of another form: `lab()`, `color()`, `color-mix()`, a relative color, and so on.
     Abs(AbsColor),
-    /// An expression with `currentColor` in it. Its value is known at the time of use.
+    /// An expression with `currentColor` in it: its value is known at the time of use. A specified color can have
+    /// `light-dark()` and system colors in it: the cascade replaces them (`CssColor::in_scheme`).
     Expr(Rc<Node>),
 }
 
@@ -921,6 +977,20 @@ impl CssColor {
             CssColor::Abs(c) => c.to_color(),
             CssColor::Expr(node) => node.eval(current.into()).to_color(),
         }
+    }
+
+    /// The computed color for the used color scheme of an element: `light-dark()` and the system colors get their
+    /// values.
+    pub fn in_scheme(&self, dark: bool) -> CssColor {
+        match self {
+            CssColor::Expr(node) if node.has_scheme() => node.in_scheme(dark).into(),
+            color => color.clone(),
+        }
+    }
+
+    /// True if `in_scheme` changes the color.
+    pub fn has_scheme(&self) -> bool {
+        matches!(self, CssColor::Expr(node) if node.has_scheme())
     }
 
     /// The serialization of the used value: the form of `getComputedStyle`. `current` is the value of
@@ -972,10 +1042,10 @@ fn parse_node(input: &mut Parser, depth: usize) -> PR<Node> {
             match lower.as_str() {
                 "currentcolor" => Ok(Node::Current),
                 "transparent" => Ok(legacy(Color::TRANSPARENT)),
-                _ => {
-                    let (r, g, b) = cssparser::color::parse_named_color(&lower).or_else(|_| system_color(&lower))?;
-                    Ok(legacy(Color::rgb(r, g, b)))
-                }
+                _ => match cssparser::color::parse_named_color(&lower) {
+                    Ok((r, g, b)) => Ok(legacy(Color::rgb(r, g, b))),
+                    Err(()) => system_color(&lower),
+                },
             }
         }
         Token::Function(ref name) => {
@@ -991,20 +1061,44 @@ fn parse_node(input: &mut Parser, depth: usize) -> PR<Node> {
     }
 }
 
-/// The system colors of CSS Color 4, section 6.2, for a light color scheme, and the old names of CSS 2.
-fn system_color(name: &str) -> Result<(u8, u8, u8), ()> {
-    Ok(match name {
-        "canvas" | "field" | "buttonhighlight" | "window" => (255, 255, 255),
-        "canvastext" | "fieldtext" | "buttontext" | "windowtext" | "text" | "marktext" => (0, 0, 0),
-        "buttonface" | "threedface" => (240, 240, 240),
-        "buttonborder" | "buttonshadow" | "graytext" => (118, 118, 118),
-        "linktext" => (0, 0, 238),
-        "visitedtext" => (85, 26, 139),
-        "activetext" => (255, 0, 0),
-        "highlight" | "selecteditem" | "accentcolor" => (0, 120, 215),
-        "highlighttext" | "selecteditemtext" | "accentcolortext" => (255, 255, 255),
-        "mark" => (255, 255, 0),
+/// The color of the canvas in a dark color scheme. In a light color scheme it is white.
+pub(crate) const DARK_CANVAS: Color = Color::rgb(0x12, 0x12, 0x12);
+
+/// The system colors of CSS Color 4, section 6.2, in a light and in a dark color scheme, and the old names of CSS 2.
+/// The dark colors are the colors of Chrome.
+fn system_color(name: &str) -> PR<Node> {
+    let gray = |v: u8| Color::rgb(v, v, v);
+    let (light, dark) = match name {
+        "canvas" | "window" => (Color::WHITE, DARK_CANVAS),
+        "field" => (Color::WHITE, gray(0x3b)),
+        "buttonhighlight" => (Color::WHITE, gray(0x6b)),
+        "canvastext" | "fieldtext" | "buttontext" | "windowtext" | "text" => (Color::BLACK, Color::WHITE),
+        "marktext" => (Color::BLACK, Color::BLACK),
+        "buttonface" | "threedface" => (gray(240), gray(0x6b)),
+        "buttonborder" | "buttonshadow" => (gray(118), gray(0x85)),
+        "graytext" => (gray(118), gray(0x80)),
+        "linktext" => (Color::rgb(0, 0, 238), Color::rgb(158, 158, 255)),
+        "visitedtext" => (Color::rgb(85, 26, 139), Color::rgb(208, 173, 240)),
+        "activetext" => (Color::rgb(255, 0, 0), Color::rgb(255, 0, 0)),
+        "highlight" | "selecteditem" | "accentcolor" => (Color::rgb(0, 120, 215), Color::rgb(0, 120, 215)),
+        "highlighttext" | "selecteditemtext" | "accentcolortext" => (Color::WHITE, Color::WHITE),
+        "mark" => (Color::rgb(255, 255, 0), Color::rgb(255, 255, 0)),
         _ => return Err(()),
+    };
+    Ok(Node::System(light, dark))
+}
+
+/// The text of a color in one color scheme, for a property that keeps its color as text (`fill`, for example).
+/// `None`: the text is not a color, or it is the same color in each color scheme.
+pub(crate) fn scheme_text(text: &str, dark: bool) -> Option<String> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = Parser::new(&mut input);
+    let color = parse_color(&mut parser).ok().filter(|c| c.has_scheme() && parser.is_exhausted())?;
+    // A color with `currentColor` in it has no text: `currentColor` is the nearest one.
+    Some(match color.in_scheme(dark) {
+        CssColor::Rgba(c) => legacy_text(c),
+        CssColor::Abs(c) => c.text(),
+        _ => "currentcolor".to_string(),
     })
 }
 
@@ -1021,11 +1115,9 @@ fn parse_function(name: &str, input: &mut Parser, depth: usize) -> PR<Node> {
         "color" => Func::Color(Space::Srgb),
         "color-mix" => return parse_mix(input, depth),
         "light-dark" => {
-            // The engine has only the light color scheme (`prefers-color-scheme` is `light`).
             let light = parse_node(input, depth)?;
             input.expect_comma().map_err(|_| ())?;
-            parse_node(input, depth)?;
-            return Ok(light);
+            return Ok(Node::LightDark(Box::new([light, parse_node(input, depth)?])));
         }
         _ => return Err(()),
     };
@@ -1085,13 +1177,7 @@ fn parse_function(name: &str, input: &mut Parser, depth: usize) -> PR<Node> {
         Some(comp)
     };
     if let Some(origin) = origin {
-        let constant = origin.constant();
-        let relative = Relative { origin, func, comps, alpha };
-        return Ok(if constant {
-            Node::Abs { color: relative.eval(relative.origin.eval(Color::BLACK.into())), legacy: false }
-        } else {
-            Node::Relative(Box::new(relative))
-        });
+        return Ok(Relative { origin, func, comps, alpha }.into());
     }
     // A color that is not relative: the components have limits.
     let mut none = 0u8;
@@ -1163,36 +1249,33 @@ fn parse_value(input: &mut Parser, func: Func, relative: bool, depth: usize, ops
         }
         Token::Ident(ref name) if relative => {
             let name = name.to_ascii_lowercase();
-            let index = match func.channels().iter().position(|c| *c == name) {
-                Some(i) => i,
-                None if name == "alpha" => ALPHA,
-                None => return Err(()),
-            };
-            push(ops, Op::Channel(index as u8))
+            match func.channels().iter().position(|c| *c == name) {
+                Some(i) => push(ops, Op::Channel(i as u8)),
+                None if name == "alpha" => push(ops, Op::Channel(ALPHA as u8)),
+                None => Err(()),
+            }
         }
         Token::ParenthesisBlock => nested(input, |i| parse_sum(i, func, relative, depth + 1, ops)),
         Token::Function(ref name) => {
             let name = name.to_ascii_lowercase();
             nested(input, |i| match name.as_str() {
                 "calc" => parse_sum(i, func, relative, depth + 1, ops),
-                "min" | "max" => {
+                name => {
+                    let (mut fun, least, most) = math::function(name).ok_or(())?;
+                    if fun == Fun::Step(math::Step::Nearest) {
+                        fun = math::rounding(i).map_or(fun, Fun::Step);
+                    }
                     let mut n = 1u16;
                     parse_sum(i, func, relative, depth + 1, ops)?;
                     while i.try_parse(|i| i.expect_comma()).is_ok() {
                         parse_sum(i, func, relative, depth + 1, ops)?;
                         n += 1;
                     }
-                    push(ops, if name == "min" { Op::Min(n) } else { Op::Max(n) })
+                    if !(least..=most).contains(&(n as usize)) {
+                        return Err(());
+                    }
+                    push(ops, Op::Call(fun, n))
                 }
-                "clamp" => {
-                    parse_sum(i, func, relative, depth + 1, ops)?;
-                    i.expect_comma().map_err(|_| ())?;
-                    parse_sum(i, func, relative, depth + 1, ops)?;
-                    i.expect_comma().map_err(|_| ())?;
-                    parse_sum(i, func, relative, depth + 1, ops)?;
-                    push(ops, Op::Clamp)
-                }
-                _ => Err(()),
             })
         }
         _ => Err(()),
@@ -1234,8 +1317,16 @@ fn parse_sum(input: &mut Parser, func: Func, relative: bool, depth: usize, ops: 
     }
 }
 
+/// Parses a value in a math function: a numeric constant is a value there.
+fn parse_operand(input: &mut Parser, func: Func, relative: bool, depth: usize, ops: &mut Vec<Op>) -> PR<()> {
+    match input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|name| math::constant(name).ok_or(()))) {
+        Ok(v) => push(ops, Op::Push(v, Unit::Number)),
+        Err(()) => parse_value(input, func, relative, depth, ops),
+    }
+}
+
 fn parse_product(input: &mut Parser, func: Func, relative: bool, depth: usize, ops: &mut Vec<Op>) -> PR<()> {
-    parse_value(input, func, relative, depth, ops)?;
+    parse_operand(input, func, relative, depth, ops)?;
     loop {
         let state = input.state();
         let op = match input.next() {
@@ -1246,7 +1337,7 @@ fn parse_product(input: &mut Parser, func: Func, relative: bool, depth: usize, o
                 return Ok(());
             }
         };
-        parse_value(input, func, relative, depth, ops)?;
+        parse_operand(input, func, relative, depth, ops)?;
         push(ops, op)?;
     }
 }
@@ -1305,14 +1396,7 @@ fn parse_mix(input: &mut Parser, depth: usize) -> PR<Node> {
     if sum <= 0.0 {
         return Err(());
     }
-    let constant = a.constant() && b.constant();
-    let mix = Mix { space, hue, colors: [a, b], weights: [pa / sum, pb / sum], alpha_factor: sum.min(1.0) };
-    Ok(if constant {
-        let black: AbsColor = Color::BLACK.into();
-        Node::Abs { color: mix.eval(mix.colors[0].eval(black), mix.colors[1].eval(black)), legacy: false }
-    } else {
-        Node::Mix(Box::new(mix))
-    })
+    Ok(Mix { space, hue, colors: [a, b], weights: [pa / sum, pb / sum], alpha_factor: sum.min(1.0) }.into())
 }
 
 #[cfg(test)]

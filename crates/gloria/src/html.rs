@@ -537,7 +537,7 @@ impl DocumentParser {
 
 // ---- Serialization ----
 
-fn escape(text: &str, attr: bool, out: &mut String) {
+pub(crate) fn escape(text: &str, attr: bool, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),

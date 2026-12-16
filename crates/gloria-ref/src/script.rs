@@ -3,7 +3,10 @@
 //! The steps have `;` or a line break between them:
 //!
 //! - `click X,Y`, `dblclick X,Y`, `down X,Y`, `up X,Y`, `move X,Y`: the primary button of the pointer.
-//! - `drag X,Y X,Y`: a press at the first place, a move, and a release at the second place.
+//! - `drag X,Y X,Y`: a press at the first place, a move, and a release at the second place. It selects text, or it
+//!   drags the selection, a link, an image, or a draggable element.
+//! - `dropfile X,Y PATH...`, `droptext X,Y TEXT`: a drop of local files or of text from outside of the page
+//!   (`Page::drop_content`).
 //! - `tap X,Y`: a finger touches the screen and leaves it at one place.
 //! - `swipe X,Y X,Y`: a finger moves from the first place to the second place in five steps.
 //! - `touch ID start|move|end|cancel X,Y`: one event of a finger, for more than one finger.
@@ -11,6 +14,8 @@
 //! - `compose TEXT`: the text that an input method composes. `compose` without text ends the composition.
 //! - `key NAME`: a key with its modifiers, for example `Tab`, `Shift+Tab`, `Ctrl+a`, `Enter`.
 //! - `pick VALUE`: the value of a picker of the host for the control with the focus (`Page::set_picked_value`).
+//! - `files PATH...`: reads local files and gives them to the file control that asked for a picker last
+//!   (`Page::set_picked_files`). Without a path, the user closed the picker.
 //! - `wheel X,Y DY`: the wheel at a place. A positive number scrolls down.
 //! - `wait MS`: moves the clock.
 //! - `back`, `forward`, `reload`: the session history.
@@ -19,7 +24,8 @@
 use std::path::Path;
 
 use gloria::host::ManualClock;
-use gloria::input::parse_key;
+use gloria::input::{parse_key, DragContent, DropEffect, PickedFile, PickerKind};
+use gloria::navigate::PageEvent;
 use gloria::page::{InputEvent, Page, PointerButton, TouchPhase};
 
 use crate::{render_page, save_png, SharedText};
@@ -47,6 +53,23 @@ fn point(text: Option<&str>, step: &str) -> Result<(f32, f32), String> {
 
 fn number(text: Option<&str>, step: &str) -> Result<f64, String> {
     text.and_then(|t| t.parse().ok()).ok_or_else(|| format!("`{step}` needs a number"))
+}
+
+/// A local file as the host gives it to the page. The type comes from the suffix of the name.
+pub fn read_file(path: &str) -> Result<PickedFile, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+    let time = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    let mime_type = match path.rsplit('.').next().unwrap_or("") {
+        "txt" => "text/plain",
+        "html" => "text/html",
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "pdf" => "application/pdf",
+        _ => "",
+    };
+    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(PickedFile { name, mime_type: mime_type.to_string(), last_modified: time.map_or(0.0, |t| t.as_millis() as f64), bytes })
 }
 
 /// Runs the steps of a script. `clock` must be the clock of the page. `text` is the Text interface of the page.
@@ -135,6 +158,31 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 let node = page.focused().ok_or_else(|| format!("`{step}`: no control has the focus"))?;
                 if !page.set_picked_value(node, rest) {
                     return Err(format!("`{step}`: the control does not take the value"));
+                }
+            }
+            "files" => {
+                let asked = page.take_events().into_iter().rev().find_map(|e| match e {
+                    PageEvent::PickerRequested { node, kind: PickerKind::Files { .. }, .. } => Some(node),
+                    _ => None,
+                });
+                let node = asked.ok_or_else(|| format!("`{step}`: no file control asked for a picker"))?;
+                let files = words.map(read_file).collect::<Result<Vec<_>, _>>()?;
+                let taken = if files.is_empty() { page.cancel_picker(node) } else { page.set_picked_files(node, files) };
+                if !taken {
+                    return Err(format!("`{step}`: the control does not take the files"));
+                }
+            }
+            "dropfile" | "droptext" => {
+                let (x, y) = point(words.next(), step)?;
+                let mut content = DragContent::default();
+                if name == "dropfile" {
+                    content.files = words.map(read_file).collect::<Result<_, _>>()?;
+                } else {
+                    let text = rest.split_once(char::is_whitespace).map_or("", |(_, t)| t.trim_start());
+                    content.data.push(("text/plain".to_string(), text.to_string()));
+                }
+                if page.drop_content(x, y, content) == DropEffect::None {
+                    return Err(format!("`{step}`: the place takes no drop"));
                 }
             }
             "wheel" => {

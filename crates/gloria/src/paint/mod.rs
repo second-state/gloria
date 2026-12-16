@@ -4,6 +4,7 @@
 
 mod border_image;
 pub mod build;
+pub(crate) mod decoration;
 mod space;
 pub(crate) mod text_clip;
 

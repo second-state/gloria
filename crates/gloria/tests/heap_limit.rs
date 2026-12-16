@@ -152,7 +152,8 @@ fn a_navigation_starts_with_an_empty_heap() {
     h.page.load_html("<!doctype html><body><p id=p>new</p></body>", &format!("{ORIGIN}/next"));
     h.settle();
     let heap = h.page.heap_memory();
-    assert!(heap.bytes < 8 * MIB && heap.peak < 8 * MIB, "{heap:?}");
+    // The bindings of a document have about 9 MiB; the old document had more than one half of the limit.
+    assert!(heap.bytes < LIMIT / 2 && heap.peak < LIMIT / 2, "{heap:?}");
     // The limit stays for the new document.
     assert_eq!(heap.limit, LIMIT);
     assert!(h.page.eval("globalThis.keep = []; for (;;) keep.push({ x: 1 });").is_err());

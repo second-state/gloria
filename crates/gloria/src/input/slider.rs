@@ -10,7 +10,7 @@ use crate::forms::{self, number};
 use crate::geom::{Color, Edges, Radii, Rect};
 use crate::page::{DomEvent, Key, Page};
 use crate::paint::{BorderStyle, DisplayItem};
-use crate::style::{Appearance, Direction};
+use crate::style::{Appearance, ComputedStyle, Direction};
 
 /// The slider that the pointer drags.
 pub(crate) struct SliderDrag {
@@ -24,8 +24,12 @@ const THUMB: f32 = 16.0;
 const TRACK: f32 = 4.0;
 pub(crate) const ACCENT: Color = Color { r: 0x00, g: 0x75, b: 0xff, a: 0xff };
 const OFF: Color = Color { r: 0xb0, g: 0xb0, b: 0xb0, a: 0xff };
-pub(crate) const TRACK_COLOR: Color = Color { r: 0xdd, g: 0xdd, b: 0xdd, a: 0xff };
-pub(crate) const EDGE: Color = Color { r: 0x76, g: 0x76, b: 0x76, a: 0xff };
+const EDGE: Color = Color { r: 0x76, g: 0x76, b: 0x76, a: 0xff };
+
+/// The color of the track of a slider and of a gauge.
+pub(crate) fn track_color(style: &ComputedStyle) -> Color {
+    if style.inherited.dark { Color::rgb(0x4f, 0x4f, 0x4f) } else { Color::rgb(0xdd, 0xdd, 0xdd) }
+}
 
 /// The minimum and the maximum of a slider. A maximum that is less than the minimum is the minimum.
 fn span(limits: &number::Limits) -> (f64, f64) {
@@ -64,7 +68,7 @@ impl Page {
         let round = |r: f32| Radii([(r, r); 4]);
         let color = if forms::is_disabled(&self.dom, n) { OFF } else { self.accent(n) };
         let mut items = vec![
-            DisplayItem::Rect { rect: track, color: TRACK_COLOR, radii: round(TRACK / 2.0) },
+            DisplayItem::Rect { rect: track, color: self.dom.style(n).map_or(Color::TRANSPARENT, |s| track_color(s)), radii: round(TRACK / 2.0) },
             if rtl {
                 DisplayItem::Rect { rect: Rect::new(x + d / 2.0, top, content.width - x - d / 2.0, track.height), color, radii: round(TRACK / 2.0) }
             } else {

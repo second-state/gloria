@@ -81,6 +81,9 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::VAlign
         | Syn::Gap
         | Syn::ColumnWidth
+        | Syn::Indent
+        | Syn::AutoLp
+        | Syn::DecorThickness
         | Syn::Tracks
         | Syn::AutoTracks => Zero::Px,
         _ => Zero::Number,
@@ -119,6 +122,14 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
                 continue;
             }
             input.reset(&before);
+        }
+        if let Some(text) = super::math::text(input) {
+            if space {
+                out.push(' ');
+            }
+            space = false;
+            out.push_str(&text);
+            continue;
         }
         let Ok(token) = input.next_including_whitespace_and_comments().cloned() else { return };
         if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
@@ -218,6 +229,11 @@ fn normal(source: &str, rules: Rules) -> String {
     out
 }
 
+/// The normal form of the text of a value whose identifiers keep their case.
+pub(crate) fn normal_names(source: &str) -> String {
+    normal(source.trim_ascii(), Rules { zero: Zero::Number, names: true })
+}
+
 /// The parts of a text between the characters that `split` accepts, out of brackets and strings.
 fn split_top(text: &str, split: impl Fn(char) -> bool) -> Vec<&str> {
     let (mut depth, mut quote, mut escaped, mut from) = (0i32, None, false, 0);
@@ -261,13 +277,18 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
     if let Some(text) = plain_text(value) {
         return text;
     }
+    if let (Syn::Tags(features), Sv::Tags(list)) = (syn, value) {
+        return tags_text(list, features);
+    }
     let text = normal(source, syntax_rules(syn));
     match syn {
+        // `ex-height` is the metric of a number without a name.
+        Syn::SizeAdjust => text.trim_start_matches("ex-height ").to_string(),
         // The color is first, and `inset` is last.
         Syn::Shadows | Syn::TextShadows => items(&text)
             .into_iter()
             .map(|shadow| {
-                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || ["calc(", "min(", "max(", "clamp("].iter().any(|f| p.starts_with(f));
+                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || p.split_once('(').is_some_and(|(name, _)| super::math::is_math(name));
                 let (lengths, rest): (Vec<&str>, Vec<&str>) = components(shadow).into_iter().partition(|p| is_length(p));
                 let (inset, color): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|p| *p == "inset");
                 [color, lengths, inset].concat().join(" ")
@@ -295,18 +316,27 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
 }
 
 /// The text of `will-change`.
-pub fn names_text(names: &[std::rc::Rc<str>]) -> String {
+pub fn will_change_text(names: &[std::rc::Rc<str>]) -> String {
     if names.is_empty() {
         return "auto".to_string();
     }
     names.iter().map(|n| ident(n)).collect::<Vec<_>>().join(", ")
 }
 
+/// The text of OpenType tags with their values. The value 1 of a feature is not in the text.
+fn tags_text(list: &[([u8; 4], f32)], features: bool) -> String {
+    let one = |(tag, value): &([u8; 4], f32)| {
+        let tag = quoted(&String::from_utf8_lossy(tag));
+        if features && *value == 1.0 { tag } else { format!("{tag} {}", number(*value)) }
+    };
+    list.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
 /// The text of a value that has one form only, or `None`.
 fn plain_text(value: &Sv) -> Option<String> {
     Some(match value {
         Sv::Kw(s) => s.clone(),
-        Sv::Names(names) => names_text(names),
+        Sv::WillChange(names) => will_change_text(names),
         Sv::Color(CssColor::Current) => "currentcolor".to_string(),
         Sv::Image(BgImage::None) => "none".to_string(),
         Sv::DecorLines(bits) => decor_text(DecorLines(*bits)),
@@ -316,6 +346,7 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Areas(areas) => areas_text(areas),
         Sv::CounterStyle(style) => style_text(style),
         Sv::Counters(list) => counters_text(list),
+        Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Quotes(pairs) => quotes_text(pairs),
         Sv::Tracks(list) if list.is_empty() => "none".to_string(),
@@ -343,17 +374,20 @@ fn initial_text(prop: Prop, value: &Sv) -> String {
     }
 }
 
-/// A length that the parser made from a keyword. A length of the source has its own text.
-fn len_text(l: &Len) -> String {
+/// The text of a specified length.
+pub(super) fn len_text(l: &Len) -> String {
     let unit = |v: f32, unit: &str| format!("{}{unit}", number(v));
     match l {
         Len::Px(v) => unit(*v, "px"),
         Len::Em(v) => unit(*v, "em"),
         Len::Rem(v) => unit(*v, "rem"),
+        Len::Lh(v) => unit(*v, "lh"),
+        Len::Rlh(v) => unit(*v, "rlh"),
         Len::Vw(v) => unit(*v, "vw"),
         Len::Vh(v) => unit(*v, "vh"),
         Len::Vmin(v) => unit(*v, "vmin"),
         Len::Vmax(v) => unit(*v, "vmax"),
+        Len::Cq(c, v) => unit(*v, c.name()),
         Len::Pct(v) => percent(*v),
         Len::Calc(_) => String::new(),
     }
@@ -403,6 +437,11 @@ pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
                         Some(text) => border_image_text(&normal(text, syntax_rules(prop.syntax()))),
                         None => BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == prop.name()).map_or(String::new(), |(_, text)| text.to_string()),
                     },
+                    PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::Indent) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(" "),
+                    PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::TwoColors) => {
+                        let color = |v: &Sv| source(v).map_or_else(|| initial_text(prop, v), |text| specified(Syn::Color, v, text));
+                        list.iter().map(color).collect::<Vec<_>>().join(" ")
+                    }
                     PValue::Value(Sv::List(list)) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(", "),
                     PValue::Value(v) if source(v).is_some() => one(prop, v),
                     // The shorthand `border-radius` gives each corner one length of each axis.
@@ -493,15 +532,30 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             join(&[(v[0], "none"), (&slice, ""), (v[4], "stretch")], "none")
         }
         "font" => {
-            let (style, weight, size, line_height, family) = (v[0], v[1], v[2], v[3], v[4]);
+            let (style, weight, size, line_height, family, caps) = (v[0], v[1], v[2], v[3], v[4], v[6]);
             let weight = if weight == "400" { "normal" } else { weight };
-            let mut out: Vec<&str> = [style, weight].into_iter().filter(|v| *v != "normal").collect();
+            // The shorthand has only the keywords of `font-stretch`, and only `small-caps` of `font-variant`.
+            let percent = v[11].strip_suffix('%').and_then(|p| p.parse::<f32>().ok());
+            let width = percent.map_or(Some(v[11]), |p| super::font_face::WIDTHS.iter().find(|w| w.1 == p).map(|w| w.0))?;
+            let initial = |i: usize| v[i] == if matches!(i, 12 | 15) { "auto" } else if i == 16 { "none" } else { "normal" };
+            if !matches!(caps, "normal" | "small-caps") || ![5, 7, 8, 9, 10, 12, 13, 14, 15, 16].into_iter().all(initial) {
+                return None;
+            }
+            let mut out: Vec<&str> = [style, caps, weight, width].into_iter().filter(|v| *v != "normal").collect();
             out.push(size);
             if line_height != "normal" {
                 out.extend(["/", line_height]);
             }
             out.push(family);
             out.join(" ")
+        }
+        "font-variant" => match v {
+            ["none", rest @ ..] => return rest.iter().all(|w| *w == "normal").then(|| "none".to_string()),
+            _ => join(&v.iter().map(|w| (*w, "normal")).collect::<Vec<_>>(), "normal"),
+        },
+        "font-synthesis" => {
+            let on = ["weight", "style", "small-caps"].into_iter().zip(v).filter(|(_, v)| **v == "auto");
+            join(&on.map(|(word, _)| (word, "")).collect::<Vec<_>>(), "none")
         }
         "flex" => v.join(" "),
         "flex-flow" => join(&[(v[0], "row"), (v[1], "nowrap")], "row"),
@@ -556,8 +610,10 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
                 join(&[(position, "outside"), (image, "none"), (ty, "disc")], "disc")
             }
         }
+        "container" if v[1] == "normal" => v[0].to_string(),
+        "container" => format!("{} / {}", v[0], v[1]),
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
-        "text-decoration" => join(&[(v[0], "none"), (v[1], current.unwrap_or("currentcolor"))], "none"),
+        "text-decoration" => join(&[(v[0], "none"), (v[1], "auto"), (v[2], "solid"), (v[3], current.unwrap_or("currentcolor"))], "none"),
         "text-emphasis" if current.is_some() => v.join(" "),
         "text-emphasis" => join(&[(v[0], "none"), (v[1], "currentcolor")], "none"),
         "transition" => return transition(v),
@@ -876,6 +932,11 @@ fn areas_text(areas: &GridAreas) -> String {
     cells.iter().map(|row| quoted(&row.join(" "))).collect::<Vec<_>>().join(" ")
 }
 
+fn names_text(list: &[std::rc::Rc<str>]) -> String {
+    let names: Vec<String> = list.iter().map(|n| ident(n)).collect();
+    if names.is_empty() { "none".to_string() } else { names.join(" ") }
+}
+
 fn counters_text(list: &[(String, i32)]) -> String {
     if list.is_empty() {
         return "none".to_string();
@@ -961,6 +1022,9 @@ pub fn lp(v: LP) -> String {
         p if p < 0.0 => format!("{} - {}", percent(v.percent), px(-p)),
         p => format!("{} + {}", percent(v.percent), px(p)),
     };
+    if let Some((step, by)) = v.step() {
+        return format!("{}{linear}, {})", step.text(), px(by));
+    }
     // The limits are those of `min()`, `max()`, and `clamp()`.
     match (v.lo.is_finite(), v.hi.is_finite()) {
         (false, false) if v.px == 0.0 => linear,
@@ -1012,14 +1076,14 @@ impl Computed<'_> {
             BgImage::None => "none".to_string(),
             BgImage::Url(u) => format!("url({})", quoted(&(self.url)(u))),
             BgImage::Gradient(g) => self.gradient(g),
-            BgImage::Set(options, _) => {
+            BgImage::Set(set) => {
                 let option = |o: &SetOption| {
                     let kind = o.kind.as_ref().map_or(String::new(), |k| format!(" type({})", quoted(k)));
                     // The parser accepts no set in a set.
                     let image = if matches!(o.image, BgImage::Set(..)) { String::new() } else { self.image(&o.image) };
                     format!("{image} {}dppx{kind}", number(o.density))
                 };
-                format!("image-set({})", options.iter().map(option).collect::<Vec<_>>().join(", "))
+                format!("image-set({})", set.options.iter().map(option).collect::<Vec<_>>().join(", "))
             }
         }
     }
@@ -1214,6 +1278,12 @@ impl Computed<'_> {
             },
             P::TextOverflow => kw(&s.text_overflow),
             P::ScrollbarWidth => kw(&s.scrollbar_width),
+            P::ScrollbarGutter => match s.scrollbar_gutter {
+                ScrollbarGutter::StableBothEdges => "stable both-edges".to_string(),
+                other => kw(&other),
+            },
+            P::Resize => kw(&s.resize),
+            P::FieldSizing => kw(&s.field_sizing),
             P::AlignSelf => kw(&s.align_self),
             P::AlignContent => kw(&s.align_content),
             P::BreakBefore => kw(&s.break_before),
@@ -1242,6 +1312,8 @@ impl Computed<'_> {
             P::CounterReset => counters_text(&s.counter_reset),
             P::CounterIncrement => counters_text(&s.counter_increment),
             P::CounterSet => counters_text(&s.counter_set),
+            P::ContainerType => kw(&s.container_type),
+            P::ContainerName => names_text(&s.container_name),
             P::ObjectFit => kw(&s.object_fit),
             P::AspectRatio => match (s.aspect_ratio.auto, s.aspect_ratio.ratio) {
                 (_, None) => "auto".to_string(),
@@ -1271,6 +1343,54 @@ impl Computed<'_> {
                 Quotes::Pairs(pairs) => quotes_text(pairs),
             },
             P::CaptionSide => kw(&s.caption_side),
+            P::TextDecorationStyle => kw(&s.text_decoration_style),
+            P::TextDecorationThickness => match s.text_decoration_thickness {
+                DecorThickness::Auto => "auto".to_string(),
+                DecorThickness::FromFont => "from-font".to_string(),
+                DecorThickness::Lp(l) => lp(l),
+            },
+            P::TextDecorationSkipInk => kw(&s.inherited.text.skip_ink),
+            P::TextUnderlineOffset => self.size(&BgSize::Explicit(s.inherited.text.underline_offset, Size::Auto)),
+            P::TabSize => match s.inherited.text.tab_size {
+                TabSize::Number(n) => number(n),
+                TabSize::Px(v) => format!("{}px", number(v)),
+            },
+            P::TextAlignLast => kw(&s.inherited.text.text_align_last),
+            P::TextJustify => kw(&s.inherited.text.text_justify),
+            P::HyphenateCharacter => s.inherited.text.hyphenate_character.0.as_ref().map_or("auto".to_string(), |t| quoted(t)),
+            P::TextTransform => s.text_transform.text(),
+            P::TextIndent => {
+                let i = s.text_indent;
+                format!("{}{}{}", lp(i.length), if i.hanging { " hanging" } else { "" }, if i.each_line { " each-line" } else { "" })
+            }
+            P::LineClamp | P::WebkitLineClamp => match if prop == P::LineClamp { s.line_clamp } else { s.webkit_line_clamp } {
+                LineClamp(0) => "none".to_string(),
+                LineClamp(n) => n.to_string(),
+            },
+            P::FontStretch => format!("{}%", number(s.inherited.font.stretch.0)),
+            P::FontVariantLigatures => s.inherited.font.ligatures.text(),
+            P::FontVariantCaps => s.inherited.font.caps.text(),
+            P::FontVariantAlternates => s.inherited.font.alternates.text(),
+            P::FontVariantNumeric => s.inherited.font.numeric.text(),
+            P::FontVariantEastAsian => s.inherited.font.east_asian.text(),
+            P::FontVariantPosition => s.inherited.font.position.text(),
+            P::FontKerning => kw(&s.inherited.font.kerning),
+            P::FontFeatureSettings | P::FontVariationSettings => {
+                let features = prop == P::FontFeatureSettings;
+                let tags = if features { &s.inherited.font.features } else { &s.inherited.font.variations };
+                tags.0.as_ref().map_or("normal".to_string(), |list| tags_text(list, features))
+            }
+            P::FontOpticalSizing => kw(&s.inherited.font.optical_sizing),
+            P::FontSizeAdjust => match s.inherited.font.size_adjust {
+                FontSizeAdjust::None => "none".to_string(),
+                FontSizeAdjust::FromFont => "from-font".to_string(),
+                FontSizeAdjust::ExHeight(v) => number(v),
+            },
+            P::FontSynthesisWeight => kw(&s.inherited.font.synthesis_weight),
+            P::FontSynthesisStyle => kw(&s.inherited.font.synthesis_style),
+            P::FontSynthesisSmallCaps => kw(&s.inherited.font.synthesis_small_caps),
+            P::WebkitBoxOrient => kw(&s.webkit_box_orient),
+            P::ColorScheme => s.inherited.color_scheme.text(),
             P::Fill => self.svg(prop, &s.inherited.fill),
             P::Stroke => self.svg(prop, &s.inherited.stroke),
             P::FillOpacity => self.svg(prop, &s.inherited.fill_opacity),

@@ -61,7 +61,7 @@ pub enum QuirksMode {
 
 /// The states of an element that selectors can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct ElementState(pub u8);
+pub struct ElementState(pub u16);
 
 impl ElementState {
     pub const HOVER: ElementState = ElementState(1);
@@ -75,8 +75,22 @@ impl ElementState {
     pub const TARGET: ElementState = ElementState(64);
     /// The element is a custom element that has its definition (`:defined`).
     pub const CUSTOM_DEFINED: ElementState = ElementState(128);
+    /// The element is a modal dialog (`:modal`). It is in the top layer.
+    pub const MODAL: ElementState = ElementState(256);
+    /// The element is a popover that shows (`:popover-open`). It is in the top layer.
+    pub const POPOVER_OPEN: ElementState = ElementState(512);
+    /// The list of the `select` element shows (`:open`).
+    pub const PICKER_OPEN: ElementState = ElementState(1024);
+    /// The states of an element in the top layer (`crate::toplayer`).
+    pub const TOP_LAYER: ElementState = ElementState(256 | 512);
+    /// The number of the states.
+    pub const COUNT: usize = 11;
     pub fn contains(self, other: ElementState) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    pub fn intersects(self, other: ElementState) -> bool {
+        self.0 & other.0 != 0
     }
 }
 
@@ -121,10 +135,22 @@ pub enum Pseudo {
     FirstLetter,
     /// `::-webkit-scrollbar`: a page hides the scroll bars of a box with it.
     Scrollbar,
+    /// The box below an element of the top layer.
+    Backdrop,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
+    pub const ALL: [Pseudo; Pseudo::COUNT] = [
+        Pseudo::Before,
+        Pseudo::After,
+        Pseudo::Marker,
+        Pseudo::Placeholder,
+        Pseudo::Selection,
+        Pseudo::FirstLetter,
+        Pseudo::Scrollbar,
+        Pseudo::Backdrop,
+    ];
 }
 
 #[derive(Debug)]
@@ -161,6 +187,8 @@ pub struct ElementData {
     /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
     /// that the rules started from, and the rules now.
     sheet_rules: Option<(String, SharedRules)>,
+    /// The selected files of a file control.
+    files: Vec<ControlFile>,
     /// The scroll offset of a scroll container.
     scroll: Point,
     /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
@@ -168,6 +196,39 @@ pub struct ElementData {
     source_line: u32,
     /// The facts for the security policies of the document.
     pub(crate) policy: ElementPolicy,
+}
+
+/// A selected file of a file control. The bytes are only in the buffer, which the `File` object uses too. No script
+/// gets the buffer, and no part of the page has a path of the file.
+#[derive(Clone, Debug)]
+pub(crate) struct ControlFile {
+    /// The `File` object of the bindings.
+    pub object: Value,
+    /// The name without a directory.
+    pub name: String,
+    pub content_type: String,
+    /// The ArrayBuffer with the bytes.
+    pub buffer: Value,
+}
+
+/// The selected files of a file control. The list is empty for each other element.
+pub(crate) fn files(vm: &Vm, n: NodeId) -> &[ControlFile] {
+    match &node(vm, n).data {
+        NodeData::Element(e) => &e.files,
+        _ => &[],
+    }
+}
+
+/// Replaces the selected files of a file control.
+pub(crate) fn set_files(vm: &mut Vm, n: NodeId, list: Vec<ControlFile>) {
+    let NodeData::Element(e) = &mut node_mut(vm, n).data else { return };
+    if e.files.is_empty() && list.is_empty() {
+        return;
+    }
+    let bytes = list.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.len() + f.content_type.len()).sum();
+    e.files = list;
+    vm.note_host_bytes(bytes);
+    note(vm, Change::Value(n));
 }
 
 /// What the security policies of the document must know about an element (`crate::policy`).
@@ -456,6 +517,8 @@ pub struct DocumentData {
     /// The Content Security Policies of the document: the same object as `page::Core::csp` of its frame. A document
     /// that no frame shows has none.
     pub(crate) csp: Rc<crate::csp::Policies>,
+    /// The top layer and the open dialogs. The elements are roots.
+    pub(crate) top: crate::toplayer::TopLayer,
 }
 
 /// The element that a pointer is over, and the elements that got the enter event: the element and its ancestors
@@ -777,6 +840,7 @@ impl Node {
                     + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.sheet_rules.as_ref().map_or(0, |(source, _)| text(source))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
+                    + e.files.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.capacity() + f.content_type.capacity()).sum::<usize>()
             }
             NodeData::Document(d) => {
                 let ids: usize = Table::ALL
@@ -815,6 +879,10 @@ impl HostObject for Node {
                 for n in e.assigned.iter().chain(&e.manual) {
                     tracer.mark(n.value());
                 }
+                for f in &e.files {
+                    tracer.mark(f.object);
+                    tracer.mark(f.buffer);
+                }
             }
             NodeData::Fragment(Some(s)) => {
                 tracer.mark(s.host.value());
@@ -847,7 +915,7 @@ impl HostObject for Node {
                 for n in d.pointer_nodes() {
                     tracer.mark(n.value());
                 }
-                for n in d.edits.nodes() {
+                for n in d.edits.nodes().chain(d.top.nodes()) {
                     tracer.mark(n.value());
                 }
             }
@@ -920,6 +988,8 @@ pub struct DomState {
     /// True after the first element with the checkedness. While it is false, an insertion or a removal does not
     /// look for radio buttons (`radios_after_move`).
     has_checked: bool,
+    /// True after the first `inert` attribute. While it is false, no function looks for it (`crate::toplayer::is_inert`).
+    pub(crate) has_inert: bool,
     /// The prototype of a node when the VM has no bindings.
     node_proto: ObjId,
     /// The number of `Page::set_touch_points`. The bindings read it before the page gives the VM its state.
@@ -965,6 +1035,7 @@ impl DocumentData {
             touch_scroller: None,
             held: Vec::new(),
             csp: Rc::default(),
+            top: Default::default(),
         }
     }
 }
@@ -976,7 +1047,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -1290,6 +1361,8 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
     let checked = state(vm).has_checked;
     // The `meta` elements that came into the document, and the elements with a nonce.
     let (mut metas, mut nonces) = (Vec::new(), Vec::new());
+    // The open dialogs that came into the document or went out of it.
+    let mut dialogs = Vec::new();
     // The ids that came into a document or went out of it (`radios_after_id`).
     let mut ids = Vec::new();
     let mut stack = vec![(n, in_doc)];
@@ -1304,6 +1377,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
             }
             if comes && e.policy.nonce.is_some() {
                 nonces.push(x);
+            }
+            if &*e.name.local == "dialog" && e.attr("open").is_some() {
+                dialogs.push(x);
             }
         }
         let mut cur = node.first_child;
@@ -1338,6 +1414,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
     }
     for n in nonces {
         hide_nonce(vm, n);
+    }
+    for n in dialogs {
+        crate::toplayer::dialog_changed(vm, n);
     }
 }
 
@@ -1776,6 +1855,27 @@ fn slots_after_attr(vm: &mut Vm, n: NodeId, name: &str) {
             assign_slots(vm, root);
         }
     }
+}
+
+/// True if an element had the `inert` attribute.
+pub(crate) fn has_inert(vm: &Vm) -> bool {
+    state(vm).has_inert
+}
+
+/// The content language of an element (HTML Standard, "the `lang` and `xml:lang` attributes"): the attribute of the
+/// element or of its nearest ancestor. The parent of a shadow root is its host. The value "" is an unknown language.
+pub(crate) fn content_language(vm: &Vm, n: NodeId) -> &str {
+    let mut at = Some(n);
+    while let Some(x) = at {
+        if let Some(e) = vm.element(x) {
+            let xml = e.attrs.iter().find(|a| &*a.name.local == "lang" && a.name.ns == html5ever::ns!(xml));
+            if let Some(v) = xml.map(|a| a.value.as_str()).or_else(|| e.attr("lang")) {
+                return v;
+            }
+        }
+        at = vm.parent(x).or_else(|| vm.shadow_host(x));
+    }
+    ""
 }
 
 /// True for a `details` element that is open.
@@ -2606,7 +2706,8 @@ pub trait DomTree {
         let Some(e) = self.element_mut(n) else { return };
         let dirty = std::mem::take(&mut e.checked_dirty);
         let (input, checked) = (e.is_html("input"), e.attr("checked").is_some());
-        if e.value.take().is_some() | e.selected.take().is_some() | dirty {
+        let files = !std::mem::take(&mut e.files).is_empty();
+        if e.value.take().is_some() | e.selected.take().is_some() | dirty | files {
             note(self.vm_mut(), Change::Value(n));
         }
         // A button that its group unchecked is not dirty, so the checkedness can be different without a flag.
@@ -2738,6 +2839,7 @@ pub trait DomTree {
             custom: None,
             is_value,
             sheet_rules: None,
+            files: Vec::new(),
             scroll: Point::default(),
             source_line: 0,
             policy: ElementPolicy::default(),
@@ -2746,6 +2848,9 @@ pub trait DomTree {
         e.refresh();
         if e.refresh_checked() {
             state_mut(self.vm_mut()).has_checked = true;
+        }
+        if e.attr("inert").is_some() {
+            state_mut(self.vm_mut()).has_inert = true;
         }
         let is_template = e.is_html("template");
         let id = alloc(self.vm_mut(), Some(doc), NodeData::Element(Box::new(e)));
@@ -2867,13 +2972,15 @@ pub trait DomTree {
         };
         match source {
             Source::Element => {
-                let (name, attrs, value, dirty, selected, state, is_value, policy) = {
+                let (name, attrs, value, dirty, selected, state, is_value, policy, files) = {
                     let e = self.element(n).expect("an element");
-                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone())
+                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone(), e.files.clone())
                 };
                 let copy = self.create_element_in(doc, name, attrs);
                 if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
                     c.value = value;
+                    // As in Chrome, the copy of a file control has its files.
+                    c.files = files;
                     c.checked_dirty = dirty;
                     c.selected = selected;
                     // The copy has the "is value" of the node, not the value of the `is` attribute now.
@@ -3004,6 +3111,7 @@ pub trait DomTree {
         set_tree_flags(vm, n, false, false);
         if let Some(document) = document {
             selection_after_remove(vm, document, n, parent, prev);
+            crate::toplayer::after_remove(vm, document);
         }
         note(vm, Change::Remove { parent, element });
         state_mut(vm).structure_version += 1;
@@ -3073,6 +3181,9 @@ pub trait DomTree {
                     radio_changed(self.vm_mut(), n);
                 }
                 "name" | "form" => radio_changed(self.vm_mut(), n),
+                "open" => crate::toplayer::dialog_changed(self.vm_mut(), n),
+                "popover" => crate::toplayer::popover_attr_changed(self.vm_mut(), n),
+                "inert" => state_mut(self.vm_mut()).has_inert = true,
                 _ if meta => meta_policy(self.vm_mut(), n),
                 _ => {}
             }
@@ -3127,8 +3238,11 @@ pub trait DomTree {
                 if key == "type" {
                     crate::forms::type_changed(self.vm_mut(), n, old_type.as_deref());
                 }
-                if matches!(key, "name" | "form") {
-                    radio_changed(self.vm_mut(), n);
+                match key {
+                    "name" | "form" => radio_changed(self.vm_mut(), n),
+                    "open" => crate::toplayer::dialog_changed(self.vm_mut(), n),
+                    "popover" => crate::toplayer::popover_attr_changed(self.vm_mut(), n),
+                    _ => {}
                 }
                 return true;
             }

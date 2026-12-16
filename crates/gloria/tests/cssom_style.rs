@@ -35,7 +35,7 @@ fn the_style_attribute_expands_a_shorthand() {
         ("color: #F00; background-color: rgb(1 2 3)", "color,background-color", "color: rgb(255, 0, 0); background-color: rgb(1, 2, 3);"),
         ("--A: x  y; color: red", "--A,color", "--A: x  y; color: red;"),
         ("width: .5em; height: 1in", "width,height", "width: 0.5em; height: 1in;"),
-        ("width:calc( 1px+2px ); width: calc(1px + 2px)", "width", "width: calc(1px + 2px);"),
+        ("width:calc( 1px+2px ); width: calc(1px + 2px)", "width", "width: calc(3px);"),
         ("word-wrap: anywhere", "overflow-wrap", "overflow-wrap: anywhere;"),
         ("font-family: Foo Bar, 'Baz', serif", "font-family", "font-family: Foo Bar, \"Baz\", serif;"),
         ("color: red; color: nonsense; color: blue", "color", "color: blue;"),

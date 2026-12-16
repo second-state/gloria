@@ -8,7 +8,7 @@ use crate::css::values::LP;
 use crate::style::*;
 use crate::writing::Mode;
 use gloria_js::unicode;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -64,14 +64,16 @@ pub enum Replaced {
 /// A form control that is a block container with a special size.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Control {
-    /// A one-line text field. `cols` is the width in characters.
+    /// A one-line text field. `cols` is the width in characters. `None`: the width of its text (`field-sizing`).
     TextInput {
-        cols: u32,
+        cols: Option<u32>,
     },
     TextArea {
         cols: u32,
         rows: u32,
     },
+    /// A `textarea` with the size of its text (`field-sizing: content`).
+    Content,
     /// A drop-down list (`rows` is 1) or a list box. `options` has the labels of all options: the widest one gives
     /// the width.
     Select {
@@ -149,6 +151,10 @@ pub struct LayoutBox {
     pub cjk: bool,
     /// The place of the box in the order-modified document order (see `number`).
     pub order: u32,
+    /// For a grid and for a multi-column container with size containment: the same box without content. Its tracks or its
+    /// columns give the box a size (`modes` makes it). The other boxes without content have the size of
+    /// `ComputedStyle::contained_size`.
+    pub empty: Option<Box<LayoutBox>>,
 }
 
 impl Drop for LayoutBox {
@@ -164,7 +170,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0 };
+        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0, empty: None };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -256,27 +262,52 @@ impl Resources for NoResources {
 
 /// Builds the box tree of the document. Returns `None` if the root element makes no box.
 pub fn build(dom: &Dom, resources: &dyn Resources) -> Option<LayoutBox> {
-    build_with_derived(dom, resources).map(|(root, _)| root)
+    build_all(dom, resources).map(|all| all.root)
 }
 
-/// Builds the box tree, and gives the styles that the builder made for the boxes without an element.
-pub(crate) fn build_with_derived(dom: &Dom, resources: &dyn Resources) -> Option<(LayoutBox, Vec<Derived>)> {
+/// The boxes of a document.
+pub(crate) struct Boxes {
+    pub root: LayoutBox,
+    /// The boxes of the top layer, from the lowest one. The box of a backdrop is before the box of its element.
+    pub top: Vec<LayoutBox>,
+    /// The styles that the builder made for the boxes without an element.
+    pub derived: Vec<Derived>,
+}
+
+/// The `order` of the first box of the top layer. A box of the document has a smaller number.
+pub(crate) const TOP_ORDER: u32 = 1 << 31;
+
+pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     let root = dom.root_element()?;
-    let builder = Builder { dom, resources, counters: RefCell::new(Counters::default()), derived: RefCell::new(Vec::new()) };
+    let builder = Builder {
+        dom,
+        resources,
+        counters: RefCell::new(Counters::default()),
+        derived: RefCell::new(Vec::new()),
+        waiting: RefCell::new(Vec::new()),
+        placed: Cell::new(None),
+    };
     let mut boxes = builder.element(root);
     if boxes.is_empty() {
         return None;
     }
     let mut root = boxes.remove(0);
-    modes(&mut root, crate::direction::principal_mode(dom));
-    number(&mut root);
-    Some((root, builder.derived.into_inner()))
+    let mode = crate::direction::principal_mode(dom);
+    modes(&mut root, mode, Some(mode));
+    number(&mut root, 0);
+    let mut top = builder.top_layer();
+    let mut next = TOP_ORDER;
+    for b in &mut top {
+        modes(b, mode, None);
+        next = number(b, next);
+    }
+    Some(Boxes { root, top, derived: builder.derived.into_inner() })
 }
 
 /// Gives each box its place in the order-modified document order: the tree order, with the items of a flex container
-/// and of a grid in the order of the `order` property.
-fn number(root: &mut LayoutBox) {
-    let mut next = 0;
+/// and of a grid in the order of the `order` property. `next` is the first number; the result is the number after
+/// the last one.
+fn number(root: &mut LayoutBox, mut next: u32) -> u32 {
     // A list of work, not recursion: the tree can be deep.
     let mut work = vec![root];
     while let Some(b) = work.pop() {
@@ -290,12 +321,14 @@ fn number(root: &mut LayoutBox) {
             work[start..].sort_by_key(|c| std::cmp::Reverse(if c.is_out_of_flow() { 0 } else { c.style.order }));
         }
     }
+    next
 }
 
 /// Gives each box the style for the writing mode of its formatting context (`crate::writing::logical_style`),
 /// and makes the boxes of the orthogonal flows. `principal` is the principal writing mode of the document: the
-/// writing mode of the root box. A tree in which each box has `horizontal-tb` does not change.
-fn modes(root: &mut LayoutBox, principal: Mode) {
+/// writing mode of the root box. A tree in which each box has `horizontal-tb` does not change. `forced` is the
+/// writing mode that `root` must have; without it, the box has the writing mode of its style.
+fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>) {
     // The copies of the styles. The key has the address of a style; the copy keeps that style, so the address
     // is not used again.
     let mut copies: HashMap<(*const ComputedStyle, Mode), Rc<ComputedStyle>> = HashMap::new();
@@ -313,7 +346,7 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
     };
     // A list of work, not recursion: the tree can be deep. An entry has a box, the writing mode of its
     // formatting context, and the mode that the box must have.
-    let mut work: Vec<(&mut LayoutBox, Mode, Option<Mode>)> = vec![(root, principal, Some(principal))];
+    let mut work: Vec<(&mut LayoutBox, Mode, Option<Mode>)> = vec![(root, principal, forced)];
     while let Some((b, outer, forced)) = work.pop() {
         let style = b.style.clone();
         let container = matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid | BoxKind::Table | BoxKind::Cell | BoxKind::Caption);
@@ -334,11 +367,11 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             cell.text_align = TextAlign::Center;
             cell.text_wrap_mode = crate::style::TextWrapMode::Nowrap;
             cell.letter_spacing = 0.0;
-            cell.text_indent = LP::ZERO;
+            cell.text_indent = TextIndent::ZERO;
             cell.writing_mode = WritingMode::HorizontalTb;
             // The cell gets one mark from the line (`layout::inline::emphasis`).
-            if cell.inherited.text_emphasis_style != TextEmphasisStyle::None {
-                cell.inherited.text_emphasis_style = TextEmphasisStyle::None;
+            if cell.inherited.text.emphasis_style != TextEmphasisStyle::None {
+                cell.inherited.text.emphasis_style = TextEmphasisStyle::None;
             }
             let cell = Rc::new(cell);
             super::meter::add(3 * super::meter::STYLE + cell.group_bytes());
@@ -369,6 +402,12 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             b.children.push(inner);
             &mut b.children[0]
         };
+        // Only these two have a size without content.
+        if (b.kind == BoxKind::Grid || b.style.is_multicol()) && !b.children.is_empty() && b.style.containment(false).has(Contain::SIZE | Contain::INLINE_SIZE) {
+            let mut empty = LayoutBox::new(b.style.clone(), b.node, b.kind.clone());
+            empty.control = b.control.clone();
+            b.empty = Some(Box::new(empty));
+        }
         for c in &mut b.children {
             work.push((c, own, None));
         }
@@ -382,16 +421,29 @@ pub(crate) struct Derived {
     style: Rc<ComputedStyle>,
     /// For the style of a marker box: the style of `::marker`, if the list item has one.
     marker: Option<Option<Rc<ComputedStyle>>>,
-    /// True for the box of the content of a `fieldset`.
-    fieldset: bool,
+    part: DerivedPart,
+}
+
+/// What a box without an element is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DerivedPart {
+    /// A box with only the inherited properties.
+    Anonymous,
+    /// The box of the content of a `fieldset`.
+    Fieldset,
+    /// The button of a file control.
+    FileButton,
 }
 
 impl Derived {
-    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> ComputedStyle {
-        if fieldset {
+    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> ComputedStyle {
+        if part == DerivedPart::Fieldset {
             return ComputedStyle::fieldset_content(from, display);
         }
         let mut s = ComputedStyle::anonymous(from, display);
+        if part == DerivedPart::FileButton {
+            s.file_button();
+        }
         // The marker box has no box properties of its own in this implementation: only the text properties count.
         if let Some(Some(ms)) = marker {
             s.color = ms.color;
@@ -421,7 +473,7 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
         *found = true;
         let from = pair.1.clone();
-        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.fieldset));
+        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.part));
         let old = std::mem::replace(&mut d.style, style.clone());
         d.from = from;
         map.insert(Rc::as_ptr(&old), ((old, style), true));
@@ -468,14 +520,27 @@ struct Builder<'a> {
     resources: &'a dyn Resources,
     counters: RefCell<Counters>,
     derived: RefCell<Vec<Derived>>,
+    /// The elements of the top layer that the walk of the tree found, with the counters at their place. Their
+    /// boxes are not at that place (`top_layer`).
+    waiting: RefCell<Vec<(NodeId, Counters)>>,
+    /// The element of the top layer whose boxes `top_layer` makes.
+    placed: Cell<Option<NodeId>>,
 }
 
 fn transform_text(text: &str, transform: TextTransform) -> String {
-    match transform {
-        TextTransform::None => text.to_string(),
-        TextTransform::Uppercase => unicode::uppercase_text(text),
-        TextTransform::Lowercase => unicode::lowercase_text(text),
-        TextTransform::Capitalize => {
+    if transform.full_width || transform.full_size_kana {
+        let cased = transform_text(text, TextTransform { case: transform.case, ..TextTransform::NONE });
+        return cased
+            .chars()
+            .map(|c| if transform.full_size_kana { super::kana::full_size_kana(c) } else { c })
+            .map(|c| if transform.full_width { super::kana::full_width(c) } else { c })
+            .collect();
+    }
+    match transform.case {
+        TextCase::None => text.to_string(),
+        TextCase::Uppercase => unicode::uppercase_text(text),
+        TextCase::Lowercase => unicode::lowercase_text(text),
+        TextCase::Capitalize => {
             let mut out = String::with_capacity(text.len());
             let mut start = true;
             for c in text.chars() {
@@ -509,16 +574,16 @@ fn kind_for(display: Display) -> BoxKind {
 
 /// The counters of the document at one place of the walk through the tree (CSS Lists Level 3, section 4), and
 /// the depth of the quotation marks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Counters {
     /// The counters of each name, from the outermost one: the value, and the depth of the element that made it.
     map: HashMap<String, Vec<(i32, usize)>>,
     /// The number of ancestors of the element that the walk is at.
     depth: usize,
-    quotes: usize,
     /// The depth of the children of the nearest element with style containment. A counter that is older than this
     /// element does not change in it.
-    floor: usize,
+    contained: usize,
+    quotes: usize,
 }
 
 impl Counters {
@@ -534,10 +599,11 @@ impl Counters {
 
     /// The innermost counter with a name. A name without a counter gets one with the value 0.
     fn top(&mut self, name: &str) -> &mut i32 {
-        let (depth, floor) = (self.depth, self.floor);
+        let (depth, contained) = (self.depth, self.contained);
         let stack = self.map.entry(name.to_string()).or_default();
-        if stack.last().is_none_or(|c| c.1 < floor) {
-            stack.push((0, if floor == 0 { depth } else { floor }));
+        // A change in a box with style containment makes a counter of that box (CSS Containment 2, section 3.4).
+        if stack.last().is_none_or(|c| c.1 < contained) {
+            stack.push((0, if contained == 0 { depth } else { contained }));
         }
         let last = stack.len() - 1;
         &mut stack[last].0
@@ -569,8 +635,18 @@ impl Counters {
         }
     }
 
+    /// Starts the children of an element. `contains`: the element has style containment. Gives the value for
+    /// `leave_children`.
+    fn enter_children(&mut self, contains: bool) -> Option<(usize, usize)> {
+        self.depth += 1;
+        contains.then(|| (std::mem::replace(&mut self.contained, self.depth), self.quotes))
+    }
+
     /// Ends the scope of the counters that the children of an element made.
-    fn leave_children(&mut self) {
+    fn leave_children(&mut self, outside: Option<(usize, usize)>) {
+        if let Some((contained, quotes)) = outside {
+            (self.contained, self.quotes) = (contained, quotes);
+        }
         let depth = self.depth;
         for stack in self.map.values_mut() {
             while stack.last().is_some_and(|c| c.1 >= depth) {
@@ -693,7 +769,7 @@ impl Builder<'_> {
     fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>, bool)> {
         let mut spaced = false;
         let own = self.dom.pseudo_style(node, Pseudo::Marker);
-        let marker_style = self.derive(style, Display::Block, Some(own.cloned()), false);
+        let marker_style = self.derive(style, Display::Block, Some(own.cloned()), DerivedPart::Anonymous);
         let marker = match own.map(|ms| &ms.content) {
             Some(Content::None) => return None,
             Some(Content::Items(items)) => {
@@ -809,19 +885,19 @@ impl Builder<'_> {
     }
 
     /// Makes the style of a box without an element from the style `from`, and records it for `patch_styles`.
-    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> Rc<ComputedStyle> {
-        let style = Rc::new(Derived::make(from, display, &marker, fieldset));
+    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> Rc<ComputedStyle> {
+        let style = Rc::new(Derived::make(from, display, &marker, part));
         // The page keeps the style and its record with the fragment tree.
         // The style has the groups of `from`, and the box of a `fieldset` has copies of them.
-        let groups = if fieldset { style.group_bytes() } else { 0 };
+        let groups = if part != DerivedPart::Anonymous { style.group_bytes() } else { 0 };
         super::meter::add(super::meter::STYLE + std::mem::size_of::<Derived>() + groups);
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, fieldset });
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part });
         style
     }
 
     /// The style of an anonymous box that has a box with the style `from` as its parent.
     fn anonymous(&self, from: &Rc<ComputedStyle>, display: Display) -> Rc<ComputedStyle> {
-        self.derive(from, display, None, false)
+        self.derive(from, display, None, DerivedPart::Anonymous)
     }
 
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
@@ -880,16 +956,42 @@ impl Builder<'_> {
         }
     }
 
+    /// The boxes of the elements of the top layer that the walk of the tree found. The boxes of an element can
+    /// contain other elements of the top layer.
+    fn top_layer(&self) -> Vec<LayoutBox> {
+        let mut done: Vec<(Option<usize>, Vec<LayoutBox>)> = Vec::new();
+        loop {
+            let Some((node, counters)) = self.waiting.borrow_mut().pop() else { break };
+            *self.counters.borrow_mut() = counters;
+            self.placed.set(Some(node));
+            let boxes = self.element(node);
+            // An element with effects of `display: none` has no box, and no backdrop.
+            if boxes.is_empty() {
+                continue;
+            }
+            let mut both = Vec::new();
+            if let Some(style) = self.dom.pseudo_style(node, Pseudo::Backdrop).filter(|s| s.display != Display::None) {
+                both.push(LayoutBox::new(style.clone(), None, BoxKind::Block));
+            }
+            both.extend(boxes);
+            done.push((self.dom.doc_data(self.dom.document_of(node)).top.place(node), both));
+        }
+        done.sort_by_key(|(place, _)| *place);
+        done.into_iter().flat_map(|(_, boxes)| boxes).collect()
+    }
+
     /// The part of `element` before the children.
     #[inline(never)]
     fn open_element(&self, node: NodeId) -> Start {
         let dom = self.dom;
+        if dom.state(node).intersects(ElementState::TOP_LAYER) && self.placed.get() != Some(node) {
+            self.waiting.borrow_mut().push((node, self.counters.borrow().clone()));
+            return Start::Done(Vec::new());
+        }
         let Some(style) = dom.style(node).cloned() else { return Start::Done(Vec::new()) };
         // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
-        const PSEUDOS: [Pseudo; Pseudo::COUNT] =
-            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
         let pseudos: usize =
-            PSEUDOS.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
+            Pseudo::ALL.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
         super::meter::add(super::meter::STYLE + style.list_bytes() + pseudos);
         if style.display == Display::None {
             return Start::Done(Vec::new());
@@ -1015,7 +1117,7 @@ impl Builder<'_> {
             BoxKind::Grid => Display::Grid,
             _ => Display::FlowRoot,
         };
-        let mut content = LayoutBox::new(self.derive(&b.style, display, None, true), None, b.kind.clone());
+        let mut content = LayoutBox::new(self.derive(&b.style, display, None, DerivedPart::Fieldset), None, b.kind.clone());
         let children = self.ruby_parts(&content, children);
         content.children = self.fix_children(&content, children);
         b.kind = BoxKind::Block;
@@ -1121,15 +1223,7 @@ impl Builder<'_> {
         if style.skips_content(style.display.is_inline_box()) {
             return out;
         }
-        let outer = {
-            let mut counters = self.counters.borrow_mut();
-            counters.depth += 1;
-            let outer = (counters.floor, counters.quotes);
-            if style.containment(false).has(Contain::STYLE) {
-                counters.floor = counters.depth;
-            }
-            outer
-        };
+        let outside = self.counters.borrow_mut().enter_children(style.containment(false).has(Contain::STYLE));
         self.pseudo_box(node, Pseudo::Before, &mut out);
         // The children in the flat tree: the shadow tree of a host, and the assigned nodes of a slot.
         // A `details` element shows its summary first, and its other content only if it is open.
@@ -1154,12 +1248,7 @@ impl Builder<'_> {
             }
         }
         self.pseudo_box(node, Pseudo::After, &mut out);
-        let mut counters = self.counters.borrow_mut();
-        counters.leave_children();
-        if style.containment(false).has(Contain::STYLE) {
-            (counters.floor, counters.quotes) = outer;
-        }
-        drop(counters);
+        self.counters.borrow_mut().leave_children(outside);
         out
     }
 
@@ -1265,7 +1354,21 @@ impl Builder<'_> {
                         let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
                         replaced(Replaced::Image { info, density: 1.0 })
                     }
-                    "file" => block_with_text("Choose File", Control::Button, style),
+                    "file" => {
+                        let files = crate::dom::files(dom, node);
+                        let label = match files {
+                            [] => "No file chosen".to_string(),
+                            [one] => one.name.clone(),
+                            _ => format!("{} files", files.len()),
+                        };
+                        let button_style = self.derive(style, Display::InlineBlock, None, DerivedPart::FileButton);
+                        let mut button = LayoutBox::new(button_style.clone(), None, BoxKind::Block);
+                        let text = if dom.has_attr(node, "multiple") { "Choose Files" } else { "Choose File" };
+                        button.children.push(self.text_box(&button_style, None, text));
+                        let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+                        b.children = vec![button, self.text_box(style, None, &format!(" {label}"))];
+                        Some(b)
+                    }
                     "range" => replaced(Replaced::Control(129.0, 16.0)),
                     "color" => replaced(Replaced::Control(44.0, 23.0)),
                     _ => {
@@ -1281,13 +1384,20 @@ impl Builder<'_> {
                         } else {
                             shown.to_string()
                         };
-                        block_with_text(&shown, Control::TextInput { cols }, style)
+                        let content = style.field_sizing == FieldSizing::Content;
+                        block_with_text(&shown, Control::TextInput { cols: (!content).then_some(cols) }, style)
                     }
                 }
             }
             "textarea" => {
                 // The page paints the text. The box has the height of its rows and the baseline of its first line:
                 // a zero-width space gives it that line.
+                if style.field_sizing == FieldSizing::Content {
+                    let value = dom.control_value(node);
+                    let value = if value.is_empty() { dom.attr(node, "placeholder").unwrap_or("").to_string() } else { value };
+                    // The last line has a height, also if it is empty.
+                    return block_with_text(&format!("{value}\u{200B}"), Control::Content, style);
+                }
                 let control =
                     Control::TextArea { cols: self.attr_u32(node, "cols", 20), rows: self.attr_u32(node, "rows", 2) };
                 block_with_text("\u{200B}", control, style)
@@ -1304,13 +1414,18 @@ impl Builder<'_> {
                 let size = self.attr_u32(node, "size", 0);
                 if dom.has_attr(node, "multiple") || size > 1 {
                     // A list box: the options are its children. It shows `size` rows.
-                    let rows = if size > 1 { size } else { 4 };
+                    let rows = match style.field_sizing {
+                        FieldSizing::Content => options.len() as u32,
+                        FieldSizing::Fixed if size > 1 => size,
+                        FieldSizing::Fixed => 4,
+                    };
                     let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
                     b.control = Some(Control::Select { options, rows });
                     b.children = self.children(node, style);
                     return Some(b);
                 }
                 let shown = dom.selected_index(node).and_then(|i| options.get(i).cloned()).unwrap_or_default();
+                let options = if style.field_sizing == FieldSizing::Content { vec![shown.clone()] } else { options };
                 block_with_text(&shown, Control::Select { options, rows: 1 }, style)
             }
             _ => None,

@@ -1015,6 +1015,8 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
             (false, None) => {
                 // The other default actions (a link, a submit button, a label) belong to the page.
                 if !vm.state(a).contains(ElementState::DISABLED) {
+                    // A script that calls `click()` reads the state of the popover after the call.
+                    super::toplayer::invoke_button(vm, a, path[0])?;
                     vm.document_data_mut().pinned.push(a);
                     if let Some(c) = core(vm) {
                         c.actions.push_back(crate::page::Action::Activate(a));
@@ -1051,7 +1053,7 @@ pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str,
     vm.heap.set_proto(init, Value::NULL);
     let event = hook(vm, "makeEvent", &[i, k, Value::obj(init)])?;
     // The events of the user interface go out of a shadow tree (UI Events, `composed`).
-    let composed = matches!(interface, "UIEvent" | "MouseEvent" | "WheelEvent" | "PointerEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "CompositionEvent" | "TouchEvent")
+    let composed = matches!(interface, "UIEvent" | "MouseEvent" | "WheelEvent" | "PointerEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "CompositionEvent" | "TouchEvent" | "DragEvent")
         || (interface == "Event" && kind == "input");
     // An enter event and a leave event go to one element each.
     let composed = composed && !matches!(kind, "pointerenter" | "pointerleave" | "mouseenter" | "mouseleave");
@@ -1129,7 +1131,7 @@ pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> Js
 
 /// True if the element can have the focus.
 pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
-    if vm.state(n).contains(ElementState::DISABLED) || !vm.is_connected(n) {
+    if vm.state(n).contains(ElementState::DISABLED) || !vm.is_connected(n) || crate::toplayer::is_inert(vm, n) {
         return false;
     }
     vm.has_attr(n, "tabindex")
