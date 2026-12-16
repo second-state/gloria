@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Writes the survey of `survey.js` in headless Chrome to the files of a directory (default: this directory).
+"""Writes the survey of `survey.js` in headless Chrome to `chrome.txt`.
 
-Usage: chrome.py [DIRECTORY]. The pages come from a server of this script on 127.0.0.1, and they post their lines to that
+Usage: chrome.py [DIRECTORY]. With a directory, it gets the full text of each survey too. The pages come from a server of this script on 127.0.0.1, and they post their lines to that
 server. The script uses no other network. `http://localhost` is a secure context, and `http://plain.test` is not.
+
+`chrome.txt` is short: an interface that `accepted.txt` names as missing has only its name (the line `(names)`), and
+the surveys `worker` and `plain` have only the lines that differ from the lines of `page` (`(same)` has the other names).
+To implement a missing interface, remove its name from `accepted.txt` and run this script.
 """
 import http.server
 import pathlib
@@ -55,8 +59,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def short():
+    """The text of `chrome.txt`."""
+    accepted = (HERE / "accepted.txt").read_text().split("\n")
+    missing = [n for line in accepted if line.startswith("missing ") for n in line.split()[1:]]
+    out, page = [], {}
+    for survey in ("page", "worker", "plain", "elements"):
+        out.append(f"[{survey}]")
+        names, same = [], []
+        for line in found[survey].split("\n"):
+            name = line.split(" |")[0].replace(" ", "-") if line.startswith("(") else line.split(" ")[0]
+            if survey != "elements" and any(name == m or m.endswith("*") and name.startswith(m[:-1]) for m in missing):
+                names.append(name)
+            elif survey in ("worker", "plain") and page.get(name) == line:
+                same.append(name)
+            else:
+                out.append(line)
+                if survey == "page":
+                    page[name] = line
+        out += [f"({key}) | {' '.join(list)}" for key, list in (("names", names), ("same", same)) if list]
+    return "\n".join(out) + "\n"
+
+
 def main():
-    out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://localhost:{server.server_port}/"
@@ -69,8 +94,10 @@ def main():
         chrome.wait(10)
     if not ok:
         sys.exit(f"the survey did not end; it has {sorted(found)}")
-    for name in ("page", "elements", "worker", "plain"):
-        (out / f"{name}.txt").write_text(found[name] + "\n")
+    if len(sys.argv) > 1:
+        for name in found:
+            (pathlib.Path(sys.argv[1]) / f"{name}.txt").write_text(found[name] + "\n")
+    (HERE / "chrome.txt").write_text(short())
 
 
 if __name__ == "__main__":
