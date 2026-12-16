@@ -9,12 +9,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release -p gloria --example stack_probe
-B=target/release/examples/stack_probe
+# A copy of the program: another build, or a build cache, can remove the file while the cases run.
+DIR=$(mktemp -d)
+trap 'rm -rf "$DIR"' EXIT
+cp target/release/examples/stack_probe "$DIR/"
+B="$DIR/stack_probe"
 SIZES="${SIZES:-128 256 1024 8192}"
 # The time limit of one run, in seconds. A run that is longer counts as a crash.
 export TIME_LIMIT="${TIME_LIMIT:-300}"
-OUT=$(mktemp)
-trap 'rm -f "$OUT"' EXIT
+OUT="$DIR/out"
 
 for c in $("$B" list); do
     for k in $SIZES; do

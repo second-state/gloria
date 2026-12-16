@@ -19,8 +19,10 @@ import collections
 import concurrent.futures
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIDTHS = (480, 1280)
@@ -152,7 +154,10 @@ def main():
     parser.add_argument("--store", default=os.path.join(ROOT, "acceptance-pages"))
     parser.add_argument("--gloria-ref", default=os.path.join(ROOT, "target", "release", "gloria-ref"))
     arguments = parser.parse_args()
-    {"save": save, "more": save, "run": run}[arguments.action](arguments)
+    # A copy of the program: another build, or a build cache, can remove the file while the pages load.
+    with tempfile.TemporaryDirectory() as directory:
+        arguments.gloria_ref = shutil.copy(arguments.gloria_ref, directory)
+        {"save": save, "more": save, "run": run}[arguments.action](arguments)
 
 
 if __name__ == "__main__":
