@@ -288,6 +288,11 @@ impl Vm {
         if self.heap.obj(o).marks & (MARK_GUARD | MARK_KEPT) != 0 {
             let f = f.as_obj().expect("a function");
             self.heap.obj_mut(f).marks |= MARK_GUARD;
+            // The iterators of a generator read their methods through its object `prototype`.
+            if let Some((slot, _)) = self.heap.lookup(f, PropKey::Atom(self.names.prototype)) {
+                let proto = self.heap.obj(f).slots[slot as usize].as_obj().expect("the prototype of a generator");
+                self.heap.obj_mut(proto).marks |= MARK_GUARD;
+            }
         }
         f
     }

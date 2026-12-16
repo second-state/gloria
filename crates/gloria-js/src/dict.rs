@@ -19,26 +19,45 @@ fn hash_of(key: impl Hash) -> usize {
     h.finish() as usize
 }
 
+/// A search through more cells than this is the work of keys that a script selected.
+const LONG: usize = 1024;
+
 /// A hash table with open addresses. A cell has the place of an item in a list of its owner plus 1, or 0.
 #[derive(Clone, Default)]
-pub(crate) struct Index(Box<[u32]>);
+pub(crate) struct Index {
+    cells: Box<[u32]>,
+    /// The factor that selects the hash function. A script can calculate keys that have one place with one function.
+    factor: u64,
+}
 
 impl Index {
     /// Make a table for `n` items: at most 3/4 of the cells are in use.
-    fn with_room(n: usize) -> Index {
-        Index(vec![0; (n * 4 / 3 + 1).next_power_of_two()].into_boxed_slice())
+    fn with_room(n: usize, factor: u64) -> Index {
+        Index { cells: vec![0; (n * 4 / 3 + 1).next_power_of_two()].into_boxed_slice(), factor }
+    }
+
+    /// The first cell for a hash.
+    fn start(&self, hash: usize, mask: usize) -> usize {
+        let h = (hash as u64).wrapping_mul(self.factor);
+        (h ^ h >> 32) as usize & mask
+    }
+
+    /// Remove all items and use another hash function.
+    fn next_function(&mut self) {
+        self.cells.fill(0);
+        self.factor = self.factor.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
 
     /// The table has space for `n` items.
     fn has_room(&self, n: usize) -> bool {
-        n * 4 <= self.0.len() * 3
+        n * 4 <= self.cells.len() * 3
     }
 
     fn find(&self, hash: usize, same: impl Fn(usize) -> bool) -> Option<usize> {
-        let mask = self.0.len().checked_sub(1)?;
-        let mut i = hash & mask;
+        let mask = self.cells.len().checked_sub(1)?;
+        let mut i = self.start(hash, mask);
         loop {
-            match self.0[i] {
+            match self.cells[i] {
                 0 => return None,
                 at if same(at as usize - 1) => return Some(at as usize - 1),
                 _ => i = (i + 1) & mask,
@@ -46,17 +65,20 @@ impl Index {
         }
     }
 
-    fn insert(&mut self, hash: usize, at: usize) {
-        let mask = self.0.len() - 1;
-        let mut i = hash & mask;
-        while self.0[i] != 0 {
+    /// Return false if the search for an empty cell was long.
+    fn insert(&mut self, hash: usize, at: usize) -> bool {
+        let mask = self.cells.len() - 1;
+        let start = self.start(hash, mask);
+        let mut i = start;
+        while self.cells[i] != 0 {
             i = (i + 1) & mask;
         }
-        self.0[i] = at as u32 + 1;
+        self.cells[i] = at as u32 + 1;
+        i.wrapping_sub(start) & mask < LONG
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        self.0.len() * 4
+        self.cells.len() * 4
     }
 }
 
@@ -84,7 +106,7 @@ impl<T: PartialEq> UniqueList<T> {
         if self.index.has_room(n) {
             self.index.insert(h, n - 1);
         } else {
-            self.index = Index::with_room(n * 3 / 2);
+            self.index = Index::with_room(n * 3 / 2, 1);
             for (i, item) in self.list.iter().enumerate() {
                 self.index.insert(hash_of(hash(item)), i);
             }
@@ -120,7 +142,7 @@ pub struct Dict {
 
 impl Dict {
     fn place(&self, key: PropKey) -> Option<usize> {
-        if self.index.0.is_empty() {
+        if self.index.cells.is_empty() {
             self.entries.iter().position(|e| e.key == key && e.slot != DEAD)
         } else {
             self.index.find(hash_of(key), |i| {
@@ -144,12 +166,13 @@ impl Dict {
         }
         self.entries.push(Entry { key, slot, flags });
         let n = self.entries.len();
-        if n <= LINEAR && self.index.0.is_empty() {
+        if n <= LINEAR && self.index.cells.is_empty() {
             return;
         }
-        if self.index.has_room(n) {
-            self.index.insert(hash_of(key), n - 1);
-        } else {
+        if !self.index.has_room(n) {
+            self.make_index(n * 3 / 2);
+        } else if !self.index.insert(hash_of(key), n - 1) {
+            self.index.next_function();
             self.make_index(n * 3 / 2);
         }
     }
@@ -163,7 +186,7 @@ impl Dict {
         if self.dead * 2 > self.entries.len() {
             self.entries.retain(|e| e.slot != DEAD);
             self.dead = 0;
-            if !self.index.0.is_empty() {
+            if !self.index.cells.is_empty() {
                 self.make_index(self.entries.len());
             }
         }
@@ -171,9 +194,9 @@ impl Dict {
     }
 
     fn make_index(&mut self, room: usize) {
-        self.index = Index::with_room(room);
-        for (i, e) in self.entries.iter().enumerate() {
-            self.index.insert(hash_of(e.key), i);
+        self.index = Index::with_room(room, self.index.factor.max(1));
+        while !self.entries.iter().enumerate().all(|(i, e)| self.index.insert(hash_of(e.key), i)) {
+            self.index.next_function();
         }
     }
 
@@ -196,7 +219,7 @@ impl Dict {
     /// Free the space that has no entry.
     pub(crate) fn shrink(&mut self) {
         self.entries.shrink_to_fit();
-        if self.entries.len() > LINEAR && self.index.0.len() > (self.entries.len() * 4 / 3 + 1).next_power_of_two() {
+        if self.entries.len() > LINEAR && self.index.cells.len() > (self.entries.len() * 4 / 3 + 1).next_power_of_two() {
             self.make_index(self.entries.len());
         }
     }
