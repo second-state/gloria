@@ -844,8 +844,8 @@ fn i4_transition_cancel_elapsed_time_is_coarse() {
 
 #[test]
 fn i4_transition_sample_time_is_coarse() {
-    // 100000000 px in 1000 s: one pixel is 10 microseconds of the clock.
-    let mut h = i4_page("<!doctype html><style>#a{width:0px;height:10px;transition:width 1000s linear}#a.big{width:100000000px}</style><div id=a></div>");
+    // 33554432 px, the largest length, in 335.54432 s: one pixel is 10 microseconds of the clock.
+    let mut h = i4_page("<!doctype html><style>#a{width:0px;height:10px;transition:width 335.54432s linear}#a.big{width:33554432px}</style><div id=a></div>");
     i4_eval(&mut h, "document.getElementById('a').className = 'big'; 0");
     h.page.pump();
     h.clock.advance(1.234_56);

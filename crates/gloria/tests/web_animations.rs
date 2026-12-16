@@ -1320,8 +1320,8 @@ fn iteration_composite_adds_the_last_keyframe_for_each_iteration() {
     h.page.pump();
     assert_eq!(h.rect("a").x, 32.0);
     // A very large number of iterations needs no loop.
-    eval(&mut h, "y.cancel(); window.z = a.animate({ marginLeft: ['0px', '1px'] }, { duration: 1, iterations: 1e12, iterationComposite: 'accumulate', fill: 'both' }); z.pause(); z.currentTime = 1e9 + 0.5;");
+    eval(&mut h, "y.cancel(); window.z = a.animate({ marginLeft: ['0px', '0.01px'] }, { duration: 1, iterations: 1e12, iterationComposite: 'accumulate', fill: 'both' }); z.pause(); z.currentTime = 1e9 + 0.5;");
     h.page.pump();
-    assert_eq!(computed(&mut h, "a", "margin-left"), "1000000000px");
+    assert_eq!(computed(&mut h, "a", "margin-left"), "10000000px");
     h.page.check_incremental().unwrap();
 }

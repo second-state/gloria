@@ -1033,10 +1033,18 @@ struct ScopeRoots {
 /// True if a selector of the list can have a different result for each scoping root.
 fn reads_root(list: &SelectorList<Impl>) -> bool {
     list.slice().iter().any(|s| {
-        s.iter_raw_match_order().any(|c| match c {
-            Component::Combinator(_) | Component::LocalName(_) | Component::ID(_) | Component::Class(_) | Component::ExplicitUniversalType => false,
-            Component::DefaultNamespace(_) | Component::AttributeInNoNamespaceExists { .. } | Component::AttributeInNoNamespace { .. } => false,
-            _ => true,
+        s.iter_raw_match_order().any(|c| {
+            !matches!(
+                c,
+                Component::Combinator(_)
+                    | Component::LocalName(_)
+                    | Component::ID(_)
+                    | Component::Class(_)
+                    | Component::ExplicitUniversalType
+                    | Component::DefaultNamespace(_)
+                    | Component::AttributeInNoNamespaceExists { .. }
+                    | Component::AttributeInNoNamespace { .. }
+            )
         })
     })
 }

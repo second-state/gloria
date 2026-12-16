@@ -13,6 +13,11 @@ const A: &str = "http://a.test";
 const B: &str = "http://b.test";
 const CODE: &str = concat!(include_str!("idb/cases.js"), "\n", include_str!("idb/driver.js"), "\nglobalThis.out = null;");
 
+/// True if a run ended in time. With `GLORIA_GC_STRESS`, each safepoint collects, and a time shows nothing.
+fn in_time(start: Instant, millis: u128) -> bool {
+    start.elapsed().as_millis() < millis || std::env::var_os("GLORIA_GC_STRESS").is_some()
+}
+
 /// A page at `http://a.test/` with the frames `frames`: the attributes of each `iframe`.
 fn page(databases: &Databases, frames: &[&str]) -> Harness {
     let mut h = empty();
@@ -58,7 +63,7 @@ fn run(h: &mut Harness, body: &str) -> String {
 fn within(h: &mut Harness, seconds: u64, body: &str) -> String {
     let start = Instant::now();
     let out = run(h, body);
-    assert!(start.elapsed().as_secs() < seconds, "{:?}: {body}", start.elapsed());
+    assert!(in_time(start, u128::from(seconds) * 1000), "{:?}: {body}", start.elapsed());
     out
 }
 
@@ -357,7 +362,7 @@ fn hostile_bytes_of_a_host_need_little_work() {
         let text = format!("[[0],[[\"Object\",[[\"v\",[1]]]],[\"Array\",{length},[[\"0\",1]]]],[]]");
         databases.load(A, &crafted(&text, "v", 1)).expect("no key");
     }
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    assert!(in_time(start, 20000), "{:?}", start.elapsed());
 }
 
 /// Damaged texts of values that a host gives: a read of them in a page gives a value or an error, and nothing panics.

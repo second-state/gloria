@@ -29,6 +29,11 @@ fn page(frames: &[&str]) -> Harness {
     h
 }
 
+/// True if a run ended in time. With `GLORIA_GC_STRESS`, each safepoint collects, and a time shows nothing.
+fn in_time(start: Instant, millis: u128) -> bool {
+    start.elapsed().as_millis() < millis || std::env::var_os("GLORIA_GC_STRESS").is_some()
+}
+
 fn eval(h: &mut Harness, js: &str) -> String {
     h.page.eval(js).unwrap_or_else(|e| panic!("{js}: {e}"))
 }
@@ -57,7 +62,7 @@ fn long_names_of_locks_need_little_time() {
     eval(&mut h, "free(); navigator.locks.request(base + 4999, () => { granted++; }); 0");
     pump(&mut h, 3);
     assert_eq!(eval(&mut h, "granted"), "4001");
-    assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());
+    assert!(in_time(start, 1500), "{:?}", start.elapsed());
 }
 
 /// A `query` copies the names. The copies count as steps, and they need room in the heap.
@@ -76,7 +81,7 @@ fn a_query_of_many_names_counts_its_bytes() {
     h.page.set_heap_limit(512 << 20);
     let start = Instant::now();
     let _ = h.page.eval("for (let i = 0; i < 100000; i++) navigator.locks.query().catch(() => 0);");
-    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    assert!(in_time(start, 20000), "{:?}", start.elapsed());
     pump(&mut h, 12);
     assert_eq!(eval(&mut h, "1"), "1");
 }
@@ -173,7 +178,7 @@ fn the_scheduler_does_not_starve_the_page() {
     let start = Instant::now();
     pump(&mut h, 4);
     h.click(5.0, 5.0);
-    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert!(in_time(start, 10000), "{:?}", start.elapsed());
     assert_eq!(eval(&mut h, "[n > 1000, t, click].join()"), "true,1,1");
 }
 
@@ -209,7 +214,7 @@ fn the_events_of_a_busy_worker_do_not_slow_the_page() {
     for _ in 0..10 {
         h.page.pump();
     }
-    assert!(start.elapsed().as_secs() < 6, "{:?}", start.elapsed());
+    assert!(in_time(start, 6000), "{:?}", start.elapsed());
     assert_eq!(eval(&mut h, "n"), "10240");
 }
 
