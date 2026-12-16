@@ -1005,6 +1005,33 @@ fn an_effect_group_filters_and_blends_its_items() {
     assert_eq!(px(&p, 5, 5), (255, 0, 0));
 }
 
+/// The blend of a group reads only the pixels that its items change. The picture is the same as for the full layer, also
+/// when the items are outside of the bounds of the group (a shadow, for example).
+#[test]
+fn a_group_has_all_pixels_of_its_items() {
+    let shadow = DisplayItem::Shadow { rect: Rect::new(20.0, 20.0, 9.0, 9.0), radii: Radii::ZERO, offset: Point::new(0.0, 0.0), blur: 3.0, spread: 9.0, color: BLUE, inset: false };
+    let turn = |items: Vec<DisplayItem>| [vec![DisplayItem::PushTransform { matrix: [0.7, 0.7, -0.7, 0.7, 30.0, 3.0] }], items, vec![DisplayItem::PopTransform]].concat();
+    let group = |items: Vec<DisplayItem>| [vec![effect(Rect::new(20.0, 20.0, 9.0, 9.0), 0.8, vec![], BlendMode::Multiply, None)], items, vec![DisplayItem::PopEffect]].concat();
+    // A line has no part of its own, so the group reads the full layer. This line has no color.
+    let full = || vec![DisplayItem::Line { from: Point::new(0.0, 0.0), to: Point::new(1.0, 0.0), width: 1.0, color: Color::TRANSPARENT, style: BorderStyle::Solid }];
+    let boxes = || vec![rect(3.0, 4.0, 11.3, 7.6, RED), rect(40.0, 44.5, 90.0, 9.0, GREEN), rect(f32::NAN, 0.0, f32::INFINITY, 4.0, BLUE)];
+    for items in [boxes(), vec![shadow.clone()], turn(boxes()), [group(boxes()), turn(vec![shadow.clone()])].concat(), turn(group(vec![rect(-9.0, 9.0, 30.0, 4.0, RED)])), vec![]] {
+        for scale in [1.0, 1.5] {
+            let below = || vec![rect(0.0, 0.0, 50.0, 50.0, Color::rgb(250, 240, 200))];
+            let part = draw([below(), group(items.clone())].concat(), 60.0, 60.0, scale);
+            let all = draw([below(), group([items.clone(), full()].concat())].concat(), 60.0, 60.0, scale);
+            assert!(part.data() == all.data(), "{items:?}");
+        }
+    }
+    let shown = draw(group(vec![shadow]), 60.0, 60.0, 1.0);
+    assert_ne!(px(&shown, 13, 13), WHITE);
+    // Very many small groups do not each read the full picture.
+    let many: Vec<DisplayItem> = (0..10_000).flat_map(|i| group(vec![rect((i % 900) as f32, 5.0, 3.0, 3.0, RED)])).collect();
+    let t = std::time::Instant::now();
+    draw(many, 1000.0, 1000.0, 1.0);
+    assert!(t.elapsed() < std::time::Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 5 }), "{:?}", t.elapsed());
+}
+
 #[test]
 fn a_mask_multiplies_the_group() {
     let layer = |x: f32, width: f32, color: Color, luminance: bool, composite: MaskComposite| MaskLayer { items: vec![rect(x, 0.0, width, 20.0, color)], luminance, composite };

@@ -96,7 +96,7 @@ struct Effect {
     transform: Transform,
     /// The clips that are open at the push. They apply to the result of the group, not to its items.
     clips: Vec<Mask>,
-    /// The pixels of the group, if no filter and no backdrop can change the other pixels. `Some(None)`: no pixel shows.
+    /// The pixels that the items of the group can change: `None` if each pixel can change, `Some(None)` if none can.
     part: Option<Option<(u32, u32, u32, u32)>>,
 }
 
@@ -110,7 +110,24 @@ impl Renderer<'_, '_> {
         *self.transforms.last().expect("the base transform")
     }
 
+    /// Adds the pixels of an item to the part of the group that is open.
+    fn touch(&mut self, item: &DisplayItem) {
+        let (transform, (width, height)) = (self.transform(), self.size());
+        let Some(effect) = self.effects.last_mut() else { return };
+        match item {
+            DisplayItem::Rect { rect, .. } | DisplayItem::Border { rect, .. } | DisplayItem::Gradient { rect, .. } | DisplayItem::Image { rect, .. } => {
+                let finite = [rect.x, rect.y, rect.right(), rect.bottom()].iter().all(|v| v.is_finite());
+                effect.part = effect.part.filter(|_| finite).map(|part| union(part, device_box(rect, transform, 2.0, width, height)));
+            }
+            DisplayItem::PushClip { .. } | DisplayItem::PushClipPolygon { .. } | DisplayItem::PopClip | DisplayItem::PushTransform { .. } | DisplayItem::PopTransform => {}
+            // `pop_effect` adds the part of an inner group.
+            DisplayItem::PushEffect { .. } | DisplayItem::PopEffect => {}
+            _ => effect.part = None,
+        }
+    }
+
     fn draw(&mut self, item: &DisplayItem) {
+        self.touch(item);
         match item {
             DisplayItem::Rect { rect, color, radii } => {
                 if !color.is_transparent() {
@@ -208,7 +225,7 @@ impl Renderer<'_, '_> {
                 self.blurs.push((*radius, *bounds));
             }
             DisplayItem::PopBlur => self.pop_blur(),
-            DisplayItem::PushEffect { bounds, opacity, filters, blend, backdrop, mask } => {
+            DisplayItem::PushEffect { bounds: _, opacity, filters, blend, backdrop, mask } => {
                 let (width, height) = self.size();
                 let mut layer = Pixmap::new(width, height).expect("the size of the base layer is valid");
                 if let Some(backdrop) = backdrop {
@@ -218,7 +235,7 @@ impl Renderer<'_, '_> {
                 let clips = std::mem::take(&mut self.clips);
                 let opacity = if opacity.is_nan() { 1.0 } else { opacity.clamp(0.0, 1.0) };
                 let mask = mask.as_ref().map(|m| self.coverage(m));
-                let part = (filters.is_empty() && backdrop.is_none() && bounds.width.is_finite() && bounds.height.is_finite()).then(|| device_box(bounds, self.transform(), 2.0, width, height));
+                let part = (filters.is_empty() && backdrop.is_none()).then_some(None);
                 self.effects.push(Effect { opacity, filters: filters.clone(), blend: *blend, mask, transform: self.transform(), clips, part });
             }
             DisplayItem::PopEffect => self.pop_effect(),
@@ -342,6 +359,9 @@ impl Renderer<'_, '_> {
         }
         let paint = PixmapPaint { opacity: effect.opacity, blend_mode: skia_blend(effect.blend), ..PixmapPaint::default() };
         let below = self.layers.last_mut().expect("a layer");
+        if let Some(outer) = self.effects.last_mut() {
+            outer.part = outer.part.zip(effect.part).map(|(a, b)| union(a, b));
+        }
         // A page can have very many groups: the blend reads only the pixels of the group.
         let (x, y, group) = match effect.part {
             Some(None) => return,
@@ -834,6 +854,12 @@ fn device_box(rect: &Rect, transform: Transform, margin: f32, width: u32, height
     let (x0, y0) = (clamp((lo_x - margin).floor(), width), clamp((lo_y - margin).floor(), height));
     let (x1, y1) = (clamp((hi_x + margin).ceil(), width), clamp((hi_y + margin).ceil(), height));
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// The part that contains two parts.
+fn union(a: Option<(u32, u32, u32, u32)>, b: Option<(u32, u32, u32, u32)>) -> Option<(u32, u32, u32, u32)> {
+    let (Some(p), Some(q)) = (a, b) else { return a.or(b) };
+    Some((p.0.min(q.0), p.1.min(q.1), p.2.max(q.2), p.3.max(q.3)))
 }
 
 /// A copy of the pixels x0..x1 by y0..y1 of a picture.

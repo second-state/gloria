@@ -527,6 +527,28 @@ fn radios_after_move(vm: &mut Vm, n: NodeId) {
     }
 }
 
+/// For a name and a form owner of a document: (a button is required, a button is checked).
+type RadioGroups = std::collections::HashMap<(NodeId, String, Option<NodeId>), (bool, bool)>;
+
+/// True for each of the two if a button of the radio button group of `n` is required, or is checked. The styles ask this
+/// for each button of a group, so the answer stays for one version of the tree.
+pub(crate) fn radio_group_has(vm: &Dom, n: NodeId, find: impl FnOnce() -> (bool, bool)) -> (bool, bool) {
+    if !in_doc(vm, n) {
+        return find();
+    }
+    let key = (vm.document_of(n), vm.attr(n, "name").unwrap_or("").to_string(), crate::forms::form_owner(vm, n));
+    // A button without a name is alone in its group.
+    if key.1.is_empty() {
+        return find();
+    }
+    let state = state(vm);
+    let mut groups = state.radio_groups.borrow_mut();
+    if groups.0 != state.version {
+        *groups = (state.version, RadioGroups::new());
+    }
+    *groups.1.entry(key).or_insert_with(find)
+}
+
 /// The states of `document.readyState`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadyState {
@@ -1104,6 +1126,8 @@ pub struct DomState {
     /// True after the first element with the checkedness. While it is false, an insertion or a removal does not
     /// look for radio buttons (`radios_after_move`).
     has_checked: bool,
+    /// What the buttons of each radio button group have, for one version of the tree (`radio_group_has`).
+    radio_groups: std::cell::RefCell<(u64, RadioGroups)>,
     /// True after the first `inert` attribute. While it is false, no function looks for it (`crate::toplayer::is_inert`).
     pub(crate) has_inert: bool,
     /// The prototype of a node when the VM has no bindings.
@@ -1169,7 +1193,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, radio_groups: Default::default(), has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -3312,6 +3336,7 @@ pub trait DomTree {
             (node.parent, node.prev, node.next)
         };
         let Some(parent) = parent else { return };
+        let groups = if state(vm).has_checked && vm.is_element(n) && in_doc(vm, n) { crate::forms::groups_without(vm, n) } else { Vec::new() };
         match prev {
             Some(p) => node_mut(vm, p).next = next,
             None => node_mut(vm, parent).first_child = next,
@@ -3339,6 +3364,10 @@ pub trait DomTree {
             slots_after_remove(vm, parent, n);
         }
         radios_after_move(vm, n);
+        // The validity and `:indeterminate` of the buttons that stay read the button that went.
+        for r in groups {
+            note(vm, Change::Value(r));
+        }
     }
 
     /// Sets the attribute without a namespace whose local name is `name`.

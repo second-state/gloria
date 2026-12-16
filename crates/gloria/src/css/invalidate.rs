@@ -254,6 +254,8 @@ impl Features {
             P::Indeterminate => {
                 self.state(ElementState::INDETERMINATE, reach);
                 self.attr("value", reach);
+                // A radio button reads the buttons of its group.
+                raise(&mut self.validity, reach);
             }
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
             P::Visited | P::Never(_) | P::Autofill | P::HostContext(_) | P::Nested(_) => {}

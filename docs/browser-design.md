@@ -3882,7 +3882,7 @@ Form controls are drawn by Gloria, not by the host. The user-agent style sheet g
 **The gauges.** A `progress` without a `value` attribute shows a part in the middle that does not move: an animation
 would ask the host for frames without an end. The color of a `meter` is green in the region with the optimum, yellow
 in the region beside it, and red in the region after that (HTML Standard, section 4.10.14). The bar goes along the
-inline axis of the element, from the start side. `:indeterminate` does not match a `progress`, and there are no
+inline axis of the element, from the start side. There are no
 `::-webkit-progress-*` and `::-webkit-meter-*` pseudo-elements.
 
 **`accent-color`** gives the color of a progress bar, of a slider, and of a checked checkbox or radio button that is
