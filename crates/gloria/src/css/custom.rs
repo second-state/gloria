@@ -1,6 +1,7 @@
 //! The computed values of the custom properties of one element (CSS Custom Properties 1, and CSS Properties and
 //! Values API 1 for the registered ones).
 
+use super::functions::{has_tainted_url, mark, without_marks, Env, Facts};
 use super::registered::{self, Registry};
 use super::values::Ctx;
 use super::vars::{CustomMap, Found, Substitution, VarText};
@@ -28,6 +29,10 @@ pub(super) struct Customs<'a> {
     pub effects: &'a Effects,
     /// The bytes of the new texts. The meter has them until `drop`: the style that gets the texts counts them then.
     pub made: Cell<usize>,
+    /// What the functions in the values read from the element.
+    pub facts: Option<&'a Facts<'a>>,
+    /// `ctx` has the font size of the element.
+    pub units: bool,
 }
 
 impl Drop for Customs<'_> {
@@ -98,8 +103,10 @@ impl<'a> Customs<'a> {
         let Some(r) = self.registry.get(name) else { return text };
         // The parser of the syntax reads each byte. A value that is not valid for the syntax is `unset` (CSS Properties
         // and Values API, section 2.4).
-        let text = text.filter(|t| t.len() <= meter::text_room());
-        match text.and_then(|t| r.def.compute(&t, &self.ctx)).filter(|t| t.len() <= super::vars::MAX_VALUE_BYTES) {
+        let text = text.filter(|t| t.len() <= meter::text_room() && !has_tainted_url(t));
+        let place = self.facts.map(|f| f.place).unwrap_or_default();
+        let compute = |t: Rc<str>| super::math::with_element(name, Some(place), || r.def.compute(&without_marks(&t), &self.ctx)).0.map(|v| mark(v, &t));
+        match text.and_then(compute).filter(|t| t.len() <= super::vars::MAX_VALUE_BYTES) {
             Some(value) => {
                 self.count(value.len());
                 Some(value.into())
@@ -120,6 +127,7 @@ impl<'a> Customs<'a> {
         let frame = |name: &'a str, text: &'a VarText| Frame { name, text, work: Substitution::default(), low: usize::MAX };
         let mut stack = vec![frame(name, text)];
         let mut places: HashMap<&'a str, usize> = HashMap::from([(name, 0)]);
+        let env = Env { facts: self.facts, registry: self.registry, ctx: &self.ctx, parent: self.parent, units: self.units, calls: Cell::new(0) };
         while let Some(at) = stack.len().checked_sub(1) {
             let top = &mut stack[at];
             let mut next = None;
@@ -145,7 +153,7 @@ impl<'a> Customs<'a> {
                 };
                 next = Some((name, text));
                 Found::Later
-            });
+            }, &env, None);
             if let Some(from) = cycle {
                 top.low = top.low.min(from);
             }
@@ -170,6 +178,11 @@ impl<'a> Customs<'a> {
             };
             done.insert(name, value);
         }
+    }
+
+    /// True if a declaration has a function whose result can depend on the font of the element.
+    pub(super) fn has_functions(&self) -> bool {
+        self.declared.values().any(|t| t.has_functions())
     }
 
     /// The registered properties with a syntax whose text has a unit of `kinds`, also through `var()`.

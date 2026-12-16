@@ -195,9 +195,9 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
         let basis = match &c.style.flex_basis {
             _ if !row => None,
             Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::inner_width(&c.style, lp.px.max(0.0), &dims)),
-            Size::Auto | Size::Lp(_) | Size::Stretch => None,
-            _ if matches!(c.kind, BoxKind::Replaced(_)) => None,
-            kw => Some(cx.keyword_width(c, kw, f32::INFINITY, 0.0, &dims)),
+            Size::Auto => None,
+            size if size.is_given() || size.of_auto().is_some() || matches!(c.kind, BoxKind::Replaced(_)) => None,
+            kw => Some(cx.limit_width(c, kw, 0.0, f32::INFINITY, 0.0, &dims)),
         };
         if let Some(base) = basis {
             // The size of an item that can neither grow nor shrink is its hypothetical size. An item that can do
@@ -323,6 +323,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let definite = |size: &Size| match size {
             Size::Lp(lp) => lp.resolve_opt(if row { Some(content_w) } else { item_cb.height }).map(to_content),
             Size::Stretch => stretch,
+            Size::Calc(c) if c.basis == SizeBasis::Stretch => stretch.map(|v| c.used(v, definite_main, bp_main, cs.box_sizing)),
             _ => None,
         };
         let main_prop = if row { &cs.width } else { &cs.height };
@@ -333,10 +334,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             Size::MinContent | Size::MaxContent | Size::FitContent | Size::FitContentFn(_) if row && !matches!(c.kind, BoxKind::Replaced(_)) => {
                 Some(cx.keyword_width(c, size, content_w, content_w, &idims))
             }
+            Size::Calc(calc) if row && !matches!(c.kind, BoxKind::Replaced(_)) && calc.basis != SizeBasis::Auto => Some(cx.limit_width(c, size, 0.0, content_w, content_w, &idims)),
             _ => None,
         };
         let definite_basis = match basis {
-            Size::Lp(_) | Size::Stretch => definite(basis).map(|v| v.max(0.0)),
+            size if size.is_given() => definite(size).map(|v| v.max(0.0)),
             Size::Auto => None,
             kw => keyword(cx, kw),
         };
@@ -398,14 +400,19 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         // The minimum and the maximum on the main axis. `min-width: auto` is the content size (section 4.5).
         let (min_prop, max_prop) = if row { (&cs.min_width, &cs.max_width) } else { (&cs.min_height, &cs.max_height) };
         item.max_main = match max_prop {
-            Size::Lp(_) | Size::Stretch => definite(max_prop).unwrap_or(f32::INFINITY),
+            size if size.is_given() => definite(size).unwrap_or(f32::INFINITY),
+            // The maximum of an item in a column from the height of its content.
+            size if !row && size.of_content().is_some() => {
+                let content = content_size(cx, &mut item);
+                size.of_content().map_or(f32::INFINITY, |c| c.used(content, Some(definite_main.unwrap_or(0.0)), bp_main, cs.box_sizing))
+            }
             kw => keyword(cx, kw).unwrap_or(f32::INFINITY),
         };
         let min_keyword = keyword(cx, min_prop);
         item.min_main = match min_prop {
-            Size::Lp(_) | Size::Stretch => definite(min_prop).unwrap_or(0.0),
+            size if size.is_given() => definite(size).unwrap_or(0.0),
             _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
-            _ if cs.scrolls() => 0.0,
+            Size::Auto if cs.scrolls() => 0.0,
             _ => {
                 let content = match &c.kind {
                     // The size of the content does not read the main size property.
@@ -417,7 +424,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                     Some(s) => content.min(s),
                     None => content,
                 };
-                suggestion.min(item.max_main)
+                let auto = if cs.scrolls() { 0.0 } else { suggestion.min(item.max_main) };
+                // `calc-size(auto, ...)`, and a content keyword in a column: `size` is this height or the height of the content.
+                match min_prop.of_content() {
+                    Some(c) => c.used(if c.basis == SizeBasis::Auto { auto } else { content }, Some(definite_main.unwrap_or(0.0)), bp_main, cs.box_sizing),
+                    None => auto,
+                }
             }
         };
         item.hyp = item.base.max(item.min_main).min(item.max_main.max(item.min_main)).max(0.0);

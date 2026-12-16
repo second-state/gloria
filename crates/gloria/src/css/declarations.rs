@@ -39,6 +39,8 @@ pub enum BlockKind {
     Keyframe,
     /// The properties of an `@position-try` rule.
     PositionTry,
+    /// `result` and the custom properties of an `@function` rule.
+    Function,
 }
 
 impl BlockKind {
@@ -48,6 +50,7 @@ impl BlockKind {
             "font-face" => BlockKind::FontFace,
             "keyframe" => BlockKind::Keyframe,
             "position-try" => BlockKind::PositionTry,
+            "function-declarations" => BlockKind::Function,
             _ => BlockKind::Style,
         }
     }
@@ -89,7 +92,8 @@ fn is_one_value(text: &str) -> bool {
 fn expand(name: &str, value: &str) -> Option<Vec<(String, Value)>> {
     let value = value.trim_ascii();
     if name.starts_with("--") {
-        return is_one_value(value).then(|| vec![(name.to_string(), Value::Text(value.to_string()))]);
+        let valid = is_one_value(value) && super::vars::VarText::new(value).is_some();
+        return valid.then(|| vec![(name.to_string(), Value::Text(value.to_string()))]);
     }
     if value.is_empty() || super::nests_too_deep(value) {
         return None;
@@ -99,7 +103,7 @@ fn expand(name: &str, value: &str) -> Option<Vec<(String, Value)>> {
     }
     let mut input = ParserInput::new(value);
     if has_var(&mut Parser::new(&mut input)) {
-        if !is_one_value(value) {
+        if !is_one_value(value) || super::vars::VarText::new(value).is_none() {
             return None;
         }
         return Some(match longhand_names(name) {
@@ -196,6 +200,10 @@ impl Block {
         if self.kind == BlockKind::FontFace {
             return Some(vec![(name.to_string(), Value::Text(super::rule_text::descriptor_value(name, value)?))]);
         }
+        if self.kind == BlockKind::Function {
+            let valid = super::functions::is_local(name, value) && is_one_value(value);
+            return valid.then(|| vec![(name.to_string(), Value::Text(value.trim_ascii().to_string()))]);
+        }
         if self.kind == BlockKind::PositionTry && !super::properties::position_try_property(name) {
             return None;
         }
@@ -207,7 +215,7 @@ impl Block {
     }
 
     fn longhands(&self, name: &str) -> Option<Vec<&'static str>> {
-        if self.kind == BlockKind::FontFace { None } else { longhand_names(name) }
+        if matches!(self.kind, BlockKind::FontFace | BlockKind::Function) { None } else { longhand_names(name) }
     }
 
     pub fn parse_as(text: &str, kind: BlockKind) -> Block {
@@ -221,7 +229,7 @@ impl Block {
         for (name, text) in RuleBodyParser::new(&mut parser, &mut Texts).flatten() {
             let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
             let (value, important) = priority(&text);
-            let name = if kind == BlockKind::FontFace { Some(name) } else { standard_name(&name) };
+            let name = if matches!(kind, BlockKind::FontFace | BlockKind::Function) { Some(name) } else { standard_name(&name) };
             let Some(list) = name.and_then(|name| block.expand(&name, value, important)) else { continue };
             for (name, value) in list {
                 if name == "all" {

@@ -5,8 +5,7 @@
 //! know the effect of a change, the result asks for new styles for the full document.
 
 use super::select::{Impl, PseudoClass};
-use crate::dom::{Change, Dom, DomTree, ElementState, NodeId, Pseudo};
-use crate::style::{Content, ContentItem};
+use crate::dom::{Change, Dom, DomTree, ElementState, NodeId};
 use selectors::parser::{Combinator, Component, Selector};
 use std::collections::{HashMap, HashSet};
 
@@ -413,22 +412,15 @@ impl Invalidation {
         // disabled is not disabled.
         // The `source` elements of a `picture` can give the size of its `img` (`srcset::dimension_source`).
         let subtree = features.sibling || dom.is_html(parent, "fieldset") || dom.is_html(parent, "picture");
-        let reach = if subtree { Reach::Subtree } else { features.structural };
+        // `sibling-index()` and `sibling-count()` read the place of the element.
+        let place = if super::math::has_sibling_functions() { Reach::Element } else { Reach::None };
+        let reach = if subtree { Reach::Subtree } else { features.structural.max(place) };
         if reach != Reach::None {
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
                 self.roots.push((c, reach == Reach::Subtree));
             }
         }
     }
-}
-
-/// True if the generated content of the element reads the attribute (`content: attr(name)`). The box tree reads the
-/// attribute, so layout must run after a change of it.
-fn content_reads(dom: &Dom, node: NodeId, name: &str) -> bool {
-    [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(node, p)).any(|s| match &s.content {
-        Content::Items(items) => items.iter().any(|i| matches!(i, ContentItem::Attr(n, _) if n.eq_ignore_ascii_case(name))),
-        _ => false,
-    })
 }
 
 /// True if a change can change the things that the page reads from the document outside of style and layout:
@@ -504,8 +496,9 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                         }
                     }
                 }
-                if content_reads(dom, *node, name) {
-                    out.layout = true;
+                // `attr()` reads the attribute.
+                if super::functions::reads_attribute(name) {
+                    reach = reach.max(Reach::Element);
                 }
                 out.element(dom, features, *node, reach);
             }

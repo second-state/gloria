@@ -84,6 +84,23 @@ enum Count {
 pub struct Syntax(Option<Vec<(Part, Count)>>);
 
 impl Syntax {
+    /// The syntax `*`.
+    pub(super) const ANY: Syntax = Syntax(None);
+
+    pub(super) fn is_any(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// True if the syntax has one component, which is a type.
+    pub(super) fn is_one_component(&self) -> bool {
+        matches!(self.0.as_deref(), Some([(Part::Type(_), _)]))
+    }
+
+    /// True if a value can be a `url()`.
+    pub(super) fn has_url(&self) -> bool {
+        self.0.as_ref().is_some_and(|list| list.iter().any(|(part, _)| *part == Part::Type(Type::Url)))
+    }
+
     /// Parses a syntax string (section 5.4). `None`: the string is not a syntax.
     pub fn parse(text: &str) -> Option<Syntax> {
         let text = text.trim_ascii();
@@ -616,7 +633,7 @@ fn is_independent(text: &str) -> bool {
         Token::Dimension { unit, .. } => {
             FONT_UNITS.iter().chain(&ROOT_UNITS).any(|u| unit.eq_ignore_ascii_case(u)) || unit.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("cq"))
         }
-        Token::Function(name) => name.eq_ignore_ascii_case("var") || name.eq_ignore_ascii_case("env"),
+        Token::Function(name) => super::vars::is_reference(name),
         Token::BadUrl(_) | Token::BadString(_) | Token::CloseParenthesis | Token::CloseSquareBracket | Token::CloseCurlyBracket | Token::Semicolon | Token::Delim('!') => true,
         _ => false,
     })

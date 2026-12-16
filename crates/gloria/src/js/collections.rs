@@ -648,6 +648,7 @@ fn dashed(name: &str) -> String {
 fn member_name(kind: &Kind, name: &str) -> Option<String> {
     match kind {
         Kind::RuleStyle(BlockKind::FontFace) => Some(dashed(name)).filter(|n| crate::css::declarations::is_descriptor(n)),
+        Kind::RuleStyle(BlockKind::Function) => Some(name.to_string()).filter(|n| n == "result"),
         Kind::RuleStyle(BlockKind::PositionTry) => css_name(name).filter(|n| crate::css::properties::position_try_property(n)),
         _ => css_name(name),
     }
@@ -664,6 +665,7 @@ fn property_name(name: &str) -> Option<String> {
 /// The same for the style object `o`, which can have descriptors.
 fn style_name(vm: &Vm, o: ObjId, name: &str) -> Option<String> {
     match data(vm, o).map(|c| &c.kind) {
+        Some(Kind::RuleStyle(BlockKind::Function)) => Some(if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() }).filter(|n| n.starts_with("--") || n == "result"),
         Some(Kind::RuleStyle(BlockKind::FontFace)) => Some(name.to_ascii_lowercase()).filter(|n| crate::css::declarations::is_descriptor(n)),
         _ => property_name(name),
     }
@@ -758,6 +760,11 @@ fn color(c: &crate::css::values::CssColor, s: &ComputedStyle) -> String {
     c.used_text(current, &text)
 }
 
+/// The text of a maximum.
+fn limit(s: &Size) -> String {
+    if s.is_auto() { "none".to_string() } else { size(s) }
+}
+
 fn size(s: &Size) -> String {
     match s {
         Size::Lp(lp) => crate::css::serialize::lp(lp),
@@ -769,7 +776,7 @@ fn size(s: &Size) -> String {
             let parts = [(c.add.percent * 100.0, "%"), (c.add.px, "px")].into_iter().filter(|p| p.0 != 0.0);
             let mut sum: Vec<String> = parts.map(|(v, unit)| number(v) + unit).collect();
             sum.push(if sum.is_empty() || c.scale == 1.0 { scaled } else { format!("({scaled})") });
-            format!("calc-size({}, {})", size(&c.keyword()), sum.join(" + "))
+            format!("calc-size({}, {})", kebab(&format!("{:?}", c.basis)), sum.join(" + "))
         }
         other => kebab(&format!("{other:?}")),
     }
@@ -1123,8 +1130,8 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
             Size::Auto if !is_item(vm, &of, s) => "0px".to_string(),
             min => size(min),
         },
-        "max-width" => size(&s.max_width).replace("auto", "none"),
-        "max-height" => size(&s.max_height).replace("auto", "none"),
+        "max-width" => limit(&s.max_width),
+        "max-height" => limit(&s.max_height),
         "top" => size(&s.top),
         "right" => size(&s.right),
         "bottom" => size(&s.bottom),
@@ -1238,7 +1245,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "object-position" => format!("{} {}", lp_text(&s.object_position[0]), lp_text(&s.object_position[1])),
         "border-spacing" if s.border_spacing[0] == s.border_spacing[1] => px(s.border_spacing[0]),
         "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
-        _ if name.starts_with("--") => s.custom.get(name)?.to_string(),
+        _ if name.starts_with("--") => crate::css::functions::without_marks(s.custom.get(name)?).into_owned(),
         _ => return other_text(vm, s, CssProp::from_name(name)?),
     })
 }
@@ -1275,7 +1282,7 @@ fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
     crate::css::serialize::Computed { style: s, ctx, color: &|c| color(c, s), url: &url }.text(prop)
 }
 
-/// The computed value of `content`: the attributes have their values, and strings without a space between them are one.
+/// The computed value of `content`: strings without a space between them are one.
 fn content_text(vm: &Vm, of: Owner, s: &ComputedStyle) -> String {
     use crate::style::{Content, ContentItem as Item};
     let items = match &s.content {
@@ -1283,17 +1290,9 @@ fn content_text(vm: &Vm, of: Owner, s: &ComputedStyle) -> String {
         Content::None | Content::Normal => return "normal".to_string(),
         Content::Items(items) => items,
     };
-    let node = match of {
-        Owner::Element(el) | Owner::Pseudo(el, _) => Some(el),
-        Owner::None => None,
-    };
     let mut list: Vec<Item> = Vec::new();
     for item in items.iter() {
-        let item = match item {
-            Item::Attr(name, fallback) => Item::Text(node.and_then(|n| vm.attr(n, name)).unwrap_or(fallback).to_string()),
-            item => item.clone(),
-        };
-        match (list.last_mut(), item) {
+        match (list.last_mut(), item.clone()) {
             (Some(Item::Text(text)), Item::Text(more)) => text.push_str(&more),
             (_, item) => list.push(item),
         }
@@ -1531,7 +1530,7 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
             return names.iter().map(|n| vm.key(n)).collect();
         }
         Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_) => {
-            let descriptors = matches!(c.kind, Kind::RuleStyle(BlockKind::FontFace));
+            let descriptors = matches!(c.kind, Kind::RuleStyle(BlockKind::FontFace | BlockKind::Function));
             let count = if let Kind::Computed(_) = c.kind { computed_names(c).len() } else { block(vm, o).ok().flatten().map_or(0, |b| b.len()) };
             let names = if descriptors { &[] } else { crate::css::properties::member_names() };
             let mut keys: Vec<PropKey> = (0..count as u32).map(PropKey::Index).collect();

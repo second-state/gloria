@@ -116,7 +116,7 @@ impl<'a> LayoutCx<'a> {
                 let fill = (available - dims.margin.horizontal() - dims.bp_h()).max(0.0);
                 c.used(fill, Some(cb.width), dims.bp_h(), style.box_sizing)
             }
-            (_, Size::Lp(_)) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
+            (_, w) if w.is_given() => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             _ => return self.auto_or_specified_width(b, cb, available, dims),
         };
         self.clamp_width(b, w.max(0.0), cb.width, dims)
@@ -504,7 +504,7 @@ impl<'a> LayoutCx<'a> {
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             let grow = if ratio_h.is_some() && !style.scrolls() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
             let content_h = match inner_h {
-                Some(h) => self.clamp_height(style, h.max(grow), cb.height, &dims),
+                Some(h) => Self::clamp_height_in(style, h.max(grow), Some(self.contained(c).1.unwrap_or(flow.height)), cb.height, &dims),
                 None => self.auto_height(c, flow.height, cb.height, &dims),
             };
             if collapse_bottom && content_h <= self.contained(c).1.unwrap_or(flow.height) {
@@ -697,9 +697,10 @@ impl<'a> LayoutCx<'a> {
             Some(h) if height.value().is_some() => h,
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             Some(h) if ratio_h.is_some() && !style.scrolls() => {
-                self.clamp_height(style, h.max(self.contained(b).1.unwrap_or(flow.height)), cb.height, &dims)
+                let content = self.contained(b).1.unwrap_or(flow.height);
+                Self::clamp_height_in(style, h.max(content), Some(content), cb.height, &dims)
             }
-            Some(h) => self.clamp_height(style, h, cb.height, &dims),
+            Some(h) => Self::clamp_height_in(style, h, Some(self.contained(b).1.unwrap_or(flow.height)), cb.height, &dims),
             None => {
                 let mut h = if flow.clamped { flow.height } else { flow.height.max(floats.bottom()) };
                 // A form control has the height of its rows. Content that is higher scrolls in the control.

@@ -71,6 +71,8 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::LpNN
         | Syn::Size
         | Syn::BoxSize
+        | Syn::SizeMax
+        | Syn::Basis
         | Syn::SizeLimit
         | Syn::Margin
         | Syn::Inset
@@ -123,7 +125,14 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
         };
         input.reset(&before);
         if color_start {
-            if let Ok(text) = input.try_parse(|i| super::color::color_words(i, 0)) {
+            // The functions that read the element stay in the text.
+            let words = |i: &mut Parser| {
+                let start = i.position();
+                let text = super::color::color_words(i, 0)?;
+                let source = i.slice_from(start);
+                Ok::<_, ()>(if super::math::reads_element(source) { source.to_string() } else { text })
+            };
+            if let Ok(text) = input.try_parse(words) {
                 if space {
                     out.push(' ');
                 }
@@ -263,6 +272,7 @@ fn function_text(name: &str, inner: String) -> String {
             _ => inner,
         },
         "linear-gradient" | "radial-gradient" | "conic-gradient" => gradient_words(plain, &inner),
+        "-webkit-gradient" => point_gradient_words(&inner),
         "image-set" | "-webkit-image-set" => return format!("image-set({})", items(&inner).into_iter().map(image_option_words).collect::<Vec<_>>().join(", ")),
         "circle" | "ellipse" | "polygon" => shape_words(&inner),
         _ => inner,
@@ -304,6 +314,25 @@ fn shape_words(inner: &str) -> String {
 }
 
 /// The arguments of a gradient of CSS Images 4 in the shortest form. `name` has no `repeating-`.
+/// The arguments of `-webkit-gradient()`: the keywords of the points are percentages, and the position of a stop is a number.
+fn point_gradient_words(inner: &str) -> String {
+    let word = |w: &str| match w {
+        "left" | "top" => "0%".to_string(),
+        "center" => "50%".to_string(),
+        "right" | "bottom" => "100%".to_string(),
+        w => w.to_string(),
+    };
+    let args = items(inner).into_iter().map(|arg| {
+        let position = arg.strip_prefix("color-stop(").and_then(|a| a.split_once('%'));
+        match position.and_then(|(v, rest)| Some((v.parse::<f32>().ok()?, rest))) {
+            Some((v, rest)) => format!("color-stop({}{rest}", number(v / 100.0)),
+            None if arg.contains('(') && !super::math::reads_element(arg) && ["from(", "to(", "color-stop("].iter().any(|f| arg.starts_with(f)) => arg.to_string(),
+            None => components(arg).into_iter().map(word).collect::<Vec<_>>().join(" "),
+        }
+    });
+    args.collect::<Vec<_>>().join(", ")
+}
+
 fn gradient_words(name: &str, inner: &str) -> String {
     let args = items(inner);
     let Some((first, stops)) = args.split_first() else { return String::new() };
@@ -431,6 +460,10 @@ fn components(text: &str) -> Vec<&str> {
 fn specified(syn: Syn, value: &Sv, source: &str) -> String {
     if matches!(syn, Syn::TouchAction) && source.trim_ascii().eq_ignore_ascii_case("manipulation") {
         return "manipulation".to_string();
+    }
+    // The value of a color with one of these functions is different for each element.
+    if matches!(syn, Syn::Color) && super::math::reads_element(source) {
+        return source.trim_ascii().to_string();
     }
     // A value with one form only: its text does not depend on the source.
     if let Some(text) = plain_text(value) {
@@ -734,8 +767,13 @@ fn border_image_text(text: &str) -> String {
 /// The texts of the longhands of a declaration without `var()`: each longhand with its specified value.
 /// `None` if the value is not valid for the property.
 pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
+    if super::math::reads_element(text) { super::math::with_element(name, None, || declared_in(name, text)).0 } else { declared_in(name, text) }
+}
+
+fn declared_in(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
     use super::properties::PValue;
     let (values, sources) = super::properties::parse_with_sources(name, text)?;
+    super::math::restart();
     let source = |value: &Sv| sources.iter().rev().find(|(v, _)| v == value).map(|(_, text)| text.as_str());
     // `left top` has one value for the two axes: each axis takes the text with a side of its own.
     let on_axis = |value: &Sv, others: [&str; 2]| {
@@ -1360,8 +1398,6 @@ pub(crate) fn content_list_text(list: &[ContentItem], url: &dyn Fn(&str) -> Stri
             ContentItem::Alt(s) if std::mem::replace(&mut alt, true) => quoted(s),
             ContentItem::Alt(s) => format!("/ {}", quoted(s)),
             ContentItem::Text(s) => quoted(s),
-            ContentItem::Attr(name, fallback) if fallback.is_empty() => format!("attr({})", ident(name)),
-            ContentItem::Attr(name, fallback) => format!("attr({}, {})", ident(name), quoted(fallback)),
             ContentItem::Counter(name, s) => format!("counter({}{})", ident(name), style(s)),
             ContentItem::Counters(name, separator, s) => format!("counters({}, {}{})", ident(name), quoted(separator), style(s)),
             ContentItem::OpenQuote => "open-quote".to_string(),
@@ -1505,6 +1541,26 @@ impl Computed<'_> {
         }
     }
 
+    /// `-webkit-gradient()`.
+    fn point_gradient(&self, g: &Gradient, [from, to]: [&[Len; 2]; 2], radii: Option<[f32; 2]>) -> String {
+        let one = |l: &Len| match l {
+            Len::Px(v) => number(*v),
+            l => self.len(l),
+        };
+        let point = |p: &[Len; 2]| format!("{} {}", one(&p[0]), one(&p[1]));
+        let mut parts = match radii {
+            None => vec!["linear".to_string(), point(from), point(to)],
+            Some([a, b]) => vec!["radial".to_string(), point(from), number(a), point(to), number(b)],
+        };
+        parts.extend(g.stops.iter().filter_map(|stop| match stop {
+            GradientStop::Color(c, None) => Some(format!("from({})", (self.color)(c))),
+            GradientStop::Color(c, Some(Len::Pct(v))) => Some(format!("color-stop({}, {})", number(*v), (self.color)(c))),
+            GradientStop::Color(c, Some(_)) => Some(format!("to({})", (self.color)(c))),
+            GradientStop::Hint(_) => None,
+        }));
+        format!("-webkit-gradient({})", parts.join(", "))
+    }
+
     /// The old syntax of a gradient. It names the start side, and its angle grows counter-clockwise from the right.
     fn webkit_gradient(&self, g: &Gradient) -> String {
         let mut parts = Vec::new();
@@ -1538,6 +1594,7 @@ impl Computed<'_> {
                 "radial-gradient"
             }
             GradientKind::Conic { .. } => "conic-gradient",
+            GradientKind::Points { from, to, radii } => return self.point_gradient(g, [from, to], *radii),
         };
         parts.extend(self.stops(g));
         format!("-webkit-{}{name}({})", if g.repeating { "repeating-" } else { "" }, parts.join(", "))
@@ -1607,6 +1664,7 @@ impl Computed<'_> {
                 }
                 "conic-gradient"
             }
+            GradientKind::Points { .. } => return self.webkit_gradient(g),
         };
         if let Some(method) = g.method.filter(|m| *m != super::color::Interpolation::SRGB) {
             let has_config = match &g.kind {
@@ -1771,7 +1829,10 @@ impl Computed<'_> {
                 VerticalAlign::Length(l) => lp(l),
                 other => kw(other),
             },
-            P::TextOverflow => kw(&s.text_overflow),
+            P::TextOverflow => match &s.text_overflow {
+                TextOverflow::Text(t) => quoted(t),
+                other => kw(other),
+            },
             P::ScrollbarWidth => kw(&s.scrollbar_width),
             P::ScrollbarGutter => match s.scrollbar_gutter {
                 ScrollbarGutter::StableBothEdges => "stable both-edges".to_string(),

@@ -154,6 +154,13 @@ pub(crate) struct CustomValue {
 const LARGE_TEXTS: usize = 4096;
 
 impl CustomValue {
+    /// A value that an effect calculates from two values. Data of an attribute keeps its mark.
+    fn new(value: crate::css::registered::Value, a: &CustomValue, b: &CustomValue) -> CustomValue {
+        use crate::css::functions::{is_tainted, mark};
+        let from = [a, b].into_iter().filter_map(|v| v.text.as_deref()).find(|t| is_tainted(t)).unwrap_or_default();
+        CustomValue { text: Some(mark(value.text(), from).into()), value: Some(value) }
+    }
+
     /// The bytes of the value. A text has more than one owner, so this is its part.
     fn bytes(&self) -> usize {
         self.text.as_ref().map_or(0, |t| t.len() / Rc::strong_count(t)) + self.value.as_ref().map_or(0, |v| v.bytes())
@@ -197,14 +204,16 @@ fn value_of(p: Prop, s: &Rc<ComputedStyle>) -> Value {
 /// `interpolate-size: allow-keywords` (CSS Values 5, section 11): `auto` and a content keyword of `width` or
 /// `height` are `calc-size(<keyword>, size)`, which has values between it and a length.
 fn keyword_size(p: Prop, s: &ComputedStyle, v: Value) -> Value {
-    if s.interpolate_size != InterpolateSize::AllowKeywords || !matches!(p, Prop::Width | Prop::Height) {
+    if s.interpolate_size != InterpolateSize::AllowKeywords || !matches!(p, Prop::Width | Prop::Height | Prop::MinWidth | Prop::MinHeight | Prop::MaxWidth | Prop::MaxHeight | Prop::FlexBasis) {
         return v;
     }
     let basis = match v {
+        Value::Size(Size::Auto) if matches!(p, Prop::MaxWidth | Prop::MaxHeight) => return Value::Size(Size::Auto),
         Value::Size(Size::Auto) => SizeBasis::Auto,
         Value::Size(Size::MinContent) => SizeBasis::MinContent,
         Value::Size(Size::MaxContent) => SizeBasis::MaxContent,
         Value::Size(Size::FitContent) => SizeBasis::FitContent,
+        Value::Size(Size::Stretch) => SizeBasis::Stretch,
         other => return other,
     };
     Value::Size(Size::Calc(CalcSize { basis, ..CalcSize::AUTO }))
@@ -717,7 +726,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
         (Value::Custom(x), Value::Custom(y)) => {
             let value = x.value.as_ref()?.mix(y.value.as_ref()?, t)?;
-            Value::Custom(CustomValue { text: Some(value.text().into()), value: Some(value) })
+            Value::Custom(CustomValue::new(value, x, y))
         }
         (Value::Svg(x), Value::Svg(y)) => Value::Svg(crate::svg::path::text_between(x, y, t)?.into()),
         // `visibility`: the box is visible for the full time when one end is `visible`.
@@ -1192,7 +1201,7 @@ fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
         (Value::Shadows(a), Value::Shadows(b)) => shadows_accumulate(a, b).map(Value::Shadows),
         (Value::Filters(a), Value::Filters(b)) if !accumulate => Some(Value::Filters(a.iter().chain(b.iter()).cloned().collect())),
         (Value::Filters(a), Value::Filters(b)) => filters_accumulate(a, b).map(Value::Filters),
-        (Value::Custom(a), Value::Custom(b)) => b.value.as_ref().zip(a.value.as_ref()).and_then(|(b, a)| b.add_to(a)).map(|v| Value::Custom(CustomValue { text: Some(v.text().into()), value: Some(v) })),
+        (Value::Custom(a), Value::Custom(b)) => b.value.as_ref().zip(a.value.as_ref()).and_then(|(b, a)| b.add_to(a)).map(|v| Value::Custom(CustomValue::new(v, a, b))),
         _ => None,
     };
     done.unwrap_or_else(|| v.clone())
@@ -3463,7 +3472,8 @@ impl Animator {
                 Some((_, text)) => text.clone(),
                 None => self.elements.get(&node)?.base.custom.get(&**name).cloned(),
             };
-            Some((name.clone(), text?))
+            let text = text?;
+            Some((name.clone(), if crate::css::functions::is_tainted(&text) { crate::css::functions::without_marks(&text).into() } else { text }))
         };
         Some((node.node, style, e.props.clone(), e.customs.iter().filter_map(own).collect()))
     }

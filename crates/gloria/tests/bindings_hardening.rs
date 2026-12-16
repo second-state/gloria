@@ -906,6 +906,13 @@ try {
   const option = own(tries.cssRules[0]);
   own(option.style).left = 'anchor(left)';
   say(option.name + ' ' + option.cssText + ' ' + option.style.positionArea);
+  tries.replaceSync('@function --f(--a <length>: 1px, --b) returns type(<length>) { --c: 1px; @media all { result: var(--a) } result: 2px }');
+  const fun = own(tries.cssRules[0]), part = own(fun.cssRules[0]);
+  say(fun.name + ' ' + fun.returnType + ' ' + fun.getParameters().map((p) => p.name + p.type + p.defaultValue).join());
+  own(part.style).setProperty('--c', '3px');
+  fun.insertRule('@supports (top: 0) { --d: 4px }', 1);
+  fun.deleteRule(2);
+  say(part.cssText + ' ' + fun.cssText);
   const watch = own(new CloseWatcher(D({ signal: new AbortController().signal })));
   watch.oncancel = P((e) => say('watcher cancel ' + e.cancelable));
   watch.onclose = P(() => say('watcher close'));

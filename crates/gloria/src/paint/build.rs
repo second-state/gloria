@@ -2797,6 +2797,7 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
             (GradientShape::Radial { center: c, radius_x: rx, radius_y: ry }, rx)
         }
         GradientKind::Conic { from, at } => (GradientShape::Conic { center: center(at), angle: *from }, 1.0),
+        GradientKind::Points { from, to, radii } => return point_gradient(g, style, center(from), center(to), radii.map(|r| r.map(|v| v * zoom))),
     };
 
     // The positions as parts of the length. An item without a color is a color hint.
@@ -2878,6 +2879,45 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
         stops = interpolated_stops(g, &items, &colors, method, style.color);
     }
     super::Gradient { shape, stops, repeating: g.repeating }
+}
+
+/// The gradient of `-webkit-gradient()`. The display list has circles with one center only: the two circles get the center of
+/// the second one.
+fn point_gradient(g: &Gradient, style: &ComputedStyle, from: Point, to: Point, radii: Option<[f32; 2]>) -> super::Gradient {
+    let mut stops: Vec<(f32, Color)> = Vec::with_capacity(g.stops.len() + 1);
+    for stop in &g.stops {
+        let GradientStop::Color(color, position) = stop else { continue };
+        let at = match position {
+            None => 0.0,
+            Some(crate::css::values::Len::Pct(v) | crate::css::values::Len::Px(v)) => *v,
+            Some(_) => continue,
+        };
+        stops.push((at, color.resolve(style.color)));
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let same = (from.x - to.x).abs() < 1e-4 && (from.y - to.y).abs() < 1e-4;
+    let (first, last) = radii.map_or((0.0, 1.0), |[a, b]| (a, b));
+    if stops.is_empty() || (same && (radii.is_none() || first == last)) {
+        stops = vec![(0.0, Color::TRANSPARENT); 2];
+    }
+    let shape = match radii {
+        None => GradientShape::Linear { start: from, end: if same { Point::new(to.x + 1.0, to.y) } else { to } },
+        Some(_) => {
+            // The position 0 is on the first circle, and 1 is on the second one.
+            let outer = first.max(last).max(0.01);
+            for s in &mut stops {
+                s.0 = (first + (last - first) * s.0) / outer;
+            }
+            if last < first {
+                stops.reverse();
+            }
+            GradientShape::Radial { center: to, radius_x: outer, radius_y: outer }
+        }
+    };
+    if let [only] = stops[..] {
+        stops.push(only);
+    }
+    super::Gradient { shape, stops, repeating: false }
 }
 
 /// The stops of a gradient in a color space that is not sRGB. `items` has the place of each item of the gradient.

@@ -1,0 +1,417 @@
+ width:1px;min-width:calc-size(min-content, size) 30 20
+display:flex;width:200px width:1px;min-width:calc-size(min-content, size) 30 20
+float:left width:1px;min-width:calc-size(min-content, size) 30 20
+ max-width:calc-size(min-content, size) 30 20
+display:flex;width:200px max-width:calc-size(min-content, size) 30 20
+float:left max-width:calc-size(min-content, size) 30 20
+ height:1px;min-height:calc-size(min-content, size) 200 10
+display:flex;width:200px height:1px;min-height:calc-size(min-content, size) 50 10
+float:left height:1px;min-height:calc-size(min-content, size) 50 10
+ max-height:calc-size(min-content, size) 200 10
+display:flex;width:200px max-height:calc-size(min-content, size) 50 10
+float:left max-height:calc-size(min-content, size) 50 10
+display:flex;width:200px flex-basis:calc-size(min-content, size) 30 20
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(min-content, size) 50 10
+ width:1px;min-width:calc-size(min-content, size + 10px) 40 20
+display:flex;width:200px width:1px;min-width:calc-size(min-content, size + 10px) 40 20
+float:left width:1px;min-width:calc-size(min-content, size + 10px) 40 20
+ max-width:calc-size(min-content, size + 10px) 40 20
+display:flex;width:200px max-width:calc-size(min-content, size + 10px) 40 20
+float:left max-width:calc-size(min-content, size + 10px) 40 20
+ height:1px;min-height:calc-size(min-content, size + 10px) 200 20
+display:flex;width:200px height:1px;min-height:calc-size(min-content, size + 10px) 50 20
+float:left height:1px;min-height:calc-size(min-content, size + 10px) 50 20
+ max-height:calc-size(min-content, size + 10px) 200 10
+display:flex;width:200px max-height:calc-size(min-content, size + 10px) 50 10
+float:left max-height:calc-size(min-content, size + 10px) 50 10
+display:flex;width:200px flex-basis:calc-size(min-content, size + 10px) 40 20
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(min-content, size + 10px) 50 20
+ width:1px;min-width:calc-size(min-content, size * 2) 60 10
+display:flex;width:200px width:1px;min-width:calc-size(min-content, size * 2) 60 10
+float:left width:1px;min-width:calc-size(min-content, size * 2) 60 10
+ max-width:calc-size(min-content, size * 2) 60 10
+display:flex;width:200px max-width:calc-size(min-content, size * 2) 50 10
+float:left max-width:calc-size(min-content, size * 2) 50 10
+ height:1px;min-height:calc-size(min-content, size * 2) 200 20
+display:flex;width:200px height:1px;min-height:calc-size(min-content, size * 2) 50 20
+float:left height:1px;min-height:calc-size(min-content, size * 2) 50 20
+ max-height:calc-size(min-content, size * 2) 200 10
+display:flex;width:200px max-height:calc-size(min-content, size * 2) 50 10
+float:left max-height:calc-size(min-content, size * 2) 50 10
+display:flex;width:200px flex-basis:calc-size(min-content, size * 2) 60 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(min-content, size * 2) 50 20
+ width:1px;min-width:calc-size(min-content, size * 0.5 + 10%) 35 20
+display:flex;width:200px width:1px;min-width:calc-size(min-content, size * 0.5 + 10%) 35 20
+float:left width:1px;min-width:calc-size(min-content, size * 0.5 + 10%) 16.5 20
+ max-width:calc-size(min-content, size * 0.5 + 10%) 35 20
+display:flex;width:200px max-width:calc-size(min-content, size * 0.5 + 10%) 35 20
+float:left max-width:calc-size(min-content, size * 0.5 + 10%) 15 20
+ height:1px;min-height:calc-size(min-content, size * 0.5 + 10%) 200 5
+display:flex;width:200px height:1px;min-height:calc-size(min-content, size * 0.5 + 10%) 50 5
+float:left height:1px;min-height:calc-size(min-content, size * 0.5 + 10%) 50 5
+ max-height:calc-size(min-content, size * 0.5 + 10%) 200 5
+display:flex;width:200px max-height:calc-size(min-content, size * 0.5 + 10%) 50 5
+float:left max-height:calc-size(min-content, size * 0.5 + 10%) 50 5
+display:flex;width:200px flex-basis:calc-size(min-content, size * 0.5 + 10%) 35 20
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(min-content, size * 0.5 + 10%) 50 13
+ width:1px;min-width:calc-size(max-content, size) 50 10
+display:flex;width:200px width:1px;min-width:calc-size(max-content, size) 50 10
+float:left width:1px;min-width:calc-size(max-content, size) 50 10
+ max-width:calc-size(max-content, size) 50 10
+display:flex;width:200px max-width:calc-size(max-content, size) 50 10
+float:left max-width:calc-size(max-content, size) 50 10
+ height:1px;min-height:calc-size(max-content, size) 200 10
+display:flex;width:200px height:1px;min-height:calc-size(max-content, size) 50 10
+float:left height:1px;min-height:calc-size(max-content, size) 50 10
+ max-height:calc-size(max-content, size) 200 10
+display:flex;width:200px max-height:calc-size(max-content, size) 50 10
+float:left max-height:calc-size(max-content, size) 50 10
+display:flex;width:200px flex-basis:calc-size(max-content, size) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(max-content, size) 50 10
+ width:1px;min-width:calc-size(max-content, size + 10px) 60 10
+display:flex;width:200px width:1px;min-width:calc-size(max-content, size + 10px) 60 10
+float:left width:1px;min-width:calc-size(max-content, size + 10px) 60 10
+ max-width:calc-size(max-content, size + 10px) 60 10
+display:flex;width:200px max-width:calc-size(max-content, size + 10px) 50 10
+float:left max-width:calc-size(max-content, size + 10px) 50 10
+ height:1px;min-height:calc-size(max-content, size + 10px) 200 20
+display:flex;width:200px height:1px;min-height:calc-size(max-content, size + 10px) 50 20
+float:left height:1px;min-height:calc-size(max-content, size + 10px) 50 20
+ max-height:calc-size(max-content, size + 10px) 200 10
+display:flex;width:200px max-height:calc-size(max-content, size + 10px) 50 10
+float:left max-height:calc-size(max-content, size + 10px) 50 10
+display:flex;width:200px flex-basis:calc-size(max-content, size + 10px) 60 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(max-content, size + 10px) 50 20
+ width:1px;min-width:calc-size(max-content, size * 2) 100 10
+display:flex;width:200px width:1px;min-width:calc-size(max-content, size * 2) 100 10
+float:left width:1px;min-width:calc-size(max-content, size * 2) 100 10
+ max-width:calc-size(max-content, size * 2) 100 10
+display:flex;width:200px max-width:calc-size(max-content, size * 2) 50 10
+float:left max-width:calc-size(max-content, size * 2) 50 10
+ height:1px;min-height:calc-size(max-content, size * 2) 200 20
+display:flex;width:200px height:1px;min-height:calc-size(max-content, size * 2) 50 20
+float:left height:1px;min-height:calc-size(max-content, size * 2) 50 20
+ max-height:calc-size(max-content, size * 2) 200 10
+display:flex;width:200px max-height:calc-size(max-content, size * 2) 50 10
+float:left max-height:calc-size(max-content, size * 2) 50 10
+display:flex;width:200px flex-basis:calc-size(max-content, size * 2) 100 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(max-content, size * 2) 50 20
+ width:1px;min-width:calc-size(max-content, size * 0.5 + 10%) 45 20
+display:flex;width:200px width:1px;min-width:calc-size(max-content, size * 0.5 + 10%) 45 20
+float:left width:1px;min-width:calc-size(max-content, size * 0.5 + 10%) 27.5 20
+ max-width:calc-size(max-content, size * 0.5 + 10%) 45 20
+display:flex;width:200px max-width:calc-size(max-content, size * 0.5 + 10%) 45 20
+float:left max-width:calc-size(max-content, size * 0.5 + 10%) 25 20
+ height:1px;min-height:calc-size(max-content, size * 0.5 + 10%) 200 5
+display:flex;width:200px height:1px;min-height:calc-size(max-content, size * 0.5 + 10%) 50 5
+float:left height:1px;min-height:calc-size(max-content, size * 0.5 + 10%) 50 5
+ max-height:calc-size(max-content, size * 0.5 + 10%) 200 5
+display:flex;width:200px max-height:calc-size(max-content, size * 0.5 + 10%) 50 5
+float:left max-height:calc-size(max-content, size * 0.5 + 10%) 50 5
+display:flex;width:200px flex-basis:calc-size(max-content, size * 0.5 + 10%) 45 20
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(max-content, size * 0.5 + 10%) 50 13
+ width:1px;min-width:calc-size(fit-content, size) 50 10
+display:flex;width:200px width:1px;min-width:calc-size(fit-content, size) 50 10
+float:left width:1px;min-width:calc-size(fit-content, size) 50 10
+ max-width:calc-size(fit-content, size) 50 10
+display:flex;width:200px max-width:calc-size(fit-content, size) 50 10
+float:left max-width:calc-size(fit-content, size) 50 10
+ height:1px;min-height:calc-size(fit-content, size) 200 10
+display:flex;width:200px height:1px;min-height:calc-size(fit-content, size) 50 10
+float:left height:1px;min-height:calc-size(fit-content, size) 50 10
+ max-height:calc-size(fit-content, size) 200 10
+display:flex;width:200px max-height:calc-size(fit-content, size) 50 10
+float:left max-height:calc-size(fit-content, size) 50 10
+display:flex;width:200px flex-basis:calc-size(fit-content, size) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(fit-content, size) 50 10
+ width:1px;min-width:calc-size(fit-content, size + 10px) 60 10
+display:flex;width:200px width:1px;min-width:calc-size(fit-content, size + 10px) 60 10
+float:left width:1px;min-width:calc-size(fit-content, size + 10px) 60 10
+ max-width:calc-size(fit-content, size + 10px) 60 10
+display:flex;width:200px max-width:calc-size(fit-content, size + 10px) 50 10
+float:left max-width:calc-size(fit-content, size + 10px) 50 10
+ height:1px;min-height:calc-size(fit-content, size + 10px) 200 20
+display:flex;width:200px height:1px;min-height:calc-size(fit-content, size + 10px) 50 20
+float:left height:1px;min-height:calc-size(fit-content, size + 10px) 50 20
+ max-height:calc-size(fit-content, size + 10px) 200 10
+display:flex;width:200px max-height:calc-size(fit-content, size + 10px) 50 10
+float:left max-height:calc-size(fit-content, size + 10px) 50 10
+display:flex;width:200px flex-basis:calc-size(fit-content, size + 10px) 60 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(fit-content, size + 10px) 50 20
+ width:1px;min-width:calc-size(fit-content, size * 2) 100 10
+display:flex;width:200px width:1px;min-width:calc-size(fit-content, size * 2) 100 10
+float:left width:1px;min-width:calc-size(fit-content, size * 2) 100 10
+ max-width:calc-size(fit-content, size * 2) 100 10
+display:flex;width:200px max-width:calc-size(fit-content, size * 2) 50 10
+float:left max-width:calc-size(fit-content, size * 2) 50 10
+ height:1px;min-height:calc-size(fit-content, size * 2) 200 20
+display:flex;width:200px height:1px;min-height:calc-size(fit-content, size * 2) 50 20
+float:left height:1px;min-height:calc-size(fit-content, size * 2) 50 20
+ max-height:calc-size(fit-content, size * 2) 200 10
+display:flex;width:200px max-height:calc-size(fit-content, size * 2) 50 10
+float:left max-height:calc-size(fit-content, size * 2) 50 10
+display:flex;width:200px flex-basis:calc-size(fit-content, size * 2) 100 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(fit-content, size * 2) 50 20
+ width:1px;min-width:calc-size(fit-content, size * 0.5 + 10%) 45 20
+display:flex;width:200px width:1px;min-width:calc-size(fit-content, size * 0.5 + 10%) 45 20
+float:left width:1px;min-width:calc-size(fit-content, size * 0.5 + 10%) 17.5 20
+ max-width:calc-size(fit-content, size * 0.5 + 10%) 45 20
+display:flex;width:200px max-width:calc-size(fit-content, size * 0.5 + 10%) 45 20
+float:left max-width:calc-size(fit-content, size * 0.5 + 10%) 17.5 20
+ height:1px;min-height:calc-size(fit-content, size * 0.5 + 10%) 200 5
+display:flex;width:200px height:1px;min-height:calc-size(fit-content, size * 0.5 + 10%) 50 5
+float:left height:1px;min-height:calc-size(fit-content, size * 0.5 + 10%) 50 5
+ max-height:calc-size(fit-content, size * 0.5 + 10%) 200 5
+display:flex;width:200px max-height:calc-size(fit-content, size * 0.5 + 10%) 50 5
+float:left max-height:calc-size(fit-content, size * 0.5 + 10%) 50 5
+display:flex;width:200px flex-basis:calc-size(fit-content, size * 0.5 + 10%) 45 20
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(fit-content, size * 0.5 + 10%) 50 13
+ width:1px;min-width:calc-size(auto, size) 1 20
+display:flex;width:200px width:1px;min-width:calc-size(auto, size) 1 20
+float:left width:1px;min-width:calc-size(auto, size) 1 20
+ max-width:calc-size(auto, size) 200 10
+display:flex;width:200px max-width:calc-size(auto, size) 50 10
+float:left max-width:calc-size(auto, size) 50 10
+ height:1px;min-height:calc-size(auto, size) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(auto, size) 50 1
+float:left height:1px;min-height:calc-size(auto, size) 50 1
+ max-height:calc-size(auto, size) 200 10
+display:flex;width:200px max-height:calc-size(auto, size) 50 10
+float:left max-height:calc-size(auto, size) 50 10
+display:flex;width:200px flex-basis:calc-size(auto, size) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(auto, size) 50 10
+ width:1px;min-width:calc-size(auto, size + 10px) 10 20
+display:flex;width:200px width:1px;min-width:calc-size(auto, size + 10px) 11 20
+float:left width:1px;min-width:calc-size(auto, size + 10px) 10 20
+ max-width:calc-size(auto, size + 10px) 200 10
+display:flex;width:200px max-width:calc-size(auto, size + 10px) 50 10
+float:left max-width:calc-size(auto, size + 10px) 50 10
+ height:1px;min-height:calc-size(auto, size + 10px) 200 10
+display:flex;width:200px height:1px;min-height:calc-size(auto, size + 10px) 50 10
+float:left height:1px;min-height:calc-size(auto, size + 10px) 50 10
+ max-height:calc-size(auto, size + 10px) 200 10
+display:flex;width:200px max-height:calc-size(auto, size + 10px) 50 10
+float:left max-height:calc-size(auto, size + 10px) 50 10
+display:flex;width:200px flex-basis:calc-size(auto, size + 10px) 60 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(auto, size + 10px) 50 20
+ width:1px;min-width:calc-size(auto, size * 2) 1 20
+display:flex;width:200px width:1px;min-width:calc-size(auto, size * 2) 2 20
+float:left width:1px;min-width:calc-size(auto, size * 2) 1 20
+ max-width:calc-size(auto, size * 2) 200 10
+display:flex;width:200px max-width:calc-size(auto, size * 2) 50 10
+float:left max-width:calc-size(auto, size * 2) 50 10
+ height:1px;min-height:calc-size(auto, size * 2) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(auto, size * 2) 50 1
+float:left height:1px;min-height:calc-size(auto, size * 2) 50 1
+ max-height:calc-size(auto, size * 2) 200 10
+display:flex;width:200px max-height:calc-size(auto, size * 2) 50 10
+float:left max-height:calc-size(auto, size * 2) 50 10
+display:flex;width:200px flex-basis:calc-size(auto, size * 2) 100 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(auto, size * 2) 50 20
+ width:1px;min-width:calc-size(auto, size * 0.5 + 10%) 20 20
+display:flex;width:200px width:1px;min-width:calc-size(auto, size * 0.5 + 10%) 20.5 20
+float:left width:1px;min-width:calc-size(auto, size * 0.5 + 10%) 1 20
+ max-width:calc-size(auto, size * 0.5 + 10%) 200 10
+display:flex;width:200px max-width:calc-size(auto, size * 0.5 + 10%) 50 10
+float:left max-width:calc-size(auto, size * 0.5 + 10%) 50 10
+ height:1px;min-height:calc-size(auto, size * 0.5 + 10%) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(auto, size * 0.5 + 10%) 50 1
+float:left height:1px;min-height:calc-size(auto, size * 0.5 + 10%) 50 1
+ max-height:calc-size(auto, size * 0.5 + 10%) 200 10
+display:flex;width:200px max-height:calc-size(auto, size * 0.5 + 10%) 50 10
+float:left max-height:calc-size(auto, size * 0.5 + 10%) 50 10
+display:flex;width:200px flex-basis:calc-size(auto, size * 0.5 + 10%) 45 20
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(auto, size * 0.5 + 10%) 50 13
+ width:1px;min-width:calc-size(40px, size) 40 20
+display:flex;width:200px width:1px;min-width:calc-size(40px, size) 40 20
+float:left width:1px;min-width:calc-size(40px, size) 40 20
+ max-width:calc-size(40px, size) 40 20
+display:flex;width:200px max-width:calc-size(40px, size) 40 20
+float:left max-width:calc-size(40px, size) 40 20
+ height:1px;min-height:calc-size(40px, size) 200 40
+display:flex;width:200px height:1px;min-height:calc-size(40px, size) 50 40
+float:left height:1px;min-height:calc-size(40px, size) 50 40
+ max-height:calc-size(40px, size) 200 10
+display:flex;width:200px max-height:calc-size(40px, size) 50 10
+float:left max-height:calc-size(40px, size) 50 10
+display:flex;width:200px flex-basis:calc-size(40px, size) 40 20
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(40px, size) 50 40
+ width:1px;min-width:calc-size(40px, size + 10px) 50 10
+display:flex;width:200px width:1px;min-width:calc-size(40px, size + 10px) 50 10
+float:left width:1px;min-width:calc-size(40px, size + 10px) 50 10
+ max-width:calc-size(40px, size + 10px) 50 10
+display:flex;width:200px max-width:calc-size(40px, size + 10px) 50 10
+float:left max-width:calc-size(40px, size + 10px) 50 10
+ height:1px;min-height:calc-size(40px, size + 10px) 200 50
+display:flex;width:200px height:1px;min-height:calc-size(40px, size + 10px) 50 50
+float:left height:1px;min-height:calc-size(40px, size + 10px) 50 50
+ max-height:calc-size(40px, size + 10px) 200 10
+display:flex;width:200px max-height:calc-size(40px, size + 10px) 50 10
+float:left max-height:calc-size(40px, size + 10px) 50 10
+display:flex;width:200px flex-basis:calc-size(40px, size + 10px) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(40px, size + 10px) 50 50
+ width:1px;min-width:calc-size(40px, size * 2) 80 10
+display:flex;width:200px width:1px;min-width:calc-size(40px, size * 2) 80 10
+float:left width:1px;min-width:calc-size(40px, size * 2) 80 10
+ max-width:calc-size(40px, size * 2) 80 10
+display:flex;width:200px max-width:calc-size(40px, size * 2) 50 10
+float:left max-width:calc-size(40px, size * 2) 50 10
+ height:1px;min-height:calc-size(40px, size * 2) 200 80
+display:flex;width:200px height:1px;min-height:calc-size(40px, size * 2) 50 80
+float:left height:1px;min-height:calc-size(40px, size * 2) 50 80
+ max-height:calc-size(40px, size * 2) 200 10
+display:flex;width:200px max-height:calc-size(40px, size * 2) 50 10
+float:left max-height:calc-size(40px, size * 2) 50 10
+display:flex;width:200px flex-basis:calc-size(40px, size * 2) 80 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(40px, size * 2) 50 80
+ width:1px;min-width:calc-size(any, size) 1 20
+display:flex;width:200px width:1px;min-width:calc-size(any, size) 1 20
+float:left width:1px;min-width:calc-size(any, size) 1 20
+ max-width:calc-size(any, size) 200 10
+display:flex;width:200px max-width:calc-size(any, size) 50 10
+float:left max-width:calc-size(any, size) 50 10
+ height:1px;min-height:calc-size(any, size) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(any, size) 50 1
+float:left height:1px;min-height:calc-size(any, size) 50 1
+ max-height:calc-size(any, size) 200 10
+display:flex;width:200px max-height:calc-size(any, size) 50 10
+float:left max-height:calc-size(any, size) 50 10
+display:flex;width:200px flex-basis:calc-size(any, size) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(any, size) 50 10
+ width:1px;min-width:calc-size(any, size + 10px) 1 20
+display:flex;width:200px width:1px;min-width:calc-size(any, size + 10px) 1 20
+float:left width:1px;min-width:calc-size(any, size + 10px) 1 20
+ max-width:calc-size(any, size + 10px) 200 10
+display:flex;width:200px max-width:calc-size(any, size + 10px) 50 10
+float:left max-width:calc-size(any, size + 10px) 50 10
+ height:1px;min-height:calc-size(any, size + 10px) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(any, size + 10px) 50 1
+float:left height:1px;min-height:calc-size(any, size + 10px) 50 1
+ max-height:calc-size(any, size + 10px) 200 10
+display:flex;width:200px max-height:calc-size(any, size + 10px) 50 10
+float:left max-height:calc-size(any, size + 10px) 50 10
+display:flex;width:200px flex-basis:calc-size(any, size + 10px) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(any, size + 10px) 50 10
+ width:1px;min-width:calc-size(any, size * 2) 1 20
+display:flex;width:200px width:1px;min-width:calc-size(any, size * 2) 1 20
+float:left width:1px;min-width:calc-size(any, size * 2) 1 20
+ max-width:calc-size(any, size * 2) 200 10
+display:flex;width:200px max-width:calc-size(any, size * 2) 50 10
+float:left max-width:calc-size(any, size * 2) 50 10
+ height:1px;min-height:calc-size(any, size * 2) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(any, size * 2) 50 1
+float:left height:1px;min-height:calc-size(any, size * 2) 50 1
+ max-height:calc-size(any, size * 2) 200 10
+display:flex;width:200px max-height:calc-size(any, size * 2) 50 10
+float:left max-height:calc-size(any, size * 2) 50 10
+display:flex;width:200px flex-basis:calc-size(any, size * 2) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(any, size * 2) 50 10
+ width:1px;min-width:calc-size(any, size * 0.5 + 10%) 1 20
+display:flex;width:200px width:1px;min-width:calc-size(any, size * 0.5 + 10%) 1 20
+float:left width:1px;min-width:calc-size(any, size * 0.5 + 10%) 1 20
+ max-width:calc-size(any, size * 0.5 + 10%) 200 10
+display:flex;width:200px max-width:calc-size(any, size * 0.5 + 10%) 50 10
+float:left max-width:calc-size(any, size * 0.5 + 10%) 50 10
+ height:1px;min-height:calc-size(any, size * 0.5 + 10%) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(any, size * 0.5 + 10%) 50 1
+float:left height:1px;min-height:calc-size(any, size * 0.5 + 10%) 50 1
+ max-height:calc-size(any, size * 0.5 + 10%) 200 10
+display:flex;width:200px max-height:calc-size(any, size * 0.5 + 10%) 50 10
+float:left max-height:calc-size(any, size * 0.5 + 10%) 50 10
+display:flex;width:200px flex-basis:calc-size(any, size * 0.5 + 10%) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(any, size * 0.5 + 10%) 50 10
+ width:1px;min-width:calc-size(25%, size) 50 10
+display:flex;width:200px width:1px;min-width:calc-size(25%, size) 50 10
+float:left width:1px;min-width:calc-size(25%, size) 1 20
+ max-width:calc-size(25%, size) 50 10
+display:flex;width:200px max-width:calc-size(25%, size) 50 10
+float:left max-width:calc-size(25%, size) 12.5 20
+ height:1px;min-height:calc-size(25%, size) 200 1
+display:flex;width:200px height:1px;min-height:calc-size(25%, size) 50 1
+float:left height:1px;min-height:calc-size(25%, size) 50 1
+ max-height:calc-size(25%, size) 200 10
+display:flex;width:200px max-height:calc-size(25%, size) 50 10
+float:left max-height:calc-size(25%, size) 50 10
+display:flex;width:200px flex-basis:calc-size(25%, size) 50 10
+display:flex;flex-direction:column;height:80px;align-items:start flex-basis:calc-size(25%, size) 50 20
+display:flex;width:200px padding:3px;min-width:calc-size(min-content, size + 10px);width:0 46 26
+display:flex;width:200px padding:3px;box-sizing:border-box;min-width:calc-size(min-content, size + 10px);width:0 46 26
+display:flex;width:200px flex:1 0 calc-size(content, size * 2) 50 10
+display:flex;width:200px flex:0 0 calc-size(max-content, size * 2);padding:2px;box-sizing:border-box 54 14
+display:flex;width:200px min-width:calc-size(auto, size + 10px);flex:0 1 0px 40 20
+min-width calc-size(auto, size) true margin: 0px; min-width: calc-size(auto, size); calc-size(auto, size)
+min-width calc-size(none, size) false margin: 0px; 0px
+min-width calc-size(content, size) false margin: 0px; 0px
+min-width calc-size(min-content, size + 1em) true margin: 0px; min-width: calc-size(min-content, 1em + size); calc-size(min-content, 10px + size)
+min-width calc-size(fit-content, size * 2) true margin: 0px; min-width: calc-size(fit-content, 2 * size); calc-size(fit-content, 2 * size)
+min-width calc-size(any, size) false margin: 0px; 0px
+min-width calc-size(stretch, size) true margin: 0px; min-width: calc-size(stretch, size); calc-size(stretch, size)
+min-width calc-size(max-content, size + 10%) true margin: 0px; min-width: calc-size(max-content, 10% + size); calc-size(max-content, 10% + size)
+min-width calc-size(auto) false margin: 0px; 0px
+min-width calc-size(size, size) false margin: 0px; 0px
+max-width calc-size(auto, size) false margin: 0px; none
+max-width calc-size(none, size) false margin: 0px; none
+max-width calc-size(content, size) false margin: 0px; none
+max-width calc-size(min-content, size + 1em) true margin: 0px; max-width: calc-size(min-content, 1em + size); calc-size(min-content, 10px + size)
+max-width calc-size(fit-content, size * 2) true margin: 0px; max-width: calc-size(fit-content, 2 * size); calc-size(fit-content, 2 * size)
+max-width calc-size(any, size) false margin: 0px; none
+max-width calc-size(stretch, size) true margin: 0px; max-width: calc-size(stretch, size); calc-size(stretch, size)
+max-width calc-size(max-content, size + 10%) true margin: 0px; max-width: calc-size(max-content, 10% + size); calc-size(max-content, 10% + size)
+max-width calc-size(auto) false margin: 0px; none
+max-width calc-size(size, size) false margin: 0px; none
+min-height calc-size(auto, size) true margin: 0px; min-height: calc-size(auto, size); calc-size(auto, size)
+min-height calc-size(none, size) false margin: 0px; 0px
+min-height calc-size(content, size) false margin: 0px; 0px
+min-height calc-size(min-content, size + 1em) true margin: 0px; min-height: calc-size(min-content, 1em + size); calc-size(min-content, 10px + size)
+min-height calc-size(fit-content, size * 2) true margin: 0px; min-height: calc-size(fit-content, 2 * size); calc-size(fit-content, 2 * size)
+min-height calc-size(any, size) false margin: 0px; 0px
+min-height calc-size(stretch, size) true margin: 0px; min-height: calc-size(stretch, size); calc-size(stretch, size)
+min-height calc-size(max-content, size + 10%) true margin: 0px; min-height: calc-size(max-content, 10% + size); calc-size(max-content, 10% + size)
+min-height calc-size(auto) false margin: 0px; 0px
+min-height calc-size(size, size) false margin: 0px; 0px
+max-height calc-size(auto, size) false margin: 0px; none
+max-height calc-size(none, size) false margin: 0px; none
+max-height calc-size(content, size) false margin: 0px; none
+max-height calc-size(min-content, size + 1em) true margin: 0px; max-height: calc-size(min-content, 1em + size); calc-size(min-content, 10px + size)
+max-height calc-size(fit-content, size * 2) true margin: 0px; max-height: calc-size(fit-content, 2 * size); calc-size(fit-content, 2 * size)
+max-height calc-size(any, size) false margin: 0px; none
+max-height calc-size(stretch, size) true margin: 0px; max-height: calc-size(stretch, size); calc-size(stretch, size)
+max-height calc-size(max-content, size + 10%) true margin: 0px; max-height: calc-size(max-content, 10% + size); calc-size(max-content, 10% + size)
+max-height calc-size(auto) false margin: 0px; none
+max-height calc-size(size, size) false margin: 0px; none
+flex-basis calc-size(auto, size) true margin: 0px; flex-basis: calc-size(auto, size); calc-size(auto, size)
+flex-basis calc-size(none, size) false margin: 0px; auto
+flex-basis calc-size(content, size) true margin: 0px; flex-basis: calc-size(content, size); calc-size(content, size)
+flex-basis calc-size(min-content, size + 1em) true margin: 0px; flex-basis: calc-size(min-content, 1em + size); calc-size(min-content, 10px + size)
+flex-basis calc-size(fit-content, size * 2) true margin: 0px; flex-basis: calc-size(fit-content, 2 * size); calc-size(fit-content, 2 * size)
+flex-basis calc-size(any, size) false margin: 0px; auto
+flex-basis calc-size(stretch, size) true margin: 0px; flex-basis: calc-size(stretch, size); calc-size(stretch, size)
+flex-basis calc-size(max-content, size + 10%) true margin: 0px; flex-basis: calc-size(max-content, 10% + size); calc-size(max-content, 10% + size)
+flex-basis calc-size(auto) false margin: 0px; auto
+flex-basis calc-size(size, size) false margin: 0px; auto
+width calc-size(auto, size) true margin: 0px; width: calc-size(auto, size); 200px
+width calc-size(none, size) false margin: 0px; 200px
+width calc-size(content, size) false margin: 0px; 200px
+width calc-size(min-content, size + 1em) true margin: 0px; width: calc-size(min-content, 1em + size); 10px
+width calc-size(fit-content, size * 2) true margin: 0px; width: calc-size(fit-content, 2 * size); 0px
+width calc-size(any, size) false margin: 0px; 200px
+width calc-size(stretch, size) true margin: 0px; width: calc-size(stretch, size); 200px
+width calc-size(max-content, size + 10%) true margin: 0px; width: calc-size(max-content, 10% + size); 20px
+width calc-size(auto) false margin: 0px; 200px
+width calc-size(size, size) false margin: 0px; 200px
+height calc-size(auto, size) true margin: 0px; height: calc-size(auto, size); 0px
+height calc-size(none, size) false margin: 0px; 0px
+height calc-size(content, size) false margin: 0px; 0px
+height calc-size(min-content, size + 1em) true margin: 0px; height: calc-size(min-content, 1em + size); 10px
+height calc-size(fit-content, size * 2) true margin: 0px; height: calc-size(fit-content, 2 * size); 0px
+height calc-size(any, size) false margin: 0px; 0px
+height calc-size(stretch, size) true margin: 0px; height: calc-size(stretch, size); 100px
+height calc-size(max-content, size + 10%) true margin: 0px; height: calc-size(max-content, 10% + size); 10px
+height calc-size(auto) false margin: 0px; 0px
+height calc-size(size, size) false margin: 0px; 0px
+minWidth min-content 100px calc-size(min-content, 25px + (0.75 * size))
+maxWidth max-content 10px calc-size(max-content, 2.5px + (0.75 * size))
+minHeight auto 100px calc-size(auto, 25px + (0.75 * size))
+maxHeight min-content 50px calc-size(min-content, 12.5px + (0.75 * size))
+flexBasis auto 50px calc-size(auto, 12.5px + (0.75 * size))
+minWidth auto 100px calc-size(auto, 25px + (0.75 * size))

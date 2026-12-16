@@ -188,6 +188,9 @@ impl Random {
 }
 
 const RULES: &[&str] = &[
+    "@function --f(--a) { --l: calc(var(--a) * 2); result: var(--l); @media (width > 400px) { result: attr(data-x px, 3px) } }",
+    ".a { width: --f(4px); margin-left: calc(sibling-index() * 1px); --y: sibling-count() }", "p { padding: attr(data-x px); min-height: calc-size(min-content, size + 2px); --x: attr(data-x type(<length>)) }",
+    ".b { height: if(style(--y: 4): attr(data-x px, 9px); media(width > 400px): 8px; else: --f(var(--x))) }", ".c { margin-top: random(--k element-scoped, 0px, 9px); &::before { content: attr(data-x) } }",
     "@media all { .c { overflow: auto; max-height: 20px } .c::-webkit-scrollbar { width: 6px; height: 4px } .c::-webkit-scrollbar-thumb:hover { color: var(--z) } }",
     "@media all { ::-webkit-scrollbar { width: var(--x) } .b { overflow: scroll; scrollbar-gutter: stable both-edges } }", "::details-content { color: var(--z); content-visibility: visible; padding: 2px }",
     "@media all { .a::details-content { display: contents } [open]::details-content { display: flex; --y: 6 } }",
@@ -216,7 +219,7 @@ fn random_changes_give_the_result_of_a_full_update() {
         for _ in 0..40 {
             let (a, b, c, d) = (r.below(64), r.below(64), r.below(64), r.below(64));
             let (class, rule) = (r.of(CLASSES), r.of(RULES));
-            let op = match r.below(16) {
+            let op = match r.below(17) {
                 0..=3 => format!("sheets()[{a} % sheets().length].insertRule({rule:?}, 0)"),
                 4 => format!("{{ const s = sheets()[{a} % sheets().length]; if (s.cssRules.length) s.deleteRule({b} % s.cssRules.length) }}"),
                 5 | 6 => format!("node({a}, {b}).classList.toggle('{class}')"),
@@ -227,6 +230,7 @@ fn random_changes_give_the_result_of_a_full_update() {
                 11 => format!("{{ const e = node({a}, {b}); e.style.containerType = ['size', 'inline-size', 'normal', ''][{c} % 4]; e.style.width = ['', '150px', '350px', '10cqw'][{d} % 4]; }}"),
                 12 => format!("{{ const s = sheets()[{a} % sheets().length], g = [...s.cssRules].filter((x) => x.cssRules); if (g.length) {{ const x = g[{b} % g.length]; if ({c} % 3 === 0 && x.cssRules.length) x.deleteRule(0); else if (x.selectorText && {c} % 3 === 1) x.selectorText = '.{class}, p'; else try {{ x.insertRule('.{class} {{ --x: 3px; color: var(--z) }}', 0) }} catch {{}} }} }}"),
                 13 => format!("node({a}, {b}).remove()"),
+                15 => format!("{{ const e = node({a}, {b}); {c} % 4 ? e.setAttribute('data-x', ['2', '11', 'var(--x)'][{c} % 4 - 1]) : e.removeAttribute('data-x'); }}"),
                 14 => format!("{{ const e = node({a}, {b}); if (e.localName === 'div' && !e.shadowRoot) {{ try {{ const s = e.attachShadow({{ mode: 'open' }}); s.innerHTML = '<style></style><p class=\"n {class}\">s<slot></slot></p>'; hosts.push(s); }} catch {{}} }} }}"),
                 _ => {
                     h.page.set_viewport(gloria::page::Viewport { width: [500.0, 300.0, 800.0][a % 3], height: [400.0, 700.0][b % 2], device_pixel_ratio: 1.0 });

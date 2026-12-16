@@ -581,10 +581,10 @@
   // first use, so that a deep nest of blocks makes no deep recursion when a sheet is made.
   const ruleTypes = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, keyframe: 8, margin: 9, namespace: 10, 'counter-style': 11, supports: 12 };
   // The kinds with a block of rules.
-  const groupKinds = ['media', 'supports', 'container', 'layer', 'scope', 'starting-style'];
-  // The place of the rules in a rule, for Rust: in a style rule, in an `@scope` rule, in an `@keyframes` rule. A group rule
+  const groupKinds = ['media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'function'];
+  // The place of the rules in a rule, for Rust: in a style rule, in an `@scope` rule, in an `@keyframes` rule, and so on. A group rule
   // has the place of the rule around it, and 0 is the sheet.
-  const rulePlaces = { style: 1, scope: 2, keyframes: 3, page: 4 };
+  const rulePlaces = { style: 1, scope: 2, keyframes: 3, page: 4, function: 5 };
   // The object of `cssRules`: it reads the array of the bindings. No script gets the array.
   const ruleLists = new WeakMap();
   const ruleListOf = (array) => {
@@ -604,7 +604,8 @@
       outerPlace = (r) => r.#outer;
       ruleSheet = (r) => r.#sheet;
       dropRule = (r) => { r.#sheet = r.#parent = null; };
-      const body = (r) => (r.#kind === 'nested' ? r.#text : r.#text.slice(r.#open + 1, r.#text.length - 1));
+      const bare = (r) => r.#kind === 'nested' || r.#kind === 'function-declarations';
+      const body = (r) => (bare(r) ? r.#text : r.#text.slice(r.#open + 1, r.#text.length - 1));
       childRules = (r) => {
         if (r.#rules === null) {
           const list = r.#kind in rulePlaces || groupKinds.includes(r.#kind) ? $.ruleList(body(r), r.#inner) : [];
@@ -621,7 +622,7 @@
       // Makes the text of a rule from its parts.
       const join = (r) => {
         const kids = r.#rules === null ? '' : r.#rules.map(ruleText).join(' ');
-        r.#text = r.#kind === 'nested' ? r.#block : `${r.#text.slice(0, r.#open)}{${r.#block ?? ''} ${kids}}`;
+        r.#text = bare(r) ? r.#block : `${r.#text.slice(0, r.#open)}{${r.#block ?? ''} ${kids}}`;
       };
       // Each rule around a changed rule gets a new text, and the sheet goes to the page.
       const changed = (r) => {
@@ -676,7 +677,8 @@
             if (childRules(r).length > 0) return lines(`${ruleHead(r)} {\n${text === '' ? '' : `  ${text}\n`}`);
             return text === '' ? `${ruleHead(r)} { }` : `${ruleHead(r)} { ${text} }`;
           }
-          case 'nested': return $.blockText(block(r), r.#kind);
+          case 'nested': case 'function-declarations': return $.blockText(block(r), r.#kind);
+          case 'function': return [`${ruleHead(r)} {`, ...childRules(r).map(ruleShow).filter((text) => text !== ''), '}'].join(' ');
           case 'keyframes': return lines(`${ruleHead(r)} { \n`);
           default: return groupKinds.includes(r.#kind) ? lines(`${ruleHead(r)} {\n`) : r.#text;
         }
@@ -965,6 +967,28 @@
     get fallback() { return CSSCounterStyleRule.#get(this, 'fallback'); }
     set fallback(v) { CSSCounterStyleRule.#set(this, 'fallback', v); }
   }
+  // `@function` (CSS Mixins 1, section 8). The parts are the prelude, the name, the type of the result, and three for each
+  // parameter: its name, its type, and its default value or `null`.
+  class CSSFunctionRule extends CSSGroupingRule {
+    get name() { return rulePart(asRule(this, 'function'), 1); }
+    get returnType() { return rulePart(asRule(this, 'function'), 2); }
+    getParameters() {
+      asRule(this, 'function');
+      const list = [];
+      for (let i = 3; rulePart(this, i) !== undefined; i += 3) {
+        const param = rulePart(this, i + 2) === null ? {} : { defaultValue: rulePart(this, i + 2) };
+        param.name = rulePart(this, i);
+        param.type = rulePart(this, i + 1);
+        list.push(param);
+      }
+      return list;
+    }
+  }
+  // The declarations between two rules in the block of `@function`.
+  class CSSFunctionDeclarations extends CSSRule {
+    get style() { return ruleStyle(asRule(this, 'function-declarations')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'function-declarations')), str(v)); }
+  }
   // `@property` (CSS Properties and Values API 1, section 6.1).
   class CSSPropertyRule extends CSSRule {
     get name() { return rulePart(asRule(this, 'property'), 1); }
@@ -995,7 +1019,8 @@
     style: CSSStyleRule, nested: CSSNestedDeclarations, media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule,
     layer: CSSLayerBlockRule, layers: CSSLayerStatementRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule,
     keyframes: CSSKeyframesRule, keyframe: CSSKeyframeRule, 'font-face': CSSFontFaceRule, page: CSSPageRule, margin: CSSMarginRule,
-    namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, 'position-try': CSSPositionTryRule, other: CSSRule,
+    namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, 'position-try': CSSPositionTryRule, function: CSSFunctionRule,
+    'function-declarations': CSSFunctionDeclarations, other: CSSRule,
   };
   // The object of an entry of `$.ruleList`, or `null` if the parser of the sheets drops the rule.
   const makeRule = (entry, sheet, parent) => {
@@ -1301,7 +1326,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSMarginRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule, CSSPositionTryRule, CSSFunctionRule, CSSFunctionDeclarations]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

@@ -291,7 +291,37 @@ keywords!(PointerEvents {
     Auto = "auto", VisiblePainted = "visiblepainted", VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
     Painted = "painted", Fill = "fill", Stroke = "stroke", All = "all", None = "none",
 });
-keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
+
+/// `text-overflow`: the text at the end of a line that is cut.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextOverflow {
+    Clip,
+    Ellipsis,
+    Text(Rc<str>),
+}
+
+impl TextOverflow {
+    /// The text that shows, without its end if it is very long: each line has a copy.
+    pub fn text(&self) -> &str {
+        match self {
+            TextOverflow::Clip => "",
+            TextOverflow::Ellipsis => "\u{2026}",
+            TextOverflow::Text(s) => s.char_indices().nth(512).map_or(s, |(end, _)| &s[..end]),
+        }
+    }
+}
+
+impl FromSv for TextOverflow {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TextOverflow> {
+        match sv {
+            Sv::Kw(s) if s == "clip" => Some(TextOverflow::Clip),
+            Sv::Kw(_) => Some(TextOverflow::Ellipsis),
+            Sv::Str(s) => Some(TextOverflow::Text(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
+
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(ColumnSpan { None = "none", All = "all" });
 keywords!(ColumnFill { Balance = "balance", Auto = "auto" });
@@ -644,7 +674,7 @@ pub enum Size {
     Stretch,
     /// `fit-content(L)`: the `fit-content` width with the limit `L` in the place of the available width.
     FitContentFn(LP),
-    /// `calc-size()` with a basis that is not a length. Only `width` and `height` have this value.
+    /// `calc-size()` with a basis that is not a length.
     Calc(CalcSize),
 }
 
@@ -655,6 +685,9 @@ pub enum SizeBasis {
     MinContent,
     MaxContent,
     FitContent,
+    Stretch,
+    /// Only for `flex-basis`.
+    Content,
 }
 
 /// `calc-size(basis, size * scale + add)` (CSS Values 5, section 10). The calculation has only this form, so
@@ -675,8 +708,9 @@ impl CalcSize {
         match self.basis {
             SizeBasis::Auto => Size::Auto,
             SizeBasis::MinContent => Size::MinContent,
-            SizeBasis::MaxContent => Size::MaxContent,
+            SizeBasis::MaxContent | SizeBasis::Content => Size::MaxContent,
             SizeBasis::FitContent => Size::FitContent,
+            SizeBasis::Stretch => Size::Stretch,
         }
     }
 
@@ -713,11 +747,25 @@ impl Size {
             _ => None,
         }
     }
+    /// The calculation from the height of the content, for a value whose height is that height: a content keyword, and
+    /// `calc-size()` with a content keyword or with `auto`.
+    pub fn of_content(&self) -> Option<CalcSize> {
+        match self {
+            Size::MinContent | Size::MaxContent | Size::FitContent => Some(CalcSize { basis: SizeBasis::MinContent, ..CalcSize::AUTO }),
+            Size::Calc(c) if c.basis != SizeBasis::Stretch => Some(c.clone()),
+            _ => None,
+        }
+    }
+    /// True for a size that the content does not change: a length, a percentage, or `stretch`.
+    pub fn is_given(&self) -> bool {
+        matches!(self, Size::Lp(_) | Size::Stretch | Size::Calc(CalcSize { basis: SizeBasis::Stretch, .. }))
+    }
     /// True for a size that needs the size of the containing block: a percentage, or `stretch`.
     pub fn needs_base(&self) -> bool {
         match self {
             Size::Lp(lp) => lp.has_percent(),
             Size::Stretch => true,
+            Size::Calc(c) => c.basis == SizeBasis::Stretch,
             _ => false,
         }
     }
@@ -758,6 +806,8 @@ impl FromSv for Size {
                     CalcBasis::MinContent => SizeBasis::MinContent,
                     CalcBasis::MaxContent => SizeBasis::MaxContent,
                     CalcBasis::FitContent => SizeBasis::FitContent,
+                    CalcBasis::Stretch => SizeBasis::Stretch,
+                    CalcBasis::Content => SizeBasis::Content,
                     // Without a basis, `size` is zero.
                     CalcBasis::Any => return Some(Size::Lp(add)),
                     // A basis that is a length gives a length. The limits of a `min()` or a `max()` in the basis
@@ -984,6 +1034,9 @@ pub enum GradientKind {
     Radial { ellipse: bool, size: RadialSize, at: [Len; 2] },
     /// `from` is the angle of position 0 in degrees; 0 is up and 90 is right.
     Conic { from: f32, at: [Len; 2] },
+    /// `-webkit-gradient()`: the line between two points, or the two circles around them with these radii. In the stops,
+    /// `from()` has no position, `to()` has the position `Len::Px(1.0)`, and `color-stop()` has a percentage.
+    Points { from: [Len; 2], to: [Len; 2], radii: Option<[f32; 2]> },
 }
 
 /// The size of the shape of a radial gradient.
@@ -1566,8 +1619,6 @@ impl FromSv for crate::paint::BlendMode {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
     Text(String),
-    /// `attr(name)`: the value of an attribute of the element, or the fallback.
-    Attr(String, String),
     /// `counter(name, style)`: the value of the innermost counter with the name.
     Counter(String, CounterStyle),
     /// `counters(name, separator, style)`: the values of all counters with the name, from the outermost one.
@@ -1934,7 +1985,6 @@ pub struct ComputedStyle {
     pub text_decoration_line: DecorLines,
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
-    pub text_overflow: TextOverflow,
     pub scrollbar_width: ScrollbarWidth,
     pub column_span: ColumnSpan,
     pub break_before: BreakBetween,
@@ -2191,6 +2241,7 @@ pub struct RarerStyle {
     pub mask_mode: Layers<MaskMode>,
     pub background_blend_mode: Layers<crate::paint::BlendMode>,
     pub user_drag: UserDrag,
+    pub text_overflow: TextOverflow,
     pub animation_composition: Layers<AnimationComposition>,
     /// `column-count`. `None` is `auto`.
     pub column_count: Option<i32>,
@@ -2384,7 +2435,6 @@ impl RareStyle {
                     .map(|i| match i {
                         ContentItem::Text(a) | ContentItem::Image(a) => a.capacity(),
                         ContentItem::Counter(a, style) => a.capacity() + style.bytes(),
-                        ContentItem::Attr(a, b) => a.capacity() + b.capacity(),
                         ContentItem::Counters(a, b, style) => a.capacity() + b.capacity() + style.bytes(),
                         _ => 0,
                     })
@@ -2432,6 +2482,7 @@ impl RarerStyle {
             + layers_bytes(&self.mask_mode)
             + layers_bytes(&self.background_blend_mode)
             + layers_bytes(&self.animation_composition)
+            + if let TextOverflow::Text(s) = &self.text_overflow { part(s, s.len()) } else { 0 }
             + image_bytes(&self.border_image_source)
             + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
             + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
@@ -2552,6 +2603,7 @@ impl ComputedStyle {
             mask_composite: Layers::one(MaskComposite::Add),
             mask_mode: Layers::one(MaskMode::MatchSource),
             background_blend_mode: Layers::one(crate::paint::BlendMode::Normal),
+            text_overflow: TextOverflow::Clip,
             user_drag: UserDrag::Auto,
             animation_composition: Layers::one(AnimationComposition::Replace),
             column_count: None,
@@ -2758,7 +2810,6 @@ impl ComputedStyle {
             text_decoration_line: DecorLines(0),
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
-            text_overflow: TextOverflow::Clip,
             scrollbar_width: ScrollbarWidth::Auto,
             column_span: ColumnSpan::None,
             break_before: BreakBetween::Auto,

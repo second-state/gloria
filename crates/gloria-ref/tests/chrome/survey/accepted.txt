@@ -44,8 +44,8 @@ color: color-mix(in lab, red, transparent) ¦ color-mix(in lch longer hue, red, 
 
 # Math functions and value functions that are missing.
 color: alpha(from red / .5)
-font-size margin-left transform width: attr(data-a px, 3px) ¦ calc(1px * sibling-count()) ¦ calc(1px * sibling-index()) ¦ calc(progress(5px, 0px, 10px) * 10px) ¦ if(style(--a: 1): 1px ¦ random(1px, 1px)
-line-height: attr(data-a px, 3px) ¦ calc(1px * sibling-count()) ¦ calc(1px * sibling-index()) ¦ calc(progress(5px, 0px, 10px) * 10px) ¦ if(style(--a: 1): 1px ¦ progress(5px, 0px, 10px) ¦ random(1px, 1px)
+font-size margin-left transform width: if(style(--a: 1): 1px
+line-height: if(style(--a: 1): 1px ¦ random(1px, 1px)
 
 # The order of the parts of `min()` and `max()` in a computed value, and a calculation that Gloria makes when it parses.
 bottom column-gap height inset-block-end inset-inline-start left margin-inline-end padding-block-end padding-left row-gap shape-margin: max(10%, 1em, 2px)
@@ -73,7 +73,7 @@ background-image: -webkit-linear-gradient(red, blue) ¦ -webkit-linear-gradient(
 -webkit-mask-composite: clear ¦ copy ¦ destination-out ¦ plus-lighter
 appearance: base-select
 background-clip: border-area
-background-image: -webkit-cross-fade(url(a.png), url(b.png), .5) ¦ -webkit-gradient(linear, 0 0, 0 100%, color-stop(0.5, red), color-stop(1, blue)) ¦ -webkit-gradient(linear, left top, left bottom, from(red), to(blue)) ¦ -webkit-gradient(radial, 10 10, 0, 10 10, 20, from(red), to(blue)) ¦ image(red) ¦ light-dark(url(a.png), url(b.png)) ¦ paint(a)
+background-image: -webkit-cross-fade(url(a.png), url(b.png), .5) ¦ -webkit-gradient(linear, 0 0, 0 100%, color-stop(0.5, red), color-stop(1, blue)) ¦ image(red) ¦ light-dark(url(a.png), url(b.png)) ¦ paint(a)
 column-rule: 1px solid red, 2px dotted blue
 column-rule-color: red, blue ¦ repeat(2, red)
 column-rule-style: solid, dotted
@@ -85,7 +85,7 @@ content: linear-gradient(red, blue)
 d: path("")
 display: block math ¦ inline flow-root list-item ¦ inline math ¦ math
 fill stroke: context-fill ¦ context-stroke
-flex-basis min-block-size min-height min-width: calc-size(10px, size + 5px) ¦ calc-size(auto, size * 2)
+flex-basis min-block-size min-height min-width: calc-size(10px, size + 5px)
 flex-flow: balance ¦ row balance
 flex-wrap: balance
 font: -webkit-control
@@ -96,7 +96,6 @@ font-variant: emoji ¦ stylistic(a) ¦ text small-caps
 font-variant-alternates: annotation(a) ¦ character-variant(a) ¦ ornaments(a) ¦ styleset(a, b) ¦ stylistic(a) ¦ swash(a) historical-forms
 image-orientation: none
 max-height max-inline-size max-width: calc-size(10px, size + 5px)
-mix-blend-mode: plus-lighter
 offset: 10px 10px ray(1deg) / center ¦ auto ¦ ray(45deg) 10% auto ¦ url(#a)
 offset-path: border-box ¦ circle(10px) ¦ inset(1px) border-box ¦ ray(1rad farthest-corner at 10px 10px) ¦ ray(45deg closest-side contain) ¦ ray(45deg) ¦ rect(0 1px 2px 3px) ¦ url(#a)
 overscroll-behavior overscroll-behavior-block overscroll-behavior-x: chain
@@ -105,7 +104,6 @@ shape-outside: linear-gradient(red, blue) ¦ url("a.svg#b") ¦ url(#a) ¦ url(a.
 text-align: -webkit-match-parent
 text-decoration: spelling-error
 text-decoration-line: grammar-error ¦ spelling-error
-text-overflow: "x"
 text-transform: math-auto
 text-underline-position: from-font ¦ from-font left
 transform-box: border-box ¦ stroke-box
@@ -118,7 +116,6 @@ baseline-shift: 1em
 clip-path shape-outside: ellipse(farthest-side closest-side at center) ¦ path(evenodd, "M0,0h1v1z")
 color: contrast-color(currentcolor)
 color-scheme: foo ¦ light foo ¦ only foo
-content: attr(data-a string)
 d: path("M0 0h10z")
 flex: 2 content
 flex-basis: content
@@ -149,7 +146,7 @@ rules: ::-webkit-calendar-picker-indicator ¦ ::-webkit-color-swatch ¦ ::-webki
 rules: :-internal-autofill-selected ¦ :-webkit-drag ¦ :-webkit-full-page-media ¦ ::before::marker ¦ ::checkmark ¦ ::column ¦ ::column::scroll-marker ¦ ::cue ¦ ::cue(b) ¦ ::picker(select) ¦ ::picker-icon ¦ ::scroll-button(*) ¦ ::scroll-button(left) ¦ ::scroll-marker ¦ ::scroll-marker-group ¦ ::view-transition ¦ ::view-transition-group(a) ¦ ::view-transition-image-pair(a) ¦ ::view-transition-new(a) ¦ ::view-transition-old(*) ¦ :active-view-transition-type(a)
 
 # At-rules that are missing.
-rules: @font-feature-values a { @styleset { b: 1 } } ¦ @font-palette-values --a { font-family: b; base-palette: 1; override-colors: 0 red } ¦ @function --a(--b) { result: 1px } ¦ @page a:first { size: A4 landscape; @top-left { content: "x" } } ¦ @view-transition { navigation: auto }
+rules: @font-feature-values a { @styleset { b: 1 } } ¦ @font-palette-values --a { font-family: b; base-palette: 1; override-colors: 0 red } ¦ @page a:first { size: A4 landscape; @top-left { content: "x" } } ¦ @view-transition { navigation: auto }
 
 # Other texts of rules and of media queries, and the selectors of the standard that Chrome does not parse.
 rules: (aspect-ratio > 1) ¦ (device-aspect-ratio: 1) ¦ (min-width: calc(1px + 1em)) ¦ (width: env(foo)) ¦ :dir(foo) ¦ :lang("en", de) ¦ [a=b s] ¦ a:is(b, :foo) { top: 0 } ¦ env(foo)

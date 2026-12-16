@@ -478,7 +478,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "circle(-1px)"),
         ("clip-path", "polygon(0 0, 10px)"),
         ("clip-path", "inset()"),
-        ("mix-blend-mode", "plus-lighter"),
+        ("mix-blend-mode", "plus-darker"),
         ("filter", "url(f.svg#f)"),
         ("mask-clip", "text"),
         ("mask-origin", "no-clip"),
@@ -525,8 +525,9 @@ fn generated_content_properties_parse_to_computed_values() {
         items.to_vec(),
         vec![
             text("x"),
-            ContentItem::Attr(name("title"), name("")),
-            ContentItem::Attr(name("t2"), name("f")),
+            // The element does not have the attributes.
+            text(""),
+            text("f"),
             ContentItem::Counter(name("c"), CounterStyle::named("decimal")),
             ContentItem::Counters(name("d"), name("."), CounterStyle::named("upper-roman")),
             ContentItem::OpenQuote,

@@ -709,6 +709,8 @@ Each rule of a sheet has an object of the class of CSSOM, also the rules in the 
   animation but `animation-timing-function` (`declarations::BlockKind`).
 - **An `@page` rule** has its declarations before its `CSSMarginRule` objects (`name`, `style`). They change nothing: the
   engine does not print.
+- **A `CSSFunctionRule`** has `name`, `getParameters()`, and `returnType`. The declarations in its block are
+  `CSSFunctionDeclarations` objects. The interface of their `style` is `CSSStyleDeclaration`, not `CSSFunctionDescriptors`.
 - **Not implemented:** `CSSFontFeatureValuesRule` and the descriptor `size` of `@page`. Chrome drops an `@import` rule with
   a `supports()` condition that is false; here the rule stays, and its `styleSheet` is `null`.
   `@page` and `@namespace` have objects, and they change nothing on the page. `@document` is a plain `CSSRule`.
@@ -829,7 +831,8 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 - **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
   `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
 - A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
-- **Not implemented.** `progress()`, `random()`, `sibling-index()`, and the typed arithmetic of two percentages.
+- `progress()`, `random()`, `sibling-index()`, and `sibling-count()` are parts of the tree ("Functions in values").
+- **Not implemented.** The typed arithmetic of two percentages.
 
 ### Colors
 
@@ -911,7 +914,7 @@ Round 1 (this round):
 
 `display`, `position`, `top`, `right`, `bottom`, `left`, `float`, `clear`, `box-sizing`, `width`, `height`, `min-width`,
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
-`border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
+`border-*-radius`, `background-color`, `background-image` (`url()`, the six gradient functions, and their old forms with `-webkit-`), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `font-stretch` (also with the name `font-width`), the six `font-variant-*` properties, `font-kerning`, `font-feature-settings`,
 `font-variation-settings`, `font-optical-sizing`, `font-size-adjust`, the three `font-synthesis-*` properties, `line-height`, `text-align`, `text-align-last`, `text-justify`, `text-decoration-line`, `text-decoration-style`,
@@ -933,7 +936,7 @@ Round 1 (this round):
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
 
-`content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
+`content` is `normal`, `none`, or a list of strings, `counter()`, `counters()`, `open-quote`, `close-quote`,
 `no-open-quote`, `no-close-quote`, and `url()` images. `list-style-type` is `none`, a string, the name of a counter
 style, or `symbols()` ("Counter styles" below).
 
@@ -1261,6 +1264,56 @@ because the host gives a viewport without a cut and without its keyboard. For ea
 The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
 counters of the memory and of the work (`gloria::work::items_done`).
 
+### Functions in values
+
+The functions of CSS Values 5 and of CSS Mixins 1 that read the element, the page, or a rule. The values of Chrome are in
+`crates/gloria-ref/tests/chrome/functions*.html`, and the updates, the limits, and the attacks are in
+`crates/gloria/tests/css_functions.rs`.
+
+**The functions that make text.** `attr()`, `if()`, and the functions of `@function` (`css/functions.rs`) run in the
+substitution of `var()`. `vars::VarText` compiles them one time into its flat list of operations, so they have the limits of
+"The limits of `var()`". The parser of the property gets the result.
+
+- `attr(<name> <type>?, <fallback>?)` has the types `raw-string`, `number`, `%`, each unit, and `type(<syntax>)`. Without a
+  type the value is a string, and an attribute that is not there is the empty string. An attribute with a `type()` can have
+  `var()` and `attr()`; a cycle has no value. A name with a namespace is not valid.
+- `if(<condition>: <value>; else: <value>)` has the conditions `style()`, `media()`, and `supports()` with `not`, `and`, and
+  `or`. A `style()` condition reads the custom properties of the element itself. Only the branch that applies runs.
+- `@function --name(--a <type>: <default>, ...) returns <type> { ... }` has local custom properties, `result`, `@media`, and
+  `@supports`. A function sees the parameters and the locals of its callers (the dynamic scope). An `@container` in the
+  block is skipped. A function belongs to the tree of its sheet: a shadow tree sees also the functions of the trees around it.
+- **The URL rule** (CSS Values 5, "attr() security"). The data of an attribute must not go into a URL, or a sheet sends the
+  secrets of a page to a server. `functions::mark` puts a mark around the data: a comment with the character U+FFFF. A text of
+  a page with this character is not valid, so a page cannot write a mark or end one. The marks stay in the
+  custom properties, in the registered properties, and in the values of an animation. A declaration is not valid at
+  computed-value time if a URL has a marked part: `url()`, `src()`, `image()`, and a string in `image-set()`
+  (`has_tainted_url`). The test uses the bytes of the marks, because a string without an end hides a mark from the
+  tokens. The parser of a property, a comparison, and a script get the text without the marks (`without_marks`). New code that
+  gives a text of a custom property to one of them calls that function.
+
+**The functions that make a number.** `css::math` has them as parts of a calculation.
+
+- `progress(<value>, <start>, <end>)` is a number.
+- `sibling-index()` and `sibling-count()` count the elements of the tree of the element.
+- `random(<key>?, <min>, <max>, <step>?)` hashes a seed, the key, and the element. The key has `auto`, `element-scoped`, a
+  name, and `fixed <number>`. The seed is a number of the host's entropy for each document. Thus a number stays until the
+  document goes away, and the numbers of Gloria are not the numbers of Chrome.
+- **The place of the element.** `math::with_element` gives the parser the place of the element (`math::Place`) and the name of
+  the property. Without it the functions do not parse: a media query, an initial value of `@property`, a canvas. A sheet
+  parses a declaration with a placeholder. A declaration with such a function keeps its text (`Decl::WithVar`), and the cascade
+  parses it for each element.
+- The computed value has the number. Chrome does the same, but not in `repeat()`.
+- The functions with lengths in relative units in a number (`progress(1em, 0px, 10px)`) use a font size of 16px.
+
+**The updates.** `functions::ATTRS` has the names of the attributes that a sheet reads: a change of one of them restyles the
+element. With `sibling-index()` or `sibling-count()` a change of the children restyles each child of the parent. A condition
+`media()` follows the device, as a media query does. The cascade reads the facts of an element only if a text has one
+of these functions (`functions::in_use`).
+
+**The limits.** At most 32 functions and attributes can wait for another one, and a function that calls itself has no value.
+Each call counts 256 bytes in the work of the pass, so functions that double their calls end at the limit of the pass. With
+more than 4096 names of attributes, a change of each attribute restyles its element.
+
 ### Counter styles
 
 `css/counter.rs` has CSS Counter Styles Level 3: the `@counter-style` rule, `symbols()`, the predefined styles, and
@@ -1364,8 +1417,9 @@ exception). `visibility` is `visible` for the full time when one end is `visible
 
 **The sizes with a keyword** (CSS Values 5, sections 10 and 11; `style::CalcSize`; tests:
 `crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`, `tests/pages/calc-size.html`).
-`width` and `height` take `calc-size(<basis>, <calculation>)`. The basis is `auto`, `min-content`, `max-content`,
-`fit-content`, `any`, or a length; the calculation is a length with the keyword `size`, which is the size that the
+`width`, `height`, their minimums and maximums, and `flex-basis` take `calc-size(<basis>, <calculation>)`. The basis is
+`auto` (not for a maximum), `min-content`, `max-content`, `fit-content`, `stretch`, `content` (only for `flex-basis`),
+`any`, or a length; the calculation is a length with the keyword `size`, which is the size that the
 basis gives. The computed value is `calc-size(basis, size * a + b)` with a number `a` and a length `b`
 (`Size::Calc`); with the basis `any` or a length it is a length. Thus a length (`a` is zero) and a `calc-size()`
 have values between them, and two `calc-size()` values with the same basis too. Two different bases have none.
@@ -1379,15 +1433,15 @@ have values between them, and two `calc-size()` values with the same basis too. 
   an item of a column flex container, and the height of an item in the one line of a row flex container with a
   definite height. In each other place `auto` is the size of the content: a grid item with `calc-size()` does not
   stretch, and a flex item in a line that has its size from the items does not stretch.
-- `interpolate-size: allow-keywords` (inherited; initial value `numeric-only`): for `width` and `height`, the
-  effects read `auto`, `min-content`, `max-content`, and `fit-content` as `calc-size(<keyword>, size)`
+- For a minimum with the basis `auto`, `size` is the automatic minimum of a flex item, and zero for each other box. The values
+  of Chrome are in `crates/gloria-ref/tests/chrome/calc-size-limits.html`.
+- `interpolate-size: allow-keywords` (inherited; initial value `numeric-only`): for these seven properties, the
+  effects read `auto` and each content keyword as `calc-size(<keyword>, size)`
   (`animate::keyword_size`). A transition or an animation between a length and such a keyword then has values
   between its ends: `calc-size(auto, size * (1 - p) + L * p)`. The property changes no layout.
 - The limits: the calculation must have the form `size * a + b`. `size` in `min()`, `max()`, `clamp()`, or a
   divisor, a product of two `size`, and `calc-size()` as a basis do not parse. A basis that is a length with the
-  limits of `min()` or `max()` keeps them only if the calculation is `size`. `calc-size()` is not a value of
-  `min-width`, `max-width`, `min-height`, `max-height`, and `flex-basis`, and `interpolate-size` does not change
-  these properties. A replaced element, a table, and a table cell read `calc-size()` as `auto`.
+  limits of `min()` or `max()` keeps them only if the calculation is `size`. A replaced element, a table, and a table cell read `calc-size()` as `auto`.
   `composite: add` of the Web Animations API does not add two `calc-size()` values.
 
 **Transitions.** The cascade gives the style of an element to `Animator::restyle` if the style has a transition
@@ -1847,7 +1901,8 @@ A line in a float, a flex container, a table, or another formatting context does
 - `text-overflow: ellipsis`: if the content of a line is wider than the line and `overflow-x` of the block
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
   characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
-  stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
+  stays. The ellipsis has the style of the block container. With `text-overflow: "…"` the string of the page (its first 512
+  characters) is in the place of U+2026. The text of a text control has no ellipsis.
   The content of a paragraph from right to left overflows at the left: there the left part of the content goes
   away, and the ellipsis is at the left end of the line. The cut is visual: a text fragment loses the characters
   on the side of the cut, which are its last characters if the fragment and the cut have the same direction, and
@@ -2467,9 +2522,11 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - The min-content and the max-content contribution of a box to its container read the keywords of the three
   properties (`LayoutCx::outer_intrinsic`). A flex container reads also the keyword of `flex-basis` of an item in
   a row.
-- On the block axis a keyword is the initial value of its property: `auto` for `height`, `min-height`, and
-  `flex-basis` in a column, and `none` for `max-height`. The computed value stays the keyword, so a flex item or a
-  grid item with `height: min-content` does not stretch.
+- On the block axis a keyword is the height of the content. For `height` and for `flex-basis` in a column this is `auto`, but
+  the computed value stays the keyword, so a flex item or a grid item with `height: min-content` does not stretch.
+  `min-height` and `max-height` read the height of the content in `LayoutCx::clamp_height_in`, as in Chrome.
+  `fit-content()` is the initial value there. A flex container, a grid, and a stretched item with a definite height do not read the
+  content for these two properties.
 - `stretch` (CSS Sizing 4, also for `height`, `min-height`, and `max-height`; `-webkit-fill-available` is an alias)
   gives the margin box the size of the containing block. An `auto` margin is zero, and the collapse of margins has
   no effect on the size. The size is definite when the containing block has a definite size on the axis, so a
@@ -2485,8 +2542,7 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   - For the min-content and the max-content contributions, `stretch` is `auto` (or no limit).
   The tests are in `sizing_keywords.rs` and `tests/pages/size-stretch.html`.
 - Not done: the content keywords for a replaced element (they are `auto`); each keyword for a table cell and for a
-  column of a table; `flex-basis: content` (it is `auto`); `stretch` as the basis of `calc-size()` (it does not
-  parse); the function `stretch()`.
+  column of a table; `flex-basis: content` (it is `max-content`); the function `stretch()`.
 
 ### Overflow and scrolling
 
@@ -3433,7 +3489,8 @@ Blending 1). `style::FilterFn` is the computed value of a function, `css::proper
 or a percentage; without an argument it is 1 (`blur()` is 0px, `hue-rotate()` is 0deg). A negative amount or a
 negative blur makes the declaration invalid. The computed value clamps `grayscale`, `invert`, `opacity`, and `sepia`
 to 1, gives the amounts as numbers and `hue-rotate` in degrees, and resolves `currentColor` of `drop-shadow`.
-`mix-blend-mode` has the 16 blend modes of Compositing and Blending 1. `plus-lighter` does not parse.
+`mix-blend-mode` has the 16 blend modes of Compositing and Blending 1, and `plus-lighter` (`BlendMode::PlusLighter`: the sum of the
+premultiplied colors). `plus-lighter` is not a value of `background-blend-mode`.
 
 **`url()`.** The parser accepts a reference to an SVG `filter` element, so that the other declarations of a fallback
 stay. `paint_filters` gives a name of the document to the store (`svg::inline::Store::filter`), and the result is the
@@ -3488,7 +3545,7 @@ a canvas are in the table of "Canvas", "The work of a draw".
 **Not implemented.**
 
 - `url()` with a name in another file.
-- `plus-lighter`, `background-blend-mode`, and `mask-border`.
+- `mask-border`.
 - The reference backend: `clip-path` and `mask` do not end a backdrop, and a group that only isolates a blend
   mode ends it (the specification does not end it there). The filter of a group sees only the pixels
   of the viewport, so a blur at the edge of the viewport does not get the content outside of it.
@@ -3970,6 +4027,8 @@ pub enum DisplayItem {
   `Smooth` is a filter that mixes the pixels around the point (the reference rasterizer uses a bilinear filter).
   `Nearest` takes the nearest pixel, so each pixel of the image stays a sharp rectangle.
 - The push and pop items are balanced.
+- `-webkit-gradient()` is a linear gradient between its two points, or a radial gradient around the center of its second circle: the
+  display list has no gradient between two circles with different centers.
 - A gradient item has all the data that a host needs. The builder resolves the keywords, the lengths, and the color
   hints of CSS:
 
@@ -7061,7 +7120,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
-  `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
+  The marker of `list-style-image` has the natural size of the image.
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
@@ -7453,7 +7512,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |

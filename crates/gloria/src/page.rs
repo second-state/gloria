@@ -936,6 +936,7 @@ frame_core! {
     worker_id: u32 = 0,
     dead: bool = false,
     doc_id: u64 = 0,
+    random_seed: Option<u64> = None,
     origin: DocOrigin = DocOrigin::Opaque(0),
     origin_source: Option<String> = None,
     third_party: bool = false,
@@ -1286,6 +1287,8 @@ pub(crate) struct Core {
     pub(crate) dead: bool,
     /// The identity of the document. No other document of the page has it, also not a later one.
     pub(crate) doc_id: u64,
+    /// The seed of the function `random()` of CSS in the document.
+    random_seed: Option<u64>,
     /// The origin of the document. It decides what a script of another document can reach (`crate::frames`).
     pub(crate) origin: DocOrigin,
     /// The URL that gives the origin, if it is not the URL of the document: the URL of the creator for
@@ -2644,7 +2647,16 @@ impl Core {
         // A new size of the viewport changes the lengths, and most sizes give no media query a new answer.
         let mut rules = self.rules.take();
         let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device, &self.registered));
-        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device, &self.registered)));
+        let rules = rules.filter(|_| kept).unwrap_or_else(|| {
+            let mut set = RuleSet::new(&sheets, device, &self.registered);
+            // The numbers of `random()` stay the same while the document is the same document.
+            set.seed = *self.random_seed.get_or_insert_with(|| {
+                let mut seed = [0; 8];
+                self.hosts.entropy.fill(&mut seed);
+                u64::from_le_bytes(seed)
+            });
+            Rc::new(set)
+        });
         self.rules = Some(rules.clone());
         rules
     }
@@ -3733,6 +3745,7 @@ impl Page {
             worker_id: 0,
             dead: false,
             doc_id: 1,
+            random_seed: None,
             origin: DocOrigin::Opaque(1),
             origin_source: None,
             third_party: false,
@@ -4651,6 +4664,7 @@ impl Page {
         core.locks.clear();
         core.close_sockets(None);
         core.doc_id = core.new_doc_id();
+        core.random_seed = None;
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
         core.origin_source = None;
         core.third_party = false;

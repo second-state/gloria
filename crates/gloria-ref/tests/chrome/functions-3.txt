@@ -1,0 +1,15 @@
+--z: a if(media(print): x) b | true | a if(media(print): x) b | 
+--y: if(media(print): x) ; --z: var(--y, fb) | true | var(--y, fb) | fb
+color: if(media(print): blue) | true | if(media(print): blue) | rgb(255, 0, 0)
+width: if(media(print): blue) 10px | true | if(media(print): blue) 10px | 800px
+--c: if(media(print): red) | true | if(media(print): red) | rgb(0, 255, 0)
+--z: if(style(--p: 7): in; else: out) | true | if(style(--p: 7): in; else: out) | in
+--p:7 ; --z: if(style(--p: inherit): in; else: out) | true | if(style(--p: inherit): in; else: out) | in
+--z: a--ws(1)b | true | a--ws(1)b | a--ws(1)b
+--z: --e() | true | --e() | 
+--z: a if(style(--p:7):  q  ;)b | true | a if(style(--p:7):  q  ;)b | a q  b
+--z: if(style(--p: 8): attr(data-s)) if(else: z) | true | if(style(--p: 8): attr(data-s)) if(else: z) | 
+--p:3 ; --z: if(style(--p = attr(data-w number)): x;else:y) | true | if(style(--p = attr(data-w number)): x;else:y) | x
+background-image: linear-gradient(rgb(sibling-index() 0 0), red) | true | linear-gradient(rgb(sibling-index() 0 0), red) | linear-gradient(rgb(1, 0, 0), rgb(255, 0, 0))
+background-image: if(style(--p: attr(data-w raw-string)): url(a); else: none), url(b) | true | if(style(--p: attr(data-w raw-string)): url(a); else: none), url(b) | none, url("b")
+background-image: if(style(--p: attr(data-w raw-string)): url(a); else: url(c)), url(b) | true | if(style(--p: attr(data-w raw-string)): url(a); else: url(c)), url(b) | none

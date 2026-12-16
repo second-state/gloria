@@ -1,0 +1,160 @@
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): x) | true | if(style(--k: 1): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 2): x) | true | if(style(--k: 2): x) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k:1): x; else: y) | true | if(style(--k:1): x; else: y) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k:2): x; else: y) | true | if(style(--k:2): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k): x; else: y) | true | if(style(--k): x; else: y) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--none): x; else: y) | true | if(style(--none): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k = 1): x; else: y) | true | if(style(--k = 1): x; else: y) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--n > 4): x; else: y) | true | if(style(--n > 4): x; else: y) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(1 < --n <= 5): x; else: y) | true | if(style(1 < --n <= 5): x; else: y) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1) and style(--n: 5): x) | true | if(style(--k: 1) and style(--n: 5): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 2) or style(--n: 5): x) | true | if(style(--k: 2) or style(--n: 5): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(not style(--k: 1): x; else: z) | true | if(not style(--k: 1): x; else: z) | z
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if((style(--k: 1)): x) | true | if((style(--k: 1)): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if((style(--k: 1) and style(--n: 5)) or style(--k: 4): x) | true | if((style(--k: 1) and style(--n: 5)) or style(--k: 4): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--s: a b): x) | true | if(style(--s: a b): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--s:a  b): x) | true | if(style(--s:a  b): x) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--len: 20px): x) | true | if(style(--len: 20px): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--len: 2em): x) | true | if(style(--len: 2em): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--len = 20px): x) | true | if(style(--len = 20px): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--n: var(--k)): x; else: y) | true | if(style(--n: var(--k)): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: var(--k)): x) | true | if(style(--k: var(--k)): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(media(print): x; else: y) | true | if(media(print): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(media(width > 1px): x) | true | if(media(width > 1px): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(media(min-width: 1px): x) | true | if(media(min-width: 1px): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(media(screen and (color)): x) | true | if(media(screen and (color)): x) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(media(foo): x; else: y) | true | if(media(foo): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(supports(color: red): x) | true | if(supports(color: red): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(supports((color: red) and (foo: bar)): x; else: y) | true | if(supports((color: red) and (foo: bar)): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(supports(not (foo: bar)): x) | true | if(supports(not (foo: bar)): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(supports(selector(a)): x) | true | if(supports(selector(a)): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(else: q) | true | if(else: q) | q
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(else: q; style(--k: 1): x) | true | if(else: q; style(--k: 1): x) | q
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(foo: x; else: y) | false |  | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(foo(): x; else: y) | true | if(foo(): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): ; else: y) | true | if(style(--k: 1): ; else: y) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1):) | true | if(style(--k: 1):) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1)) | false |  | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if() | false |  | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1) x) | false |  | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): x; ) | true | if(style(--k: 1): x; ) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): x;; else: y) | false |  | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): x; else) | false |  | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(color: red): x; else: y) | true | if(style(color: red): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): {a;b}) | true | if(style(--k: 1): {a;b}) | {a;b}
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): {a;b} c) | true | if(style(--k: 1): {a;b} c) | {a;b} c
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(media(print): x) | true | if(media(print): x) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style((--k: 1) and (--n: 5)): x) | true | if(style((--k: 1) and (--n: 5)): x) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(not (--k: 1)): x; else: y) | true | if(style(not (--k: 1)): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1): var(--none); else: y) | true | if(style(--k: 1): var(--none); else: y) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k:2): var(--none); else: y) | true | if(style(--k:2): var(--none); else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(container(width > 1px): x; else: y) | true | if(container(width > 1px): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: attr(data-w)): x; else: y) | true | if(style(--k: attr(data-w)): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(if(style(--k: 1): style(--k: 1)): x) | true | if(if(style(--k: 1): style(--k: 1)): x) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(sibling-index(): x; else: y) | true | if(sibling-index(): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--z: 1): x; else: y) | true | if(style(--z: 1): x; else: y) | 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(var(--c): x; else: y) | true | if(var(--c): x; else: y) | y
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(style(--k: 1) : x ; else : y) | true | if(style(--k: 1) : x ; else : y) | x 
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(STYLE(--k: 1): x; ELSE: y) | true | if(STYLE(--k: 1): x; ELSE: y) | x
+--k: 1; --s: a b; --len: 2em; --n: 5 ; --z: if(true: x; else: y) | false |  | 
+--k:1 ; color: if(style(--k: 1): red; else: blue) | true | if(style(--k: 1): red; else: blue) | rgb(255, 0, 0)
+--k:1 ; border: if(style(--k: 1): 1px solid red; else: 2px) | true | if(style(--k: 1): 1px solid red; else: 2px) | 1px solid rgb(255, 0, 0)
+--k:1 ; border: 1px if(style(--k: 1): solid) red | true | 1px if(style(--k: 1): solid) red | 1px solid rgb(255, 0, 0)
+--k:1 ; color: if(style(--k: 2): red) | true | if(style(--k: 2): red) | rgb(0, 0, 0)
+--i: sibling-index() | true | sibling-index() | 1
+--len: calc(1px * sibling-index()) | true | calc(1px * sibling-index()) | 1px
+--z: sibling-index() | true | sibling-index() | sibling-index()
+--len: random(1px,1px) | true | random(1px,1px) | 1px
+--len: if(style(--len: 3px): 1px; else: 4px) | true | if(style(--len: 3px): 1px; else: 4px) | 0px
+z-index: sibling-index() | true | sibling-index() | 1
+z-index: calc(sibling-index()) | true | sibling-index() | 1
+z-index: calc(sibling-index() * 2) | true | calc(2 * sibling-index()) | 2
+z-index: calc(sibling-count() + 1) | true | calc(1 + sibling-count()) | 3
+z-index: max(sibling-index(), 3) | true | max(sibling-index(), 3) | 3
+z-index: sibling-index(1) | false |  | auto
+z-index: SIBLING-COUNT() | true | sibling-count() | 2
+z-index: calc(1 - sibling-index()) | true | calc(1 - sibling-index()) | 0
+margin-left: calc(sibling-index() * 1px + 1em) | true | calc(1em + (1px * sibling-index())) | 11px
+margin-left: calc(sibling-index() * 10%) | true | calc(10% * sibling-index()) | 80px
+margin-left: calc(100% / sibling-count()) | true | calc(100% / sibling-count()) | 400px
+margin-left: calc(sibling-index() + 1px) | false |  | 0px
+margin-left: random(1px) | false |  | 0px
+margin-left: random(2px, 1px) | true | random(element-scoped ua-margin-left-1, 2px, 1px) | 2px
+margin-left: random(1px, 1px) | true | random(element-scoped ua-margin-left-1, 1px, 1px) | 1px
+margin-left: random(fixed 0.5, 0px, 100px) | true | random(fixed 0.5, 0px, 100px) | 50px
+margin-left: random(fixed 1, 0px, 100px) | true | random(fixed 1, 0px, 100px) | 100px
+margin-left: random(fixed 0, 0px, 100px, 10px) | true | random(fixed 0, 0px, 100px, 10px) | 0px
+margin-left: random(fixed 0.99, 0px, 100px, 30px) | true | random(fixed 0.99, 0px, 100px, 30px) | 90px
+margin-left: random(fixed -1, 0px, 100px) | false |  | 0px
+margin-left: random(fixed 0.5, 1px, 5) | false |  | 0px
+margin-left: random(--a element-shared, 1px, 1px) | false |  | 0px
+margin-left: random(element-scoped, 1px, 1px) | true | random(element-scoped, 1px, 1px) | 1px
+margin-left: random(element-shared, 1px, 1px) | false |  | 0px
+margin-left: random(property-scoped, 1px, 1px) | true | random(ua-margin-left, 1px, 1px) | 1px
+margin-left: random(--a property-scoped, 1px, 1px) | true | random(--a ua-margin-left, 1px, 1px) | 1px
+margin-left: random(auto, 1px, 1px) | true | random(element-scoped ua-margin-left-1, 1px, 1px) | 1px
+margin-left: random(--a element-scoped property-scoped, 1px, 1px) | true | random(--a element-scoped ua-margin-left, 1px, 1px) | 1px
+margin-left: random(property-index-scoped, 1px, 1px) | true | random(ua-margin-left-1, 1px, 1px) | 1px
+margin-left: random(fixed 0.5, 10%, 100%) | true | random(fixed 0.5, 10%, 100%) | 440px
+margin-left: random(fixed 0.5, 1em, 3em) | true | random(fixed 0.5, 1em, 3em) | 20px
+margin-left: random(fixed 0.5, 1px, 3em) | true | random(fixed 0.5, 1px, 3em) | 15.5px
+margin-left: calc(random(fixed 0.5, 1px, 3px) * 2) | true | calc(2 * random(fixed 0.5, 1px, 3px)) | 4px
+margin-left: random(fixed random(1, 1), 1px, 3px) | true | random(fixed random(element-scoped ua-margin-left-1, 1, 1), 1px, 3px) | 3px
+margin-left: random(fixed 0.5, 1px, 3px, 0px) | true | random(fixed 0.5, 1px, 3px, 0px) | 2px
+margin-left: random(fixed 0.5, 1px, 3px, -1px) | true | random(fixed 0.5, 1px, 3px, -1px) | 2px
+margin-left: random(fixed 0.5, 1px, infinity*1px) | true | random(fixed 0.5, 1px, infinity * 1px) | 0px
+margin-left: random(fixed calc(0.25 + 0.25), 1px, 3px) | true | random(fixed calc(0.5), 1px, 3px) | 2px
+margin-left: random(fixed 0.5 , 1px , by 1px, 3px) | false |  | 0px
+margin-left: random-item(auto, 1px) | false |  | 0px
+margin-left: random(--a --b, 1px, 2px) | false |  | 0px
+margin-left: random(fixed 0.3, 0px, 100px, 1px) | true | random(fixed 0.3, 0px, 100px, 1px) | 30px
+opacity: progress(5, 0, 10) | true | calc(0.5) | 0.5
+opacity: progress(1px, 0px, 4px) | true | calc(0.25) | 0.25
+opacity: progress(5, 5, 5) | true | calc(NaN) | 0
+opacity: progress(20, 0, 10) | true | calc(1) | 1
+opacity: progress(-5, 0, 10) | true | calc(0) | 0
+opacity: progress(clamp 20, 0, 10) | false |  | 1
+opacity: progress(5, 0) | false |  | 1
+opacity: progress(5px, 0, 10) | false |  | 1
+opacity: calc(1 - progress(5, 0, 10)) | true | calc(0.5) | 0.5
+opacity: progress(sibling-index(), 0, 10) | true | progress(sibling-index(), 0, 10) | 0.1
+opacity: progress(50%, 0%, 100%) | true | calc(0.5) | 0.5
+opacity: random(fixed 0.5, 0, 1) | true | random(fixed 0.5, 0, 1) | 0.5
+opacity: random(fixed 0.5, 0, 1px) | false |  | 1
+rotate: random(fixed 0.5, 0deg, 90deg) | true | random(fixed 0.5, 0deg, 90deg) | 45deg
+transform: translateX(random(fixed 0.5, 0px, 10px)) rotate(calc(sibling-index() * 1deg)) | true | translateX(random(fixed 0.5, 0px, 10px)) rotate(calc(1deg * sibling-index())) | matrix(0.999848, 0.0174524, -0.0174524, 0.999848, 5, 0)
+color: rgb(random(fixed 0.5, 0, 100) sibling-index() 0) | true | rgb(random(fixed 0.5, 0, 100) sibling-index() 0) | rgb(50, 1, 0)
+transition-duration: calc(sibling-index() * 100ms) | true | calc(0.1s * sibling-index()) | 0.1s
+animation-delay: calc(sibling-index() * -100ms), 1s | true | calc(-0.1s * sibling-index()), 1s | -0.1s, 1s
+line-height: sibling-index() | true | sibling-index() | 10px
+flex: sibling-index() 3 random(fixed 0.5, 0px, 10px) | true | sibling-index() 3 random(fixed 0.5, 0px, 10px) | 1 3 5px
+margin: calc(sibling-index() * 1px) 2px | true | calc(1px * sibling-index()) 2px | 1px 2px
+font-size: calc(sibling-count() * 10px) | true | calc(10px * sibling-count()) | 20px
+CSSPropertyRule | @property --len { syntax: "<length>"; inherits: true; initial-value: 0px; } | --len |  | 
+CSSPropertyRule | @property --i { syntax: "<integer>"; inherits: false; initial-value: 0; } | --i |  | 
+CSSFunctionRule | @function --f(--x: 1px) returns <length> { --y: 2px; @media (width > 1px) {
+  result: 3px;
+} result: calc(var(--x) + 1px); } | --f | <length> | [{"defaultValue":"1px","name":"--x","type":"*"}]
+CSSFunctionRule | @function --g(--a, --b <length>#, --c type(<length> | auto): auto) { } | --g | * | [{"name":"--a","type":"*"},{"name":"--b","type":"<length>#"},{"defaultValue":"auto","name":"--c","type":"<length> | auto"}]
+CSSFunctionRule | @function --h(--a) returns type(<length> | <percentage>) { result: 1px; } | --h | <length> | <percentage> | [{"name":"--a","type":"*"}]
+CSSFunctionRule | @function --neg() { result: 1px; --v: 1; } | --neg | * | []
+CSSFunctionRule | @function foo() { result: 1px; } | foo | * | []
+CSSLayerStatementRule | @layer b, a; |  |  | 
+CSSLayerBlockRule | @layer a {
+  @function --lay() { result: 1px; }
+} | a |  | 
+CSSLayerBlockRule | @layer b {
+  @function --lay() { result: 2px; }
+} | b |  | 
+CSSFunctionDeclarations | --y: 2px; | 1,,2px
+CSSMediaRule | @media (width > 1px) {
+  result: 3px;
+} | 
+CSSFunctionDeclarations | result: calc(var(--x) + 1px); | 1,calc(var(--x) + 1px),
+CSSFunctionRule | constructor,getParameters,name,returnType | CSSGroupingRule
+CSSFunctionDeclarations | constructor,style | CSSRule
+0
+1px
+2px
+3px
+true

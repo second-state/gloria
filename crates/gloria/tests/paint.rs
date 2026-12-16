@@ -322,6 +322,28 @@ const RED: Color = Color::rgb(255, 0, 0);
 const BLUE: Color = Color::rgb(0, 0, 255);
 
 #[test]
+fn the_oldest_gradient_function_has_points_and_circles() {
+    let g = gradients("background:-webkit-gradient(linear, left top, 50 bottom, to(blue), from(red), color-stop(50%, red))");
+    assert_eq!(g[0].1.shape, GradientShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(50.0, 100.0) });
+    assert_eq!(g[0].1.stops, [(0.0, RED), (0.5, RED), (1.0, BLUE)]);
+    // The position 0 is on the first circle.
+    let g = gradients("background:-webkit-gradient(radial, center center, 10, center center, 40, from(red), to(blue))");
+    assert_eq!(g[0].1.shape, GradientShape::Radial { center: Point::new(100.0, 50.0), radius_x: 40.0, radius_y: 40.0 });
+    assert_eq!(g[0].1.stops, [(0.25, RED), (1.0, BLUE)]);
+    let g = gradients("background:-webkit-gradient(radial, 0 0, 40, 0 0, 0, from(red), to(blue))");
+    assert_eq!(g[0].1.stops, [(0.0, BLUE), (1.0, RED)]);
+    // The numbers have the zoom of the box.
+    let g = gradients("zoom:2;background:-webkit-gradient(linear, 0 0, 50 0, from(red), to(blue))");
+    assert_eq!(g[0].1.shape, GradientShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(100.0, 0.0) });
+    // Without a stop, or without a distance, the gradient shows nothing.
+    for nothing in ["linear, 0 0, 50 0", "linear, 5 5, 5 5, from(red), to(blue)", "radial, 5 5, 3, 5 5, 3, from(red)"] {
+        for g in gradients(&format!("background:-webkit-gradient({nothing})")) {
+            assert!(g.1.stops.iter().all(|s| s.1.a == 0), "{nothing}");
+        }
+    }
+}
+
+#[test]
 fn a_linear_gradient_has_its_line_and_its_stops() {
     let g = gradients("background:linear-gradient(to right, red, blue)");
     assert_eq!(g.len(), 1);

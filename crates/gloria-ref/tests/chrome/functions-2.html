@@ -1,0 +1,94 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- if(), the functions that read the element, and the rule objects of @function. -->
+<style>
+@property --len { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --i { syntax: "<integer>"; inherits: false; initial-value: 0; }
+@function --f(--x: 1px) returns <length> { --y: 2px; @media (width > 1px) { result: 3px; } result: calc(var(--x) + 1px); }
+@function --g( --a , --b <length># , --c type(<length> | auto) : auto ) { }
+@function --h(--a type(*)) returns type(<length> | <percentage>) { result: 1px }
+@function --neg() { result: 1px; color: red; foo: 1; --v: 1 }
+@function foo() { result: 1px }
+@function --sp () { result: 1px }
+@function --k(--a <length>:) { result: 1px }
+@layer b, a; @layer a { @function --lay() { result: 1px } } @layer b { @function --lay() { result: 2px } }
+</style>
+<body>
+<div id=w><div id=a data-w=30 style="font-size:10px"></div><p id=p></p></div>
+<script src=lib.js></script>
+<script>
+const line = (...parts) => out(parts.join(' | ').replace(/url\("[^"]*\//g, 'url("'));
+// The answer of `CSS.supports`, the text of the declaration, and the computed value.
+const t = (name, value, before = '') => {
+    const old = a.getAttribute('style');
+    a.style.cssText += ';' + before;
+    a.style.setProperty(name, value);
+    const answers = [CSS.supports(name, value), a.style.getPropertyValue(name), getComputedStyle(a).getPropertyValue(name)];
+    a.setAttribute('style', old);
+    line((before ? before + ' ; ' : '') + name + ': ' + value, ...answers);
+};
+const Z=v=>t('--z',`if(${v})`,'--k: 1; --s: a b; --len: 2em; --n: 5');
+for(const v of ['style(--k: 1): x','style(--k: 2): x','style(--k:1): x; else: y','style(--k:2): x; else: y','style(--k): x; else: y',
+    'style(--none): x; else: y','style(--k = 1): x; else: y','style(--n > 4): x; else: y','style(1 < --n <= 5): x; else: y',
+    'style(--k: 1) and style(--n: 5): x','style(--k: 2) or style(--n: 5): x','not style(--k: 1): x; else: z','(style(--k: 1)): x',
+    '(style(--k: 1) and style(--n: 5)) or style(--k: 4): x','style(--s: a b): x','style(--s:a  b): x','style(--len: 20px): x','style(--len: 2em): x',
+    'style(--len = 20px): x','style(--n: var(--k)): x; else: y','style(--k: var(--k)): x','media(print): x; else: y','media(width > 1px): x',
+    'media(min-width: 1px): x','media(screen and (color)): x','media(foo): x; else: y','supports(color: red): x',
+    'supports((color: red) and (foo: bar)): x; else: y','supports(not (foo: bar)): x','supports(selector(a)): x','else: q',
+    'else: q; style(--k: 1): x','foo: x; else: y','foo(): x; else: y','style(--k: 1): ; else: y','style(--k: 1):','style(--k: 1)','',
+    'style(--k: 1) x','style(--k: 1): x; ','style(--k: 1): x;; else: y','style(--k: 1): x; else','style(color: red): x; else: y',
+    'style(--k: 1): {a;b}','style(--k: 1): {a;b} c','media(print): x','style((--k: 1) and (--n: 5)): x','style(not (--k: 1)): x; else: y',
+    'style(--k: 1): var(--none); else: y','style(--k:2): var(--none); else: y','container(width > 1px): x; else: y',
+    'style(--k: attr(data-w)): x; else: y','if(style(--k: 1): style(--k: 1)): x','sibling-index(): x; else: y','style(--z: 1): x; else: y',
+    'var(--c): x; else: y','style(--k: 1) : x ; else : y','STYLE(--k: 1): x; ELSE: y','true: x; else: y']) Z(v);
+t('color','if(style(--k: 1): red; else: blue)','--k:1');
+t('border','if(style(--k: 1): 1px solid red; else: 2px)','--k:1');
+t('border','1px if(style(--k: 1): solid) red','--k:1');
+t('color','if(style(--k: 2): red)','--k:1');
+t('--i','sibling-index()');
+t('--len','calc(1px * sibling-index())');
+t('--z','sibling-index()');
+t('--len','random(1px,1px)');
+t('--len','if(style(--len: 3px): 1px; else: 4px)');
+for(const v of ['sibling-index()','calc(sibling-index())','calc(sibling-index() * 2)','calc(sibling-count() + 1)','max(sibling-index(), 3)',
+    'sibling-index(1)','SIBLING-COUNT()','calc(1 - sibling-index())'])t('z-index',v);
+for(const v of ['calc(sibling-index() * 1px + 1em)','calc(sibling-index() * 10%)','calc(100% / sibling-count())','calc(sibling-index() + 1px)',
+    'random(1px)','random(2px, 1px)','random(1px, 1px)','random(fixed 0.5, 0px, 100px)','random(fixed 1, 0px, 100px)',
+    'random(fixed 0, 0px, 100px, 10px)','random(fixed 0.99, 0px, 100px, 30px)','random(fixed -1, 0px, 100px)','random(fixed 0.5, 1px, 5)',
+    'random(--a element-shared, 1px, 1px)','random(element-scoped, 1px, 1px)','random(element-shared, 1px, 1px)','random(property-scoped, 1px, 1px)',
+    'random(--a property-scoped, 1px, 1px)','random(auto, 1px, 1px)','random(--a element-scoped property-scoped, 1px, 1px)',
+    'random(property-index-scoped, 1px, 1px)','random(fixed 0.5, 10%, 100%)','random(fixed 0.5, 1em, 3em)','random(fixed 0.5, 1px, 3em)',
+    'calc(random(fixed 0.5, 1px, 3px) * 2)','random(fixed random(1, 1), 1px, 3px)','random(fixed 0.5, 1px, 3px, 0px)',
+    'random(fixed 0.5, 1px, 3px, -1px)','random(fixed 0.5, 1px, infinity*1px)','random(fixed calc(0.25 + 0.25), 1px, 3px)',
+    'random(fixed 0.5 , 1px , by 1px, 3px)','random-item(auto, 1px)','random(--a --b, 1px, 2px)',
+    'random(fixed 0.3, 0px, 100px, 1px)'])t('margin-left',v);
+for(const v of ['progress(5, 0, 10)','progress(1px, 0px, 4px)','progress(5, 5, 5)','progress(20, 0, 10)','progress(-5, 0, 10)',
+    'progress(clamp 20, 0, 10)','progress(5, 0)','progress(5px, 0, 10)','calc(1 - progress(5, 0, 10))','progress(sibling-index(), 0, 10)',
+    'progress(50%, 0%, 100%)','random(fixed 0.5, 0, 1)','random(fixed 0.5, 0, 1px)'])t('opacity',v);
+t('rotate','random(fixed 0.5, 0deg, 90deg)');
+t('transform','translateX(random(fixed 0.5, 0px, 10px)) rotate(calc(sibling-index() * 1deg))');
+t('color','rgb(random(fixed 0.5, 0, 100) sibling-index() 0)');
+t('transition-duration','calc(sibling-index() * 100ms)');
+t('animation-delay','calc(sibling-index() * -100ms), 1s');
+t('line-height','sibling-index()');
+t('flex','sibling-index() 3 random(fixed 0.5, 0px, 10px)');
+t('margin','calc(sibling-index() * 1px) 2px');
+t('font-size','calc(sibling-count() * 10px)');
+// The rule objects.
+const rules = document.styleSheets[1].cssRules;
+for (const r of rules) line(r.constructor.name, r.cssText, r.name, r.returnType, r.getParameters ? JSON.stringify(r.getParameters()) : '');
+for (const r of rules[2].cssRules) line(r.constructor.name, r.cssText, r.style ? [r.style.length, r.style.result, r.style.getPropertyValue('--y')] : '');
+for (const c of ['CSSFunctionRule', 'CSSFunctionDeclarations']) {
+    const proto = window[c].prototype;
+    line(c, Object.getOwnPropertyNames(proto).sort(), Object.getPrototypeOf(proto).constructor.name);
+}
+line(rules[2].type);
+a.style.marginLeft = '--lay()';
+line(getComputedStyle(a).marginLeft);
+// The place of an element changes.
+p.style.width = 'calc(1px * sibling-index())';
+line(getComputedStyle(p).width);
+w.prepend(document.createElement('i'));
+line(getComputedStyle(p).width);
+line(CSS.supports('(width: calc(1px * sibling-index()))'));
+test(() => {});
+</script>

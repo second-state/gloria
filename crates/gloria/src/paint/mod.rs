@@ -129,9 +129,11 @@ pub enum BlendMode {
     Saturation,
     Color,
     Luminosity,
+    /// `plus-lighter`: the sum of the two colors with premultiplied alpha, and the sum of the alphas, each at most 1.
+    PlusLighter,
 }
 
-const BLEND_NAMES: [(&str, BlendMode); 16] = [
+const BLEND_NAMES: [(&str, BlendMode); 17] = [
     ("normal", BlendMode::Normal),
     ("multiply", BlendMode::Multiply),
     ("screen", BlendMode::Screen),
@@ -148,6 +150,7 @@ const BLEND_NAMES: [(&str, BlendMode); 16] = [
     ("saturation", BlendMode::Saturation),
     ("color", BlendMode::Color),
     ("luminosity", BlendMode::Luminosity),
+    ("plus-lighter", BlendMode::PlusLighter),
 ];
 
 impl BlendMode {

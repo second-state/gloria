@@ -2312,15 +2312,15 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     super::meter::sub(leaf_bytes);
 
     let overflows = if rtl { left + offset < left - 0.01 } else { x > right + 0.01 };
-    if style.text_overflow == TextOverflow::Ellipsis
+    if style.text_overflow != TextOverflow::Clip
         && style.overflow_x != Overflow::Visible
         && container_width.is_finite()
         && !cx.is_measuring()
         && overflows
     {
-        // The content of the line is wider than the line: an ellipsis replaces the end of the content. The end
-        // is at the left in a paragraph from right to left.
-        ellipsize(cx, &b.style, &mut line_children, (left, right), baseline, rtl);
+        // The content of the line is wider than the line: an ellipsis or the string of `text-overflow` replaces the end
+        // of the content. The end is at the left in a paragraph from right to left.
+        ellipsize(cx, &b.style, style.text_overflow.text(), &mut line_children, (left, right), baseline, rtl);
     }
 
     let line_width = if container_width.is_finite() { container_width } else { content_width };
@@ -2358,7 +2358,7 @@ pub(super) fn put_ellipsis(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, line: &
         let shift = need.min(room) * if rtl { 1.0 } else { -1.0 };
         line.children.iter_mut().for_each(|c| c.rect.x += shift);
     }
-    ellipsize(cx, style, &mut line.children, (0.0, full), baseline, rtl);
+    ellipsize(cx, style, ELLIPSIS, &mut line.children, (0.0, full), baseline, rtl);
     baseline
 }
 
@@ -2372,14 +2372,15 @@ fn first_line_style(children: &[Fragment]) -> Option<Rc<ComputedStyle>> {
     }
 }
 
-/// Puts an ellipsis at the end of the content of a line between the two edges. Content that has no room goes away.
-fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, children: &mut Vec<Fragment>, (left, right): (f32, f32), baseline: f32, rtl: bool) {
+/// Puts an ellipsis or another text at the end of the content of a line between the two edges. Content that has no room goes away.
+#[allow(clippy::too_many_arguments)]
+fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, text: &str, children: &mut Vec<Fragment>, (left, right): (f32, f32), baseline: f32, rtl: bool) {
     if let Some(style) = first_line_style(children) {
         // The ellipsis is a part of the first line. The box keeps its width.
         let Rect { x, y, .. } = children[0].rect;
-        return ellipsize(cx, &style, &mut children[0].children, (left - x, right - x), baseline - y, rtl);
+        return ellipsize(cx, &style, text, &mut children[0].children, (left - x, right - x), baseline - y, rtl);
     }
-    let width = cx.measure(style, ELLIPSIS);
+    let width = cx.measure(style, text);
     let m = cx.metrics(style);
     let mut first = true;
     let limit = if rtl { left + width } else { right - width };
@@ -2389,15 +2390,15 @@ fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, children: &mut Vec<Fr
     let dots = Fragment::new(
         Rect::new(if rtl { end - width } else { end }, baseline - m.ascent, width, m.ascent + m.descent),
         FragKind::Text(Box::new(TextFrag {
-            text: ELLIPSIS.to_string(),
+            text: text.to_string(),
             style: style.clone(),
             node: None,
             font: cx.font(style),
             ascent: m.ascent,
             justify: 0.0,
             spread: 0.0,
-            rtl: false,
-            flow: crate::writing::text_flow(style, '\u{2026}'),
+            rtl: crate::direction::first_strong(text) == Some(Direction::Rtl),
+            flow: crate::writing::text_flow(style, text.chars().next().unwrap_or(' ')),
             src: (0, 0),
         })),
         Vec::new(),

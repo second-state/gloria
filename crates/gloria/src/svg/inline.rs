@@ -323,7 +323,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
             spec.opacity = Some(s.opacity.max(0.0));
         }
         if s.mix_blend_mode != BlendMode::Normal {
-            spec.blend = Op::parse(s.mix_blend_mode.name());
+            spec.blend = Op::parse(if s.mix_blend_mode == BlendMode::PlusLighter { "lighter" } else { s.mix_blend_mode.name() });
         }
         if s.isolation == Isolation::Isolate {
             spec.isolate = Some(true);

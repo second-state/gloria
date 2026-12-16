@@ -253,8 +253,12 @@ pub enum Syn {
     Lp,
     LpNN,
     Size,
-    /// The syntax of `Size`, and `calc-size()`: `width` and `height`.
+    /// The syntax of `SizeLimit`, and `calc-size()`: `width`, `height`, and their minimums.
     BoxSize,
+    /// `BoxSize` without `auto` as a basis: the maximums.
+    SizeMax,
+    /// The syntax of `Size`, and `calc-size()`: `flex-basis`.
+    Basis,
     /// The syntax of `Size`, and `anchor-size()`: the limits of `width` and `height`.
     SizeLimit,
     /// `auto` or a length, and `anchor-size()`.
@@ -338,6 +342,8 @@ pub enum Syn {
     Indent,
     /// `auto` or a string.
     AutoString,
+    /// `clip`, `ellipsis`, or a string.
+    TextOverflow,
     /// `scrollbar-color`: `auto` or two colors.
     TwoColors,
     /// `scrollbar-gutter`.
@@ -522,10 +528,10 @@ properties! {
     Left, "left", left, false, Syn::Inset;
     Width, "width", width, false, Syn::BoxSize;
     Height, "height", height, false, Syn::BoxSize;
-    MinWidth, "min-width", min_width, false, Syn::SizeLimit;
-    MinHeight, "min-height", min_height, false, Syn::SizeLimit;
-    MaxWidth, "max-width", max_width, false, Syn::SizeLimit;
-    MaxHeight, "max-height", max_height, false, Syn::SizeLimit;
+    MinWidth, "min-width", min_width, false, Syn::BoxSize;
+    MinHeight, "min-height", min_height, false, Syn::BoxSize;
+    MaxWidth, "max-width", max_width, false, Syn::SizeMax;
+    MaxHeight, "max-height", max_height, false, Syn::SizeMax;
     MarginTop, "margin-top", margin_top, false, Syn::Margin;
     MarginRight, "margin-right", margin_right, false, Syn::Margin;
     MarginBottom, "margin-bottom", margin_bottom, false, Syn::Margin;
@@ -593,7 +599,7 @@ properties! {
     WebkitBoxOrdinalGroup, "-webkit-box-ordinal-group", webkit_box_ordinal_group, false, Syn::IntFrom1;
     WebkitBoxOrient, "-webkit-box-orient", webkit_box_orient, false, kw!(BoxOrient);
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
-    TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
+    TextOverflow, "text-overflow", text_overflow, false, Syn::TextOverflow;
     ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
     ScrollbarGutter, "scrollbar-gutter", scrollbar_gutter, false, Syn::Gutter;
     ScrollbarColor, "scrollbar-color", inherited.text.scrollbar_color, true, Syn::TwoColors;
@@ -605,7 +611,7 @@ properties! {
     FlexWrap, "flex-wrap", flex_wrap, false, kw!(FlexWrap);
     FlexGrow, "flex-grow", flex_grow, false, Syn::NumNN;
     FlexShrink, "flex-shrink", flex_shrink, false, Syn::NumNN;
-    FlexBasis, "flex-basis", flex_basis, false, Syn::Size;
+    FlexBasis, "flex-basis", flex_basis, false, Syn::Basis;
     JustifyContent, "justify-content", justify_content, false, Syn::Align(AlignUse::Content { inline: true });
     AlignItems, "align-items", align_items, false, Syn::Align(AlignUse::Items { inline: false });
     AlignSelf, "align-self", align_self, false, Syn::Align(AlignUse::Own { inline: false });
@@ -1427,14 +1433,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 }
             })
             .map(Sv::Len),
-        Syn::BoxSize => input
+        Syn::BoxSize | Syn::SizeMax | Syn::Basis => input
             .try_parse(|i| {
                 i.expect_function_matching("calc-size").map_err(|_| ())?;
-                i.parse_nested_block(|i| parse_calc_size(i).map_err(|_| i.new_custom_error::<(), ()>(())))
+                i.parse_nested_block(|i| parse_calc_size(i, !matches!(syn, Syn::SizeMax), matches!(syn, Syn::Basis)).map_err(|_| i.new_custom_error::<(), ()>(())))
                     .map(|c| Sv::CalcSize(Box::new(c)))
                     .map_err(|_| ())
             })
-            .or_else(|_| parse_longhand(Syn::SizeLimit, input, quirk)),
+            .or_else(|_| parse_longhand(if matches!(syn, Syn::Basis) { Syn::Size } else { Syn::SizeLimit }, input, quirk)),
         Syn::SizeLimit => {
             let state = input.state();
             parse_longhand(Syn::Size, input, quirk).or_else(|_| {
@@ -1958,6 +1964,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             let length = length.ok_or(())?;
             Ok(if words.is_empty() { length } else { Sv::List([vec![length], words].concat()) })
         }
+        Syn::TextOverflow => kw(input, &["clip", "ellipsis"]).or_else(|_| input.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())),
         Syn::AutoString => kw(input, &["auto"]).or_else(|_| input.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())),
         Syn::LineClamp => kw(input, &["none"]).or_else(|_| match input.expect_integer() {
             Ok(i) if i >= 1 => Ok(Sv::Num(i as f32)),
@@ -2141,17 +2148,6 @@ fn parse_content(input: &mut Parser) -> PR<Vec<ContentItem>> {
                     super::counter::parse_counter_style(i)
                 };
                 let r: PR<ContentItem> = (|| match name.as_str() {
-                    "attr" => {
-                        let attr = i.expect_ident_cloned().map_err(|_| ())?.to_string();
-                        // The type of the attribute (`string`, `raw-string`) is read and dropped.
-                        let _ = i.try_parse(|i| i.expect_ident_cloned());
-                        let fallback = if i.try_parse(|i| i.expect_comma()).is_ok() {
-                            i.expect_string_cloned().map_err(|_| ())?.to_string()
-                        } else {
-                            String::new()
-                        };
-                        Ok(ContentItem::Attr(attr, fallback))
-                    }
                     "counter" => {
                         let counter = i.expect_ident_cloned().map_err(|_| ())?.to_string();
                         Ok(ContentItem::Counter(counter, style(i)?))
@@ -2296,7 +2292,8 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
                 _ => s,
             }))
         }
-        LayerSyn::Blend => ident_in(input, |s| crate::paint::BlendMode::from_kw(s).is_some()).map(Sv::Kw),
+        // The layers of a background have no `plus-lighter`.
+        LayerSyn::Blend => ident_in(input, |s| s != "plus-lighter" && crate::paint::BlendMode::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::MaskMode => ident_in(input, |s| MaskMode::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
     }
@@ -2317,6 +2314,12 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
         return input
             .parse_nested_block(|i| parse_image_set(i).map_err(|_| i.new_custom_error::<(), ()>(())))
             .map_err(|_| ());
+    }
+    if name == "-webkit-gradient" {
+        return input
+            .parse_nested_block(|i| parse_point_gradient(i).map_err(|_| i.new_custom_error::<(), ()>(())))
+            .map_err(|_| ())
+            .map(|g| BgImage::Gradient(Rc::new(g)));
     }
     let (webkit, name) = name.strip_prefix("-webkit-").map_or((false, name.as_str()), |rest| (true, rest));
     let (repeating, base) = name.strip_prefix("repeating-").map_or((false, name), |rest| (true, rest));
@@ -2340,6 +2343,61 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
         })
         .map_err(|_| ())
         .map(|g| BgImage::Gradient(Rc::new(g)))
+}
+
+/// Parses the arguments of `-webkit-gradient()`: `linear, <point>, <point>` or `radial, <point>, <radius>, <point>, <radius>`,
+/// and the stops `from()`, `to()`, and `color-stop()`. A point has numbers of pixels, percentages, or keywords.
+fn parse_point_gradient(input: &mut Parser) -> PR<Gradient> {
+    let comma = |i: &mut Parser| i.expect_comma().map_err(|_| ());
+    let radial = match input.expect_ident().map_err(|_| ())?.as_ref() {
+        "linear" => false,
+        "radial" => true,
+        _ => return Err(()),
+    };
+    let axis = |i: &mut Parser, first: &str, last: &str| -> PR<Len> {
+        if let Ok(word) = ident_in(i, |s| s == first || s == last || s == "center") {
+            return Ok(Len::Pct(if word == first { 0.0 } else if word == last { 1.0 } else { 0.5 }));
+        }
+        i.try_parse(parse_percentage).map(Len::Pct).or_else(|()| parse_number(i).map(Len::Px))
+    };
+    let point = |i: &mut Parser| -> PR<[Len; 2]> {
+        comma(i)?;
+        Ok([axis(i, "left", "right")?, axis(i, "top", "bottom")?])
+    };
+    let radius = |i: &mut Parser| -> PR<f32> {
+        comma(i)?;
+        parse_number(i).ok().filter(|r| *r >= 0.0).ok_or(())
+    };
+    let from = point(input)?;
+    let first = if radial { Some(radius(input)?) } else { None };
+    let to = point(input)?;
+    let radii = match first {
+        Some(r) => Some([r, radius(input)?]),
+        None => None,
+    };
+    let mut stops = Vec::new();
+    while !input.is_exhausted() {
+        comma(input)?;
+        let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
+        let stop = input.parse_nested_block(|i| {
+            let stop = (|| {
+                let position = match name.as_str() {
+                    "from" => None,
+                    "to" => Some(Len::Px(1.0)),
+                    "color-stop" => {
+                        let v = i.try_parse(parse_percentage).or_else(|()| parse_number(i))?;
+                        comma(i)?;
+                        Some(Len::Pct(v))
+                    }
+                    _ => return Err(()),
+                };
+                Ok(GradientStop::Color(parse_color(i)?, position))
+            })();
+            stop.map_err(|()| i.new_custom_error::<(), ()>(()))
+        });
+        stops.push(stop.map_err(|_| ())?);
+    }
+    Ok(Gradient { kind: GradientKind::Points { from, to, radii }, stops, repeating: false, method: None, webkit: true })
 }
 
 /// Parses the options of `image-set()`. An option is an image or a string, with a resolution and a type.
@@ -3816,6 +3874,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                     }
                 }
                 if basis.is_none() {
+                    // `calc-size()` is valid only in `flex-basis`, as in Chrome.
                     if let Ok(b) = input.try_parse(|i| parse_longhand(Syn::Size, i, false)) {
                         basis = Some(b);
                         continue;
@@ -4249,7 +4308,7 @@ pub fn parse_property_text(name: &str, text: &str, out: &mut Vec<(Prop, PValue)>
     parse_property(name, &mut parser, false, out)
 }
 
-/// True if the tokens up to the end of the input contain `var(` or `env(`. The function reads the input to its end.
+/// True if the tokens up to the end of the input contain `var(` or another function that the substitution replaces. The function reads the input to its end.
 pub fn has_var(input: &mut Parser) -> bool {
     if crate::guard::stack_low() {
         return false;
@@ -4258,7 +4317,7 @@ pub fn has_var(input: &mut Parser) -> bool {
     while let Ok(token) = input.next_including_whitespace().cloned() {
         match token {
             Token::Function(ref name) => {
-                if name.eq_ignore_ascii_case("var") || name.eq_ignore_ascii_case("env") {
+                if super::vars::is_reference(name) {
                     found = true;
                 }
                 let nested: Result<bool, cssparser::ParseError<()>> =

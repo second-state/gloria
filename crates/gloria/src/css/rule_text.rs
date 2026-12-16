@@ -27,6 +27,8 @@ pub(crate) enum Place {
     Keyframes,
     /// An `@page` rule: declarations and margin rules.
     Page,
+    /// An `@function` rule, or a group rule in it.
+    Function,
 }
 
 /// The margin rules of `@page` (CSS Paged Media 3, section 5).
@@ -79,7 +81,7 @@ pub(crate) fn one_rule(source: &str, place: Place, quirk: bool) -> Result<RuleTe
         return Err(Refused::Hierarchy);
     }
     match parsed.out.pop() {
-        Some(rule) if parsed.out.is_empty() && (parsed.errors == 0 || rule.kind == "nested") => Ok(rule),
+        Some(rule) if parsed.out.is_empty() && (parsed.errors == 0 || matches!(rule.kind, "nested" | "function-declarations")) => Ok(rule),
         _ => Err(Refused::Syntax),
     }
 }
@@ -110,7 +112,8 @@ impl Rules<'_> {
             self.out.insert(0, RuleText { kind: "nested", text, open: 0, parts: Vec::new() });
         } else if !self.bare.is_empty() {
             let text = std::mem::take(&mut self.bare);
-            self.out.push(RuleText { kind: "nested", text, open: 0, parts: Vec::new() });
+            let kind = if self.place == Place::Function { "function-declarations" } else { "nested" };
+            self.out.push(RuleText { kind, text, open: 0, parts: Vec::new() });
         }
     }
 
@@ -189,7 +192,12 @@ impl<'i> DeclarationParser<'i> for Rules<'_> {
         while input.next_including_whitespace_and_comments().is_ok() {}
         let value = input.slice_from(start);
         // The block of an `@page` rule has descriptors too: the style object drops what is not valid.
-        if self.place != Place::Page && sheet::parse_declaration(&name, value, self.quirk).is_none() {
+        let valid = match self.place {
+            Place::Page => true,
+            Place::Function => super::functions::is_local(&name, value),
+            _ => sheet::parse_declaration(&name, value, self.quirk).is_some(),
+        };
+        if !valid {
             return Err(input.new_custom_error(()));
         }
         let mut text = value.to_string();
@@ -220,7 +228,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
         if self.place == Place::Keyframes {
             return Ok(("keyframe", keyframe_selector(input).ok_or_else(|| input.new_custom_error(()))?));
         }
-        if self.place == Place::Page {
+        if matches!(self.place, Place::Page | Place::Function) {
             return Err(input.new_custom_error(()));
         }
         Ok(("style", selector_list(input, self.place).ok_or_else(|| input.new_custom_error(()))?))
@@ -251,7 +259,10 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
             return Err(error);
         }
         if self.place == Place::Style && !nests {
-            self.misplaced |= matches!(&*name, "import" | "namespace" | "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" | "position-try");
+            self.misplaced |= matches!(&*name, "import" | "namespace" | "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" | "position-try" | "function");
+            return Err(error);
+        }
+        if self.place == Place::Function && !matches!(&*name, "media" | "supports" | "container") {
             return Err(error);
         }
         if self.place == Place::Page || MARGINS.contains(&&*name) {
@@ -302,6 +313,7 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
                 ("keyframes", vec![Some(identifier(&name)), Some(name)])
             }
             "position-try" => ("position-try", vec![crate::style::parse_dashed(input).ok().map(|n| identifier(&n))]),
+            "function" => ("function", super::functions::Signature::parse(input).map_or(vec![None], |s| s.parts())),
             "page" => ("page", vec![page_selector(input)]),
             "property" | "counter-style" => {
                 // The parser of the sheets reads the rule (`$.propertyRule`, `$.counterRule`).
@@ -408,7 +420,7 @@ fn selector_list(input: &mut Parser, place: Place) -> Option<String> {
     input.skip_whitespace();
     let start = input.position();
     let list = match place {
-        Place::Sheet | Place::Keyframes | Place::Page => select::parse_selectors(input),
+        Place::Sheet | Place::Keyframes | Place::Page | Place::Function => select::parse_selectors(input),
         Place::Style => select::parse_nested_selectors(input),
         Place::Scope => select::parse_scoped_selectors(input),
     };
@@ -426,7 +438,7 @@ fn scope_bound<'i>(input: &mut Parser<'i, '_>, place: Place) -> Result<String, P
     let relative = match place {
         Place::Style => ParseRelative::ForNesting,
         Place::Scope => ParseRelative::ForScope,
-        Place::Sheet | Place::Keyframes | Place::Page => ParseRelative::No,
+        Place::Sheet | Place::Keyframes | Place::Page | Place::Function => ParseRelative::No,
     };
     input.parse_nested_block(|i| {
         i.skip_whitespace();

@@ -1,0 +1,38 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- The branches of if() and the places of a value. -->
+<style>
+@property --c{syntax:"<color>";inherits:true;initial-value:lime}
+@function --e(){result:}
+@function --ws(--a){result:[var(--a)]}
+</style>
+<body>
+<div id=w style="color:red;--p:7"><div id=a data-s=x data-w=3 style="font-size:10px"></div></div>
+<script src=lib.js></script>
+<script>
+const line = (...parts) => out(parts.join(' | ').replace(/url\("[^"]*\//g, 'url("'));
+// The answer of `CSS.supports`, the text of the declaration, and the computed value.
+const t = (name, value, before = '') => {
+    const old = a.getAttribute('style');
+    a.style.cssText += ';' + before;
+    a.style.setProperty(name, value);
+    const answers = [CSS.supports(name, value), a.style.getPropertyValue(name), getComputedStyle(a).getPropertyValue(name)];
+    a.setAttribute('style', old);
+    line((before ? before + ' ; ' : '') + name + ': ' + value, ...answers);
+};
+t('--z','a if(media(print): x) b');
+t('--z','var(--y, fb)','--y: if(media(print): x)');
+t('color','if(media(print): blue)');
+t('width','if(media(print): blue) 10px');
+t('--c','if(media(print): red)');
+t('--z','if(style(--p: 7): in; else: out)');
+t('--z','if(style(--p: inherit): in; else: out)','--p:7');
+t('--z','a--ws(1)b');
+t('--z','--e()');
+t('--z','a if(style(--p:7):  q  ;)b');
+t('--z','if(style(--p: 8): attr(data-s)) if(else: z)');
+t('--z','if(style(--p = attr(data-w number)): x;else:y)','--p:3');
+t('background-image','linear-gradient(rgb(sibling-index() 0 0), red)');
+t('background-image','if(style(--p: attr(data-w raw-string)): url(a); else: none), url(b)');
+t('background-image','if(style(--p: attr(data-w raw-string)): url(a); else: url(c)), url(b)');
+test(() => {});
+</script>

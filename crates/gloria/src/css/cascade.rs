@@ -8,6 +8,7 @@ use super::registered::{self, Registration, Registry};
 use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{take_font_read, CssColor, Ctx, FontParts, NORMAL_LINE_HEIGHT};
+use super::functions::{Env, Facts};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::bars::{state, Piece};
 use crate::animate::{longhands_of, Animator, CustomValue, Important, KeyframeSource, Part, Who};
@@ -519,6 +520,10 @@ pub(crate) struct RuleSet {
     /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
     /// The rule of the last layer wins, and in one layer the last rule wins.
     counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
+    /// The `@function` rules, with their layers.
+    functions: super::functions::Functions,
+    /// The number of the document for `random()`.
+    pub(crate) seed: u64,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
     pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
     /// The registrations of custom properties: the `@property` rules whose media queries match, and then the ones of
@@ -574,6 +579,8 @@ impl RuleSet {
             keyframes: HashMap::new(),
             position_tries: HashMap::new(),
             counter_styles: HashMap::new(),
+            functions: HashMap::new(),
+            seed: 0,
             font_faces: Vec::new(),
             registrations: Vec::new(),
             scripts: scripts.len(),
@@ -718,6 +725,12 @@ impl RuleSet {
                     }
                 }
             }
+            for f in sheet.functions.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))) {
+                let layer = layer_of(f.layer);
+                if set.functions.get(&f.signature.name).is_none_or(|(l, _)| *l <= layer) {
+                    set.functions.insert(f.signature.name.clone(), (layer, f.clone()));
+                }
+            }
             set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
             properties.extend(sheet.properties.iter().filter(|p| p.media.iter().all(|m| m.matches(&device))).map(|p| (layer_of(p.layer), p.registration.clone())));
         }
@@ -824,6 +837,7 @@ impl RuleSet {
                 && s.position_tries.iter().all(|r| same(&r.media))
                 && s.font_faces.iter().all(|f| same(&f.media))
                 && s.counter_styles.iter().all(|c| same(&c.media))
+                && s.functions.iter().all(|f| f.same_media(&same))
                 && s.properties.iter().all(|p| same(&p.media))
                 && s.layer_decls.iter().all(|d| same(&d.media))
         };
@@ -878,6 +892,8 @@ impl RuleSet {
             scope_roots: ScopeRoots::default(),
             reads_parent: Cell::new(false),
             declared: Cell::new(0),
+            facts: None,
+            siblings: HashMap::new(),
         }
     }
 
@@ -1259,6 +1275,10 @@ struct Cx<'a> {
     reads_parent: Cell<bool>,
     /// The properties of `Prop::drawing_bit` that have a declaration in the style that `compute_with` makes now.
     declared: Cell<u32>,
+    /// What the functions in values read from the element of the last `collect` (`super::functions`).
+    facts: Option<(NodeId, Facts<'a>)>,
+    /// For each parent: a child, its index, and the number of the children (`Cx::sibling_place`).
+    siblings: HashMap<NodeId, (NodeId, u32, u32)>,
 }
 
 /// True if the selector of a rule matches the element.
@@ -2146,9 +2166,11 @@ impl<'a> Cx<'a> {
                 ctx.vertical = crate::writing::Mode::of(level.style.writing_mode).is_vertical();
                 let before = super::container::take_read();
                 let subject = super::container::Subject {
+                    facts: None,
                     size: self.containers.size(level.node),
-                    style: &level.style,
-                    parent: around.map(|l| &*l.style),
+                    vertical: ctx.vertical,
+                    custom: &level.style.custom,
+                    parent: around.map(|l| &*l.style.custom),
                     ctx,
                     registry: &self.rules.registry,
                 };
@@ -2331,7 +2353,55 @@ impl<'a> Cx<'a> {
             }
         }
         matched.sort_by_key(|(key, _)| *key);
+        // Most documents have no function in their values.
+        if super::functions::in_use() && (pseudo.is_none() || self.facts.as_ref().is_none_or(|f| f.0 != node)) {
+            self.facts = Some((node, self.read_facts(dom, node)));
+        }
         matched
+    }
+
+    /// What the functions in the values of an element read.
+    #[inline(never)]
+    fn read_facts(&mut self, dom: &Dom, node: NodeId) -> Facts<'a> {
+        let (rules, scopes) = (self.rules, self.scopes);
+        // The scope of the name of a function is a tree, as for the name of a counter style.
+        let roots = if self.shadow { [dom.containing_shadow_root(node), dom.shadow_root(node)] } else { [None, None] };
+        let functions = roots.into_iter().flatten().filter_map(|r| scopes.get(&r)).map(|s| &**s).chain([rules]).map(|s| &s.functions).filter(|f| !f.is_empty()).collect();
+        let (index, count) = if super::math::has_sibling_functions() { self.sibling_place(dom, node) } else { (1, 1) };
+        let place = super::math::Place { index, count, seed: rules.seed, node: u64::from(node.0) };
+        let html = dom.element(node).is_some_and(|e| e.name.ns == html5ever::ns!(html));
+        let mut facts = Facts::new(rules.device, functions, place, html);
+        if let Some(e) = dom.element(node) {
+            facts.read_attributes(&mut || e.attrs.iter().filter(|a| a.name.ns.is_empty()).map(|a| (&*a.name.local, &*a.value)));
+        }
+        facts
+    }
+
+    /// The index of an element in its parent, from 1, and the number of the elements there (CSS Values 5, section 8). The
+    /// elements of a parent come in their order, so the walk to the last element of the parent is short.
+    fn sibling_place(&mut self, dom: &Dom, node: NodeId) -> (u32, u32) {
+        let Some(parent) = dom.parent(node) else { return (1, 1) };
+        let known = self.siblings.get(&parent).copied();
+        let (mut back, mut at) = (0, Some(node));
+        let before = loop {
+            match at {
+                None => break 0,
+                Some(n) if known.is_some_and(|k| k.0 == n) => break known.map_or(0, |k| k.1),
+                Some(n) => {
+                    back += u32::from(dom.is_element(n));
+                    at = dom.prev_sibling(n);
+                }
+            }
+        };
+        let count = known.map_or_else(|| dom.children(parent).filter(|c| dom.is_element(*c)).count() as u32, |k| k.2);
+        select::use_steps(u64::from(back) + if known.is_none() { u64::from(count) } else { 0 });
+        self.siblings.insert(parent, (node, before + back, count));
+        (before + back, count)
+    }
+
+    /// The last result of `read_facts`.
+    fn facts(&self) -> Option<&Facts<'a>> {
+        self.facts.as_ref().map(|f| &f.1)
     }
 
     /// Keeps the memory of a list of `collect` for the next element.
@@ -2452,7 +2522,10 @@ impl<'a> Cx<'a> {
                 held: HashSet::new(),
                 effects,
                 made: Cell::new(0),
+                facts: self.facts(),
+                units: false,
             };
+            let functions = customs.has_functions();
             let values = |customs: &Customs| -> Rc<CustomMap> {
                 let mut map = (*others).clone();
                 let mut values = customs.values();
@@ -2466,12 +2539,13 @@ impl<'a> Cx<'a> {
                 }
                 Rc::new(map)
             };
-            if !self.rules.registry.is_empty() {
+            if !self.rules.registry.is_empty() || functions {
                 customs.ctx.dark = self.early_scheme(&customs, decls, parent, is_root, &values);
                 if !is_root && !customs.with_units(registered::ROOT_FONT).is_empty() {
                     customs.ctx.root_font = self.root_parts();
                 }
-                cycle = self.font_units(&mut customs, decls, parent, is_root, &values);
+                cycle = self.font_units(&mut customs, decls, parent, is_root, functions, &values);
+                customs.units = functions;
             }
             style.custom = values(&customs);
         }
@@ -2547,11 +2621,13 @@ impl<'a> Cx<'a> {
         decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
+        functions: bool,
         values: &dyn Fn(&Customs) -> Rc<CustomMap>,
     ) -> Cycle {
         // The registered properties with a text that has a unit of the font, also through `var()`.
         let all = customs.with_units(registered::FONT | if is_root { registered::ROOT_FONT } else { 0 });
-        if all.is_empty() {
+        // A function can give a unit that its text does not have.
+        if all.is_empty() && !functions {
             return Cycle::default();
         }
         // The text with `var()` that gives a property its value, and the properties of `list` that it reads.
@@ -2617,6 +2693,10 @@ impl<'a> Cx<'a> {
         // A longhand of a flow-relative name (`margin-inline-start`) is the longhand for `horizontal-tb` and
         // `ltr`: step 4 puts the physical longhand in its place.
         let mut longhands: Vec<Longhand> = Vec::with_capacity(decls.len());
+        // The font size of the element is not known here: a typed value keeps its relative units.
+        let env_ctx = Ctx { em: parent.font_size, lh: line_height(parent), dark: parent.inherited.dark, ..self.ctx };
+        let env = Env { facts: self.facts(), registry: &self.rules.registry, ctx: &env_ctx, parent: &parent.custom, units: false, calls: Cell::new(0) };
+        let place = env.facts.map(|f| f.place).unwrap_or_default();
         let mut alls: Vec<AllAt> = Vec::new();
         for (i, d) in decls.iter().enumerate() {
             let (from, logical) = (i as u32, d.declaration().logical);
@@ -2625,7 +2705,7 @@ impl<'a> Cx<'a> {
                 Decl::Longhand(p, v) => longhands.push(Longhand { prop: *p, logical, from, value: Found::Sheet(v) }),
                 Decl::All(value) => alls.push(AllAt { at: longhands.len(), from, value: value.clone() }),
                 Decl::WithVar(name, text, _) if name == "all" => {
-                    let value = substitute_for_parser(text, &style.custom).and_then(|t| super::properties::parse_all(&t));
+                    let value = substitute_for_parser(text, &style.custom, &env).and_then(|t| super::properties::parse_all(&t));
                     alls.push(AllAt { at: longhands.len(), from, value: value.unwrap_or(PValue::Unset) });
                 }
                 Decl::WithVar(name, text, base) => {
@@ -2636,8 +2716,8 @@ impl<'a> Cx<'a> {
                         "line-height" => cycle.line,
                         _ => false,
                     };
-                    let ok = !stuck && substitute_for_parser(text, &style.custom)
-                        .is_some_and(|t| parse_property_text(name, &t, &mut out).is_ok());
+                    let ok = !stuck && substitute_for_parser(text, &style.custom, &env)
+                        .is_some_and(|t| super::math::with_element(name, Some(place), || parse_property_text(name, &t, &mut out).is_ok()).0);
                     if ok {
                         if let Some(base) = base {
                             for (_, value) in &mut out {
@@ -2962,7 +3042,7 @@ impl KeyframeSource for Cx<'_> {
         if !self.rules.registry.is_empty() {
             (ctx.font, ctx.root_font) = (self.font_parts(base), self.root_parts());
         }
-        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0) };
+        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0), facts: self.facts(), units: true };
         let mut values: Vec<(&str, Option<Rc<str>>)> = customs.values().into_iter().collect();
         values.sort_unstable_by_key(|(name, _)| *name);
         values.into_iter().map(|(name, text)| (Rc::from(name), self.custom_value(name, text))).collect()
@@ -2970,7 +3050,7 @@ impl KeyframeSource for Cx<'_> {
 
     fn custom_value(&self, name: &str, text: Option<Rc<str>>) -> CustomValue {
         // An animation holds the value, so the size of the text has the limit of the text that a pass makes.
-        let value = text.as_ref().filter(|t| t.len() <= crate::layout::meter::text_room()).and_then(|text| self.rules.registry.get(name)?.def.syntax.value(text, &self.ctx));
+        let value = text.as_ref().filter(|t| t.len() <= crate::layout::meter::text_room()).and_then(|text| self.rules.registry.get(name)?.def.syntax.value(&super::functions::without_marks(text), &self.ctx));
         CustomValue { text, value }
     }
 

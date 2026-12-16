@@ -757,6 +757,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A large parent list is `PseudoClass::Nested`, whose answers the matcher keeps: new code that reads the lists of a
   selector (`Component::Is`) reads this pseudo-class too. The specificity of a rule is `StyleRule::weights`, if it has
   one, not `Selector::specificity`.
+- The functions in values are done: typed `attr()`, `if()`, `@function`, `random()`, `progress()`, `sibling-index()`, and
+  `sibling-count()` (`crates/gloria/src/css/functions.rs`, `css/vars.rs`, `css/math.rs`; `docs/browser-design.md`, section 5,
+  "Functions in values"; tests: `crates/gloria/tests/css_functions.rs`, `functions*.html` of `crates/gloria-ref/tests/chrome`). The
+  data of an attribute has a mark in the text of a value, and it must not go into a URL: new code that gives a text of
+  `var()` to a parser, to a script, or to a comparison uses `vars::substitute_for_parser` or `functions::without_marks`, and a new
+  function with a URL in a string goes into `tainted_urls`. Code that parses a value for an element does it in `math::with_element`.
 - Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
   (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
   properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the
@@ -778,7 +784,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   container calls `container::note_read`, or the element keeps an old style. The size containment and the style
   containment of a container come from `ComputedStyle::containment`.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
-  and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
+  and `flex-basis`, `stretch` and `calc-size()` for each size property, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:
   `crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`). `style::Size` has a variant for each form.
   New code that finds a width from `style.width` uses `LayoutCx::auto_or_specified_width` or

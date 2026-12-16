@@ -8,6 +8,7 @@ use super::properties::{has_var, parse_property, Decl, Declaration};
 use super::nest::{Nest, RuleSelectors, MAX_STYLE_NESTING};
 use super::select::{parse_nested_selectors, parse_scope_bounds, parse_scoped_selectors, parse_selectors, supports_selector, Impl};
 use super::values::{dimension, parse_ident, parse_len, parse_number, Ctx, Len};
+use super::functions::{FunctionRule, Local, Signature};
 use super::vars::VarText;
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState,
@@ -579,6 +580,8 @@ pub struct Stylesheet {
     pub font_faces: Vec<Rc<FontFaceRule>>,
     /// The `@counter-style` rules that define a counter style (`super::counter`).
     pub counter_styles: Vec<Rc<CounterStyleRule>>,
+    /// The `@function` rules (`super::functions`).
+    pub functions: Vec<Rc<FunctionRule>>,
     /// The `@property` rules that register a custom property (`super::registered`).
     pub properties: Vec<Rc<PropertyRule>>,
     /// The names of the cascade layers of the sheet, below `layer_prefix`. Each name is in the list one time.
@@ -756,6 +759,15 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
     let mut out = Vec::new();
+    if super::math::reads_element(value) {
+        // The value is different for each element: the cascade parses the text for the element.
+        let (ok, found) = super::math::with_element(&name, None, || parse_property(&name, &mut parser, quirk, &mut out).is_ok());
+        if ok && found {
+            return Some(vec![Declaration { decl: Decl::WithVar(super::properties::canonical_name(&name).to_string(), VarText::new(value)?, None), important, logical }]);
+        }
+        out.clear();
+        parser = Parser::new(&mut input);
+    }
     parse_property(&name, &mut parser, quirk, &mut out).ok()?;
     Some(
         out.into_iter()
@@ -800,6 +812,8 @@ enum AtPrelude {
     StartingStyle,
     /// `@counter-style` with the name of the style.
     CounterStyle(Rc<str>),
+    /// `@function` with its name and its parameters.
+    Function(Signature),
     /// `@position-try` with its name.
     PositionTry(Rc<str>),
     Property(String),
@@ -1121,6 +1135,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 Ok(name) => AtPrelude::CounterStyle(name),
                 Err(()) => return Err(input.new_custom_error(())),
             },
+            "function" => AtPrelude::Function(Signature::parse(input).ok_or_else(|| input.new_custom_error(()))?),
             "property" => {
                 let name = input.expect_ident()?.to_string();
                 input.expect_exhausted()?;
@@ -1240,6 +1255,11 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                     self.sheet.properties.extend(registration.map(|r| Rc::new(PropertyRule { registration: Rc::new(r), media: self.media.clone(), layer: self.layer_index })));
                 }
             }
+            AtPrelude::Function(signature) => {
+                let mut parser = FunctionParser { media: Vec::new(), body: Vec::new() };
+                parser.read(input);
+                self.sheet.functions.push(Rc::new(FunctionRule { signature, body: parser.body, media: self.media.clone(), layer: self.layer_index }));
+            }
             AtPrelude::PositionTry(name) => {
                 let mut declarations = parse_declaration_block(input, false);
                 declarations.retain(|d| !d.important && super::properties::position_try_takes(&d.decl));
@@ -1343,6 +1363,79 @@ impl<'i> RuleBodyItemParser<'i, Vec<Keyframe>, ()> for KeyframeParser {
     }
     fn parse_qualified(&self) -> bool {
         true
+    }
+}
+
+/// The parser of the body of an `@function` rule: declarations, `@media`, and `@supports`. The other rules do not apply.
+struct FunctionParser {
+    media: Vec<Rc<MediaList>>,
+    body: Vec<Local>,
+}
+
+impl FunctionParser {
+    fn read(&mut self, input: &mut Parser) {
+        if crate::guard::stack_low() {
+            return;
+        }
+        let mut iter = RuleBodyParser::new(input, self);
+        while iter.next().is_some() {}
+    }
+}
+
+impl<'i> DeclarationParser<'i> for FunctionParser {
+    type Declaration = ();
+    type Error = ();
+    fn parse_value<'t>(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i, 't>, _start: &ParserState) -> Result<(), ParseError<'i, ()>> {
+        let start = input.position();
+        while input.next().is_ok() {}
+        super::functions::add_local(&mut self.body, &name, input.slice_from(start), &self.media);
+        Ok(())
+    }
+}
+
+impl<'i> AtRuleParser<'i> for FunctionParser {
+    /// The media list, or the answer of `@supports`.
+    type Prelude = Result<MediaList, bool>;
+    type AtRule = ();
+    type Error = ();
+
+    fn parse_prelude<'t>(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i, 't>) -> Result<Self::Prelude, ParseError<'i, ()>> {
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "media" => Ok(MediaList::parse(input)),
+            "supports" => Err(supports_condition(input, FontFormats::NONE).unwrap_or(false)),
+            _ => {
+                while input.next().is_ok() {}
+                Err(false)
+            }
+        })
+    }
+
+    fn parse_block<'t>(&mut self, prelude: Self::Prelude, _start: &ParserState, input: &mut Parser<'i, 't>) -> Result<(), ParseError<'i, ()>> {
+        match prelude {
+            Ok(list) => {
+                self.media.push(Rc::new(list));
+                self.read(input);
+                self.media.pop();
+            }
+            Err(true) => self.read(input),
+            Err(false) => while input.next().is_ok() {},
+        }
+        Ok(())
+    }
+}
+
+impl<'i> QualifiedRuleParser<'i> for FunctionParser {
+    type Prelude = ();
+    type QualifiedRule = ();
+    type Error = ();
+}
+
+impl<'i> RuleBodyItemParser<'i, (), ()> for FunctionParser {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+    fn parse_qualified(&self) -> bool {
+        false
     }
 }
 
