@@ -42,6 +42,11 @@ pub const MAX_STORE_PIXELS: usize = 48 * 1024 * 1024;
 /// The work that the drawings of a page can do before they wait, in the steps of a drawing. After one drawing with the
 /// largest work, the next one waits.
 const LOAD_LIMIT: f64 = super::render::MAX_WORK as f64;
+/// The largest number of steps for the styles of all files that the page loads at the same time. The work of the past gets
+/// smaller with the time, as for `LOAD_LIMIT`.
+const FILE_STYLE_LIMIT: f64 = 8.0 * MAX_STYLE_WORK as f64;
+/// Each file has at least this number of steps for its styles: a usual icon needs one fourth of them.
+const FILE_STYLE_WORK: u64 = 4_000_000;
 /// The looks of the SVG files of a page have at most this part of the layout limit. The site of a file is often not the
 /// site of the page, and a page without memory for its layout shows nothing.
 const LOOK_PART: usize = 4;
@@ -882,6 +887,10 @@ pub struct Store {
     oldest: f64,
     /// The document that changed now: its drawing does not wait.
     granted: Option<Clocked>,
+    /// The steps for the styles of the files that the page loaded, without and with the foreign documents, and the time
+    /// of the last one.
+    read: [f64; 2],
+    read_at: f64,
     /// The number of the last look.
     looks: u32,
     /// The memory of the looks of all files.
@@ -1002,6 +1011,19 @@ impl Store {
     }
 
     /// The document of an SVG file.
+    /// Parses a file. The files that a script makes in a loop share the work for their styles.
+    pub(crate) fn parse(&mut self, data: &[u8], now: f64, foreign: bool) -> Option<Document> {
+        let time = (now - std::mem::replace(&mut self.read_at, now)).max(0.0);
+        self.read = self.read.map(|r| (r - time * LOAD_PER_MS).max(0.0));
+        let left = FILE_STYLE_LIMIT / if foreign { 2.0 } else { 1.0 } - self.read[usize::from(foreign)];
+        let room = (left.max(0.0) as u64).clamp(FILE_STYLE_WORK, MAX_STYLE_WORK);
+        let mut steps = room;
+        let document = Document::parse_with(data, &mut steps);
+        crate::work::items(room - steps);
+        self.read[usize::from(foreign)] += (room - steps) as f64;
+        document
+    }
+
     pub fn file(&self, id: ImageId) -> Option<Rc<Document>> {
         self.files.get(&id.0).map(|f| f.document.clone())
     }
@@ -1132,6 +1154,7 @@ impl Store {
     }
 
     fn count(&mut self, steps: f64) {
+        crate::work::items(steps as u64);
         self.load[usize::from(self.foreign)] += steps;
     }
 

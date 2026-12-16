@@ -32,6 +32,16 @@ fn wait(h: &mut Harness, ms: f64) -> Option<f64> {
     h.page.pump().next_timer.map(|t| ((t - now) * 10.0).round() / 10.0)
 }
 
+/// Fails if `attack` needs more time in a release build. A debug build has 20 times more. With `GLORIA_GC_STRESS` there is
+/// no limit.
+fn within(seconds: f64, name: &str, attack: impl FnOnce()) {
+    let start = std::time::Instant::now();
+    attack();
+    let time = start.elapsed().as_secs_f64();
+    let limit = if cfg!(debug_assertions) { seconds * 20.0 } else { seconds };
+    assert!(time < limit || std::env::var_os("GLORIA_GC_STRESS").is_some(), "{name}: {time} s");
+}
+
 const SPIN: &str = "@keyframes k { to { fill: lime } } rect { fill: red; animation: k 1s linear infinite }";
 
 /// The widths of the images of the page in pixels. 0: the drawing waits.
@@ -230,4 +240,42 @@ fn a_heavy_animation_does_not_stop_the_other_drawings() {
         }
     }
     panic!("{changes:?}");
+}
+
+/// Many files with heavy style sheets share a limit, also when a script makes them in a loop. A usual icon keeps its styles.
+#[test]
+fn the_files_of_a_loop_share_the_work_of_their_styles() {
+    let heavy = "`<svg xmlns='http://www.w3.org/2000/svg'><style>.x${i}{fill:red}${'g:has(rect ~ rect ~ rect):has(.x .y) { fill: red } '.repeat(2000)}</style>${'<g>'.repeat(50)}${'<rect/>'.repeat(2000)}${'</g>'.repeat(50)}</svg>`";
+    let icon = "`<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><style>.a { fill: lime } .x${i} { fill: red }</style>${'<path class=\"b\" d=\"M0 0h1\"/>'.repeat(20)}<rect class='a' width='20' height='20'/></svg>`";
+    for frame in ["", "<iframe sandbox=allow-scripts id=f srcdoc='<script>onmessage = e => eval(e.data)</script>'></iframe>"] {
+        let mut h = load(&format!("{frame}<p id=p>"), &[]);
+        let script = |text: &str, n: u32, width: u32| format!("for (let i = 0; i < {n}; i++) {{ const g = new Image(); g.src = 'data:image/svg+xml,' + encodeURIComponent({text}); if (i == {n} - 1) {{ g.width = {width}; document.body.append(g) }} }}");
+        let before = gloria::work::items_done();
+        for code in [script(heavy, 120, 30), script(icon, 300, 20)] {
+            let code = if frame.is_empty() { code } else { format!("e('f').contentWindow.postMessage({code:?}, '*')") };
+            run(&mut h, &code);
+            h.settle();
+        }
+        assert_eq!(centers(&h).last(), Some(&[0, 255, 0]), "{frame}");
+        // Without the limit, the 120 files need 200 million steps each.
+        let work = gloria::work::items_done() - before;
+        assert!(work < 4_000_000_000, "{work}");
+    }
+}
+
+/// The values of a file that each element calculates again are in the limit for the styles.
+#[test]
+fn the_parts_of_a_calculation_count() {
+    let parts = |part: &str| part.repeat(50_000);
+    for css in [
+        format!("rect {{ width: calc(1px {}) }}", parts("+ sin(1) * 1px ")),
+        format!("rect {{ opacity: calc(1 {}) }}", parts("+ sin(1) ")),
+        format!("rect {{ width: min(1px, {} 1%) }}", parts("1% + 1px, ")),
+        format!("rect {{ animation: k 1s infinite }} @keyframes k {{ to {{ width: calc(1px {}) }} }}", parts("+ 1em ")),
+    ] {
+        within(15.0, &css[..40], || {
+            let mut h = load("<img src=/a.svg>", &[("/a.svg", file(&css, &"<rect width='9' height='9'/>".repeat(20_000)))]);
+            (0..10).for_each(|_| _ = wait(&mut h, 100.0));
+        });
+    }
 }

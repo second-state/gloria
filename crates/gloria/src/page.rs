@@ -1914,7 +1914,12 @@ impl Core {
     pub(crate) fn install_image(&mut self, target: &str, bytes: &[u8]) {
         // An SVG file has no pixels of its own: its image is a place holder, and the paint asks for a drawing at
         // the size that the page shows. The bytes say that the file is SVG; the `Content-Type` header does not.
-        let svg = if crate::image::sniff(bytes).is_none() { crate::svg::Document::parse(bytes) } else { None };
+        let svg = if crate::image::sniff(bytes).is_none() {
+            let (now, foreign) = (self.script_clock(), self.frame_id != 0 && self.other_origin(&self.top_url));
+            self.svgs.get_mut().parse(bytes, now, foreign)
+        } else {
+            None
+        };
         let natural = svg.as_ref().map(crate::svg::Document::natural);
         let decoded = match natural {
             Some(_) => Some(Image { width: 0, height: 0, rgba: Vec::new() }),

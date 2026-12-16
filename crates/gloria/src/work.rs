@@ -40,7 +40,8 @@ pub(crate) fn style() {
 }
 
 /// A loop of Rust code over data of a script did `n` units of work: the messages that a queue reads, the bytes
-/// that a search compares, or the units of work of a draw on a canvas (`canvas::paint::Work`).
+/// that a search compares, the units of work of a draw on a canvas (`canvas::paint::Work`), or the steps of the
+/// styles and of the drawings of SVG (`svg::inline::Store`).
 #[inline]
 pub(crate) fn items(n: u64) {
     ITEMS.with(|c| c.set(c.get().wrapping_add(n)));

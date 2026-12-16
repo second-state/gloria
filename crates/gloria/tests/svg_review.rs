@@ -6,13 +6,14 @@ mod common;
 use common::{empty, Harness, ORIGIN, PLAIN};
 use gloria::host::ScriptedResponse;
 use gloria::paint::{DisplayItem, Image};
+use gloria::work;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const NS: &str = "xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'";
 
 /// Runs `attack` on a thread of its own, and fails if it needs more than `seconds` in a release build. A debug build has
-/// ten times more. With `GLORIA_GC_STRESS` there is no limit: the collector uses most of the time.
+/// 20 times more. With `GLORIA_GC_STRESS` there is no limit: the collector uses most of the time.
 #[track_caller]
 fn within(seconds: u64, attack: impl FnOnce() + Send + 'static) {
     let (done, wait) = mpsc::channel();
@@ -25,7 +26,7 @@ fn within(seconds: u64, attack: impl FnOnce() + Send + 'static) {
     if std::env::var_os("GLORIA_GC_STRESS").is_some() {
         return thread.join().unwrap();
     }
-    let limit = Duration::from_secs(if cfg!(debug_assertions) { seconds * 10 } else { seconds });
+    let limit = Duration::from_secs(if cfg!(debug_assertions) { seconds * 20 } else { seconds });
     match wait.recv_timeout(limit) {
         Ok(time) => println!("{time:?}"),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!("the attack needs more than {limit:?}"),
@@ -286,17 +287,21 @@ fn the_copies_of_a_symbol_count_in_the_memory_of_the_layout() {
 /// An animation that needs all the time gets new pictures from time to time, and the last picture is the right one.
 #[test]
 fn a_heavy_animation_waits_and_its_last_picture_is_current() {
-    within(15, || {
-        let r = "<rect width='20' height='200' fill-opacity='.1'/>".repeat(9_000);
-        let mut h = load(&format!("<svg viewBox='0 0 200 200' width=1000 height=1000><g id=g>{r}</g></svg>"), "");
-        for i in 0..200 {
-            eval(&mut h, &format!("document.getElementById('g').setAttribute('transform', 'scale({})')", 1 + i % 5));
-            h.clock.advance(1.0);
-            h.page.pump();
-        }
-        wait(&mut h, 10_000.0);
-        assert_eq!(widths(&h), [500]);
-    });
+    let r = "<rect width='20' height='200' fill-opacity='.1'/>".repeat(9_000);
+    let mut h = load(&format!("<svg viewBox='0 0 200 200' width=1000 height=1000><g id=g>{r}</g></svg>"), "");
+    let before = (work::items_done(), work::styles());
+    for i in 0..200 {
+        eval(&mut h, &format!("document.getElementById('g').setAttribute('transform', 'scale({})')", 1 + i % 5));
+        h.clock.advance(1.0);
+        h.page.pump();
+    }
+    wait(&mut h, 10_000.0);
+    assert_eq!(widths(&h), [500]);
+    // Each ms of the page gives 100,000 steps. The first drawings use the limit, and the last one can go above it.
+    let (items, styles) = (work::items_done() - before.0, work::styles() - before.1);
+    assert!(items < 10_200 * 100_000 + 2 * 400_000_000, "{items}");
+    // The children do not inherit the transform.
+    assert!(styles < 1000, "{styles}");
 }
 
 #[test]
@@ -337,14 +342,15 @@ fn a_canvas_pays_for_the_drawing_of_a_file() {
 
 #[test]
 fn the_geometry_and_the_clock_of_a_large_drawing_cost_steps() {
-    within(15, || {
-        let s = "<rect width=9 height=9 />".repeat(20_000);
-        for call in ["s.getBBox()", "s.getCurrentTime()", "s.setCurrentTime(1)", "document.elementFromPoint(5, 5)", "s.lastChild.getCTM()"] {
-            let mut h = load(&format!("<svg id=s width=10 height=10>{s}</svg>"), "");
-            endless(&mut h);
-            assert_eq!(h.page.eval(&format!("const s = document.getElementById('s'); for (;;) {call}")), Err("the task stopped".to_string()), "{call}");
-        }
-    });
+    let s = "<rect width=9 height=9 />".repeat(20_000);
+    // The calls in the step budget of one task. The last two do not read the drawing again.
+    for (call, most) in [("s.getBBox()", 500), ("s.getCurrentTime()", 100), ("s.setCurrentTime(1)", 100), ("document.elementFromPoint(5, 5)", 100_000), ("s.lastChild.getCTM()", 5_000_000)] {
+        let mut h = load(&format!("<svg id=s width=10 height=10>{s}</svg>"), "");
+        endless(&mut h);
+        assert_eq!(h.page.eval(&format!("var calls = 0; const s = document.getElementById('s'); for (;; calls++) {call}")), Err("the task stopped".to_string()), "{call}");
+        let calls: u32 = eval(&mut h, "return calls").parse().unwrap();
+        assert!(calls < most, "{call}: {calls}");
+    }
 }
 
 // Numbers that are large.

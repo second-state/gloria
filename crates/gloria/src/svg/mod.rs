@@ -314,7 +314,15 @@ pub fn sniff(data: &[u8]) -> bool {
 impl Document {
     /// Parses an SVG file. Returns `None` if the bytes are not a well-formed XML document with the root `svg`.
     pub fn parse(data: &[u8]) -> Option<Document> {
-        Document::parse_within(data, &mut Room { pixels: MAX_PICTURE_PIXELS, style: style::MAX_STYLE_WORK })
+        Document::parse_with(data, &mut style::MAX_STYLE_WORK.clone())
+    }
+
+    /// `parse` with at most `steps` steps for the styles. The steps that stay are in `steps` after it.
+    pub(crate) fn parse_with(data: &[u8], steps: &mut u64) -> Option<Document> {
+        let mut room = Room { pixels: MAX_PICTURE_PIXELS, style: *steps };
+        let document = Document::parse_within(data, &mut room);
+        *steps = room.style;
+        document
     }
 
     /// `parse` with the limits that are left.

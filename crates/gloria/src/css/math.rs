@@ -1299,6 +1299,9 @@ impl LP {
 /// The largest length of a math function, in pixels. Larger lengths make the sums of the layout infinite.
 pub(super) const MAX_LENGTH: f64 = 33_554_432.0;
 
+/// The steps of the styles of an SVG file for one part of a calculation (`select::use_steps`).
+const STEPS_PER_PART: u64 = 16;
+
 /// A calculation with a type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Calc {
@@ -1363,8 +1366,14 @@ impl Calc {
         self.node.has_percent()
     }
 
+    /// Each element of an SVG file calculates the value again.
+    fn count_work(&self) {
+        super::select::use_steps(STEPS_PER_PART * self.node.count() as u64);
+    }
+
     /// A number, an angle in degrees, a time in seconds, or a percentage as a fraction.
     pub fn number(&self) -> f32 {
+        self.count_work();
         finite(self.node.value(&Ctx::new(16.0, 16.0, 0.0, 0.0), 0.0).map_or(0.0, |v| v.v), f64::from(f32::MAX))
     }
 
@@ -1376,6 +1385,7 @@ impl Calc {
 
     /// The same, or `None` if the formula has too many parts.
     fn checked_length(&self, ctx: &Ctx, size: f32) -> Option<LP> {
+        self.count_work();
         let Some(val) = self.node.value(ctx, f64::from(size)) else {
             return formula(self.node.resolved(ctx, 1.0).simplify());
         };
