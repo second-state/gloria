@@ -86,6 +86,34 @@ impl fmt::Debug for HostContext {
     }
 }
 
+/// The list of a parent rule that a nested selector reads with `&` (`css::nest`).
+#[derive(Clone)]
+pub struct Nested(pub(crate) std::rc::Rc<SelectorList<Impl>>);
+
+impl PartialEq for Nested {
+    fn eq(&self, other: &Nested) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Nested {}
+
+impl fmt::Debug for Nested {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("nested")
+    }
+}
+
+/// The answers of `Nested` for the elements, in one run of the matcher. The answer depends on the list, the element, the
+/// element of `:scope`, and the host of the shadow tree.
+#[derive(Default)]
+pub struct NestedAnswers(std::cell::RefCell<std::collections::HashMap<NestedKey, bool>>);
+
+type NestedKey = (*const SelectorList<Impl>, OpaqueElement, Option<OpaqueElement>, Option<OpaqueElement>, bool);
+
+/// The number of answers that the matcher keeps. The answers of one element are far fewer.
+const MAX_ANSWERS: usize = 1 << 16;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PseudoClass {
     Hover,
@@ -134,6 +162,20 @@ pub enum PseudoClass {
     /// `:host-context(S)`: the element or an ancestor of it matches `S`. The ancestors include the hosts of the
     /// shadow trees around the element. The parser has this pseudo-class only in `:host()` (`parse_selectors`).
     HostContext(HostContext),
+    /// `&` with a large parent list. No text makes this pseudo-class (`nested_list`).
+    Nested(Nested),
+}
+
+/// The name of a pseudo-class or of a pseudo-element: `FocusVisible` is `focus-visible`.
+fn kebab(value: &dyn fmt::Debug) -> String {
+    let mut out = String::new();
+    for c in format!("{value:?}").chars() {
+        if c.is_ascii_uppercase() && !out.is_empty() {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
 }
 
 impl ToCss for PseudoClass {
@@ -159,7 +201,12 @@ impl ToCss for PseudoClass {
                 }
                 dest.write_str(")")
             }
-            _ => write!(dest, ":{self:?}"),
+            PseudoClass::HostContext(list) => {
+                dest.write_str(":host-context(")?;
+                list.0.to_css(dest)?;
+                dest.write_str(")")
+            }
+            _ => write!(dest, ":{}", kebab(self)),
         }
     }
 }
@@ -188,12 +235,13 @@ pub enum PseudoElement {
     FirstLetter,
     Scrollbar,
     Backdrop,
+    FileSelectorButton,
     Other,
 }
 
 impl ToCss for PseudoElement {
     fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
-        write!(dest, "::{self:?}")
+        write!(dest, "::{}", kebab(self))
     }
 }
 
@@ -209,7 +257,7 @@ impl selectors::parser::PseudoElement for PseudoElement {
 pub struct Impl;
 
 impl SelectorImpl for Impl {
-    type ExtraMatchingData<'a> = ();
+    type ExtraMatchingData<'a> = Option<&'a NestedAnswers>;
     type AttrValue = AttrValue;
     type Identifier = Ident;
     type LocalName = Ident;
@@ -221,9 +269,10 @@ impl SelectorImpl for Impl {
     type PseudoElement = PseudoElement;
 }
 
+/// The parser of the selectors. `&` parses in each selector: outside of a style rule it is `:scope`.
 pub struct SelectorParser {
-    /// The selector is in an `@scope` rule: `&` is the scoping root.
-    scoped: bool,
+    /// The list that `nested_list` puts into a selector.
+    nested: Option<Nested>,
 }
 
 impl<'i> selectors::parser::Parser<'i> for SelectorParser {
@@ -249,7 +298,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
         true
     }
     fn parse_parent_selector(&self) -> bool {
-        self.scoped
+        true
     }
 
     fn parse_non_ts_pseudo_class(
@@ -257,6 +306,9 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
         location: SourceLocation,
         name: CowRcStr<'i>,
     ) -> Result<PseudoClass, ParseError<'i, Self::Error>> {
+        if let Some(nested) = &self.nested {
+            return Ok(PseudoClass::Nested(nested.clone()));
+        }
         Ok(match name.to_ascii_lowercase().as_str() {
             "hover" => PseudoClass::Hover,
             "active" => PseudoClass::Active,
@@ -335,7 +387,8 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "first-letter" => PseudoElement::FirstLetter,
             "-webkit-scrollbar" => PseudoElement::Scrollbar,
             "backdrop" => PseudoElement::Backdrop,
-            "first-line" | "file-selector-button" => PseudoElement::Other,
+            "file-selector-button" | "-webkit-file-upload-button" => PseudoElement::FileSelectorButton,
+            "first-line" => PseudoElement::Other,
             n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
                 PseudoElement::Other
             }
@@ -352,7 +405,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
 pub fn parse_selectors<'i>(
     input: &mut cssparser::Parser<'i, '_>,
 ) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
-    parse_list(input, false, true)
+    parse_list(input, ParseRelative::No, true)
 }
 
 /// Parses a list of scoped selectors (CSS Cascade 6, section 2.5): `:scope` and `&` are the scoping root, and a
@@ -360,24 +413,39 @@ pub fn parse_selectors<'i>(
 pub(crate) fn parse_scoped_selectors<'i>(
     input: &mut cssparser::Parser<'i, '_>,
 ) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
-    parse_list(input, true, true)
+    parse_list(input, ParseRelative::ForScope, true)
+}
+
+/// Parses the selectors of a nested style rule (CSS Nesting 1): a selector can start with a combinator, and a selector
+/// without `&` starts with `&`. The caller puts the list of the parent into the place of `&` (`Nest::resolve`).
+pub(crate) fn parse_nested_selectors<'i>(
+    input: &mut cssparser::Parser<'i, '_>,
+) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
+    parse_list(input, ParseRelative::ForNesting, true)
+}
+
+/// A list with one selector that has only `PseudoClass::Nested`.
+pub(super) fn nested_list(nested: Nested) -> SelectorList<Impl> {
+    let parser = SelectorParser { nested: Some(nested) };
+    let mut input = cssparser::ParserInput::new(":nested");
+    let list = SelectorList::parse(&parser, &mut cssparser::Parser::new(&mut input), ParseRelative::No);
+    list.unwrap_or_else(|_| SelectorList::from_one(Selector::new_invalid("")))
 }
 
 /// Parses the selectors of the prelude of an `@scope` rule. They name elements: a pseudo-element is not valid.
 pub(crate) fn parse_scope_bounds<'i>(
     input: &mut cssparser::Parser<'i, '_>,
-    scoped: bool,
+    relative: ParseRelative,
 ) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
-    parse_list(input, scoped, false)
+    parse_list(input, relative, false)
 }
 
 fn parse_list<'i>(
     input: &mut cssparser::Parser<'i, '_>,
-    scoped: bool,
+    relative: ParseRelative,
     pseudo_elements: bool,
 ) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
-    let parser = SelectorParser { scoped };
-    let relative = if scoped { ParseRelative::ForScope } else { ParseRelative::No };
+    let parser = SelectorParser { nested: None };
     // The crate `selectors` parses and matches a nested selector recursively: limit the nesting before it.
     let state = input.state();
     let start = input.position();
@@ -456,7 +524,7 @@ fn host_context_as_host(text: &str) -> Option<String> {
         let end = end?;
         let argument = text[open..end].trim_ascii();
         // The argument is one compound selector.
-        if argument.is_empty() || argument.contains([',', ' ', '>', '+', '~']) {
+        if argument.is_empty() || argument.contains([',', ' ', '>', '+', '~', '&']) {
             return None;
         }
         out.push_str(&text[at..at + i]);
@@ -683,6 +751,27 @@ impl<'a> selectors::Element for El<'a> {
                 }
                 false
             }
+            PseudoClass::Nested(list) => {
+                // Each level of the rules is a level of calls here.
+                if crate::guard::stack_low() {
+                    return false;
+                }
+                let key = (std::rc::Rc::as_ptr(&list.0), selectors::Element::opaque(self), context.scope_element, context.current_host, context.featureless);
+                let answers = context.extra_data;
+                if let Some(answer) = answers.and_then(|a| a.0.borrow().get(&key).copied()) {
+                    return answer;
+                }
+                crate::work::items(list.0.len() as u64);
+                let answer = context.nest(|context| list.0.slice().iter().any(|s| selectors::matching::matches_selector(s, 0, None, self, context)));
+                if let Some(answers) = answers {
+                    let mut answers = answers.0.borrow_mut();
+                    if answers.len() >= MAX_ANSWERS {
+                        answers.clear();
+                    }
+                    answers.insert(key, answer);
+                }
+                answer
+            }
             // An element is not defined only while it has the name of a custom element or an "is value", and no
             // definition.
             PseudoClass::Defined => {
@@ -805,6 +894,7 @@ pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
         PseudoElement::FirstLetter => Pseudo::FirstLetter,
         PseudoElement::Scrollbar => Pseudo::Scrollbar,
         PseudoElement::Backdrop => Pseudo::Backdrop,
+        PseudoElement::FileSelectorButton => Pseudo::FileButton,
         PseudoElement::Other => return None,
     })
 }
@@ -824,6 +914,7 @@ pub struct Matcher {
     /// The caches for the selectors that match with a scope element, and that element. A cache has answers for
     /// one selector, and the answer of a selector with `:scope` is another one for another scope element.
     scoped_caches: (Option<NodeId>, SelectorCaches),
+    nested: NestedAnswers,
 }
 
 /// The hashes of the ancestors that a selector needs (`Matcher::matches_fast`).
@@ -846,6 +937,7 @@ impl Matcher {
             featureless: false,
             scope: None,
             scoped_caches: (None, SelectorCaches::default()),
+            nested: NestedAnswers::default(),
         }
     }
 
@@ -981,6 +1073,7 @@ impl Matcher {
             NeedsSelectorFlags::No,
             MatchingForInvalidation::No,
         );
+        context.extra_data = Some(&self.nested);
         let element = El { dom, id: node };
         context.scope_element = self.scope.filter(|n| dom.is_element(*n)).map(|id| selectors::Element::opaque(&El { dom, id }));
         let featureless = self.featureless;

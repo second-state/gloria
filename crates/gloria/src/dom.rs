@@ -137,10 +137,12 @@ pub enum Pseudo {
     Scrollbar,
     /// The box below an element of the top layer.
     Backdrop,
+    /// `::file-selector-button`: the button of a file control.
+    FileButton,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
     pub const ALL: [Pseudo; Pseudo::COUNT] = [
         Pseudo::Before,
         Pseudo::After,
@@ -150,6 +152,7 @@ impl Pseudo {
         Pseudo::FirstLetter,
         Pseudo::Scrollbar,
         Pseudo::Backdrop,
+        Pseudo::FileButton,
     ];
 }
 

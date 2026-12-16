@@ -3,9 +3,9 @@
 pub use crate::css::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackList, TrackSize};
 use crate::css::properties::Sv;
 use crate::css::values::{CalcBasis, CssColor, Ctx, Len, LP};
+use crate::css::vars::CustomMap;
 use crate::geom::{Color, Edges};
 pub use crate::paint::BorderStyle;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 mod font;
@@ -1621,7 +1621,7 @@ pub struct ComputedStyle {
     pub touch_action: TouchAction,
 
     /// The custom properties (`--name`), inherited.
-    pub custom: Rc<HashMap<String, String>>,
+    pub custom: Rc<CustomMap>,
     /// The text decorations of the text of this box: the ones of its ancestors, then its own.
     pub decorations: Rc<[Decoration]>,
     /// The space of the physical properties of this style. A style of the cascade has `Htb`: its properties
@@ -1825,6 +1825,15 @@ fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
     bytes / Rc::strong_count(owner)
 }
 
+/// Most elements share the map of an ancestor, and their parts of a map with many owners are near zero: the loop runs only
+/// for a map with few owners.
+fn custom_bytes(map: &Rc<CustomMap>) -> usize {
+    if map.is_empty() || Rc::strong_count(map) > 8 {
+        return 0;
+    }
+    part(map, map.iter().map(|(name, value)| 2 * std::mem::size_of::<Rc<str>>() + part(name, name.len()) + part(value, value.len())).sum())
+}
+
 fn layers_bytes<T>(layers: &Layers<T>) -> usize {
     part(&layers.0, std::mem::size_of_val(&*layers.0))
 }
@@ -1983,7 +1992,7 @@ impl ComputedStyle {
             + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
-            + part(&self.custom, self.custom.iter().map(|(k, v)| 2 * std::mem::size_of::<String>() + k.capacity() + v.capacity()).sum())
+            + custom_bytes(&self.custom)
             + self.group_bytes()
     }
 
@@ -2224,7 +2233,7 @@ impl ComputedStyle {
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
             touch_action: TouchAction::AUTO,
-            custom: Rc::new(HashMap::new()),
+            custom: Rc::default(),
             decorations: Rc::from([]),
             space: crate::writing::Mode::Htb,
             physical: None,
@@ -2366,22 +2375,6 @@ impl ComputedStyle {
             s.unicode_bidi = UnicodeBidi::Isolate;
         }
         s
-    }
-
-    /// Gives an anonymous box the look of the button of a file control.
-    pub(crate) fn file_button(&mut self) {
-        (self.border_top_width, self.border_right_width, self.border_bottom_width, self.border_left_width) = (1.0, 1.0, 1.0, 1.0);
-        let solid = BorderStyle::Solid;
-        (self.border_top_style, self.border_right_style, self.border_bottom_style, self.border_left_style) = (solid, solid, solid, solid);
-        let (border, face) = if self.inherited.dark { (0x85, 0x6b) } else { (0x76, 0xef) };
-        let gray = CssColor::Rgba(Color::rgb(border, border, border));
-        self.border_top_color = gray.clone();
-        self.border_right_color = gray.clone();
-        self.border_bottom_color = gray.clone();
-        self.border_left_color = gray;
-        self.background_color = CssColor::Rgba(Color::rgb(face, face, face));
-        (self.padding_top, self.padding_bottom) = (LP::px(1.0), LP::px(1.0));
-        (self.padding_left, self.padding_right) = (LP::px(6.0), LP::px(6.0));
     }
 
     /// The style of the anonymous box for the content of a `fieldset` with a rendered legend: it has the properties

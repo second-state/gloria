@@ -11,6 +11,7 @@ use super::registered::{Registry, Syntax};
 use super::serialize::{len_text, number};
 use super::sheet::{parse_cmp, Cmp};
 use super::values::{parse_len, parse_number, Ctx, Len};
+use super::vars::{substitute_for_parser, VarText};
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::Size;
 use crate::layout::fragment::Fragment;
@@ -92,9 +93,9 @@ impl Needs {
 enum Node {
     Size(Feature),
     /// `style(--x)` and `style(--x: value)`.
-    Custom(String, Option<String>),
+    Custom(String, Option<VarText>),
     /// One comparison of a range in `style()`.
-    Range(Cmp, String, String),
+    Range(Cmp, VarText, VarText),
     Not(Box<Node>),
     All(Vec<Node>),
     Any(Vec<Node>),
@@ -199,15 +200,9 @@ pub(super) fn parse_prelude(input: &mut Parser) -> Option<Vec<Query>> {
 }
 
 /// The texts of the prelude of an `@container` rule, for `CSSContainerRule`: the condition, the name, and the query. The
-/// last two are empty for a list. `None`: the text is not such a rule.
-pub(crate) fn rule_texts(css: &str) -> Option<[String; 3]> {
-    let mut input = ParserInput::new(css);
-    let mut input = Parser::new(&mut input);
-    if !matches!(input.next(), Ok(Token::AtKeyword(name)) if name.eq_ignore_ascii_case("container")) {
-        return None;
-    }
-    let list = input.parse_until_before(cssparser::Delimiter::CurlyBracketBlock, |i| parse_prelude(i).ok_or_else(|| i.new_custom_error::<(), ()>(()))).ok()?;
-    input.expect_curly_bracket_block().ok()?;
+/// last two are empty for a list. `None`: the prelude is not valid.
+pub(super) fn prelude_texts(input: &mut Parser) -> Option<[String; 3]> {
+    let list = parse_prelude(input)?;
     let one = |q: &Query| {
         let [name, text] = q.texts();
         if name.is_empty() || text.is_empty() { name + &text } else { format!("{name} {text}") }
@@ -456,7 +451,9 @@ fn style_feature(input: &mut Parser) -> Option<Parsed> {
         }
         if input.try_parse(|i| i.expect_colon()).is_ok() {
             let value = rest(input)?;
-            return custom.then(|| (Some(Node::Custom(name, Some(value.clone()))), if value.is_empty() { format!("{text}:") } else { format!("{text}: {value}") }));
+            // A value with a bad reference has an unknown result.
+            let node = VarText::new(&value).map(|v| Node::Custom(name, Some(v)));
+            return custom.then(|| (node, if value.is_empty() { format!("{text}:") } else { format!("{text}: {value}") }));
         }
         input.reset(&start);
     }
@@ -486,16 +483,19 @@ fn style_feature(input: &mut Parser) -> Option<Parsed> {
     if sides.iter().any(String::is_empty) || sides.len() != cmps.len() + 1 {
         return None;
     }
-    let node = match cmps.as_slice() {
-        [c] => Node::Range(*c, sides[0].clone(), sides[1].clone()),
-        [a, b] if one_way(*a, *b) => Node::All(vec![Node::Range(*a, sides[0].clone(), sides[1].clone()), Node::Range(*b, sides[1].clone(), sides[2].clone())]),
-        _ => return None,
-    };
+    if !matches!(cmps.as_slice(), [_]) && !matches!(cmps.as_slice(), [a, b] if one_way(*a, *b)) {
+        return None;
+    }
+    let texts: Option<Vec<VarText>> = sides.iter().map(|side| VarText::new(side)).collect();
+    let node = texts.map(|texts| {
+        let mut ranges = cmps.iter().zip(texts.windows(2)).map(|(c, pair)| Node::Range(*c, pair[0].clone(), pair[1].clone())).collect::<Vec<_>>();
+        if ranges.len() == 1 { ranges.remove(0) } else { Node::All(ranges) }
+    });
     let mut text = sides[0].clone();
     for (c, side) in cmps.iter().zip(&sides[1..]) {
         text = format!("{text} {} {side}", cmp_text(*c));
     }
-    Some((Some(node), text))
+    Some((node, text))
 }
 
 /// The value of a declaration in `style()`, without `!important`.
@@ -525,7 +525,7 @@ impl Node {
     fn eval(&self, s: &Subject) -> bool {
         match self {
             Node::Size(f) => s.size.is_some_and(|size| f.eval(s, size)),
-            Node::Custom(name, value) => s.custom(name, value.as_deref()),
+            Node::Custom(name, value) => s.custom(name, value.as_ref()),
             Node::Range(cmp, a, b) => match (s.magnitude(a), s.magnitude(b)) {
                 (Some((ta, a)), Some((tb, b))) => ta == tb && cmp.eval(a, b),
                 _ => false,
@@ -561,19 +561,16 @@ impl Feature {
 
 impl Subject<'_> {
     /// The value of a text in a query: the text with the values of its `var()`.
-    fn substitute(&self, text: &str) -> Option<String> {
-        if !text.contains('(') {
-            return Some(text.to_string());
-        }
-        super::cascade::substitute(text, &|n| self.style.custom.get(n).cloned())
+    fn substitute(&self, text: &VarText) -> Option<Rc<str>> {
+        substitute_for_parser(text, &self.style.custom)
     }
 
-    fn custom(&self, name: &str, value: Option<&str>) -> bool {
+    fn custom(&self, name: &str, value: Option<&VarText>) -> bool {
         let own = self.style.custom.get(name).map(|v| v.trim_ascii());
         let registered = self.registry.get(name);
         let initial = || registered.and_then(|r| r.initial.clone());
         let Some(value) = value else {
-            return own.is_some() && (registered.is_none() || own.map(str::to_string) != initial());
+            return own.is_some() && (registered.is_none() || own != initial().as_deref());
         };
         let is = |k: &str| value.eq_ignore_ascii_case(k);
         let inherited = || self.parent.map_or_else(initial, |p| p.custom.get(name).cloned());
@@ -585,7 +582,7 @@ impl Subject<'_> {
             if registered.is_some_and(|r| !r.def.inherits) { initial() } else { inherited() }
         } else {
             let text = self.substitute(value);
-            match text.and_then(|t| if self.registry.has_syntax(name) { registered?.def.compute(&t, &self.ctx) } else { Some(t) }) {
+            match text.and_then(|t| if self.registry.has_syntax(name) { registered?.def.compute(&t, &self.ctx).map(Rc::from) } else { Some(t) }) {
                 Some(t) => Some(t),
                 None => return false,
             }
@@ -594,11 +591,11 @@ impl Subject<'_> {
     }
 
     /// The number and the type of a side of a range. A name of a custom property is the value of that property.
-    fn magnitude(&self, side: &str) -> Option<(&'static str, f32)> {
+    fn magnitude(&self, side: &VarText) -> Option<(&'static str, f32)> {
         thread_local! {
             static NUMBERS: Option<Syntax> = Syntax::parse("<length> | <number> | <percentage> | <angle> | <time> | <resolution>");
         }
-        let text = if side.starts_with("--") { self.style.custom.get(side)?.clone() } else { self.substitute(side)? };
+        let text = if side.starts_with("--") { self.style.custom.get(&**side)?.clone() } else { self.substitute(side)? };
         NUMBERS.with(|s| s.as_ref()?.value(&text, &self.ctx))?.magnitude()
     }
 }

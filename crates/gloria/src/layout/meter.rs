@@ -26,15 +26,23 @@ struct State {
     held: usize,
     limit: usize,
     over: bool,
+    /// The bytes of text that the substitution of `var()` made or gave to a parser.
+    text: usize,
 }
 
+/// The largest number of bytes of text that the substitution of `var()` makes in one pass, and the size of a text that
+/// each pass can always make. The time of a pass is in proportion to the first number, and a page with small values has
+/// no limit.
+const PASS_TEXT: usize = 256 << 20;
+const SMALL_TEXT: usize = 1024;
+
 thread_local! {
-    static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false }) };
+    static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false, text: 0 }) };
 }
 
 /// Starts the count of a pass that can hold `limit` bytes.
 pub(crate) fn begin(limit: usize) {
-    STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false }));
+    STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false, text: 0 }));
 }
 
 /// Stops the count. Returns the number of bytes that the results of the pass hold, and true if the pass held
@@ -42,7 +50,7 @@ pub(crate) fn begin(limit: usize) {
 pub(crate) fn end() -> (usize, bool) {
     STATE.with(|s| {
         let state = s.get();
-        s.set(State { active: false, held: 0, limit: 0, over: false });
+        s.set(State { active: false, held: 0, limit: 0, over: false, text: 0 });
         (state.held, state.over)
     })
 }
@@ -76,6 +84,23 @@ pub(crate) fn sub(bytes: usize) {
 #[inline]
 pub(crate) fn over() -> bool {
     STATE.with(|s| s.get().over)
+}
+
+/// The substitution of `var()` made `bytes` bytes of text, or a parser reads them.
+pub(crate) fn text(bytes: usize) {
+    crate::work::items(bytes as u64);
+    STATE.with(|s| {
+        let mut state = s.get();
+        if state.active {
+            state.text = state.text.saturating_add(bytes);
+            s.set(state);
+        }
+    });
+}
+
+/// The largest size of the next text of the substitution of `var()`. A larger text has no value.
+pub(crate) fn text_room() -> usize {
+    STATE.with(|s| if s.get().text > PASS_TEXT || s.get().over { SMALL_TEXT } else { usize::MAX })
 }
 
 #[cfg(test)]

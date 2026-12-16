@@ -1733,6 +1733,11 @@ impl Core {
         }
     }
 
+    /// True if the document is in quirks mode: a length can have no unit.
+    pub(crate) fn has_quirks(&self) -> bool {
+        self.quirks
+    }
+
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
@@ -2425,7 +2430,7 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
-        self.animator.begin_update();
+        self.animator.begin_update(&self.layout_held, foreign);
         if self.style_dirty {
             self.style_dirty = false;
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout

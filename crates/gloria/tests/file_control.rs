@@ -123,11 +123,11 @@ fn the_names_have_no_directory() {
 fn the_text_of_the_control() {
     let mut h = page(FORM);
     let all = |h: &Harness| h.texts().join("|");
-    assert!(all(&h).contains("Choose File| No file chosen|Choose Files| No file chosen"), "{}", all(&h));
+    assert!(all(&h).contains("Choose File|No file chosen|Choose Files|No file chosen"), "{}", all(&h));
     let i = h.id("i");
     h.page.set_picked_files(i, vec![file("report.pdf", "", b"x")]);
     h.settle();
-    assert!(all(&h).contains("Choose File| report.pdf"), "{}", all(&h));
+    assert!(all(&h).contains("Choose File|report.pdf"), "{}", all(&h));
     h.page.check_incremental().unwrap();
     // A change of the color makes the styles of the parts again.
     eval(&mut h, "$('i').style.color = 'red'");

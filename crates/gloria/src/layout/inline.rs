@@ -1572,10 +1572,12 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             Unit::Atomic { b: ab, frag: Some(frag), dims, .. } => {
                 let (pm, psize, pshift) = parent_of(&stack);
                 let h = frag.rect.height + dims.margin.vertical();
-                // The baseline of an inline-block is its last line, unless it clips or has no line.
+                // The baseline of an inline-block is its last line, unless it is a scroll container or has no line. A box
+                // with `overflow: clip` is not a scroll container.
+                let scrolls = |s: &ComputedStyle| [s.overflow_x, s.overflow_y].iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
                 let own_baseline = frag
                     .as_box()
-                    .filter(|bf| !bf.style.clips_overflow() && !matches!(ab.kind, BoxKind::Replaced(_)))
+                    .filter(|bf| !scrolls(&bf.style) && !matches!(ab.kind, BoxKind::Replaced(_)))
                     .and_then(|bf| bf.last_baseline)
                     .map(|v| v + dims.margin.top)
                     .unwrap_or(h);

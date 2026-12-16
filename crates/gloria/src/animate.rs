@@ -21,7 +21,7 @@
 
 mod timing;
 
-use crate::budget::Charge;
+use crate::budget::{Budget, Charge};
 use crate::css::properties::{shorthand, Decl, Declaration, PValue, Prop};
 use crate::css::sheet::Keyframes;
 use crate::css::values::{CssColor, Ctx, LP};
@@ -130,9 +130,19 @@ pub(crate) enum Value {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CustomValue {
     /// `None`: the guaranteed-invalid value.
-    pub text: Option<String>,
+    pub text: Option<Rc<str>>,
     /// The value for the syntax of the property. `None`: the property has no values between two values.
     pub value: Option<crate::css::registered::Value>,
+}
+
+/// The size of the values of custom properties from which on the effects of an element count them.
+const LARGE_TEXTS: usize = 4096;
+
+impl CustomValue {
+    /// The bytes of the value. A text has more than one owner, so this is its part.
+    fn bytes(&self) -> usize {
+        self.text.as_ref().map_or(0, |t| t.len() / Rc::strong_count(t)) + self.value.as_ref().map_or(0, |v| v.bytes())
+    }
 }
 
 /// The property of a transition.
@@ -485,7 +495,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
         (Value::Custom(x), Value::Custom(y)) => {
             let value = x.value.as_ref()?.mix(y.value.as_ref()?, t)?;
-            Value::Custom(CustomValue { text: Some(value.text()), value: Some(value) })
+            Value::Custom(CustomValue { text: Some(value.text().into()), value: Some(value) })
         }
         // `visibility`: the box is visible for the full time when one end is `visible`.
         (Value::Visibility(x), Value::Visibility(y)) if *x == Visibility::Visible || *y == Visibility::Visible => {
@@ -810,7 +820,7 @@ fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
         (Value::Shadows(a), Value::Shadows(b)) => shadows_accumulate(a, b).map(Value::Shadows),
         (Value::Filters(a), Value::Filters(b)) if !accumulate => Some(Value::Filters(a.iter().chain(b.iter()).cloned().collect())),
         (Value::Filters(a), Value::Filters(b)) => filters_accumulate(a, b).map(Value::Filters),
-        (Value::Custom(a), Value::Custom(b)) => b.value.as_ref().zip(a.value.as_ref()).and_then(|(b, a)| b.add_to(a)).map(|v| Value::Custom(CustomValue { text: Some(v.text()), value: Some(v) })),
+        (Value::Custom(a), Value::Custom(b)) => b.value.as_ref().zip(a.value.as_ref()).and_then(|(b, a)| b.add_to(a)).map(|v| Value::Custom(CustomValue { text: Some(v.text().into()), value: Some(v) })),
         _ => None,
     };
     done.unwrap_or_else(|| v.clone())
@@ -1277,7 +1287,7 @@ impl Anim {
 }
 
 /// The values that effects gave to custom properties. `None`: the property has no value.
-type CustomChanges = Vec<(Rc<str>, Option<String>)>;
+type CustomChanges = Vec<(Rc<str>, Option<Rc<str>>)>;
 
 /// The base style of an element with effects.
 struct Element {
@@ -1294,6 +1304,8 @@ struct Element {
     shown: Option<(CustomChanges, Rc<ComputedStyle>)>,
     /// `tick` found other values than `shown`: the cascade runs for the element after it.
     stale: bool,
+    /// The memory of the large values of custom properties that the effects of the element hold, in the layout budget.
+    _texts: Option<Charge>,
 }
 
 impl Element {
@@ -1317,7 +1329,7 @@ pub(crate) trait KeyframeSource {
     /// The custom properties that the declarations of a keyframe set, with their computed values.
     fn keyframe_custom(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> Vec<(Rc<str>, CustomValue)>;
     /// The value of a custom property from its computed text.
-    fn custom_value(&self, name: &str, text: Option<String>) -> CustomValue;
+    fn custom_value(&self, name: &str, text: Option<Rc<str>>) -> CustomValue;
     fn is_registered(&self, name: &str) -> bool;
 }
 
@@ -1339,11 +1351,11 @@ pub(crate) struct PlaybackEvent {
 }
 
 /// The target, its style, the properties, and the custom properties with their values (`Animator::committed`).
-pub(crate) type Committed = (NodeId, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, String)>);
+pub(crate) type Committed = (NodeId, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, Rc<str>)>);
 
 /// A keyframe of an effect of CSS for `getKeyframes`: the offset, the timing function, the style, and the
 /// properties that the keyframe sets, and the custom properties that it sets.
-pub(crate) type CssFrame = (f64, Easing, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, String)>);
+pub(crate) type CssFrame = (f64, Easing, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, Rc<str>)>);
 
 /// What the bindings must know after a `tick` or a cascade pass.
 #[derive(Default)]
@@ -1418,6 +1430,8 @@ pub(crate) struct Animator {
     /// is another element: a script moved the effect. The page gives these elements new styles after the pass.
     stale: Vec<NodeId>,
     update: Update,
+    /// The layout budget of the page, and true for a foreign document.
+    budget: Option<(Rc<Budget>, bool)>,
 }
 
 /// What the animator keeps while the page makes the styles and the layout current one time. If the size of a container
@@ -1490,8 +1504,8 @@ fn declared_customs(frames: &[ScriptFrame]) -> Vec<Rc<str>> {
     let mut out: Vec<Rc<str>> = Vec::new();
     for d in frames.iter().flat_map(|f| &f.decls) {
         if let Decl::Custom(name, _) = &d.decl {
-            if !out.iter().any(|n| **n == **name) {
-                out.push(Rc::from(name.as_str()));
+            if !out.contains(name) {
+                out.push(name.clone());
             }
         }
     }
@@ -1683,7 +1697,8 @@ impl Animator {
     }
 
     /// The page starts an update of the styles and of the layout.
-    pub(crate) fn begin_update(&mut self) {
+    pub(crate) fn begin_update(&mut self, budget: &Rc<Budget>, foreign: bool) {
+        self.budget = Some((budget.clone(), foreign));
         self.update = Update { animations: self.next_id, events: self.events.len(), ..Update::default() };
     }
 
@@ -2027,6 +2042,38 @@ impl Animator {
         }
     }
 
+    /// Counts the large values of the custom properties that the effects of an element hold. A script can give such values
+    /// to many elements, and no style holds them. Without room in the budget the effects change no custom property.
+    fn charge_texts(&mut self, node: Who, ids: &[AnimId], customs: &mut Vec<(Rc<str>, CustomValue)>) -> Option<Charge> {
+        // The element has its old values until now.
+        if let Some(el) = self.elements.get_mut(&node) {
+            el._texts = None;
+        }
+        let frames = ids.iter().filter_map(|id| self.anims.get(id)?.effect.as_ref()).flat_map(|e| &e.custom_frames);
+        let ends = self.owned.get(&node).into_iter().flatten().filter_map(|id| match &self.anims.get(id)?.owner {
+            Owner::Transition { from: Value::Custom(from), to: Value::Custom(to), .. } => Some([from, to]),
+            _ => None,
+        });
+        let values = frames.flat_map(|f| &f.values).chain(customs.iter()).map(|(_, v)| v).chain(ends.flatten());
+        let bytes: usize = values.map(CustomValue::bytes).sum();
+        // Usual values are small.
+        if bytes < LARGE_TEXTS {
+            return None;
+        }
+        let (budget, foreign) = self.budget.as_ref()?;
+        let charge = Charge::take(budget, bytes, *foreign);
+        if charge.is_none() {
+            customs.clear();
+            for id in ids {
+                if let Some(e) = self.anims.get_mut(id).and_then(|a| a.effect.as_mut()) {
+                    e.custom_frames.clear();
+                    e.customs.clear();
+                }
+            }
+        }
+        charge
+    }
+
     /// The custom properties of an element whose value with the effects is not the value of the base style. `until`
     /// is the argument of `compose`.
     fn compose_custom(&self, node: Who, t: f64, until: Option<AnimId>) -> CustomChanges {
@@ -2219,7 +2266,7 @@ impl Animator {
             }
             None => {
                 self.next_order += 1;
-                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false });
+                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false, _texts: None });
             }
         }
 
@@ -2353,7 +2400,7 @@ impl Animator {
                 if running.is_none() && (old == new || !source.is_registered(&custom)) {
                     continue;
                 }
-                let value = |text: Option<&String>| Value::Custom(source.custom_value(&custom, text.cloned()));
+                let value = |text: Option<&Rc<str>>| Value::Custom(source.custom_value(&custom, text.cloned()));
                 self.change(node, name, running, (value(old), value(new)), &base, t);
             }
         }
@@ -2368,7 +2415,9 @@ impl Animator {
                 }
             }
         }
+        let texts = self.charge_texts(node, &ids, &mut customs);
         if let Some(el) = self.elements.get_mut(&node) {
+            el._texts = texts;
             el.customs = customs;
             (el.shown, el.stale) = (None, false);
         }
@@ -2773,7 +2822,7 @@ impl Animator {
                             set(*prop, &mut s, v);
                             props.push(*prop);
                         }
-                        (Name::Custom(name), Value::Custom(v)) => customs.push((name.clone(), v.text.clone().unwrap_or_default())),
+                        (Name::Custom(name), Value::Custom(v)) => customs.push((name.clone(), v.text.clone().unwrap_or_else(|| "".into()))),
                         _ => {}
                     }
                     (offset, Easing::Linear, s, props, customs)
@@ -2786,7 +2835,7 @@ impl Animator {
                 let mut out = Vec::with_capacity(e.frames.len());
                 for f in &e.frames {
                     let own = customs.next_if(|c| c.place == out.len()).into_iter().flat_map(|c| &c.values);
-                    let own = own.map(|(name, v)| (name.clone(), v.text.clone().unwrap_or_default())).collect();
+                    let own = own.map(|(name, v)| (name.clone(), v.text.clone().unwrap_or_else(|| "".into()))).collect();
                     out.push((f.offset, f.easing.clone().unwrap_or_else(|| e.default_easing.clone()), f.style.clone(), f.props.clone(), own));
                 }
                 Some(out)

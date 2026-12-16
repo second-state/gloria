@@ -400,7 +400,9 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
-- A declaration that contains `var()` is kept as text. It is substituted and parsed at cascade time.
+- A declaration that contains `var()` is kept as text with its references (`css::vars::VarText`). It is substituted and
+  parsed at cascade time. A reference with bad syntax (`var(a)`) drops the declaration. The section "The limits of
+  `var()`" has the rules.
 - A presentational attribute is read with the microsyntaxes of HTML (`crate::microsyntax`; HTML Standard, sections
   2.3.4 and 15): the rules for parsing integers, non-negative integers, dimension values, and legacy font sizes.
   Each other place of the browser that reads a number from an HTML attribute (`tabindex`, `colspan`, `maxlength`,
@@ -496,8 +498,37 @@ There is no user style sheet.
   element of the scope is the slot, and for `::part()` it is the host.
 - **Changes.** `Features::add_scope` records the names of the start and of the limits with the reach of a subtree.
 - **The CSSOM.** `CSSScopeRule` has `start`, `end`, and the members of `CSSGroupingRule`. The declarations directly in
-  the block are a `CSSRule` in `cssRules`: `CSSNestedDeclarations` is not defined.
-- **Limits.** `@scope` in a style rule is not valid, because the engine has no nested style rules.
+  the block are a `CSSNestedDeclarations` object in `cssRules`.
+- **In a style rule.** The start of an `@scope` rule in a style rule has nested selectors. `&` in its block is the scoping
+  root, not the style rule.
+
+### Nested rules
+
+CSS Nesting 1 is done (`css/nest.rs`, `css/sheet.rs`; tests: `crates/gloria/tests/css_nesting.rs`, with the values of
+Chrome).
+
+- **The parser.** The block of a style rule is read as the block of a group rule (`RuleParser::nested`). A style rule in
+  it, also in a nested `@media`, `@supports`, `@container`, `@layer`, `@scope`, or `@starting-style` rule, is a rule of the
+  sheet with its own selectors, in the order of the text. The other at-rules are not valid there. The declarations between
+  two nested rules, and the ones directly in a nested group rule, are a rule with the selectors of the style rule itself,
+  also with its pseudo-element and with the specificity of each of its selectors.
+- **`&`.** A nested selector can start with a combinator, and a selector without `&` starts with `&`. `Nest::resolve` puts
+  `:is(the list of the parent rule)` into the place of each `&`. Outside of a style rule `&` is `:scope` without a
+  specificity. `&` does not match a pseudo-element: the selectors of the parent with a pseudo-element, `::slotted()`, or
+  `::part()` are not in the list, and they do not count for the specificity.
+- **The specificity.** `nest::weight` calculates it with the largest one of the parent list, and the rule keeps it
+  (`StyleRule::weights`). The specificity in the selector of the crate `selectors` is wrong for a list with `&` in it.
+- **The cost.** The selectors do not multiply: each `&` shares the list of the parent. The matching must not multiply too:
+  with `& & {` at each level, one element would read the outer list 2^n times. A list goes into the selector only if it has
+  no combinator, at most 256 simple selectors with all its lists, and at most 8 lists in lists. Otherwise `&` is the pseudo-class `PseudoClass::Nested`, and the matcher keeps its answer for (the list, the
+  element, the element of `:scope`, the host) in `NestedAnswers` for the pass. Then the work for one nested rule is at most
+  the work for a rule `a b`: the number of the elements, times the ancestors of one.
+- **The index.** A selector with `&` as its subject is in the lists of the parent selectors (`index_keys`, at most 64
+  alternatives). A nested rule whose parent is `:host` is also a rule for the host (`lists_host`).
+- **Changes.** `Features::scan` reads the parent lists in a selector as the lists of `:is()`. It reads a list of
+  `PseudoClass::Nested` one time for each reach.
+- **Limits.** A style rule has at most 64 style rules around it (`MAX_STYLE_NESTING`); a deeper rule is dropped. `&` of a
+  rule that has more than 8 levels does not match the host of a shadow tree.
 
 In `querySelector`, `querySelectorAll`, `matches`, and `closest`, `:scope` is the element of the call
 (`Matcher::set_scope`).
@@ -612,6 +643,34 @@ A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/glob
   URL of the element, not the target of a redirect.
 - `disabled` of a sheet takes its rules away and keeps the sheet in the list. The attribute of the element does not
   change. `disabled` of a `link` element is the attribute: it removes the sheet.
+
+### The rule objects
+
+Each rule of a sheet has an object of the class of CSSOM, also the rules in the block of another rule (`js/globals.js`,
+`css/rule_text.rs`; tests: `crates/gloria/tests/rule_objects.rs`, with the values of Chrome).
+
+- **The parser.** `css::rule_text` finds the rules in a text for a place: a sheet, a style rule, an `@scope` rule, or an
+  `@keyframes` rule. The place decides which items are valid and what a selector can have. For each rule it gives the
+  kind, the text, and the normal forms of the parts of the prelude. A rule that is not valid has no object. The
+  cascade does not use this parser: it reads the texts of the rules.
+- **The state is the text.** A rule object keeps the source text of its rule, its parts, and the objects of the rules in
+  its block. The rules in a block are made at the first read, so a deep nest makes no recursion. A change makes the
+  text of the rule and of each rule around it again, and it goes to the page through `#splice` or `ruleChanged`. Thus
+  a change of a rule in a block costs the length of the rule at the top level.
+- **`cssText`** has the normal form with the white space of Chrome: one line for a rule without rules in its block,
+  and else one line for each rule with two spaces.
+- **A style rule** keeps the declarations at the start of its block in `style`. The declarations after a rule are a
+  `CSSNestedDeclarations` object in `cssRules`. `selectorText` gives a relative selector with `&` (`> b` is `& > b`).
+  `&` in a child rule follows a change of the selector of its parent, because the page reads the new text.
+- **`insertRule`** takes one valid rule for the place, or declarations in a style rule and in an `@scope` rule.
+  `@import`, `@namespace`, and the rules that a style rule cannot have give a `HierarchyRequestError`.
+  In a sheet the order is `@import`, `@namespace`, and the other rules.
+- **A removed rule** stays usable. Its `parentRule` and its `parentStyleSheet` are `null`, and it changes nothing.
+- **`CSSFontFaceRule.style`** has the descriptors, and the `style` of a keyframe has no `!important` and no property of an
+  animation but `animation-timing-function` (`declarations::BlockKind`).
+- **Not implemented:** `CSSMarginRule` (the margin boxes of `@page` are dropped), `CSSFontFeatureValuesRule`,
+  `styleSheet` of a `CSSImportRule`, `media` and `ownerRule` of a sheet, and `CSSRuleList`: `cssRules` is an array, so it has no `item()`.
+  `@page` and `@namespace` have objects, and they change nothing on the page. `@document` is a plain `CSSRule`.
 
 ### The incremental update
 
@@ -839,8 +898,8 @@ product of `translate`, `rotate`, `scale`, and the list of `transform`, in this 
 A percentage in a translation and in `transform-origin` is a part of the border box.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, and `::-webkit-scrollbar` (only to
-hide the scroll bars of a box). The cascade computes the style of a
+`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::file-selector-button`
+(section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
@@ -935,7 +994,7 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 
 - `selector(S)` is true if `S` is one complex selector and each part of it has an effect (`select::has_effect`). It is
   false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and `:indeterminate`, which
-  match no element, for `&`, and for an alternative of `:is()` that is not valid.
+  match no element, and for an alternative of `:is()` that is not valid.
 - `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
 - `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 
@@ -1021,6 +1080,34 @@ are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
 Not implemented: the absolute URL in the computed value of `<url>` and `<image>` (`var()` makes the URL absolute where the
 declaration uses it); the lengths in a computed `<image>` keep their units, as in Chrome; `iterationComposite:
 'accumulate'` for a custom property; `composite: 'accumulate'` for a transform list is `add`.
+
+### The limits of `var()`
+
+`css::vars` has the substitution, and `css::custom` has the values of the custom properties of one element. The input is
+not trusted: without limits, `--a1: var(--a0) var(--a0); --a2: var(--a1) var(--a1); ...` doubles at each step.
+
+- **The parse.** A sheet parses the text of a value one time into a flat list of operations: text, a reference with the
+  index after its fallback, and "no value". The cascade runs the list. It does not read the text again, and it has no
+  recursion, so the length of a chain of properties has no limit.
+- **One value per property.** An element finds the value of each custom property one time, with a list in the place
+  of calls (`Customs::resolve`). Thus the time does not grow with the number of the paths between the properties. Each
+  property of a cycle has no value. A fallback that does not run makes no cycle, as in Chrome.
+- **One value** has at most 2 MiB (`MAX_VALUE_BYTES`, the number of Chrome). A declaration with a longer text is not
+  valid. A longer result of a substitution is invalid at computed-value time, so the fallback of a reference to it runs.
+- **Two texts stay two tokens.** `--a: x` and `var(--a)px` give `x/**/px`, as in Chrome.
+- **Shared texts.** The map of a style has `Rc<str>` names and values. A property whose full value is one reference shares
+  the text. An element with its own custom property copies the map, not the texts.
+- **The memory.** `list_bytes` counts the map and the texts of each style for the layout limit (section 9). The new texts of
+  an element are in the meter from the time at which `Customs` makes them (`Customs::count`). The values that the
+  keyframes and the transitions of an element hold are a `Charge` of the layout budget when they have more than 4 KiB
+  (`Animator::charge_texts`). Without room the effects change no custom property.
+- **The work of one pass.** The meter counts the bytes that the substitution makes or gives to a parser
+  (`meter::text`): declarations, fallbacks of `env()`, keyframes, conditions with `style()`, and registered properties (one byte
+  for the parser of a syntax counts as 16). After 256 MiB in one pass, a result with more than 1 KiB has no value. A result up to 1 KiB
+  always works, so a page with usual values has no limit. A value of a registered list has at most 16384 items.
+
+`env()` knows no variable: its fallback is the value. The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
+counters of the memory and of the work (`gloria::work::items_done`).
 
 ### Counter styles
 
@@ -1196,7 +1283,7 @@ to `restyle` as the style before the change. The parent of the starting style is
 the change. The rule set knows if it has such a rule (`RuleSet::has_starting`), so a page without one does no
 second cascade. An element with a box that a transition of `display` keeps has a style before the change: a
 change back does not read the starting style. The rules of the shadow trees apply as their other rules do.
-`CSSStartingStyleRule` has `cssRules`; the form in a style rule has no object.
+`CSSStartingStyleRule` has `cssRules`, also in a style rule.
 
 **Animations.** `animation-name` makes one animation for each name that has an `@keyframes` rule in a style sheet
 whose media query matches. The last rule with a name wins. An animation stays while the name stays, so a change of
@@ -5940,7 +6027,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- `::first-line`. `::marker` uses only the color, the font properties, and `content`.
+- `::first-line` and `::highlight()` (`CSS.supports` is false for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
@@ -6331,7 +6418,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText` (only as the class of `CSSContainerRule`), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
@@ -6358,7 +6445,6 @@ Notes on the table:
   not go to this object. The tests are `crates/gloria/tests/visual_viewport.rs`.
 - `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
   "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
-  `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.
 - The element interfaces are in `js/mod.rs` (`INTERFACES`, `ELEMENTS`, and `PLAIN`), and their members are in
   `js/dom.js`. The `audio` and `video` elements are `HTMLElement`. An `object` or an `embed` element loads no content:
   `contentDocument`, `contentWindow`, and `getSVGDocument()` give `null`. A `track` element does not load
@@ -6655,6 +6741,10 @@ Not implemented:
 
 - The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
+- A file control has a button and the names of its files, or the text "No file chosen" (`Builder::file_control`; tests:
+  `crates/gloria/tests/file_button.rs`). `::file-selector-button` (also `::-webkit-file-upload-button`) gives the style of
+  the button, and `getComputedStyle` reads it. The width is 34 characters, as in Chrome. Limits: a state after the
+  pseudo-element (`::file-selector-button:hover`) does not parse, and the button has no transitions and no animations.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.

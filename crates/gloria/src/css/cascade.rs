@@ -8,12 +8,14 @@ use super::registered::{self, Registration, Registry};
 use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{CssColor, Ctx, NORMAL_LINE_HEIGHT};
+use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::animate::{Animator, CustomValue, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::geom::Color;
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector, SelectorList};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -335,6 +337,20 @@ fn subject(selector: &Selector<Impl>) -> Subject {
     }
 }
 
+/// True if the host of the shadow tree of the style sheet can match the selector through a list: `:is(:host)`, and `&` in a
+/// rule of `:host`. `subject` finds `:host` itself.
+fn lists_host(selector: &Selector<Impl>) -> bool {
+    let mut iter = selector.iter();
+    loop {
+        if iter.any(|c| matches!(c, Component::Is(list) | Component::Where(list) if list.slice().iter().any(|s| s.matches_featureless_host(false).may_match()))) {
+            return true;
+        }
+        if iter.next_sequence() != Some(Combinator::PseudoElement) {
+            return false;
+        }
+    }
+}
+
 /// True if a scoping root can match the compound selector of the subject.
 fn names_scope(selector: &Selector<Impl>) -> bool {
     let mut iter = selector.iter();
@@ -412,6 +428,44 @@ fn better_key<'a>(key: Option<IndexKey<'a>>, component: &'a Component<Impl>) -> 
     match key {
         Some(old) if rank(&old) <= rank(&new) => Some(old),
         _ => Some(new),
+    }
+}
+
+/// The largest number of alternatives of lists that the index reads for one selector.
+const MAX_KEYS: usize = 64;
+
+/// The keys of a selector: the key of the compound selector that matches the element, or else the keys of each
+/// alternative of its `:is()` (`&` of a nested rule is such a list). Returns false if an alternative has no key: the
+/// selector can match each element. `room` is the number of alternatives that the function can still read.
+fn index_keys<'a>(selector: &'a Selector<Impl>, out: &mut Vec<IndexKey<'a>>, room: &mut usize) -> bool {
+    if *room == 0 || crate::guard::stack_low() {
+        return false;
+    }
+    *room -= 1;
+    let mut iter = selector.iter();
+    let (mut key, mut lists) = (None, None);
+    loop {
+        for component in &mut iter {
+            key = better_key(key, component);
+            match component {
+                Component::Is(list) | Component::Where(list) => lists = lists.or(Some(list)),
+                Component::NonTSPseudoClass(super::select::PseudoClass::Nested(list)) => lists = lists.or(Some(&*list.0)),
+                _ => {}
+            }
+        }
+        // The compound selector of a pseudo-element is at the right of the compound selector of its element.
+        if key.is_some() || lists.is_some() || iter.next_sequence() != Some(Combinator::PseudoElement) {
+            break;
+        }
+    }
+    // An alternative can be a complex selector: its rightmost compound selector matches the element.
+    match (key, lists) {
+        (Some(key), _) => {
+            out.push(key);
+            true
+        }
+        (None, Some(list)) => list.len() > 0 && list.slice().iter().all(|s| index_keys(s, out, room)),
+        (None, None) => false,
     }
 }
 
@@ -565,7 +619,7 @@ impl RuleSet {
                     s.start.iter().chain(&s.end).flat_map(|list| list.slice()).for_each(|selector| set.features.add_scope(selector));
                     scope = s.outer.as_ref();
                 }
-                for selector in rule.selectors.slice() {
+                for (i, selector) in rule.selectors.slice().iter().enumerate() {
                     let pseudo = match selector.pseudo_element() {
                         None => None,
                         Some(p) => match super::select::pseudo_slot(*p) {
@@ -581,7 +635,7 @@ impl RuleSet {
                     match subject(selector) {
                         Subject::Tree => {
                             // The host of a shadow tree can be the scoping root.
-                            if rule.scope.is_some() && names_scope(selector) {
+                            if (rule.scope.is_some() && names_scope(selector)) || lists_host(selector) {
                                 set.host_rules.push(index);
                             }
                             set.add_to_index(selector, index)
@@ -595,7 +649,7 @@ impl RuleSet {
                         selector: selector.clone(),
                         hashes: super::select::ancestor_hashes(selector),
                         pseudo,
-                        specificity: selector.specificity(),
+                        specificity: rule.weights.as_ref().map_or_else(|| selector.specificity(), |w| w[i]),
                         order,
                         layer: layer_of(rule.layer),
                         origin: *origin,
@@ -654,24 +708,10 @@ impl RuleSet {
 
     /// Puts the number of a selector into the index.
     fn add_to_index(&mut self, selector: &Selector<Impl>, index: u32) {
-        let mut iter = selector.iter();
-        let (mut key, mut lists) = (None, None);
-        loop {
-            for component in &mut iter {
-                key = better_key(key, component);
-                if let Component::Is(list) | Component::Where(list) = component {
-                    lists = lists.or(Some(list));
-                }
-            }
-            // The compound selector of a pseudo-element is at the right of the compound selector of its element.
-            if key.is_some() || lists.is_some() || iter.next_sequence() != Some(Combinator::PseudoElement) {
-                break;
-            }
-        }
-        // The alternatives of `:is()`, if each of them has a key. An alternative can be a complex selector: its
-        // rightmost compound selector matches the element.
-        let alternatives = || -> Option<Vec<IndexKey>> { lists?.slice().iter().map(|s| s.iter().fold(None, better_key)).collect() };
-        let mut put = |key: IndexKey| {
+        let mut keys = Vec::new();
+        let mut room = MAX_KEYS;
+        let complete = index_keys(selector, &mut keys, &mut room);
+        let put = |key: IndexKey| {
             let (map, name) = match key {
                 IndexKey::Id(i) => (&mut self.ids, i),
                 IndexKey::Class(c) => (&mut self.classes, c),
@@ -687,12 +727,10 @@ impl RuleSet {
                 }
             }
         };
-        match key {
-            Some(key) => put(key),
-            None => match alternatives().filter(|keys| !keys.is_empty()) {
-                Some(keys) => keys.into_iter().for_each(put),
-                None => self.other.push(index),
-            },
+        if complete {
+            keys.into_iter().for_each(put);
+        } else {
+            self.other.push(index);
         }
     }
 
@@ -1224,6 +1262,7 @@ impl<'a> Cx<'a> {
             Pseudo::FirstLetter,
             Pseudo::Scrollbar,
             Pseudo::Backdrop,
+            Pseudo::FileButton,
         ] {
             // Each pseudo-element has a style only on the boxes that use it.
             let wanted = self.has_pseudo[pseudo as usize]
@@ -1236,6 +1275,7 @@ impl<'a> Cx<'a> {
                     Pseudo::FirstLetter => block_container,
                     Pseudo::Scrollbar => scrolls,
                     Pseudo::Backdrop => top && style.display != Display::None,
+                    Pseudo::FileButton => text_control && dom.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("file")),
                 };
             let mut slot = None;
             let mut decls = Vec::new();
@@ -1264,6 +1304,16 @@ impl<'a> Cx<'a> {
                             top_position(&mut ps);
                             fix_display(&mut ps, false, None);
                             slot = Some(Rc::new(ps));
+                        }
+                        Pseudo::FileButton => {
+                            // The button is never an inline box.
+                            if ps.display == Display::Inline {
+                                ps.display = Display::InlineBlock;
+                            }
+                            if ps.display != Display::None {
+                                fix_display(&mut ps, false, Some(style.display));
+                                slot = Some(Rc::new(ps));
+                            }
                         }
                         _ => slot = Some(Rc::new(ps)),
                     }
@@ -1657,9 +1707,10 @@ impl<'a> Cx<'a> {
         let mut style = ComputedStyle::inherit(parent);
 
         // Step 1: the custom properties.
-        let mut declared: Vec<(&str, &str)> = Vec::new();
+        let mut declared: HashMap<&str, &VarText> = HashMap::new();
+        let mut names: Vec<&Rc<str>> = Vec::new();
         let custom = |i: usize| match &decls[i].1.decl {
-            Decl::Custom(name, value) => Some((name.as_str(), value.as_str())),
+            Decl::Custom(name, value) => Some((name, value)),
             _ => None,
         };
         let revert = |i: usize| {
@@ -1672,36 +1723,60 @@ impl<'a> Cx<'a> {
                 None
             }
         };
-        for (i, d) in decls.iter().enumerate() {
-            if let Decl::Custom(name, _) = &d.1.decl {
-                declared.retain(|(n, _)| n != name);
-                // `revert` and `revert-layer` roll back to a declaration before; without one, the value inherits.
-                let from = if revert(i).is_some() { roll_back(i, |i| Some(decls[i].0), revert, |j| custom(j).is_some_and(|c| c.0 == name)) } else { Some(i) };
-                if let Some((_, value)) = from.and_then(custom) {
-                    declared.push((name, value));
+        let mut rolls_back: Vec<usize> = Vec::new();
+        for i in 0..decls.len() {
+            let Some((name, value)) = custom(i) else { continue };
+            if declared.insert(name, value).is_none() {
+                names.push(name);
+            }
+            if revert(i).is_some() {
+                rolls_back.push(i);
+            }
+        }
+        if !rolls_back.is_empty() {
+            // The indices of the declarations of each property: each rollback reads only the ones of its property.
+            let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+            for i in 0..decls.len() {
+                if let Some((name, _)) = custom(i) {
+                    places.entry(name).or_default().push(i);
                 }
             }
+            for list in places.values() {
+                let Some((last, &i)) = list.iter().enumerate().next_back().filter(|(_, &i)| revert(i).is_some()) else { continue };
+                // `revert` and `revert-layer` roll back to a declaration before; without one, the value inherits.
+                let from = roll_back(last, |k| Some(decls[list[k]].0), |k| revert(list[k]), |_| true);
+                let Some((name, _)) = custom(i) else { continue };
+                match from.and_then(|k| custom(list[k])) {
+                    Some((_, value)) => declared.insert(name, value),
+                    None => declared.remove(&**name),
+                };
+            }
+            names.retain(|name| declared.contains_key(&***name));
         }
         self.rules.registry.reset_own(&mut style.custom);
         let mut cycle = Cycle::default();
         if !declared.is_empty() || !effects.is_empty() {
             let others = style.custom.clone();
             let mut customs = Customs {
-                declared: declared.iter().copied().collect(),
+                declared,
                 others: &others,
                 parent: &parent.custom,
                 registry: &self.rules.registry,
                 ctx: self.ctx,
                 held: HashSet::new(),
                 effects,
+                made: Cell::new(0),
             };
-            let values = |customs: &Customs| -> Rc<HashMap<String, String>> {
+            let values = |customs: &Customs| -> Rc<CustomMap> {
                 let mut map = (*others).clone();
-                for name in declared.iter().map(|d| d.0).chain(effects.iter().map(|e| &*e.0)) {
-                    match customs.value(name) {
-                        Some(v) => map.insert(name.to_string(), v),
-                        None => map.remove(name),
-                    };
+                let mut values = customs.values();
+                for name in names.iter().copied().chain(effects.iter().map(|e| &e.0)) {
+                    match values.remove(&**name) {
+                        Some(Some(v)) => _ = map.insert(name.clone(), v),
+                        Some(None) => _ = map.remove(&**name),
+                        // The name is in the declarations and in the effects.
+                        None => {}
+                    }
                 }
                 Rc::new(map)
             };
@@ -1751,7 +1826,7 @@ impl<'a> Cx<'a> {
         decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
-        values: &dyn Fn(&Customs) -> Rc<HashMap<String, String>>,
+        values: &dyn Fn(&Customs) -> Rc<CustomMap>,
     ) -> bool {
         let schemes: Vec<(Key, Found<Declaration>)> = decls
             .iter()
@@ -1783,14 +1858,10 @@ impl<'a> Cx<'a> {
         decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
-        values: &dyn Fn(&Customs) -> Rc<HashMap<String, String>>,
+        values: &dyn Fn(&Customs) -> Rc<CustomMap>,
     ) -> Cycle {
         // The registered properties with a text that has a unit of the font, also through `var()`.
-        let with_units = |customs: &Customs<'d>, relative: &dyn Fn(&str) -> bool| -> HashSet<&'d str> {
-            let wanted = customs.declared.iter().filter(|(name, text)| customs.registry.has_syntax(name) && customs.reaches(text, &|_, text| relative(text)));
-            wanted.map(|(name, _)| *name).collect()
-        };
-        let all = with_units(customs, &|text| registered::is_font_relative(text, is_root));
+        let all = customs.with_units(registered::FONT | if is_root { registered::ROOT_FONT } else { 0 });
         if all.is_empty() {
             return Cycle::default();
         }
@@ -1802,7 +1873,7 @@ impl<'a> Cx<'a> {
                 Decl::Custom(..) => false,
             });
             match last.map(|(_, d)| &d.decl) {
-                Some(Decl::WithVar(_, text, _)) => list.iter().copied().filter(|q| customs.reaches(text, &|n, _| n == *q)).collect(),
+                Some(Decl::WithVar(_, text, _)) => customs.read_by(text).intersection(list).copied().collect(),
                 _ => HashSet::new(),
             }
         };
@@ -1832,7 +1903,7 @@ impl<'a> Cx<'a> {
         if is_root {
             customs.ctx.rem = size;
         }
-        customs.held = with_units(customs, &registered::is_line_relative);
+        customs.held = customs.with_units(registered::LINE);
         let lines = reads(customs, Prop::LineHeight, "line-height", &customs.held);
         cycle.line = !lines.is_empty();
         customs.held.extend(&stuck);
@@ -1865,7 +1936,7 @@ impl<'a> Cx<'a> {
                         "line-height" => cycle.line,
                         _ => false,
                     };
-                    let ok = !stuck && substitute(text, &|n| style.custom.get(n).cloned())
+                    let ok = !stuck && substitute_for_parser(text, &style.custom)
                         .is_some_and(|t| parse_property_text(name, &t, &mut out).is_ok());
                     if ok {
                         if let Some(base) = base {
@@ -2061,24 +2132,22 @@ impl KeyframeSource for Cx<'_> {
     }
 
     fn keyframe_custom(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> Vec<(Rc<str>, CustomValue)> {
-        let declared: HashMap<&str, &str> = decls
-            .iter()
-            .filter_map(|d| match &d.decl {
-                Decl::Custom(name, value) => Some((name.as_str(), value.as_str())),
-                _ => None,
-            })
-            .collect();
-        let mut names: Vec<&str> = declared.keys().copied().collect();
-        names.sort_unstable();
+        let declared = decls.iter().filter_map(|d| match &d.decl {
+            Decl::Custom(name, value) => Some((&**name, value)),
+            _ => None,
+        });
         let mut ctx = self.ctx;
         (ctx.em, ctx.lh) = (base.font_size, line_height(base));
         ctx.dark = base.inherited.dark;
-        let customs = Customs { declared, others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[] };
-        names.into_iter().map(|name| (Rc::from(name), self.custom_value(name, customs.value(name)))).collect()
+        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0) };
+        let mut values: Vec<(&str, Option<Rc<str>>)> = customs.values().into_iter().collect();
+        values.sort_unstable_by_key(|(name, _)| *name);
+        values.into_iter().map(|(name, text)| (Rc::from(name), self.custom_value(name, text))).collect()
     }
 
-    fn custom_value(&self, name: &str, text: Option<String>) -> CustomValue {
-        let value = text.as_ref().and_then(|text| self.rules.registry.get(name)?.def.syntax.value(text, &self.ctx));
+    fn custom_value(&self, name: &str, text: Option<Rc<str>>) -> CustomValue {
+        // An animation holds the value, so the size of the text has the limit of the text that a pass makes.
+        let value = text.as_ref().filter(|t| t.len() <= crate::layout::meter::text_room()).and_then(|text| self.rules.registry.get(name)?.def.syntax.value(text, &self.ctx));
         CustomValue { text, value }
     }
 
@@ -2267,68 +2336,6 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
             d => d,
         };
     }
-}
-
-/// Replaces each `var(--name, fallback)` in the text. Returns `None` if a name has no value and no fallback.
-pub fn substitute(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    substitute_depth(text, lookup, 0)
-}
-
-fn substitute_depth(
-    text: &str,
-    lookup: &dyn Fn(&str) -> Option<String>,
-    depth: u32,
-) -> Option<String> {
-    if depth > 32 || crate::guard::stack_low() {
-        return None;
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest = &text[i..];
-        let is_var = rest.len() >= 4 && rest.as_bytes()[..4].eq_ignore_ascii_case(b"var(");
-        let is_env = rest.len() >= 4 && rest.as_bytes()[..4].eq_ignore_ascii_case(b"env(");
-        let boundary = i == 0
-            || !(bytes[i - 1].is_ascii_alphanumeric()
-                || bytes[i - 1] == b'-'
-                || bytes[i - 1] == b'_');
-        if (is_var || is_env) && boundary {
-            // Find the matching parenthesis.
-            let mut level = 0;
-            let mut end = None;
-            let mut comma = None;
-            for (k, c) in rest.char_indices().skip(3) {
-                match c {
-                    '(' => level += 1,
-                    ')' => {
-                        level -= 1;
-                        if level == 0 {
-                            end = Some(k);
-                            break;
-                        }
-                    }
-                    ',' if level == 1 && comma.is_none() => comma = Some(k),
-                    _ => {}
-                }
-            }
-            let end = end?;
-            let name = rest[4..comma.unwrap_or(end)].trim_ascii();
-            let fallback = comma.map(|c| &rest[c + 1..end]);
-            let value = if is_var { lookup(name) } else { None };
-            match (value, fallback) {
-                (Some(v), _) => out.push_str(&v),
-                (None, Some(f)) => out.push_str(&substitute_depth(f, lookup, depth + 1)?),
-                (None, None) => return None,
-            }
-            i += end + 1;
-        } else {
-            let c = rest.chars().next()?;
-            out.push(c);
-            i += c.len_utf8();
-        }
-    }
-    Some(out)
 }
 
 /// The declarations that come from the presentational attributes of HTML.

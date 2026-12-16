@@ -462,6 +462,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     name. The bytes are one time in the heap, in a buffer that no script gets (`dom::ControlFile`), and in the Blob
     budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list. `S.setFiles` of `js/dom.js` changes
     the files of a control. `Page::file_requests` decides which control gets an answer (attack tests: `tests/file_review.rs`).
+  - The button of a file control is a box with the style of `::file-selector-button` (`Pseudo::FileButton`,
+    `Builder::file_control` in `layout/tree.rs`; tests: `tests/file_button.rs`).
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
   - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
@@ -529,6 +531,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   shorthand must be in `properties::SHORTHANDS` and in `serialize::shorthand_text`. A new longhand must have a text in
   `computed_text` or in `serialize::Computed`. A layout mode that gives space to `auto` margins writes the used
   margins into `BoxFrag::margin`, and it places a relative box with `LayoutCx::relative`, which writes `BoxFrag::inset`.
+- `var()` has limits (`crates/gloria/src/css/vars.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "The limits
+  of `var()`"; tests: `crates/gloria/tests/css_var_limits.rs`). A sheet parses the references of a text one time
+  (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. New code that
+  puts the values of `var()` into a text calls `vars::substitute_for_parser`, and new code that keeps such a text out
+  of a style owns a `Charge` (`Animator::charge_texts`) or adds its bytes to the meter.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
   its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree
@@ -623,7 +630,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/css_scope.rs`). A selector in an `@scope` rule is parsed with `select::parse_scoped_selectors`
   and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
   `Cx::add_matches`, which examines the scope. `selector()` in a condition of `@supports` reads `select::has_effect`:
-  a new pseudo-class or pseudo-element that parses and has no effect must be false there. CSS nesting is not done.
+  a new pseudo-class or pseudo-element that parses and has no effect must be false there.
+- CSS nesting is done (`css/nest.rs`; `docs/browser-design.md`, section 5, "Nested rules"; tests:
+  `crates/gloria/tests/css_nesting.rs`). A nested rule is a rule of the sheet in which each `&` is the list of its parent.
+  A large parent list is `PseudoClass::Nested`, whose answers the matcher keeps: new code that reads the lists of a
+  selector (`Component::Is`) reads this pseudo-class too. The specificity of a rule is `StyleRule::weights`, if it has
+  one, not `Selector::specificity`.
 - Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
   (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
   properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the
@@ -684,6 +696,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
   its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
   and `crates/gloria-ref/pages/filters.html`.
+- The rule objects of the CSSOM are done (`css/rule_text.rs`, `js/globals.js`; `docs/browser-design.md`, section 5, "The
+  rule objects", has the rules and the limits; tests: `crates/gloria/tests/rule_objects.rs`). The state of a rule object
+  is the text of its rule. A new kind of rule needs a case in the `AtRuleParser` of `rule_text.rs` and a class in
+  `ruleClasses`; a member of it reads its parts with `asRule` and `rulePart`, and it changes them with `setRulePart`
+  or `spliceRules`. The parser of the sheets (`css/sheet.rs`) and `rule_text.rs` must accept the same rules. A new
+  pseudo-class of `select::PseudoClass` gets its text from its name in Rust (`select::kebab`).
 - The sheet objects: `sheet` of a `style` element and of a `link` element, and `document.styleSheets` with both
   (`docs/browser-design.md`, section 5, "The sheet objects"; tests: `crates/gloria/tests/link_sheets.rs`). Rust decides
   if a document reads the rules of a file (`page::SheetFile`): a file of another origin needs a CORS check. A new
