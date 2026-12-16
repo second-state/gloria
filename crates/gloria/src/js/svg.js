@@ -51,7 +51,7 @@
       attach = {
         is: (o, C) => #read in o && o.#kind === C,
         read: (o) => o.#read(),
-        write: (o, text) => { o.#write(text); if (o.#list !== null) changed(o.#list); },
+        write: (o, text) => { o.#write(text); if (o.#list !== null) changed(o.#list, o); },
         list: (o) => o.#list,
         set: (o, list) => { o.#list = list; },
       };
@@ -103,7 +103,7 @@
     return UNITS[type];
   };
   constants(SVGLength, ['UNKNOWN', 'NUMBER', 'PERCENTAGE', 'EMS', 'EXS', 'PX', 'CM', 'MM', 'IN', 'PT', 'PC'].map((n) => 'SVG_LENGTHTYPE_' + n));
-  const DEGREES = { '': 1, deg: 1, rad: 180 / Math.PI, grad: 0.9, turn: 360 };
+  const DEGREES = { __proto__: null, '': 1, deg: 1, rad: 180 / Math.PI, grad: 0.9, turn: 360 };
   const ANGLES = ['', '', 'deg', 'rad', 'grad'];
   const SVGAngle = define('SVGAngle', class extends Value {
     #parts() { const m = measure(attach.read(this)); return m !== null && m[2].toLowerCase() in DEGREES ? [Number(m[1]), m[2].toLowerCase()] : [0, '']; }
@@ -172,7 +172,7 @@
       isPoint = (o) => o !== null && typeof o === 'object' && #own in o;
       for (const key of ['x', 'y']) {
         const { get, set } = Object.getOwnPropertyDescriptor(win.DOMPoint.prototype, key);
-        Object.defineProperty(this.prototype, key, { get, set(v) { set.call(this, v); if (points.has(this)) changed(points.get(this)); }, enumerable: true, configurable: true });
+        Object.defineProperty(this.prototype, key, { get, set(v) { set.call(this, v); if (points.has(this)) changed(points.get(this), this); }, enumerable: true, configurable: true });
       }
     }
   }
@@ -210,17 +210,26 @@
     #attr;
     #kind;
     #text = null;
+    // The version of the tree at the last look at the attribute. A read of a long attribute in a loop would copy it.
+    #version = -1;
     #items = [];
+    // The texts of the items, if an item changed.
+    #texts = null;
     #shown = 0;
     constructor(key, el, attr, kind) { illegal(key); this.#el = el; this.#attr = attr; this.#kind = kind; }
     static {
       itemsOf = (o) => { o.#sync(); return o.#items; };
-      changed = (o) => {
-        o.#text = o.#items.map((item) => o.#kind.text(item)).join(' ');
+      changed = (o, item) => {
+        if (o.#texts === null) o.#texts = o.#items.map((item) => o.#kind.text(item));
+        else if (item !== undefined) o.#texts[o.#items.indexOf(item)] = o.#kind.text(item);
+        o.#text = o.#texts.join(' ');
         $.setAttr(o.#el, o.#attr, o.#text);
       };
     }
     #sync() {
+      const version = $.svgVersion();
+      if (version === this.#version) return;
+      this.#version = version;
       const text = $.attr(this.#el, this.#attr) ?? '';
       if (text === this.#text) return;
       this.#text = text;
@@ -232,10 +241,12 @@
     #empty() {
       for (const item of this.#items) this.#kind.own(item, null);
       this.#items = [];
+      this.#texts = null;
     }
-    #index() {
+    // Writes the index properties from `first`.
+    #index(first = 0) {
       const n = this.#items.length;
-      for (let i = 0; i < n; i++) Object.defineProperty(this, i, { value: this.#items[i], writable: true, enumerable: true, configurable: true });
+      for (let i = first; i < n; i++) Object.defineProperty(this, i, { value: this.#items[i], writable: true, enumerable: true, configurable: true });
       for (let i = n; i < this.#shown; i++) delete this[i];
       this.#shown = n;
     }
@@ -252,7 +263,8 @@
       if (kind.owner(item) !== null) item = kind.take(item, true);
       for (const old of this.#items.splice(index, count, item)) kind.own(old, null);
       kind.own(item, this);
-      this.#index();
+      if (this.#texts !== null) this.#texts.splice(index, count, kind.text(item));
+      this.#index(index);
       changed(this);
       return item;
     }
@@ -267,7 +279,8 @@
       index = this.#at(index);
       const [item] = this.#items.splice(index, 1);
       this.#kind.own(item, null);
-      this.#index();
+      if (this.#texts !== null) this.#texts.splice(index, 1);
+      this.#index(index);
       changed(this);
       return item;
     }
@@ -290,10 +303,17 @@
     return define(name, class extends List { constructor(key, el, attr) { super(key, el, attr, kind); } });
   };
   const words = (text) => text.split(/[\t\n\f\r ,]+/).filter((w) => w !== '');
+  // The numbers of arguments that each function of a transform can have. A function with another number is an error: the
+  // list is empty.
+  const ARGUMENTS = [[], [6], [1, 2], [1, 2], [1, 3], [1], [1]];
   const functions = (text) => {
     const out = [];
     const pattern = /[\t\n\f\r ,]*([a-zA-Z]+)[\t\n\f\r ]*\(([^()]*)\)/y;
-    for (let m; (m = pattern.exec(text)) !== null && TRANSFORMS.indexOf(m[1]) > 0;) out.push(`${m[1]}(${numbers(m[2]).join(' ')})`);
+    for (let m; (m = pattern.exec(text)) !== null && TRANSFORMS.indexOf(m[1]) > 0;) {
+      const v = numbers(m[2]);
+      if (!ARGUMENTS[TRANSFORMS.indexOf(m[1])].includes(v.length)) return [];
+      out.push(`${m[1]}(${v.join(' ')})`);
+    }
     return out;
   };
   const SVGNumberList = listOf('SVGNumberList', SVGNumber, words);
@@ -479,7 +499,7 @@
     set currentScale(v) { $.attr(this, 'id'); float(v); },
     get currentTranslate() { $.attr(this, 'id'); return new win.DOMPointReadOnly(); },
     createSVGNumber() { return free(SVGNumber, '0'); },
-    createSVGLength() { $.attr(this, 'id'); return free(SVGLength, '0', this, X); },
+    createSVGLength() { $.svgHref(this); return free(SVGLength, '0', this, X); },
     createSVGAngle() { return free(SVGAngle, '0'); },
     createSVGPoint() { return new Point(); },
     createSVGMatrix() { return S.matrixFrom([1, 0, 0, 1, 0, 0]); },

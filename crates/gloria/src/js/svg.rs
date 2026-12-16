@@ -18,6 +18,16 @@ use std::rc::Rc;
 /// The largest number of lines of a path that the page keeps for a script (20 bytes for each one).
 const MAX_KEPT: usize = 200_000;
 
+/// The SVG element that a binding gives as the first argument. Another node is a TypeError: the members of the SVG
+/// interfaces check their `this` with it.
+fn svg_el(vm: &mut Vm, v: Value) -> JsResult<NodeId> {
+    let el = this_el(vm, v)?;
+    if vm.element(el).is_none_or(|e| e.name.ns != html5ever::ns!(svg)) {
+        return vm.type_err("Illegal invocation");
+    }
+    Ok(el)
+}
+
 fn float(vm: &mut Vm, v: Value) -> JsResult<f32> {
     Ok(vm.to_number(v)? as f32)
 }
@@ -51,7 +61,7 @@ fn with_geometry<T>(vm: &mut Vm, el: NodeId, whole: bool, f: impl FnOnce(&mut Ge
 /// `$.svgBox(el)`: the bounding box of the fill (`getBBox`): x, y, width, and height. An element that the page does
 /// not show has zeros.
 fn bbox(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let shown = |vm: &Vm| vm.style(el).is_some_and(|s| s.display != Display::None);
     let found = with_geometry(vm, el, true, |g, root| root.content.and_then(|_| g.bbox()))?.flatten().filter(|_| shown(vm));
     Ok(numbers(vm, &found.unwrap_or_default()))
@@ -59,7 +69,7 @@ fn bbox(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 /// `$.svgMatrix(el, screen)`: the matrix of `getCTM`, or the one of `getScreenCTM`.
 fn ctm(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     if arg(args, 1) != Value::TRUE {
         let m = with_geometry(vm, el, false, |g, _| g.ctm())?.unwrap_or(Tf::IDENTITY);
         return Ok(matrix(vm, m));
@@ -84,7 +94,7 @@ fn to_screen(vm: &mut Vm, root: NodeId, content: Rect, zoom: f32) -> JsResult<Tf
 
 /// `$.svgLength(el, axis, text)`: a length of an attribute in user units. `null`: the text is not a length.
 fn length(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let axis = vm.to_number(arg(args, 1))? as usize;
     let text = string(vm, arg(args, 2))?;
     // An absolute length needs no layout.
@@ -115,14 +125,14 @@ fn measured(vm: &mut Vm, el: NodeId) -> JsResult<Option<Rc<Measured>>> {
 
 /// `$.svgTotal(el)`: the length of the lines of a shape element.
 fn total(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let length = measured(vm, el)?.map_or(0.0, |m| m.length);
     Ok(Value::num(length as f64))
 }
 
 /// `$.svgPoint(el, length)`: the point at a distance along the lines of a shape element. `null`: it has no line.
 fn point(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let at = float(vm, arg(args, 1))?;
     let found = measured(vm, el)?.and_then(|m| m.at(at));
     Ok(found.map_or(Value::NULL, |(x, y, _)| numbers(vm, &[x, y])))
@@ -130,7 +140,7 @@ fn point(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 /// `$.svgInside(el, x, y, stroke)`: `isPointInFill` and `isPointInStroke`.
 fn inside(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let at = (float(vm, arg(args, 1))?, float(vm, arg(args, 2))?);
     let stroke = arg(args, 3) == Value::TRUE;
     Ok(Value::bool(with_geometry(vm, el, false, |g, _| g.inside(at, stroke))?.unwrap_or(false)))
@@ -139,7 +149,7 @@ fn inside(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// `$.svgText(el)`: the characters of a text element. Each one has eleven numbers: the count of its UTF-16 code units,
 /// its advance, its start and its end (x, y), its turn in degrees, and its box (x, y, width, height).
 fn text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let cells = with_geometry(vm, el, true, |g, _| g.text())?.unwrap_or_default();
     let list: Vec<f32> = cells
         .iter()
@@ -153,7 +163,7 @@ fn text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 /// `$.svgViewport(el)`: the nearest `svg` or `symbol` element around an element, or `null`.
 fn viewport(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     super::node::count_ancestors(vm, el)?;
     Ok(nv(viewport_around(vm, el)))
 }
@@ -162,14 +172,14 @@ const XLINK: &str = "http://www.w3.org/1999/xlink";
 
 /// `$.svgHref(el)`: the value of `href`, or the one of `xlink:href`, or `null`.
 fn href(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let text = href_text(vm, el).map(str::to_string);
     Ok(opt_str(vm, text.as_deref()))
 }
 
 /// `$.setSvgHref(el, text)`: changes the attribute that `$.svgHref` reads.
 fn set_href(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let text = string(vm, arg(args, 1))?;
     let old = vm.attr(el, "href").is_none() && href_text(vm, el).is_some();
     let name = if old {
@@ -199,7 +209,7 @@ pub(super) fn drawn_rect(vm: &mut Vm, el: NodeId) -> JsResult<Option<(NodeId, Re
 /// time in seconds, 1 moves the clock to `value`, 2 stops it, 3 starts it, 4 tells if it is stopped, and 5 and 6 begin
 /// and end the animation of `el` after `value` seconds.
 fn clock(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let el = this_el(vm, arg(args, 0))?;
+    let el = svg_el(vm, arg(args, 0))?;
     let op = vm.to_number(arg(args, 1))? as u32;
     let value = Some(vm.to_number(arg(args, 2))?).filter(|v| v.is_finite()).unwrap_or(0.0);
     super::node::count_ancestors(vm, el)?;
@@ -224,6 +234,12 @@ fn clock(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(value)
 }
 
+/// `$.svgVersion()`: the version of the nodes and of their attributes. A list of the DOM of SVG reads its attribute
+/// again only when the version changed.
+fn version(vm: &mut Vm, _this: Value, _: &[Value]) -> R {
+    Ok(Value::num(vm.tree_version() as f64))
+}
+
 pub fn install_internal(vm: &mut Vm, internal: ObjId) {
     const INTERNAL: &[(&str, u32, NativeFn)] = &[
         ("svgBox", 1, bbox),
@@ -236,6 +252,7 @@ pub fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("svgViewport", 1, viewport),
         ("svgClock", 3, clock),
         ("svgHref", 1, href),
+        ("svgVersion", 0, version),
         ("setSvgHref", 2, set_href),
     ];
     for (name, length, func) in INTERNAL {

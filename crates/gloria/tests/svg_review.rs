@@ -232,3 +232,267 @@ fn an_element_after_a_deep_one_shows() {
     let h = load(&format!("<svg width=100 height=10>{}{}<rect width=100 height=10 /></svg>", "<g>".repeat(600), "</g>".repeat(600)), "");
     assert_eq!(widths(&h), [100]);
 }
+
+// Random input.
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % n
+    }
+
+    fn of<'a>(&mut self, list: &[&'a str]) -> &'a str {
+        list[self.next(list.len())]
+    }
+
+    /// A usual number most of the time, so that most elements show.
+    fn number(&mut self) -> &'static str {
+        if self.next(5) > 0 {
+            return self.of(&["1", "2.5", "10", "20", "50", "80", "0.5", "30%"]);
+        }
+        self.of(&["0", "-0", "1", "-1", "2.5", "10", "50", "100", "1e-9", "1e-38", "1e9", "-1e9", "3e38", "-3e38", "1e999", "0.5", "50%", "200%", "-5%", "1e30%", "2em", "1e30em", "3ex", "NaN", "auto", "", "255", "256", "4294967296", "0.0001"])
+    }
+
+    fn numbers(&mut self) -> String {
+        let n = 1 + self.next(8);
+        (0..n).map(|_| self.number()).collect::<Vec<_>>().join(self.of(&[" ", ",", ";"]))
+    }
+
+    fn path(&mut self) -> String {
+        let n = 1 + self.next(8);
+        format!("M{} {}", self.next(99), self.next(99)) + &(0..n).map(|_| format!("{}{}", self.of(&["M", "l", "L", "h", "V", "c", "S", "q", "T", "a", "A", "z", "Z"]), (0..self.next(8)).map(|_| format!("{} ", self.number())).collect::<String>())).collect::<String>()
+    }
+
+    fn transform(&mut self) -> String {
+        let n = self.next(4);
+        (0..n).map(|_| format!("{}({})", self.of(&["matrix", "translate", "scale", "rotate", "skewX", "skewY"]), self.numbers())).collect()
+    }
+
+    fn attribute(&mut self) -> String {
+        let name = self.of(&[
+            "x", "y", "transform", "fill", "stroke", "stroke-width", "opacity", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "x2", "y1", "y2", "fx", "fy", "fr", "dx", "dy", "rotate", "textLength", "startOffset", "viewBox", "d", "points", "transform", "patternTransform", "gradientTransform", "stroke-width",
+            "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "stroke-linejoin", "stroke-linecap", "fill", "stroke", "opacity", "fill-opacity", "offset", "clip-path", "mask", "filter", "marker-mid", "marker-start", "markerWidth", "markerHeight",
+            "refX", "refY", "orient", "href", "stdDeviation", "radius", "scale", "baseFrequency", "numOctaves", "seed", "stitchTiles", "order", "kernelMatrix", "divisor", "bias", "targetX", "targetY", "edgeMode", "surfaceScale", "specularExponent", "diffuseConstant", "azimuth", "elevation", "z", "limitingConeAngle",
+            "tableValues", "type", "values", "in", "in2", "result", "operator", "k1", "k2", "k3", "k4", "mode", "patternUnits", "patternContentUnits", "gradientUnits", "maskUnits", "primitiveUnits", "filterUnits", "clipPathUnits", "spreadMethod", "font-size", "letter-spacing", "text-anchor", "writing-mode", "lengthAdjust",
+            "begin", "dur", "end", "repeatCount", "from", "to", "by", "keyTimes", "keySplines", "keyPoints", "calcMode", "attributeName", "additive", "accumulate", "path", "display", "overflow", "preserveAspectRatio", "xlink:href", "vector-effect", "paint-order", "baseline-shift", "min", "max", "repeatDur", "fill", "style",
+        ]);
+        self.attribute_of(name)
+    }
+
+    fn attribute_of(&mut self, name: &str) -> String {
+        let value = match name {
+            "fill" | "stroke" if self.next(2) == 0 => "red".to_string(),
+            "fill" | "stroke" | "clip-path" | "mask" | "filter" | "marker-mid" | "marker-start" => format!("url(#{})", self.next(12)),
+            "href" | "xlink:href" => format!("#{}", self.next(12)),
+            "d" | "path" => self.path(),
+            "transform" | "patternTransform" | "gradientTransform" => self.transform(),
+            "attributeName" => self.of(&["x", "width", "d", "points", "transform", "fill", "opacity", "viewBox", "stdDeviation", "href", "style", "stroke-dasharray", "r"]).to_string(),
+            "type" => self.of(&["translate", "rotate", "scale", "matrix", "saturate", "hueRotate", "fractalNoise", "turbulence", "table", "discrete", "gamma", "linear"]).to_string(),
+            "in" | "in2" | "result" => self.of(&["SourceGraphic", "SourceAlpha", "a", "b"]).to_string(),
+            "operator" | "mode" => self.of(&["over", "in", "arithmetic", "dilate", "erode", "multiply", "color", "xor"]).to_string(),
+            "stitchTiles" | "edgeMode" | "orient" | "spreadMethod" | "calcMode" | "additive" | "accumulate" | "lengthAdjust" | "stroke-linejoin" | "stroke-linecap" | "writing-mode" | "overflow" | "preserveAspectRatio" | "vector-effect" => {
+                self.of(&["stitch", "wrap", "none", "duplicate", "auto", "auto-start-reverse", "reflect", "repeat", "paced", "spline", "discrete", "sum", "spacingAndGlyphs", "round", "square", "miter", "vertical-rl", "visible", "xMaxYMin slice", "non-scaling-stroke"]).to_string()
+            }
+            "patternUnits" | "patternContentUnits" | "gradientUnits" | "maskUnits" | "primitiveUnits" | "filterUnits" | "clipPathUnits" => self.of(&["userSpaceOnUse", "objectBoundingBox"]).to_string(),
+            "begin" | "end" => format!("{}.{}{}", self.next(12), self.of(&["begin", "end", "click", "repeat(1)"]), self.of(&["", "+1s", "-1e30s", "+1e30s"])) + self.of(&["", ";0", ";1s", ";-3e38s"]),
+            "dur" | "min" | "max" | "repeatDur" => format!("{}{}", self.number(), self.of(&["s", "ms", "h", ""])),
+            "repeatCount" => self.of(&["indefinite", "1e30", "0.1", "3", "-1"]).to_string(),
+            "values" | "keyTimes" | "keySplines" | "keyPoints" | "from" | "to" | "by" | "points" | "viewBox" | "stroke-dasharray" | "tableValues" | "kernelMatrix" | "dx" | "dy" | "rotate" | "stdDeviation" | "radius" | "baseFrequency" | "order" => self.numbers(),
+            _ => self.number().to_string(),
+        };
+        format!(" {name}='{value}'")
+    }
+
+    fn element(&mut self, depth: usize, out: &mut String) {
+        let name = self.of(&[
+            "g", "svg", "rect", "circle", "ellipse", "line", "path", "polyline", "polygon", "use", "switch", "text", "tspan", "textPath", "pattern", "linearGradient", "radialGradient", "stop", "clipPath", "mask", "marker", "symbol", "filter", "image", "a", "defs", "animate", "set", "animateMotion", "mpath", "animateTransform",
+            "feGaussianBlur", "feTurbulence", "feMorphology", "feConvolveMatrix", "feDisplacementMap", "feImage", "feTile", "feOffset", "feDropShadow", "feDiffuseLighting", "feSpecularLighting", "feSpotLight", "fePointLight", "feDistantLight", "feColorMatrix", "feComponentTransfer", "feFuncR", "feComposite", "feBlend", "feMerge", "feMergeNode", "feFlood",
+        ]);
+        // A shape at each second place.
+        let name = if self.next(2) == 0 { self.of(&["g", "rect", "circle", "path", "polygon", "text", "line"]) } else { name };
+        *out += &format!("<{name} id='{}'", self.next(12));
+        let mut names = vec!["id".to_string()];
+        // What the element needs to show.
+        let needs: &[&str] = match name {
+            "rect" | "svg" | "image" | "use" | "pattern" | "mask" | "filter" => &["width", "height"],
+            "circle" => &["r", "cx"],
+            "ellipse" => &["rx", "ry"],
+            "line" => &["x2", "y2", "stroke"],
+            "path" => &["d", "stroke"],
+            "polygon" | "polyline" => &["points"],
+            "marker" => &["markerWidth", "markerHeight"],
+            "animate" | "set" | "animateTransform" => &["attributeName", "to", "dur"],
+            "animateMotion" => &["path", "dur"],
+            "feGaussianBlur" | "feDropShadow" => &["stdDeviation"],
+            "feMorphology" => &["radius"],
+            "feConvolveMatrix" => &["order", "kernelMatrix"],
+            "feTurbulence" => &["baseFrequency"],
+            _ => &[],
+        };
+        for need in needs {
+            let a = self.attribute_of(need);
+            names.push(need.to_string());
+            *out += &a;
+        }
+        for _ in 0..self.next(8) {
+            let a = self.attribute();
+            let key = a[1..a.find('=').unwrap()].to_string();
+            if !names.contains(&key) {
+                names.push(key);
+                *out += &a;
+            }
+        }
+        *out += ">";
+        if matches!(name, "text" | "tspan" | "textPath" | "a") {
+            *out += self.of(&["abc", " a  b ", "\u{5E9}\u{5DC}", "e\u{301}x", ""]);
+        }
+        if depth > 0 {
+            for _ in 0..self.next(5) {
+                self.element(depth - 1, out);
+            }
+        }
+        *out += &format!("</{name}>");
+    }
+}
+
+/// Random drawings do not stop the process: as a file, as an element, with their animations, and with the geometry that a
+/// script asks for.
+#[test]
+fn random_drawings_do_not_stop_the_process() {
+    let rounds = std::env::var("GLORIA_SVG_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(if std::env::var_os("GLORIA_GC_STRESS").is_some() { 3 } else { 60 });
+    let first = std::env::var("GLORIA_SVG_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut shown = 0;
+    for seed in first..first + rounds {
+        let mut random = Random(seed * 7919 + 1);
+        let mut content = String::new();
+        while content.len() < 4000 {
+            random.element(4, &mut content);
+        }
+        let start = Instant::now();
+        let root = format!("width='{}' height='{}' {}", 40 + random.next(100), 40 + random.next(100), if random.next(2) == 0 { format!("viewBox='{} {} {} {}'", random.number(), random.number(), random.number(), random.number()) } else { String::new() });
+        let text = format!("<svg {NS} {root}>{content}</svg>");
+        let mut h = load(&format!("<img src=a.svg><svg id=s {root}>{content}</svg><p style='filter:url(#1);clip-path:url(#2);mask:url(#3)'>x</p>"), &text);
+        if std::env::var_os("GLORIA_SVG_SHOW").is_some() {
+            println!("{seed} {:?} {text}", images(&h).iter().map(|i| (i.width, i.height, i.rgba.iter().filter(|v| **v > 0).count())).collect::<Vec<_>>());
+        }
+        shown += u64::from(images(&h).iter().any(|i| i.rgba.iter().any(|v| *v > 0)));
+        for ms in [16.0, 500.0, 5000.0, 1e7] {
+            h.clock.advance(ms);
+            h.settle();
+        }
+        let code = "const run = (f) => { try { f() } catch (e) {} }; for (const e of document.querySelectorAll('#s *')) { for (const name of ['getBBox', 'getCTM', 'getScreenCTM', 'getTotalLength', 'getNumberOfChars', 'getComputedTextLength', 'getStartTime', 'beginElement', 'endElement', 'getBoundingClientRect']) run(() => e[name]()); run(() => e.getPointAtLength(1e30)); run(() => e.isPointInStroke({ x: 1e38, y: -1e38 })); run(() => e.getExtentOfChar(0)); run(() => e.getSubStringLength(0, 9)); }
+            for (let x = 0; x < 100; x += 20) document.elementFromPoint(x, x + 60)";
+        if let Err(e) = h.page.eval(code) {
+            println!("{seed}: {e}");
+        }
+        h.settle();
+        if start.elapsed() > Duration::from_secs(1) {
+            println!("{seed}: {:?}", start.elapsed());
+        }
+    }
+    assert!(shown > rounds / 5, "{shown}");
+}
+
+// The DOM of SVG.
+
+/// Each member of a list of SVG reads an attribute. A loop over a long attribute costs steps, so it has an end.
+#[test]
+fn a_loop_over_a_long_attribute_has_an_end() {
+    within(60, || {
+        let points = "1 2 ".repeat(50_000);
+        let path = " ".repeat(2_000_000);
+        for code in [
+            "p.points.numberOfItems", "p.points.getItem(1).x = 5", "p.points.appendItem(s.createSVGPoint())", "p.points.removeItem(0)", "p.setAttribute('x', k); p.points.length", "d.getAttribute('d')", "d.setAttribute('d', d.getAttribute('d'))", "d.getAttributeNS(null, 'd')",
+            "d.setAttribute('x', k); d.getTotalLength()", "t.textLength.baseVal.value", "t.x.baseVal.getItem(1).value = 3",
+        ] {
+            let body = format!("<svg id=s width=100 height=100><polyline id=p points='{points}' /><path id=d d='M0 0{path}L1 1' /><text id=t x='{points}'>abc</text></svg>");
+            let mut h = load(&body, "");
+            let start = Instant::now();
+            let out = h.page.eval(&format!("const [s, p, d, t] = ['s', 'p', 'd', 't'].map((id) => document.getElementById(id)); for (let k = 0;; k++) {{ {code} }}"));
+            assert!(out.is_err(), "{code}");
+            println!("{:?} {code} {out:?}", start.elapsed());
+        }
+    });
+}
+
+/// A chart adds its points and moves them one after the other.
+#[test]
+fn a_list_with_many_points_is_usable() {
+    let mut h = load("<svg id=s width=100 height=100><polyline id=p /></svg>", "");
+    let code = "const s = document.getElementById('s'), list = document.getElementById('p').points;
+        for (let i = 0; i < 3000; i++) { const p = s.createSVGPoint(); p.x = i; p.y = 1; list.appendItem(p); }
+        for (let i = 0; i < 3000; i++) list.getItem(i).y = 2;
+        for (let i = 0; i < 1000; i++) list.removeItem(0);
+        list.insertItemBefore(list.getItem(5), 1); list.replaceItem(list.getItem(0), 2);
+        const text = document.getElementById('p').getAttribute('points').split(' ');
+        return [list.length, text.length, text.slice(0, 8).join(' '), list[2000].x, list[2001], list[1] === list.getItem(1), text.slice(-2).join(' ')]";
+    assert_eq!(eval(&mut h, code), "2001,4002,1000 2 1005 2 1000 2 1002 2,2999,,true,2999 2");
+}
+
+/// A wrong `this`, a proxy, and a prototype of a script.
+#[test]
+fn the_members_check_their_object() {
+    let mut h = load("<svg id=s width=100 height=100 viewBox='1 2 3 4'><rect id=r width=10 height=10 transform='translate() scale(2)' /><marker id=m orient='5constructor' /><polyline id=p points='1 2' /></svg>", "");
+    let code = "const $ = (id) => document.getElementById(id), s = $('s'), r = $('r'), p = $('p');
+        const error = (f) => { try { return 'value ' + f(); } catch (e) { return e.name; } };
+        const getter = (o, name) => { for (; o; o = Object.getPrototypeOf(o)) { const d = Object.getOwnPropertyDescriptor(o, name); if (d) return d.get; } };
+        const wrong = [];
+        for (const [o, names] of [[s.viewBox.baseVal, ['x', 'width', 'right', 'bottom']], [r.width, ['baseVal']], [r.width.baseVal, ['value', 'unitType']], [p.points, ['length']], [r, ['width', 'transform', 'className']], [s.preserveAspectRatio.baseVal, ['align']], [$('m').orientAngle.baseVal, ['value']]])
+            for (const name of names) for (const bad of [{}, null, 1, Object.create(o), new Proxy(o, {}), Object.getPrototypeOf(o), document]) { const got = error(() => getter(o, name).call(bad)); if (got !== 'TypeError') wrong.push(name + ' ' + got); }
+        for (const [o, name, args] of [[r, 'getBBox', []], [r, 'getCTM', []], [r, 'getTotalLength', []], [s, 'getCurrentTime', []], [s, 'setCurrentTime', [1]], [s, 'createSVGLength', []], [p.points, 'getItem', [0]], [p.points, 'clear', []], [p.points, 'appendItem', [s.createSVGPoint()]], [r.width.baseVal, 'convertToSpecifiedUnits', [5]]])
+            for (const bad of [{}, null, 1, Object.create(o), new Proxy(o, {}), document.createTextNode('x'), document.body]) { const got = error(() => o[name].call(bad, ...args)); if (got !== 'TypeError') wrong.push(name + ' ' + got); }
+        const angle = $('m').orientAngle.baseVal;
+        return [wrong.join('; '), angle.value, angle.unitType, r.transform.baseVal.length, error(() => p.points.appendItem({ get x() { p.remove(); p.setAttribute('points', '7 8 9 10'); return 3; } }).x), p.getAttribute('points')].join('|')";
+    assert_eq!(eval(&mut h, code), "|0|1|0|value 3|7 8 9 10 3 0");
+}
+
+/// The objects of an element stay usable when the element goes to another document or out of the tree.
+#[test]
+fn the_objects_follow_their_element() {
+    let mut h = load("<svg id=s width=100 height=100><rect id=r x=5 width='50%' height=10 transform='scale(2)' /><text id=t x='1 2'>ab</text></svg><iframe srcdoc='<p>x'></iframe>", "");
+    let code = "const $ = (id) => document.getElementById(id), s = $('s'), r = $('r'), t = $('t');
+        const list = r.transform.baseVal, first = list.getItem(0), width = r.width.baseVal, x = t.x.baseVal.getItem(1);
+        const state = () => [width.value, r.getBBox().width, r.getCTM().a, t.getNumberOfChars(), r.getTotalLength() > 0, s.getCurrentTime() >= 0].join(' ');
+        const out = [state()];
+        s.remove(); out.push(state());
+        s.style.display = 'none'; document.body.append(s); out.push(state());
+        frames[0].document.body.append(s); s.style.display = ''; out.push(r.ownerDocument === frames[0].document, state());
+        r.remove(); out.push(state()); first.setScale(3, 3); x.value = 9; out.push(r.getAttribute('transform'), t.getAttribute('x'));
+        return out.join('|')";
+    let out = eval(&mut h, code);
+    println!("{out}");
+    let parts: Vec<&str> = out.split('|').collect();
+    assert_eq!((parts[0], parts[3]), ("50 50 2 2 true true", "true"), "{out}");
+    assert_eq!(parts[6..], ["scale(3 3)", "1 9"], "{out}");
+}
+
+// The borders between documents.
+
+/// An animation changes the drawing and not the document: the link, its target, and its scheme stay.
+#[test]
+fn an_animation_does_not_change_a_link() {
+    let mut h = load("<svg width=200 height=200><a id=a href='#ok'><rect width=100 height=100 /><set attributeName=href to='javascript:window.ran = 1' /><set attributeName=xlink:href to='javascript:window.ran = 1' /><animate attributeName=href values='javascript:window.ran = 1' dur=1s fill=freeze /></a></svg>", "");
+    wait(&mut h, 1200.0);
+    h.click(50.0, 50.0);
+    h.settle();
+    assert_eq!(eval(&mut h, "return [window.ran, location.hash]"), ",#ok");
+}
+
+/// An SVG file loads nothing, in each place where a URL can be.
+#[test]
+fn a_file_starts_no_request_and_runs_no_script() {
+    let u = "http://b.test/x";
+    let content = format!(
+        "<?xml-stylesheet href='{u}'?><style>@import url({u}); rect {{ fill: url({u}#a); filter: url({u}#a); mask: url({u}); background: url({u}) }} @font-face {{ font-family: F; src: url({u}) }} text {{ font-family: F }}</style>
+         <script>window.ran = 1</script><script href='{u}'/><image href='{u}' width='9' height='9'/><image xlink:href='/y' width='9' height='9'/><use href='{u}#a'/><filter id='f'><feImage href='{u}'/></filter><rect width='9' height='9' filter='url(#f)' onload='window.ran = 1'/>
+         <text>x</text><foreignObject width='99' height='99'><img xmlns='http://www.w3.org/1999/xhtml' src='{u}'/><iframe xmlns='http://www.w3.org/1999/xhtml' src='{u}'/></foreignObject><a href='{u}'><rect width='9' height='9'/></a><image href='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cimage href=%22{u}%22/%3E%3C/svg%3E'/><set attributeName='href' to='{u}'/>"
+    );
+    let file = format!("<svg {NS} width='200' height='200' onload='window.ran = 1'>{content}</svg>");
+    let mut h = load("<img src=a.svg><div style='width:9px;height:9px;background:url(a.svg);mask:url(a.svg)'></div><input type=image src=a.svg><svg width=99 height=99><image href=a.svg width=99 height=99 /></svg>", &file);
+    wait(&mut h, 200.0);
+    let urls: Vec<String> = h.net.take_requests().into_iter().map(|r| r.url).collect();
+    assert_eq!(urls, [format!("{ORIGIN}/page"), format!("{ORIGIN}/a.svg")]);
+    assert_eq!(eval(&mut h, "return window.ran"), "undefined");
+}

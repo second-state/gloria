@@ -285,6 +285,8 @@ pub(crate) fn set_attribute(vm: &mut Vm, el: NodeId, name: &str, value: &str) ->
 pub(crate) fn set_attribute_ns(vm: &mut Vm, el: NodeId, name: QualName, value: &str) -> JsResult<()> {
     let (ns, local) = (name.ns.clone(), name.local.clone());
     let old = vm.element(el).and_then(|e| e.attr_ns(&ns, &local)).map(str::to_string);
+    count_text(vm, old.as_deref())?;
+    count_text(vm, Some(value))?;
     // A new `type` of an `input` can set its `value` attribute (`forms::type_changed`).
     let old_value = (ns.is_empty() && &*local == "type").then(|| vm.attr(el, "value").map(str::to_string));
     vm.set_attr_ns(el, name, value);
@@ -1078,11 +1080,20 @@ fn namespace_uri(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     Ok(if ns.is_empty() { Value::NULL } else { vm.str(&ns) })
 }
 
+/// Counts the copies of the value of an attribute as steps: a script can read or write a long value in a loop.
+fn count_text(vm: &mut Vm, text: Option<&str>) -> JsResult<()> {
+    match text {
+        Some(t) if t.len() >= 64 => vm.tick(t.len() as u64 / 32),
+        _ => Ok(()),
+    }
+}
+
 fn get_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     let name = html_name(vm, el, &name);
     let value = vm.element(el).expect("an element").find_qualified(&name).map(|a| a.value.clone());
+    count_text(vm, value.as_deref())?;
     Ok(opt_str(vm, value.as_deref()))
 }
 
@@ -1124,6 +1135,7 @@ fn get_attribute_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let ns = collections::namespace_arg(vm, arg(args, 0))?;
     let local = string(vm, arg(args, 1))?;
     let value = vm.element(el).expect("an element").attr_ns(&ns, &local).map(str::to_string);
+    count_text(vm, value.as_deref())?;
     Ok(opt_str(vm, value.as_deref()))
 }
 
@@ -1711,6 +1723,7 @@ fn internal_attr(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let name = string(vm, arg(args, 1))?;
     let value = vm.attr(el, &name).map(str::to_string);
+    count_text(vm, value.as_deref())?;
     Ok(opt_str(vm, value.as_deref()))
 }
 
