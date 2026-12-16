@@ -621,6 +621,8 @@ pub(crate) struct Containers {
     readers: HashSet<NodeId>,
     /// `sizes` has the sizes of the last layout.
     current: bool,
+    /// A style reads the metrics of a font (`ex`, `cap`): a font that arrives changes the styles.
+    pub(crate) reads_fonts: Cell<bool>,
 }
 
 impl Containers {
@@ -628,6 +630,7 @@ impl Containers {
     /// passes give the containers the same sizes.
     pub(crate) fn begin_full(&mut self) {
         self.readers.clear();
+        self.reads_fonts.set(false);
     }
 
     /// True if no style reads a size that is not the size of the last layout.

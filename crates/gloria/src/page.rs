@@ -896,6 +896,7 @@ frame_core! {
     registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
     containers: crate::css::container::Containers = Default::default(),
+    style_fonts: Rc<Vec<crate::font::LoadedFace>> = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
     timers: std::collections::BTreeMap<u32, Timer> = Default::default(),
@@ -935,6 +936,10 @@ frame_core! {
     reselect: bool = false,
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
+    highlights: Option<(crate::highlight::Shown, crate::budget::Charge)> = None,
+    highlight_edits: u64 = 0,
+    hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>) = Default::default(),
+    style_work: u64 = 0,
 }
 
 /// The largest number of `@import` steps from a sheet of the document.
@@ -945,6 +950,13 @@ const MAX_ACTIONS: usize = 100;
 
 /// The default number of interpreter steps for one task (one script, one callback of a timer, one event).
 pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
+/// The steps for the fragment of a box, or for the widths of its content, in a layout that a script asks for.
+const STEPS_PER_BOX: u64 = 16;
+/// The steps for the new style of an element.
+const STEPS_PER_STYLE: u64 = 32;
+/// The steps for the text of a text control that a script measures.
+const TEXT_BYTES_PER_STEP: u64 = 8;
+const STEPS_PER_LINE: u64 = 4;
 
 /// The default heap limit of the documents of a page, in bytes (`Page::set_heap_limit`).
 pub const DEFAULT_HEAP_LIMIT: usize = 512 << 20;
@@ -1289,6 +1301,8 @@ pub(crate) struct Core {
     scope_rules: Scopes,
     /// The sizes of the containers of the container queries, and the elements that read them.
     pub(crate) containers: crate::css::container::Containers,
+    /// The fonts of the document at the last pass of the cascade for the full document.
+    style_fonts: Rc<Vec<crate::font::LoadedFace>>,
     quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
@@ -1351,6 +1365,10 @@ pub(crate) struct Core {
     highlights: Option<(crate::highlight::Shown, crate::budget::Charge)>,
     /// The number of changes of the ranges that the last update saw.
     pub(crate) highlight_edits: u64,
+    /// The styles that scripts read of elements without a style slot (`style_of`), for a version of the tree and of the
+    /// styles, and the steps for them that no task counted.
+    hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>),
+    pub(crate) style_work: u64,
     /// True while `Page::update` runs: a layout pass that the page refused can run again. A native function
     /// that reads the layout in the same task does not start the pass again.
     pub(crate) layout_retry: bool,
@@ -2458,9 +2476,10 @@ impl Core {
             multiline: kind == crate::input::TextInputKind::Multiline,
             preedit: None,
         };
-        let steps = source.value.len() as u64 / crate::js::BYTES_PER_STEP;
+        let bytes = source.value.len() as u64;
         let layout = TextLayout::new(self.hosts.text.get_mut().as_mut(), own.as_ref().unwrap_or(&style), &source, content.width, content.height);
         let range = control_range(&layout, &style, &content, &b.padding);
+        let steps = bytes / TEXT_BYTES_PER_STEP + layout.lines.len() as u64 * STEPS_PER_LINE;
         self.text_ranges.insert(n, range);
         let to = range.clamp(dom.scroll_offset(n));
         self.scroll_node(dom, n, to);
@@ -2505,7 +2524,22 @@ impl Core {
     /// A script can move the effect of an animation of CSS to another element. A pass that changes such an
     /// animation for the element that names it does not give the element with the effect a new style: that
     /// element gets its style in one more pass.
+    ///
+    /// The work counts as steps of the task: a script can change a style and read the layout in a loop.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
+        let boxes = crate::work::boxes();
+        // A font that arrives changes the lengths in `ex` and `cap`. A font of a `data:` URL arrives in the pass.
+        for _ in 0..3 {
+            self.update_passes(dom);
+            if !self.containers.reads_fonts.get() || Rc::ptr_eq(&self.style_fonts, self.fonts.loaded()) || self.layout_refused {
+                break;
+            }
+            self.style_dirty = true;
+        }
+        dom.steps = dom.steps.saturating_add(crate::work::boxes().wrapping_sub(boxes) * STEPS_PER_BOX);
+    }
+
+    fn update_passes(&mut self, dom: &mut Dom) {
         self.update_pass(dom);
         self.animator.end_update();
         for _ in 0..2 {
@@ -2580,12 +2614,14 @@ impl Core {
             self.drop_layout();
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
-            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator), &mut self.containers);
+            self.style_fonts = self.fonts.loaded().clone();
+            rules.style_document(dom, &self.scope_rules, Some(&self.hosts.text), Some(&mut self.animator), &mut self.containers);
             crate::policy::report_styles(dom, self);
             if self.styles_refused(dom, foreign) {
                 return;
             }
             styled = dom.composed_descendants(dom.document());
+            dom.steps = dom.steps.saturating_add(styled.len() as u64 * STEPS_PER_STYLE);
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.script_clock(), self.time_origin);
@@ -2650,7 +2686,7 @@ impl Core {
                 scroll: self.scroll,
                 scroll_of: &|n| dom_now.scroll_offset(n),
                 states: &self.anchors,
-                sources: if crate::css::math::has_anchor_functions() { dom.document_data().top.sources() } else { Vec::new() },
+                sources: if crate::css::math::has_anchor_functions() { crate::layout::anchor::Sources::new(dom.document_data().top.sources()) } else { Default::default() },
             };
             let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction, &anchors));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
@@ -2699,12 +2735,13 @@ impl Core {
     fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
         self.style_version += 1;
         crate::layout::meter::begin(self.style_room(dom, foreign));
-        let changed = rules.restyle(dom, &self.scope_rules, roots, Some(&mut self.animator), &mut self.containers);
+        let changed = rules.restyle(dom, &self.scope_rules, Some(&self.hosts.text), roots, Some(&mut self.animator), &mut self.containers);
         crate::policy::report_styles(dom, self);
         if self.styles_refused(dom, foreign) {
             return false;
         }
         styled.extend(changed.iter().map(|c| c.node));
+        dom.steps = dom.steps.saturating_add(changed.len() as u64 * STEPS_PER_STYLE);
         // Layout runs only if a new style can give a different box tree or a different fragment tree.
         let mut room = crate::layout::TRANSFORM_WALK;
         let pairs: Option<Vec<Vec<_>>> = changed
@@ -2878,13 +2915,32 @@ impl Core {
             return Some(style.clone());
         }
         let rules = self.rules.clone()?;
-        rules.pseudo_style(dom, &self.scope_rules, &mut self.containers, node, pseudo).map(Rc::new)
+        let parent = self.style_of(dom, node)?;
+        Some(Rc::new(rules.pseudo_style(dom, &self.scope_rules, Some(&self.hosts.text), &mut self.containers, node, parent, pseudo)))
+    }
+
+    /// The style of an element for a script. An element in an element with `display: none` has no style slot: the page
+    /// makes its style now, and keeps it until something changes.
+    pub(crate) fn style_of(&mut self, dom: &Dom, node: NodeId) -> Option<Rc<crate::style::ComputedStyle>> {
+        /// A script can read the styles of many elements, and the meter of the layout does not count these styles.
+        const MAX_KEPT: usize = 1000;
+        if let Some(style) = dom.style(node) {
+            return Some(style.clone());
+        }
+        let rules = self.rules.clone().filter(|_| dom.is_connected(node))?;
+        let version = (dom.tree_version(), self.style_version);
+        if self.hidden_styles.0 != version || self.hidden_styles.1.len() > MAX_KEPT {
+            self.hidden_styles = (version, HashMap::new());
+        }
+        let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), node, &mut self.hidden_styles.1);
+        self.style_work += walk as u64 * STEPS_PER_STYLE;
+        style
     }
 
     /// The style of `::highlight(name)` for a script. Without a rule, it has the inherited values of the element.
     pub(crate) fn highlight_style(&mut self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::style::ComputedStyle>> {
         let rules = self.rules.clone()?;
-        let own = rules.highlight(dom, &self.scope_rules, &mut self.containers, node, name, &mut crate::highlight::Known { work: usize::MAX, ..Default::default() });
+        let own = rules.highlight(dom, &self.scope_rules, Some(&self.hosts.text), &mut self.containers, node, name, &mut crate::highlight::Known { work: usize::MAX, ..Default::default() });
         own.map(|h| h.style.clone()).or_else(|| self.pseudo_style(dom, node, None))
     }
 
@@ -2907,7 +2963,7 @@ impl Core {
         let shown = crate::highlight::show(dom, &map, self.hosts.text.get_mut().as_mut(), all, &mut |at, element, work| {
             let known = known.entry(at).or_default();
             known.work = *work;
-            let style = rules.highlight(dom, scopes, containers, element, &all.list[at].name, known);
+            let style = rules.highlight(dom, scopes, None, containers, element, &all.list[at].name, known);
             *work = known.work;
             style
         });
@@ -2916,12 +2972,17 @@ impl Core {
     }
 
     /// The highlights at a point of the viewport (`highlight::at_point`). `roots` has the trees whose text counts.
-    pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> Vec<(usize, Vec<usize>)> {
+    pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> (Vec<(usize, Vec<usize>)>, u64) {
         self.update_sticky(dom);
-        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        if dom.document_data().highlights.list.is_empty() {
+            return Default::default();
+        }
+        let Some(root) = self.current_fragment(dom) else { return Default::default() };
         let map = crate::editing::geom::Map::build(dom, root, self.scroll);
-        let in_roots = |n: NodeId| roots.contains(&dom.root_of(n));
-        crate::highlight::at_point(dom, &map, self.hosts.text.get_mut().as_mut(), &dom.document_data().highlights, (x, y), &in_roots)
+        let known = RefCell::new(std::collections::HashMap::new());
+        let in_roots = |n: NodeId| *known.borrow_mut().entry(n).or_insert_with(|| roots.contains(&dom.root_of(n)));
+        let (found, work) = crate::highlight::at_point(dom, &map, self.hosts.text.get_mut().as_mut(), &dom.document_data().highlights, (x, y), &in_roots);
+        (found, (work + map.size() * 4) as u64)
     }
 
     /// The fragments of the elements and of the text nodes, for the current layout.
@@ -3418,6 +3479,7 @@ impl Page {
             registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
             containers: Default::default(),
+            style_fonts: Default::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
@@ -3450,6 +3512,8 @@ impl Page {
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
             highlights: None,
             highlight_edits: 0,
+            hidden_styles: Default::default(),
+            style_work: 0,
             layout_retry: false,
             layout_ends: Vec::new(),
             blob_collect_over: (crate::budget::DEFAULT_BLOB_BYTES / 2, crate::budget::DEFAULT_BLOB_BYTES / 4),

@@ -99,7 +99,7 @@ impl<'a> LayoutCx<'a> {
     /// `stretch`.
     fn flow_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
-        let w = match (&b.kind, style.width) {
+        let w = match (&b.kind, &style.width) {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
             (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
             (BoxKind::Orthogonal, _) if !super::parallel(b) => return self.auto_or_specified_width(b, cb, available, dims),
@@ -152,13 +152,13 @@ impl<'a> LayoutCx<'a> {
         if dims.border.vertical() != 0.0 || dims.padding.vertical() != 0.0 {
             return false;
         }
-        let zero = |v: Size| match v {
+        let zero = |v: &Size| match v {
             Size::Auto => true,
             Size::Lp(lp) => lp.px == 0.0 && lp.percent == 0.0,
             _ => false,
         };
         // A box with `aspect-ratio` has a height from its width.
-        if !zero(s.height) || !zero(s.min_height) || s.aspect_ratio.ratio.is_some() || self.contained(b).1.is_some_and(|h| h > 0.0) {
+        if !zero(&s.height) || !zero(&s.min_height) || s.aspect_ratio.ratio.is_some() || self.contained(b).1.is_some_and(|h| h > 0.0) {
             return false;
         }
         if Self::clears_own_float(b) {
@@ -229,6 +229,25 @@ impl<'a> LayoutCx<'a> {
     /// `origin` is the position of the content box in the coordinates of the float context.
     #[allow(clippy::too_many_arguments)]
     pub fn layout_contents(
+        &mut self,
+        b: &'a LayoutBox,
+        content_w: f32,
+        cb_height: Option<f32>,
+        floats: &mut FloatCtx,
+        origin: Point,
+        collapse_top: bool,
+        collapse_bottom: bool,
+    ) -> Flow {
+        let mut flow = self.layout_flow(b, content_w, cb_height, floats, origin, collapse_top, collapse_bottom);
+        // The marker of a list item is on a line of its own if the item has no line and no other baseline.
+        if let Some(LayoutBox { kind: BoxKind::Marker(_), style, .. }) = b.children.first().filter(|_| flow.first_baseline.is_none()) {
+            flow.height = flow.height.max(self.line_height(style)).max(self.line_height(&b.style));
+        }
+        flow
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_flow(
         &mut self,
         b: &'a LayoutBox,
         content_w: f32,
@@ -340,8 +359,10 @@ impl<'a> LayoutCx<'a> {
             pending = placed.bottom_margin;
             flow.fragments.push(frag);
         }
-        if at_top && collapse_top {
-            // No child has a size: the margins of the children are part of the top margin of the container.
+        let marker = matches!(b.children.first(), Some(LayoutBox { kind: BoxKind::Marker(_), .. }));
+        if at_top && collapse_top && !(marker && collapse_bottom) {
+            // No child has a size: the margins of the children are part of the top margin of the container. The line of
+            // a marker (`layout_contents`) is between them and the bottom margin.
             pending = Margin::default();
         }
         // The margins of a child with clearance do not collapse with the bottom margin of the container
@@ -370,7 +391,7 @@ impl<'a> LayoutCx<'a> {
         if let (Some(shape), Some(b), crate::writing::Mode::Htb) = (&c.style.shape_outside, frag.as_box(), c.style.space) {
             let border = crate::geom::Rect::new(p.x + dims.margin.left, p.y + dims.margin.top, frag.rect.width, frag.rect.height);
             let boxes = crate::paint::build::shape_boxes(b, border);
-            floats.set_shape(c.style.float, crate::shape::FloatShape::new(shape, c.style.shape_margin.resolve(cb.width), &boxes));
+            floats.set_shape(c.style.float, crate::shape::FloatShape::new(shape, c.style.shape_margin.resolve_positive(cb.width), &boxes));
         }
         let (rx, ry) = self.relative(&mut frag, &c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;

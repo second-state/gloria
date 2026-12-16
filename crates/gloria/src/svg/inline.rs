@@ -234,7 +234,7 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
         if s.display == Display::None {
             spec.hidden = Some(true);
         }
-        let origin = [s.transform_origin[0], s.transform_origin[1]];
+        let origin = [s.transform_origin[0].clone(), s.transform_origin[1].clone()];
         let attribute = el.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == "transform");
         if s.has_transform() || (attribute.is_some() && origin != [LP::ZERO; 2]) {
             // The attribute gives the value of `transform` if no declaration gives one.

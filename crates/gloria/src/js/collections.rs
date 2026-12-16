@@ -93,8 +93,8 @@ pub(crate) enum Owner<'a> {
     /// There is no box.
     None,
     Element(NodeId),
-    /// The pseudo-element with this style in its slot.
-    Pseudo(&'a std::rc::Rc<ComputedStyle>),
+    /// The pseudo-element of an element, with this style in its slot.
+    Pseudo(NodeId, &'a std::rc::Rc<ComputedStyle>),
 }
 
 pub(crate) struct Collection {
@@ -756,13 +756,13 @@ fn color(c: &crate::css::values::CssColor, s: &ComputedStyle) -> String {
     c.used_text(current, &text)
 }
 
-fn size(s: Size) -> String {
+fn size(s: &Size) -> String {
     match s {
         Size::Lp(lp) => crate::css::serialize::lp(lp),
         Size::Auto => "auto".to_string(),
-        Size::FitContentFn(lp) => format!("fit-content({})", size(Size::Lp(lp))),
+        Size::FitContentFn(lp) => format!("fit-content({})", lp_text(lp)),
         Size::Calc(c) => {
-            let mut text = format!("calc-size({}, size", size(c.keyword()));
+            let mut text = format!("calc-size({}, size", size(&c.keyword()));
             if c.scale != 1.0 {
                 text.push_str(&format!(" * {}", c.scale));
             }
@@ -808,8 +808,8 @@ fn number_text(v: f32) -> String {
     (((v as f64) * 10000.0).round() / 10000.0 + 0.0).to_string()
 }
 
-fn lp_text(l: crate::css::values::LP) -> String {
-    size(Size::Lp(l))
+fn lp_text(l: &crate::css::values::LP) -> String {
+    crate::css::serialize::lp(l)
 }
 
 /// The values of a property of the border image for the four sides, in the shortest form.
@@ -825,7 +825,7 @@ fn border_edges(edges: &[crate::style::BorderImageEdge; 4]) -> String {
     let text = |e: &E| match e {
         E::Auto => "auto".to_string(),
         E::Number(n) => number_text(*n),
-        E::Lp(l) => lp_text(*l),
+        E::Lp(l) => lp_text(l),
     };
     edges[..count].iter().map(text).collect::<Vec<_>>().join(" ")
 }
@@ -880,16 +880,16 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
     let parts: Vec<String> = list
         .iter()
         .map(|op| match op {
-            T::Translate(x, y) => format!("translate({}, {})", lp_text(*x), lp_text(*y)),
+            T::Translate(x, y) => format!("translate({}, {})", lp_text(x), lp_text(y)),
             T::Scale(x, y) => format!("scale({}, {})", number_text(*x), number_text(*y)),
             T::Rotate(a) => format!("rotate({}deg)", number_text(*a)),
             T::Skew(x, y) => format!("skew({}deg, {}deg)", number_text(*x), number_text(*y)),
             T::Matrix(m) => matrix(m),
-            T::Translate3(x, y, z) => format!("translate3d({}, {}, {})", lp_text(*x), lp_text(*y), lp_text(*z)),
+            T::Translate3(x, y, z) => format!("translate3d({}, {}, {})", lp_text(x), lp_text(y), lp_text(z)),
             T::Scale3(s) => format!("scale3d({})", s.map(number_text).join(", ")),
             T::Rotate3(axis, a) => format!("rotate3d({}, {}deg)", axis.map(number_text).join(", "), number_text(*a)),
             T::Matrix3(m) => matrix3(m.map(f64::from)),
-            T::Perspective(d) => format!("perspective({})", d.map_or("none".to_string(), lp_text)),
+            T::Perspective(d) => format!("perspective({})", d.as_ref().map_or("none".to_string(), lp_text)),
         })
         .collect();
     parts.join(" ")
@@ -911,9 +911,9 @@ fn single_transform_text(list: &[crate::style::TransformOp<crate::css::values::L
     let zero = crate::css::values::LP::ZERO;
     match list.first() {
         None => "none".to_string(),
-        Some(T::Translate(x, y)) if *y == zero => lp_text(*x),
-        Some(T::Translate(x, y)) => format!("{} {}", lp_text(*x), lp_text(*y)),
-        Some(T::Translate3(x, y, z)) => format!("{} {} {}", lp_text(*x), lp_text(*y), lp_text(*z)),
+        Some(T::Translate(x, y)) if *y == zero => lp_text(x),
+        Some(T::Translate(x, y)) => format!("{} {}", lp_text(x), lp_text(y)),
+        Some(T::Translate3(x, y, z)) => format!("{} {} {}", lp_text(x), lp_text(y), lp_text(z)),
         Some(T::Scale(x, y)) if x == y => number_text(*x),
         Some(T::Scale(x, y)) => format!("{} {}", number_text(*x), number_text(*y)),
         Some(T::Scale3(s)) => s.map(number_text).join(" "),
@@ -977,14 +977,14 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
     };
     let zoom = match of {
         Owner::Element(el) => vm.style(el).map_or(1.0, |s| s.used_zoom()),
-        Owner::Pseudo(style) => style.used_zoom(),
+        Owner::Pseudo(_, style) => style.used_zoom(),
         Owner::None => 1.0,
     };
     let mut own = Vec::new();
     let boxes = match dom::state(vm).page.as_deref().filter(|_| USED.contains(&name)).and_then(|core| core.boxes(vm)) {
         Some(boxes) => match of {
             Owner::Element(el) => boxes.of(el),
-            Owner::Pseudo(style) => {
+            Owner::Pseudo(_, style) => {
                 own.extend(boxes.of_pseudo(std::rc::Rc::as_ptr(style)));
                 &own[..]
             }
@@ -1001,7 +1001,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         &plain[..]
     };
     let size_of = |el: NodeId| vm.layout_rect(el).map(|r| (r.width / zoom, r.height / zoom));
-    let pair = |r: [crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(r[0]) } else { format!("{} {}", lp_text(r[0]), lp_text(r[1])) };
+    let pair = |r: &[crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(&r[0]) } else { format!("{} {}", lp_text(&r[0]), lp_text(&r[1])) };
     Some(match name {
         "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
         "display" if s.legacy_box => if s.display == crate::style::Display::Flex { "-webkit-box" } else { "-webkit-inline-box" }.to_string(),
@@ -1089,14 +1089,14 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "flex-shrink" => s.flex_shrink.to_string(),
         "order" => s.order.to_string(),
         "column-count" => s.column_count.map_or("auto".to_string(), |n| n.to_string()),
-        "column-width" => size(s.column_width),
+        "column-width" => size(&s.column_width),
         "column-gap" if s.column_gap.is_normal() => "normal".to_string(),
-        "column-gap" => size(Size::Lp(s.column_gap)),
+        "column-gap" => lp_text(&s.column_gap),
         "column-rule-width" => px(border(s.column_rule_style, s.column_rule_width)),
         "column-rule-color" => color(&s.column_rule_color, s),
         "letter-spacing" => px(s.letter_spacing),
         "word-spacing" => px(s.word_spacing),
-        "width" | "height" if boxes.first().is_none_or(|b| b.inline) => size(if name == "width" { s.width } else { s.height }),
+        "width" | "height" if boxes.first().is_none_or(|b| b.inline) => size(if name == "width" { &s.width } else { &s.height }),
         // A block that breaks between columns has more than one box: they share its height.
         "width" | "height" => {
             let border_box = s.box_sizing == crate::style::BoxSizing::BorderBox;
@@ -1118,30 +1118,34 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "padding-top" | "padding-right" | "padding-bottom" | "padding-left" if !boxes.is_empty() && !s.display.is_table_row_or_group() => {
             px(boxes.iter().map(|b| side(b.padding, &name["padding-".len()..])).fold(0.0, f32::max))
         }
-        "min-width" => size(s.min_width),
-        "min-height" => size(s.min_height),
-        "max-width" => size(s.max_width).replace("auto", "none"),
-        "max-height" => size(s.max_height).replace("auto", "none"),
-        "top" => size(s.top),
-        "right" => size(s.right),
-        "bottom" => size(s.bottom),
-        "left" => size(s.left),
-        "margin-top" => size(s.margin_top),
-        "margin-right" => size(s.margin_right),
-        "margin-bottom" => size(s.margin_bottom),
-        "margin-left" => size(s.margin_left),
-        "padding-top" => size(Size::Lp(s.padding_top)),
-        "padding-right" => size(Size::Lp(s.padding_right)),
-        "padding-bottom" => size(Size::Lp(s.padding_bottom)),
-        "padding-left" => size(Size::Lp(s.padding_left)),
+        // Only for an item of a flex container or of a grid, `auto` can have an effect. The text for another element is
+        // `0px` (CSS Sizing 3, section 5.2).
+        "min-width" | "min-height" => match if name == "min-width" { &s.min_width } else { &s.min_height } {
+            Size::Auto if !is_item(vm, &of, s) => "0px".to_string(),
+            min => size(min),
+        },
+        "max-width" => size(&s.max_width).replace("auto", "none"),
+        "max-height" => size(&s.max_height).replace("auto", "none"),
+        "top" => size(&s.top),
+        "right" => size(&s.right),
+        "bottom" => size(&s.bottom),
+        "left" => size(&s.left),
+        "margin-top" => size(&s.margin_top),
+        "margin-right" => size(&s.margin_right),
+        "margin-bottom" => size(&s.margin_bottom),
+        "margin-left" => size(&s.margin_left),
+        "padding-top" => lp_text(&s.padding_top),
+        "padding-right" => lp_text(&s.padding_right),
+        "padding-bottom" => lp_text(&s.padding_bottom),
+        "padding-left" => lp_text(&s.padding_left),
         "border-top-width" => px(border(s.border_top_style, s.border_top_width)),
         "border-right-width" => px(border(s.border_right_style, s.border_right_width)),
         "border-bottom-width" => px(border(s.border_bottom_style, s.border_bottom_width)),
         "border-left-width" => px(border(s.border_left_style, s.border_left_width)),
-        "border-top-left-radius" => pair(s.border_top_left_radius),
-        "border-top-right-radius" => pair(s.border_top_right_radius),
-        "border-bottom-right-radius" => pair(s.border_bottom_right_radius),
-        "border-bottom-left-radius" => pair(s.border_bottom_left_radius),
+        "border-top-left-radius" => pair(&s.border_top_left_radius),
+        "border-top-right-radius" => pair(&s.border_top_right_radius),
+        "border-bottom-right-radius" => pair(&s.border_bottom_right_radius),
+        "border-bottom-left-radius" => pair(&s.border_bottom_left_radius),
         "outline-width" => px(border(s.outline_style, s.outline_width)),
         "outline-color" => color(&s.outline_color, s),
         "outline-offset" => px(s.outline_offset),
@@ -1166,19 +1170,19 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "text-underline-position" => return kw(&s.text_underline_position).map(|v| v.replace('-', " ")),
         "text-decoration-color" => color(&s.text_decoration_color, s),
         "row-gap" if s.row_gap.is_normal() => "normal".to_string(),
-        "row-gap" => lp_text(s.row_gap),
-        "flex-basis" => size(s.flex_basis),
+        "row-gap" => lp_text(&s.row_gap),
+        "flex-basis" => size(&s.flex_basis),
         "box-shadow" => shadows_text(&s.box_shadow, true, s),
         "text-shadow" => shadows_text(&s.text_shadow, false, s),
         "transform" => transform_text(&s.transform, el.and_then(size_of)),
         // The resolved value of an origin is the used value, if the element has a box (CSSOM, section 9).
         "transform-origin" | "perspective-origin" => {
-            let origin = if name == "transform-origin" { [s.transform_origin[0], s.transform_origin[1]] } else { s.perspective_origin };
+            let origin = if name == "transform-origin" { [&s.transform_origin[0], &s.transform_origin[1]] } else { [&s.perspective_origin[0], &s.perspective_origin[1]] };
             let [x, y] = match el.and_then(size_of) {
                 Some((w, h)) => [px(origin[0].resolve(w)), px(origin[1].resolve(h))],
                 None => origin.map(lp_text),
             };
-            match s.transform_origin[2] {
+            match &s.transform_origin[2] {
                 z if name == "transform-origin" && z.px != 0.0 => format!("{x} {y} {}", lp_text(z)),
                 _ => format!("{x} {y}"),
             }
@@ -1202,10 +1206,10 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
             let [block, inline] = s.scroll_snap_align;
             if block == inline { return kw(&block) } else { format!("{} {}", kw(&block)?, kw(&inline)?) }
         }
-        "scroll-padding-top" => size(s.scroll_padding_top),
-        "scroll-padding-right" => size(s.scroll_padding_right),
-        "scroll-padding-bottom" => size(s.scroll_padding_bottom),
-        "scroll-padding-left" => size(s.scroll_padding_left),
+        "scroll-padding-top" => size(&s.scroll_padding_top),
+        "scroll-padding-right" => size(&s.scroll_padding_right),
+        "scroll-padding-bottom" => size(&s.scroll_padding_bottom),
+        "scroll-padding-left" => size(&s.scroll_padding_left),
         "scroll-margin-top" => px(s.scroll_margin_top),
         "scroll-margin-right" => px(s.scroll_margin_right),
         "scroll-margin-bottom" => px(s.scroll_margin_bottom),
@@ -1228,14 +1232,32 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
             }
         }
         "clip" => s.clip.map_or("auto".to_string(), |edges| {
-            let edge = |e: Option<f32>| e.map_or("auto".to_string(), |v| lp_text(crate::css::values::LP::px(v)));
+            let edge = |e: Option<f32>| e.map_or("auto".to_string(), |v| lp_text(&crate::css::values::LP::px(v)));
             format!("rect({})", edges.map(edge).join(", "))
         }),
-        "object-position" => format!("{} {}", lp_text(s.object_position[0]), lp_text(s.object_position[1])),
+        "object-position" => format!("{} {}", lp_text(&s.object_position[0]), lp_text(&s.object_position[1])),
         "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
         _ if name.starts_with("--") => s.custom.get(name)?.to_string(),
         _ => return other_text(vm, s, CssProp::from_name(name)?),
     })
+}
+
+/// True if the owner of a style is an item of a flex container or of a grid.
+fn is_item(vm: &Vm, of: &Owner, s: &ComputedStyle) -> bool {
+    use crate::style::Display as D;
+    let mut around = match of {
+        Owner::Element(el) if vm.style(*el).is_some() => vm.flat_parent_element(*el),
+        Owner::Pseudo(el, _) => Some(*el),
+        _ => None,
+    };
+    // An element with `display: contents` has no box.
+    let container = loop {
+        match around.and_then(|n| Some((n, vm.style(n)?.display))) {
+            Some((n, D::Contents)) => around = vm.flat_parent_element(n),
+            found => break found.map(|f| f.1),
+        }
+    };
+    matches!(container, Some(D::Flex | D::InlineFlex | D::Grid | D::InlineGrid)) && !matches!(s.display, D::None | D::Contents) && !s.is_out_of_flow()
 }
 
 /// The computed value of a longhand that `crate::css::serialize` writes.
@@ -1270,11 +1292,12 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
     let style = match of {
-        StyleOf::Element => vm.style(el).cloned(),
+        StyleOf::Element => with_core(vm, |vm, core| core.style_of(vm, el)).flatten(),
         StyleOf::Pseudo(pseudo) => with_core(vm, |vm, core| core.pseudo_style(vm, el, pseudo)).flatten(),
         StyleOf::Highlight(ref name) => with_core(vm, |vm, core| core.highlight_style(vm, el, name)).flatten(),
         StyleOf::Nothing => None,
     };
+    with_core(vm, |vm, core| vm.steps = vm.steps.saturating_add(std::mem::take(&mut core.style_work)));
     let Some(mut style) = style else { return String::new() };
     // The used values are the values of the box of the element (`USED`).
     let slot = style.clone();
@@ -1290,7 +1313,7 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
             style = std::rc::Rc::new(own);
         }
     }
-    let owner = if of == StyleOf::Element { Owner::Element(el) } else { Owner::Pseudo(&slot) };
+    let owner = if of == StyleOf::Element { Owner::Element(el) } else { Owner::Pseudo(el, &slot) };
     if style.used_zoom() != 1.0 {
         style = std::rc::Rc::new(style.without_zoom());
     }

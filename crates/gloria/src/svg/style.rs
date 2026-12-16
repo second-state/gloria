@@ -584,7 +584,7 @@ impl Spec {
                         if name == "transform" {
                             own.list = Some(style.transform.clone());
                         } else {
-                            own.origin = Some([style.transform_origin[0], style.transform_origin[1]]);
+                            own.origin = Some([style.transform_origin[0].clone(), style.transform_origin[1].clone()]);
                         }
                     }
                 }

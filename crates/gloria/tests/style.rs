@@ -157,9 +157,9 @@ fn cascade_order() {
     assert_eq!(u.width, Size::Auto);
     assert_eq!(u.height, Size::Auto);
     assert_eq!(u.display, Display::Flex);
-    assert_eq!((u.row_gap, u.column_gap), (LP::px(3.0), LP::px(6.0)));
+    assert_eq!((&u.row_gap, &u.column_gap), (&LP::px(3.0), &LP::px(6.0)));
     assert_eq!(
-        (u.flex_grow, u.flex_shrink, u.flex_basis),
+        (u.flex_grow, u.flex_shrink, u.flex_basis.clone()),
         (2.0, 1.0, Size::Lp(LP::percent(0.0)))
     );
 
@@ -197,7 +197,7 @@ fn selectors_and_pseudo_classes() {
     assert_eq!(style(&dom, "p").z_index, Some(3));
     assert_eq!(style(&dom, "e").display, Display::None);
     assert_eq!(style(&dom, "d").opacity, 0.75);
-    assert_eq!(style(&dom, "q").text_indent.length, LP::px(5.0));
+    assert_eq!(style(&dom, "q").inherited.text.indent.length, LP::px(5.0));
     let before = dom
         .pseudo_style(by_id(&dom, "p"), gloria::dom::Pseudo::Before)
         .expect("p has ::before");
@@ -226,11 +226,11 @@ fn the_rule_index_finds_each_rule() {
         <b id=t title=x>t</b><section><i id=m class=m>m</i><i id=n>n</i></section>";
     let dom = styled(&format!("<!doctype html>{sheet}"), 800.0);
     assert_eq!(style(&dom, "Top").opacity, 0.5);
-    assert_eq!(style(&dom, "Top").text_indent.length, LP::px(3.0));
+    assert_eq!(style(&dom, "Top").inherited.text.indent.length, LP::px(3.0));
     // Without quirks mode, a class matches only with the same case.
     assert_eq!(style(&dom, "Top").z_index, None);
     assert_eq!(style(&dom, "p").font_size, 11.0);
-    assert_eq!(style(&dom, "p").text_indent.length, LP::px(7.0));
+    assert_eq!(style(&dom, "p").inherited.text.indent.length, LP::px(7.0));
     assert_eq!(style(&dom, "g").opacity, 0.25);
     assert_eq!(style(&dom, "t").color, Color::rgb(0, 255, 0));
     assert_eq!(style(&dom, "m").color, Color::rgb(0, 0, 255));
@@ -251,13 +251,13 @@ fn a_source_element_gives_the_size_of_the_image() {
     let page = "<!doctype html><picture><source media='(min-width: 500px)' srcset=wide.png width=84 height=29><img id=i src=small.png width=25 height=25></picture>
         <picture><source srcset=other.png><img id=j src=small.png width=25 height=25></picture>";
     let wide = styled(page, 800.0);
-    assert_eq!((style(&wide, "i").width, style(&wide, "i").height), (Size::Lp(LP::px(84.0)), Size::Lp(LP::px(29.0))));
+    assert_eq!((style(&wide, "i").width.clone(), style(&wide, "i").height.clone()), (Size::Lp(LP::px(84.0)), Size::Lp(LP::px(29.0))));
     assert_eq!(style(&wide, "i").aspect_ratio.ratio, Some(84.0 / 29.0));
     // A source without the attributes leaves the size of the `img`.
     assert_eq!(style(&wide, "j").width, Size::Lp(LP::px(25.0)));
     // The source does not match in a narrow viewport.
     let narrow = styled(page, 400.0);
-    assert_eq!((style(&narrow, "i").width, style(&narrow, "i").height), (Size::Lp(LP::px(25.0)), Size::Lp(LP::px(25.0))));
+    assert_eq!((style(&narrow, "i").width.clone(), style(&narrow, "i").height.clone()), (Size::Lp(LP::px(25.0)), Size::Lp(LP::px(25.0))));
 }
 
 /// `frameborder` takes the border of a frame away if its value is zero or is not an integer.
@@ -607,22 +607,22 @@ fn logical_properties_map_to_the_physical_ones() {
         800.0,
     );
     let a = style(&dom, "a");
-    let px = |lp: LP| lp.px;
-    assert_eq!([a.margin_left, a.margin_right, a.margin_top, a.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
-    assert_eq!([a.padding_left, a.padding_right, a.padding_top, a.padding_bottom].map(px), [5.0, 5.0, 6.0, 7.0]);
-    assert_eq!([a.left, a.right, a.top, a.bottom].map(|m| m.resolve(Some(0.0))), [Some(8.0), Some(9.0), Some(10.0), Some(11.0)]);
+    let px = |lp: &LP| lp.px;
+    assert_eq!([&a.margin_left, &a.margin_right, &a.margin_top, &a.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    assert_eq!([&a.padding_left, &a.padding_right, &a.padding_top, &a.padding_bottom].map(px), [5.0, 5.0, 6.0, 7.0]);
+    assert_eq!([&a.left, &a.right, &a.top, &a.bottom].map(|m| m.resolve(Some(0.0))), [Some(8.0), Some(9.0), Some(10.0), Some(11.0)]);
     let w = a.border_widths();
     assert_eq!((w.left, w.right, w.top, w.bottom), (2.0, 2.0, 3.0, 3.0));
     assert_eq!((a.border_left_style, a.border_top_style), (BorderStyle::Solid, BorderStyle::Dashed));
     assert_eq!(a.border_right_color.resolve(Color::BLACK), Color::rgb(255, 0, 0));
     assert_eq!(a.border_bottom_color.resolve(Color::BLACK), Color::rgb(0, 255, 0));
-    assert_eq!((a.width, a.height), (Size::Lp(LP::px(100.0)), Size::Lp(LP::px(50.0))));
-    assert_eq!((a.min_width, a.max_height), (Size::Lp(LP::px(10.0)), Size::Lp(LP::px(60.0))));
+    assert_eq!((&a.width, &a.height), (&Size::Lp(LP::px(100.0)), &Size::Lp(LP::px(50.0))));
+    assert_eq!((&a.min_width, &a.max_height), (&Size::Lp(LP::px(10.0)), &Size::Lp(LP::px(60.0))));
     assert_eq!((a.overflow_x, a.overflow_y), (Overflow::Hidden, Overflow::Scroll));
     let b = style(&dom, "b");
-    assert_eq!([b.margin_left, b.margin_right, b.margin_top, b.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
-    assert_eq!([b.padding_left, b.padding_right].map(px), [5.0, 6.0]);
-    assert_eq!([b.left, b.right, b.top, b.bottom].map(|m| m.resolve(Some(0.0))), [Some(7.0), Some(8.0), Some(9.0), Some(9.0)]);
+    assert_eq!([&b.margin_left, &b.margin_right, &b.margin_top, &b.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    assert_eq!([&b.padding_left, &b.padding_right].map(px), [5.0, 6.0]);
+    assert_eq!([&b.left, &b.right, &b.top, &b.bottom].map(|m| m.resolve(Some(0.0))), [Some(7.0), Some(8.0), Some(9.0), Some(9.0)]);
     let w = b.border_widths();
     assert_eq!((w.left, w.right, w.top, w.bottom), (1.0, 2.0, 4.0, 5.0));
     assert_eq!(b.border_top_color.resolve(Color::BLACK), Color::rgb(0, 0, 255));
@@ -644,14 +644,14 @@ fn comparison_functions_and_ratios_parse_to_computed_values() {
         800.0,
     );
     let a = style(&dom, "a");
-    let Size::Lp(w) = a.width else { panic!("width is a length") };
+    let Size::Lp(w) = &a.width else { panic!("width is a length") };
     assert_eq!((w.resolve(1000.0), w.resolve(400.0)), (600.0, 400.0));
     assert_eq!(a.height, Size::Lp(LP::px(50.0)));
     assert_eq!([100.0, 400.0, 2000.0].map(|base| a.margin_left.resolve(Some(base))), [Some(10.0), Some(20.0), Some(40.0)]);
     assert_eq!(a.padding_left, LP::px(10.0));
-    let Size::Lp(max) = a.max_width else { panic!("max-width is a length") };
+    let Size::Lp(max) = &a.max_width else { panic!("max-width is a length") };
     assert_eq!((max.resolve(1000.0), max.resolve(400.0)), (500.0, 300.0));
-    let Size::Lp(min) = a.min_width else { panic!("min-width is a length") };
+    let Size::Lp(min) = &a.min_width else { panic!("min-width is a length") };
     assert_eq!((min.resolve(1000.0), min.resolve(200.0)), (210.0, 110.0));
     assert_eq!(a.aspect_ratio, AspectRatio { auto: false, ratio: Some(16.0 / 9.0) });
     assert_eq!(a.object_position, [LP::percent(1.0), LP::px(10.0)]);
@@ -749,7 +749,7 @@ fn text_shadow_and_clip_path_parse_to_computed_values() {
     let form = |s: &gloria::style::ComputedStyle| s.clip_path.as_ref().expect("a shape").form.clone();
     assert_eq!(b.clip_path, None);
     let (px, pct) = (LP::px, LP::percent);
-    assert_eq!(form(&a), Form::Inset([px(10.0), pct(0.1), px(10.0), pct(0.1)], [[px(2.0); 2], [pct(0.5); 2], [px(2.0); 2], [pct(0.5); 2]]));
+    assert_eq!(form(&a), Form::Inset([px(10.0), pct(0.1), px(10.0), pct(0.1)], [[px(2.0), px(2.0)], [pct(0.5), pct(0.5)], [px(2.0), px(2.0)], [pct(0.5), pct(0.5)]]));
     assert!(a.is_stacking_context());
     assert_eq!(form(&style(&dom, "c")), Form::Circle(ShapeRadius::Length(pct(0.4)), [px(10.0), pct(0.25)]));
     assert_eq!(

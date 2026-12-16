@@ -1911,7 +1911,7 @@ impl<'a> Builder<'a> {
         };
         let (w, h) = (iw * scale, ih * scale);
         // `object-position`: a percentage is a part of the space that the image does not use.
-        let [px, py] = style.object_position;
+        let [px, py] = &style.object_position;
         let dx = px.resolve(content.width - w);
         let dy = py.resolve(content.height - h);
         let dest = Rect::new(content.x + dx, content.y + dy, w, h);
@@ -1938,7 +1938,7 @@ impl<'a> Builder<'a> {
             // An icon: the mask image shows in the color of the background, and no group is necessary.
             if let Some(source) = self.tile(&style.mask_image.0[0]).filter(|_| !rect.is_empty()) {
                 self.mask = Some([color.r, color.g, color.b, color.a]);
-                let layer = Layer { size: *style.mask_size.get(0), repeat: *style.mask_repeat.get(0), position: *style.mask_position.get(0) };
+                let layer = Layer { size: style.mask_size.get(0).clone(), repeat: *style.mask_repeat.get(0), position: style.mask_position.get(0).clone() };
                 self.background_layer(source, style, layer, origin_of(BgBox::BorderBox), rect, radii);
                 self.mask = None;
             }
@@ -1978,7 +1978,7 @@ impl<'a> Builder<'a> {
                 }
             };
             if !area.is_empty() && !clip.is_empty() {
-                let layer = Layer { size: *style.background_size.get(i), repeat: *style.background_repeat.get(i), position: *style.background_position.get(i) };
+                let layer = Layer { size: style.background_size.get(i).clone(), repeat: *style.background_repeat.get(i), position: style.background_position.get(i).clone() };
                 if is_text(i) {
                     // One color for a host without outlines: the middle between the ends of the gradient. A picture
                     // gives the color of the text, if no color is below it.
@@ -2045,7 +2045,7 @@ impl<'a> Builder<'a> {
             };
             let area = layer_origin(b, rect, *style.mask_origin.get(i));
             if let Some(source) = self.tile(image).filter(|_| !area.is_empty() && !clip.is_empty()) {
-                let layer = Layer { size: *style.mask_size.get(i), repeat: *style.mask_repeat.get(i), position: *style.mask_position.get(i) };
+                let layer = Layer { size: style.mask_size.get(i).clone(), repeat: *style.mask_repeat.get(i), position: style.mask_position.get(i).clone() };
                 self.background_layer(source, style, layer, area, clip, clip_radii);
             }
             self.full();
@@ -2176,11 +2176,11 @@ impl<'a> Builder<'a> {
         };
         let size = layer.size;
         // An SVG image with a ratio and without a size is as large as the area lets it be.
-        let size = match (size, source) {
+        let size = match (&size, source) {
             (BgSize::Explicit(sw, sh), Tile::Image(info, _)) if info.ratio_only && sw.is_auto() && sh.is_auto() => BgSize::Contain,
             _ => size,
         };
-        let (mut w, mut h) = match (size, natural) {
+        let (mut w, mut h) = match (&size, natural) {
             (BgSize::Cover, Some((iw, ih))) => {
                 let s = (area.width / iw).max(area.height / ih);
                 (iw * s, ih * s)
@@ -2302,7 +2302,7 @@ impl<'a> Builder<'a> {
             Some(s) => (rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)), s.border),
         };
         let border = [border.top, border.right, border.bottom, border.left];
-        let outset = |i: usize| match style.border_image_outset[i] {
+        let outset = |i: usize| match &style.border_image_outset[i] {
             BorderImageEdge::Number(n) => n * border[i],
             BorderImageEdge::Lp(l) => l.px,
             BorderImageEdge::Auto => 0.0,
@@ -2318,15 +2318,15 @@ impl<'a> Builder<'a> {
             Tile::Gradient(_) => (area.width, area.height),
         };
         let side = |i: usize, horizontal: f32, vertical: f32| if i % 2 == 1 { horizontal } else { vertical };
-        let slice = |i: usize| match style.border_image_slice.edges[i] {
-            BorderImageEdge::Number(n) => n,
-            BorderImageEdge::Lp(l) => l.resolve(side(i, size.0, size.1)),
+        let slice = |i: usize| match &style.border_image_slice.edges[i] {
+            BorderImageEdge::Number(n) => *n,
+            BorderImageEdge::Lp(l) => l.resolve_positive(side(i, size.0, size.1)),
             BorderImageEdge::Auto => 0.0,
         };
         let slices = [slice(0), slice(1), slice(2), slice(3)];
-        let width = |i: usize| match style.border_image_width[i] {
+        let width = |i: usize| match &style.border_image_width[i] {
             BorderImageEdge::Number(n) => n * border[i],
-            BorderImageEdge::Lp(l) => l.resolve(side(i, area.width, area.height)),
+            BorderImageEdge::Lp(l) => l.resolve_positive(side(i, area.width, area.height)),
             // The natural size of the slice. A gradient has no natural size.
             BorderImageEdge::Auto if matches!(source, Tile::Image(..)) => slices[i].min(side(i, size.0, size.1)),
             BorderImageEdge::Auto => border[i],
@@ -2425,7 +2425,7 @@ fn polygon_contains(points: &[Point], even_odd: bool, p: Point) -> bool {
 }
 
 /// The size, the repeat mode, and the position of one layer of a background or of a mask.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Layer {
     size: BgSize,
     repeat: BgRepeat,

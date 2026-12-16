@@ -202,7 +202,8 @@ The contract:
   The host always returns a font: if it has none of the families, it returns its default font.
 - The host does the fallback for the characters that the selected font does not have (Chinese text in a Latin font).
 - `metrics` gives the metrics of the first font of the selection at a size. All numbers are positive CSS pixels.
-  `cap_height` gives the height of the capital letters of that font. The page needs it for `text-box-edge: cap` only.
+  `cap_height` gives the height of the capital letters of that font. The page needs it for `text-box-edge: cap` and for the units
+  `cap` and `rcap`. The units `ex` and `rex` use `x_height`.
 - `measure` gives the advance width of a text on one line. The text has no line breaks. The page adds
   `letter-spacing` and `word-spacing` itself.
 - All sizes are CSS pixels. The device pixel ratio is not in them.

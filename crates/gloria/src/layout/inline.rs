@@ -673,7 +673,7 @@ fn leaded(m: &FontMetrics, line_height: f32) -> (f32, f32) {
 
 /// How far the baseline of a box is above the baseline of its parent.
 fn baseline_shift(style: &ComputedStyle, own: &FontMetrics, own_lh: f32, parent: &FontMetrics, parent_size: f32) -> f32 {
-    match style.vertical_align {
+    match &style.vertical_align {
         VerticalAlign::Baseline | VerticalAlign::Top | VerticalAlign::Bottom => 0.0,
         VerticalAlign::Sub => -0.2 * parent_size,
         VerticalAlign::Super => 0.34 * parent_size,
@@ -941,8 +941,8 @@ pub fn layout_inline<'a>(
         };
         let (mut left, mut right) = band(floats, y);
         // The lines that `text-indent` names. `hanging` puts the indent on all other lines.
-        let indent_of = |named: bool| if named != style.text_indent.hanging && !annotation { style.text_indent.length.resolve(cb.width) } else { 0.0 };
-        let indent = indent_of(first_line || (after_forced && style.text_indent.each_line));
+        let indent_of = |named: bool| if named != style.inherited.text.indent.hanging && !annotation { style.inherited.text.indent.length.resolve(cb.width) } else { 0.0 };
+        let indent = indent_of(first_line || (after_forced && style.inherited.text.indent.each_line));
         if balance && !annotation && on_line.is_none() && std::mem::take(&mut new_para) {
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
@@ -1620,7 +1620,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     .and_then(|bf| bf.last_baseline)
                     .map(|v| v + dims.margin.top)
                     .unwrap_or(h);
-                let align = ab.style.vertical_align;
+                let align = &ab.style.vertical_align;
                 let above = match align {
                     VerticalAlign::Baseline => Some(pshift + own_baseline),
                     VerticalAlign::Sub => Some(pshift - 0.2 * psize + own_baseline),
@@ -1650,7 +1650,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     }
                     Box::new((mark, Extent { top: pm.ascent + pshift, bottom: pm.descent - pshift }, outer_pair))
                 });
-                atoms.push(AtomV { mark, above, height: h, align });
+                atoms.push(AtomV { mark, above, height: h, align: align.clone() });
             }
             _ => {}
         }

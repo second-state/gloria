@@ -128,12 +128,12 @@ impl Mode {
 
     /// The logical sides from the physical sides. The order is top, right, bottom, left; the logical top is
     /// the block start, and the logical left is the start of a line from left to right.
-    pub fn sides_in<T: Copy>(self, p: [T; 4]) -> [T; 4] {
+    pub fn sides_in<T>(self, [top, right, bottom, left]: [T; 4]) -> [T; 4] {
         match self {
-            Mode::Htb => p,
-            Mode::Vrl => [p[1], p[2], p[3], p[0]],
-            Mode::Vlr => [p[3], p[2], p[1], p[0]],
-            Mode::Slr => [p[3], p[0], p[1], p[2]],
+            Mode::Htb => [top, right, bottom, left],
+            Mode::Vrl => [right, bottom, left, top],
+            Mode::Vlr => [left, bottom, right, top],
+            Mode::Slr => [left, top, right, bottom],
         }
     }
 
@@ -283,18 +283,18 @@ pub fn logical_style(style: &Rc<ComputedStyle>, mode: Mode) -> Rc<ComputedStyle>
     }
     let p = &**style;
     let mut s = p.clone();
-    [s.top, s.right, s.bottom, s.left] = mode.sides_in([p.top, p.right, p.bottom, p.left]);
+    [s.top, s.right, s.bottom, s.left] = mode.sides_in([&p.top, &p.right, &p.bottom, &p.left].map(Clone::clone));
     [s.margin_top, s.margin_right, s.margin_bottom, s.margin_left] =
-        mode.sides_in([p.margin_top, p.margin_right, p.margin_bottom, p.margin_left]);
+        mode.sides_in([&p.margin_top, &p.margin_right, &p.margin_bottom, &p.margin_left].map(Clone::clone));
     [s.padding_top, s.padding_right, s.padding_bottom, s.padding_left] =
-        mode.sides_in([p.padding_top, p.padding_right, p.padding_bottom, p.padding_left]);
+        mode.sides_in([&p.padding_top, &p.padding_right, &p.padding_bottom, &p.padding_left].map(Clone::clone));
     [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width] =
         mode.sides_in([p.border_top_width, p.border_right_width, p.border_bottom_width, p.border_left_width]);
     [s.border_top_style, s.border_right_style, s.border_bottom_style, s.border_left_style] =
         mode.sides_in([p.border_top_style, p.border_right_style, p.border_bottom_style, p.border_left_style]);
-    (s.width, s.height) = (p.height, p.width);
-    (s.min_width, s.min_height) = (p.min_height, p.min_width);
-    (s.max_width, s.max_height) = (p.max_height, p.max_width);
+    (s.width, s.height) = (p.height.clone(), p.width.clone());
+    (s.min_width, s.min_height) = (p.min_height.clone(), p.min_width.clone());
+    (s.max_width, s.max_height) = (p.max_height.clone(), p.max_width.clone());
     (s.overflow_x, s.overflow_y) = (p.overflow_y, p.overflow_x);
     // Most boxes have the initial values: a change would copy the group.
     if p.contain_intrinsic_width != p.contain_intrinsic_height {

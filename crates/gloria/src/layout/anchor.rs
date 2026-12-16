@@ -24,10 +24,11 @@ use crate::style::{
 };
 use crate::writing::{logical_style, Mode};
 use std::cell::{Cell, OnceCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// The fragments that one layout visits to find anchors. After them, a box finds no anchor.
+/// The work of one layout to find anchors: each fragment, each name of an anchor, and each lookup of a name. After it, a
+/// box finds no anchor.
 const MAX_WALK: usize = 1 << 20;
 /// The fragments that the position options of one layout make. After them, a box has only its first option.
 const MAX_OPTIONS: usize = 1 << 20;
@@ -41,8 +42,21 @@ pub struct AnchorInput<'a> {
     pub scroll_of: &'a dyn Fn(NodeId) -> Point,
     /// What the last layout selected.
     pub states: &'a States,
-    /// The popovers with the element that opened each one: their implicit anchors.
-    pub sources: Vec<(NodeId, NodeId)>,
+    pub sources: Sources,
+}
+
+/// The popovers with the element that opened each one: their implicit anchors.
+#[derive(Default)]
+pub struct Sources {
+    of: HashMap<NodeId, NodeId>,
+    all: HashSet<NodeId>,
+}
+
+impl Sources {
+    /// `list` has each popover and its source.
+    pub fn new(list: Vec<(NodeId, NodeId)>) -> Sources {
+        Sources { all: list.iter().map(|e| e.1).collect(), of: list.into_iter().collect() }
+    }
 }
 
 /// What a layout keeps for the next one: for each element with an anchor, its option and its scroll offsets.
@@ -395,39 +409,61 @@ pub(super) fn plain(b: &LayoutBox, space: Mode, direction: Direction) -> Option<
 struct Entry {
     /// In the space of the containing block.
     rect: Rect,
-    order: u32,
-    style: Rc<ComputedStyle>,
     node: Option<NodeId>,
     steps: Steps,
 }
 
+/// The anchors with a name: the name, the element that limits it (`ScopeLink`), and one tree of the anchor
+/// (`AnchorProps::trees`) with its place in the pair.
+type NameKey = (Rc<str>, Option<NodeId>, Option<NodeId>, usize);
+
 /// The possible anchors in the fragment of a containing block.
-#[derive(Clone, Default)]
-pub(super) struct Index {
+#[derive(Default)]
+pub(super) struct Index<'p> {
+    /// The index of the containing block around this one, and the place of this fragment in it.
+    up: Option<(&'p Index<'p>, Point)>,
     entries: Vec<Entry>,
     /// The place of a box in `entries`.
     places: HashMap<u32, usize>,
+    /// The last anchor for each key: its `order` and its place in `entries`.
+    names: HashMap<NameKey, (u32, usize)>,
+    /// The elements that opened a popover.
+    sources: HashMap<NodeId, usize>,
     /// The number of children of the containing block that the index has.
     children: usize,
+    /// The bytes that the meter counts.
+    bytes: usize,
 }
 
-impl Index {
+impl Drop for Index<'_> {
+    fn drop(&mut self) {
+        meter::sub(self.bytes);
+    }
+}
+
+/// An anchor that a box found.
+struct Found {
+    /// A copy with the rectangle in the space of the containing block of the box.
+    entry: Entry,
+    /// The index that has it, and its place there.
+    at: (usize, usize),
+}
+
+impl<'p> Index<'p> {
     /// The index for a box that gets `child` as its containing block. `by` is the place of the fragment.
-    pub(super) fn around(&self, by: Point) -> Index {
-        let mut entries = self.entries.clone();
-        for e in &mut entries {
-            e.rect = e.rect.translate(-by.x, -by.y);
-        }
-        Index { entries, places: self.places.clone(), children: 0 }
+    pub(super) fn around(&'p self, by: Point) -> Index<'p> {
+        let mut index = Index::default();
+        index.up = Some((self, by));
+        index
     }
 
     /// Adds the fragments of `frag` that the index does not have.
     fn fill(&mut self, frag: &Fragment, input: &AnchorInput, room: &mut usize) {
         let viewport = frag.as_box().is_some_and(|b| b.role == "viewport");
         let flat = frag.as_box().is_some_and(|b| b.style.space == Mode::Htb);
+        let from = self.children;
         let mut walk = Walk { index: self, input, room, flat };
-        let from = walk.index.children;
-        for c in &frag.children[from..] {
+        for c in frag.children.iter().skip(from) {
             let fixed = c.as_box().is_some_and(|b| b.style.position == Position::Fixed);
             let steps = if viewport && !fixed { push(&None, Link::Page(-1.0), None) } else { None };
             walk.fragment(c, Point::default(), None, &steps);
@@ -435,42 +471,57 @@ impl Index {
         self.children = frag.children.len();
     }
 
+    /// The best anchor of this index and of the ones around it. `find` gives the `order` of an anchor and its place.
+    fn search(&self, room: &mut usize, find: impl Fn(&Index) -> Option<(u32, usize)>) -> Option<Found> {
+        let mut best: Option<(u32, usize, usize, &Entry, Point)> = None;
+        let (mut index, mut level, mut off) = (self, 0, Point::default());
+        loop {
+            *room = room.checked_sub(1)?;
+            if let Some((order, i)) = find(index).filter(|f| best.as_ref().is_none_or(|b| f.0 > b.0)) {
+                best = Some((order, level, i, &index.entries[i], off));
+            }
+            let Some((up, by)) = index.up else { break };
+            off = Point::new(off.x - by.x, off.y - by.y);
+            (index, level) = (up, level + 1);
+        }
+        let (_, level, i, entry, off) = best?;
+        Some(Found { entry: Entry { rect: entry.rect.translate(off.x, off.y), ..entry.clone() }, at: (level, i) })
+    }
+
     /// The last anchor with the name that the box can use.
-    fn named(&self, name: &str, style: &ComputedStyle) -> Option<usize> {
-        let scope = ScopeLink::of(&style.inherited.anchor_scopes, name);
+    fn named(&self, name: &Rc<str>, style: &ComputedStyle, room: &mut usize) -> Option<Found> {
+        let scopes = &style.inherited.anchor_scopes;
+        *room = room.saturating_sub(scopes.as_ref().map_or(0, |s| s.len()));
+        let scope = ScopeLink::of(scopes, name);
         let [tree, shadow] = style.anchor.trees;
-        let reaches = |e: &Entry| {
-            let a = &e.style.anchor;
-            a.names.0.iter().any(|n| **n == *name)
-                && (a.trees[0] == tree || (tree.is_some() && a.trees[1] == tree) || (shadow.is_some() && a.trees[0] == shadow))
-                && ScopeLink::of(&e.style.inherited.anchor_scopes, name) == scope
-        };
-        (0..self.entries.len()).filter(|i| reaches(&self.entries[*i])).max_by_key(|i| self.entries[*i].order)
+        let key = |tree: Option<NodeId>, place: usize| (name.clone(), scope, tree, place);
+        let keys = [Some(key(tree, 0)), tree.map(|t| key(Some(t), 1)), shadow.map(|s| key(Some(s), 0))];
+        self.search(room, |index| keys.iter().flatten().filter_map(|k| index.names.get(k).copied()).max())
     }
 
     /// The default anchor of a box.
-    fn default_of(&self, style: &ComputedStyle, node: Option<NodeId>, input: &AnchorInput) -> Option<usize> {
+    fn default_of(&self, style: &ComputedStyle, node: Option<NodeId>, input: &AnchorInput, room: &mut usize) -> Option<Found> {
         match &style.anchor.anchor {
             PositionAnchor::None => None,
             PositionAnchor::Normal if style.anchor.area.is_none() => None,
-            PositionAnchor::Name(name) => self.named(name, style),
+            PositionAnchor::Name(name) => self.named(name, style, room),
             PositionAnchor::Normal | PositionAnchor::Auto => {
-                let (_, source) = input.sources.iter().find(|(popover, _)| Some(*popover) == node)?;
-                self.entries.iter().position(|e| e.node == Some(*source))
+                let source = input.sources.of.get(&node?)?;
+                self.search(room, |index| index.sources.get(source).map(|i| (0, *i)))
             }
         }
     }
 }
 
-struct Walk<'a, 'b> {
-    index: &'a mut Index,
+struct Walk<'a, 'b, 'p> {
+    index: &'a mut Index<'p>,
     input: &'a AnchorInput<'b>,
     room: &'a mut usize,
     /// True if the coordinates are physical: then the transforms count.
     flat: bool,
 }
 
-impl Walk<'_, '_> {
+impl Walk<'_, '_, '_> {
     fn fragment(&mut self, f: &Fragment, off: Point, matrix: Option<&Matrix4>, steps: &Steps) {
         if *self.room == 0 || crate::guard::stack_low() {
             return;
@@ -513,10 +564,12 @@ impl Walk<'_, '_> {
     }
 
     fn entry(&mut self, b: &BoxFrag, rect: Rect, steps: &Steps) {
-        let named = b.style.has_anchor_properties() && !b.style.anchor.names.0.is_empty();
-        if !named && !b.node.is_some_and(|n| self.input.sources.iter().any(|(_, source)| *source == n)) {
+        let names: &[Rc<str>] = if b.style.has_anchor_properties() { &b.style.anchor.names.0 } else { &[] };
+        let source = b.node.filter(|n| self.input.sources.all.contains(n));
+        if names.is_empty() && source.is_none() {
             return;
         }
+        let i = self.index.entries.len();
         if let Some(at) = self.index.places.get(&b.order) {
             // A box with more than one fragment: the anchor is the rectangle around them.
             let e = &mut self.index.entries[*at];
@@ -525,8 +578,28 @@ impl Walk<'_, '_> {
                 return;
             }
         }
-        self.index.places.insert(b.order, self.index.entries.len());
-        self.index.entries.push(Entry { rect, order: b.order, style: b.style.clone(), node: b.node, steps: steps.clone() });
+        // Many anchors can have one long list of names.
+        let names = &names[..names.len().min(*self.room)];
+        *self.room -= names.len();
+        let scopes = &b.style.inherited.anchor_scopes;
+        let [tree, host] = b.style.anchor.trees;
+        for name in names {
+            *self.room = self.room.saturating_sub(scopes.as_ref().map_or(0, |s| s.len()));
+            let scope = ScopeLink::of(scopes, name);
+            for (place, tree) in [(0, Some(tree)), (1, host.map(Some))] {
+                let Some(tree) = tree else { continue };
+                let last = self.index.names.entry((name.clone(), scope, tree, place)).or_insert((b.order, i));
+                *last = (*last).max((b.order, i));
+            }
+        }
+        if let Some(n) = source {
+            self.index.sources.entry(n).or_insert(i);
+        }
+        self.index.places.insert(b.order, i);
+        self.index.entries.push(Entry { rect, node: b.node, steps: steps.clone() });
+        let bytes = 2 * (std::mem::size_of::<Entry>() + names.len() * 2 * std::mem::size_of::<(NameKey, (u32, usize))>());
+        meter::add(bytes);
+        self.index.bytes += bytes;
     }
 }
 
@@ -550,7 +623,7 @@ struct Choice {
     /// The containing block of the option: the area, or the containing block of the box.
     cell: Rect,
     wishes: [Wish; 2],
-    default: Option<usize>,
+    default: Option<Found>,
     /// The default anchor at its place for the scroll offsets.
     anchor: Option<Rect>,
     axes: [bool; 2],
@@ -713,7 +786,7 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// One option of a box: `item` is an item of `position-try-fallbacks`.
-    fn option(&self, b: &LayoutBox, base: &ComputedStyle, item: Option<usize>, frame: &Frame, index: &Index, frozen: &mut Frozen) -> Option<Choice> {
+    fn option(&mut self, b: &LayoutBox, base: &ComputedStyle, item: Option<usize>, frame: &Frame, index: &Index, frozen: &mut Frozen) -> Option<Choice> {
         let flows = flows(frame.space, frame.direction, base);
         let mut from: Sides = [0, 1, 2, 3];
         let mut style = match item {
@@ -734,8 +807,8 @@ impl<'a> LayoutCx<'a> {
                 }
             },
         };
-        let default = index.default_of(&style, b.node, self.anchors);
-        let anchor = default.map(|i| place_of(&index.entries[i], frame, frozen));
+        let default = index.default_of(&style, b.node, self.anchors, &mut self.anchor_walk);
+        let anchor = default.as_ref().map(|d| place_of(&d.entry, frame, frozen));
         let c = frame.rect;
         let lines = anchor.and_then(|a| Some((a, style.anchor.area.lines(flows)?)));
         let (mut axes, mut moving) = ([false; 2], [false; 4]);
@@ -773,13 +846,17 @@ impl<'a> LayoutCx<'a> {
         let finder = style.clone();
         let (mut used, mut named) = ([false; 2], [false; 4]);
         style.place_anchors(&mut |place, f| {
-            let i = match &f.name {
-                Some(name) => index.named(name, &finder)?,
-                None => default?,
+            let found = match &f.name {
+                Some(name) => Some(index.named(name, &finder, &mut self.anchor_walk)?),
+                None => None,
             };
-            let rect = if Some(i) == default { anchor? } else { place_of(&index.entries[i], frame, frozen) };
+            let other = found.filter(|f| default.as_ref().is_none_or(|d| d.at != f.at));
+            let rect = match &other {
+                Some(f) => place_of(&f.entry, frame, frozen),
+                None => anchor?,
+            };
             let v = function(f, place, rect, cell, &from, flows)?;
-            if let (AnchorPlace::Inset(side), true, false) = (place, Some(i) == default, matches!(f.part, AnchorPart::Size(_))) {
+            if let (AnchorPlace::Inset(side), true, false) = (place, other.is_none(), matches!(f.part, AnchorPart::Size(_))) {
                 used[usize::from(side % 2 == 0)] = true;
                 named[side] = true;
             }
@@ -886,7 +963,7 @@ impl<'a> LayoutCx<'a> {
                 if let Some(axis) = order.axis(Mode::of(base.writing_mode)) {
                     let room = |c: &Choice| {
                         let size = if axis == 0 { c.cell.width } else { c.cell.height };
-                        let insets = if axis == 0 { [c.style.left, c.style.right] } else { [c.style.top, c.style.bottom] };
+                        let insets = if axis == 0 { [&c.style.left, &c.style.right] } else { [&c.style.top, &c.style.bottom] };
                         insets.iter().fold(size, |s, i| s - i.resolve(Some(size)).unwrap_or(0.0))
                     };
                     options.sort_by(|a, b| room(&b.1).total_cmp(&room(&a.1)));
@@ -918,7 +995,7 @@ impl<'a> LayoutCx<'a> {
             // The first option is always there.
             return self.make_box(b, GSize::new(0.0, 0.0), &self.dims(&b.style, 0.0), "block");
         };
-        let steps = choice.default.map(|i| steps_of(&index.entries[i], &frame)).unwrap_or_default();
+        let steps = choice.default.as_ref().map(|d| steps_of(&d.entry, &frame)).unwrap_or_default();
         let mut then = frozen(offsets);
         let remembered = then.sum(&steps);
         let current = now().sum(&steps);
@@ -931,7 +1008,7 @@ impl<'a> LayoutCx<'a> {
         let mut frag = done.frag;
         let style = (item.is_some() || base.has_anchor_lengths()).then(|| Rc::new(choice.style));
         let data = AnchorFrag {
-            anchor: choice.default.map(|i| flip::rerect(index.entries[i].rect, space, Mode::Htb, outer)),
+            anchor: choice.default.as_ref().map(|d| flip::rerect(d.entry.rect, space, Mode::Htb, outer)),
             steps: steps.into(),
             remembered,
             axes: choice.axes,

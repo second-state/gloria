@@ -174,7 +174,7 @@ pub(crate) fn remove_node(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     if let Some(f) = vm.document_data().focus {
         count_ancestors(vm, f)?;
     }
-    vm.tick(dom::ranges::count(vm))?;
+    vm.tick(dom::ranges::count(vm, node))?;
     vm.remove(node);
     // A removed element cannot keep the focus.
     if let Some(f) = vm.document_data().focus {
@@ -458,7 +458,7 @@ fn replace_data(vm: &mut Vm, n: NodeId, text: &str) -> JsResult<()> {
 }
 
 fn edit_data(vm: &mut Vm, n: NodeId, text: &str, edit: Option<dom::TextEdit>) -> JsResult<()> {
-    vm.tick(dom::ranges::count(vm))?;
+    vm.tick(dom::ranges::count(vm, n))?;
     let old = vm.text(n).map(str::to_string);
     vm.edit_text(n, text, edit);
     record(vm, "characterData", n, &[], &[], None, None, None, old.as_deref())
@@ -774,6 +774,11 @@ fn normalize(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         }
         let mut text = vm.text(t).unwrap_or("").to_string();
         let old = text.len();
+        // An empty node goes away, also before a node with text (DOM Standard, "normalize").
+        if old == 0 {
+            remove_node(vm, t)?;
+            continue;
+        }
         let mut joined = Vec::new();
         let mut next = vm.next_sibling(t);
         while let Some(n) = next.filter(|n| vm.kind(*n) == NodeKind::Text) {
@@ -784,16 +789,13 @@ fn normalize(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         if text.len() > old {
             edit_data(vm, t, &text, Some((old, 0, text.len() - old)))?;
         }
-        let ranges = dom::ranges::count(vm);
+        let ranges = dom::ranges::count(vm, t);
         for (n, at) in joined {
             if ranges > 0 {
                 vm.tick(ranges + at as u64 / 64)?;
                 dom::ranges::before_join(vm, t, text[..at].encode_utf16().count() as u32, n);
             }
             remove_node(vm, n)?;
-        }
-        if text.is_empty() {
-            remove_node(vm, t)?;
         }
     }
     Ok(Value::UNDEFINED)
@@ -915,21 +917,37 @@ fn is_default_namespace(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::bool(locate_namespace(vm, start, None) == ns))
 }
 
-/// `new Text(data)`, `new Comment(data)`, `new DocumentFragment()`.
-pub(crate) fn node_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    if vm.new_target.is_undefined() {
+/// `new Text(data)`.
+pub(crate) fn text_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    node_constructor(vm, |vm| {
+        let data = data_arg(vm, args)?;
+        Ok(vm.create_text(&data))
+    })
+}
+
+/// `new Comment(data)`.
+pub(crate) fn comment_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    node_constructor(vm, |vm| {
+        let data = data_arg(vm, args)?;
+        Ok(vm.create_comment(&data))
+    })
+}
+
+/// `new DocumentFragment()`.
+pub(crate) fn fragment_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    node_constructor(vm, |vm| Ok(vm.create_fragment()))
+}
+
+fn data_arg(vm: &mut Vm, args: &[Value]) -> JsResult<String> {
+    if arg(args, 0).is_undefined() { Ok(String::new()) } else { string(vm, arg(args, 0)) }
+}
+
+fn node_constructor(vm: &mut Vm, make: impl FnOnce(&mut Vm) -> JsResult<NodeId>) -> R {
+    let nt = vm.new_target;
+    if nt.is_undefined() {
         return vm.type_err("The constructor needs 'new'");
     }
-    let nt = vm.new_target;
-    let name_key = vm.key("name");
-    let name = vm.get(vm.callee.as_obj().expect("a function"), name_key, vm.callee)?;
-    let name = string(vm, name)?;
-    let data = if arg(args, 0).is_undefined() { String::new() } else { string(vm, arg(args, 0))? };
-    let n = match name.as_str() {
-        "Text" => vm.create_text(&data),
-        "Comment" => vm.create_comment(&data),
-        _ => vm.create_fragment(),
-    };
+    let n = make(vm)?;
     // A subclass gives its own prototype.
     let key = vm.key("prototype");
     if let Some(p) = nt.as_obj().and_then(|o| vm.get(o, key, nt).ok()).filter(|p| p.is_object()) {
@@ -1426,7 +1444,7 @@ fn internal_set_range(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let points = points_arg(vm, args.get(1..).unwrap_or_default())?;
     // The bindings checked that the offset is not larger than the number of children.
     let walks: u64 = points.iter().filter(|p| vm.text(p.0).is_none()).map(|p| u64::from(p.1)).sum();
-    vm.tick(walks / 8)?;
+    vm.tick(walks)?;
     dom::ranges::set(vm, arg(args, 0), points);
     Ok(Value::UNDEFINED)
 }
@@ -1452,7 +1470,7 @@ fn internal_range_edits(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn internal_split_ranges(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let (n, rest) = (node_arg(vm, arg(args, 0))?, node_arg(vm, arg(args, 2))?);
     let at = vm.to_number(arg(args, 1))? as u32;
-    vm.tick(dom::ranges::count(vm))?;
+    vm.tick(dom::ranges::count(vm, n))?;
     dom::ranges::after_split(vm, n, at, rest);
     Ok(Value::UNDEFINED)
 }

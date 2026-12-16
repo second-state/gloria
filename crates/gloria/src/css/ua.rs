@@ -118,9 +118,10 @@ table[rules] { border-collapse: collapse; }
 input, select, textarea, button {
   display: inline-block; font-family: system-ui, sans-serif; font-size: 13.3333px; font-weight: normal; font-style: normal;
   line-height: normal; color: light-dark(#000000, #ffffff); text-align: start; text-transform: none; text-indent: 0; letter-spacing: normal;
-  word-spacing: normal; white-space: nowrap; margin: 0; cursor: default; box-sizing: border-box;
+  word-spacing: normal; margin: 0; cursor: default; box-sizing: border-box;
   writing-mode: horizontal-tb !important; text-combine-upright: none;
 }
+input, select, textarea { white-space: nowrap; }
 input, select, textarea, button, progress, meter { appearance: auto; }
 progress, meter { display: inline-block; box-sizing: border-box; block-size: 1em; vertical-align: -0.2em; }
 progress { inline-size: 10em; }

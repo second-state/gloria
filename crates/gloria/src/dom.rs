@@ -546,6 +546,8 @@ pub struct DocumentData {
     pub(crate) selection_epoch: u64,
     /// The highlights of `CSS.highlights`.
     pub(crate) highlights: crate::highlight::Highlights,
+    /// The list of the live ranges in the nodes of the document (`ranges`).
+    ranges: Option<Value>,
     /// A script has the Range object of the selection (`js/editing.rs`, `sel_watch`).
     pub(crate) selection_watch: bool,
     /// The histories of the editing hosts for undo and redo. The hosts are roots.
@@ -903,7 +905,7 @@ impl Node {
             NodeData::Fragment(None) => 0,
         };
         // Many nodes can have the same computed style: each node counts its part.
-        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.group_bytes()) / Rc::strong_count(s));
+        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.length_bytes() + s.group_bytes()) / Rc::strong_count(s));
         let styles = style(&self.style) + self.pseudo_styles.as_ref().map_or(0, |p| std::mem::size_of::<PseudoStyles>() + BLOCK + p.iter().map(style).sum::<usize>());
         let js = self.js.as_ref().map_or(0, |js| {
             std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + (js.slots.capacity() + js.attrs.capacity()) * 8
@@ -964,7 +966,7 @@ impl HostObject for Node {
                 for n in d.pointer_nodes() {
                     tracer.mark(n.value());
                 }
-                for range in d.highlights.ranges.iter().flatten() {
+                for range in d.highlights.ranges.iter().flatten().chain(&d.ranges) {
                     tracer.mark(*range);
                 }
                 for n in d.edits.nodes().chain(d.top.nodes()) {
@@ -1037,8 +1039,7 @@ pub struct DomState {
     state_changes: u64,
     /// The number of insertions and removals of nodes.
     structure_version: u64,
-    /// The live ranges of the heap (`ranges`), and the number of changes that scripts made to them.
-    ranges: ranges::List,
+    /// The number of changes that scripts made to live ranges (`ranges`).
     pub(crate) range_edits: u64,
     /// A number that grows when the named elements of a document can be different (`names_after_move`).
     names_version: u64,
@@ -1092,6 +1093,7 @@ impl DocumentData {
             selection: None,
             selection_epoch: 0,
             highlights: Default::default(),
+            ranges: None,
             selection_watch: false,
             edits: Default::default(),
             design_mode: false,
@@ -1112,7 +1114,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, ranges: None, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -3212,6 +3214,7 @@ pub trait DomTree {
         if self.kind(n) == NodeKind::Document {
             return;
         }
+        let old = self.document_of(n);
         let mut all = vec![n];
         all.extend(self.composed_descendants(n));
         for d in all {
@@ -3222,6 +3225,9 @@ pub trait DomTree {
                     self.adopt(contents, owner);
                 }
             }
+        }
+        if old != doc {
+            ranges::after_adopt(self.vm_mut(), old);
         }
     }
 

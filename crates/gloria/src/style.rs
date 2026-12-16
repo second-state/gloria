@@ -223,7 +223,8 @@ keywords!(JustifySelf {
     Baseline = "baseline", AnchorCenter = "anchor-center",
 });
 keywords!(AlignItems {
-    Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
+    // `AlignSelf::item` reads `normal` as `stretch`.
+    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start" | "self-start",
     FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
 });
 keywords!(AlignSelf {
@@ -232,7 +233,8 @@ keywords!(AlignSelf {
     AnchorCenter = "anchor-center",
 });
 keywords!(AlignContent {
-    Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
+    // The layout reads the first two as `stretch`.
+    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
     Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
 });
 keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
@@ -574,7 +576,7 @@ pub fn border_style_kw(s: &str) -> Option<BorderStyle> {
 }
 
 /// A size: `auto` (or `none` for a maximum), a length with a percentage, or a content keyword.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Size {
     Auto,
     Lp(LP),
@@ -601,7 +603,7 @@ pub enum SizeBasis {
 
 /// `calc-size(basis, size * scale + add)` (CSS Values 5, section 10). The calculation has only this form, so
 /// two values with one basis have values between them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CalcSize {
     pub basis: SizeBasis,
     pub scale: f32,
@@ -651,7 +653,7 @@ impl Size {
     pub fn of_auto(&self) -> Option<CalcSize> {
         match self {
             Size::Auto => Some(CalcSize::AUTO),
-            Size::Calc(c) if c.basis == SizeBasis::Auto => Some(*c),
+            Size::Calc(c) if c.basis == SizeBasis::Auto => Some(c.clone()),
             _ => None,
         }
     }
@@ -870,7 +872,7 @@ impl FromSv for LineHeight {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VerticalAlign {
     Baseline,
     Sub,
@@ -1051,7 +1053,7 @@ impl FromSv for BgImage {
 }
 
 /// A value of `border-image-slice`, `border-image-width`, or `border-image-outset` for one side.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BorderImageEdge {
     Auto,
     /// Pixels of the image for a slice, and a multiple of the width of the border for the others.
@@ -1063,7 +1065,7 @@ pub enum BorderImageEdge {
 impl FromSv for [BorderImageEdge; 4] {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[BorderImageEdge; 4]> {
         let Sv::List(list) = sv else { return None };
-        let mut out = [BorderImageEdge::Auto; 4];
+        let mut out = [const { BorderImageEdge::Auto }; 4];
         for (edge, v) in out.iter_mut().zip(list) {
             *edge = match v {
                 Sv::Num(n) => BorderImageEdge::Number(*n),
@@ -1076,7 +1078,7 @@ impl FromSv for [BorderImageEdge; 4] {
 }
 
 /// `border-image-slice`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BorderSlice {
     pub edges: [BorderImageEdge; 4],
     pub fill: bool,
@@ -1099,7 +1101,7 @@ impl FromSv for (BorderRepeat, BorderRepeat) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BgSize {
     Cover,
     Contain,
@@ -1884,7 +1886,6 @@ pub struct ComputedStyle {
     pub text_wrap_style: TextWrapStyle,
     pub letter_spacing: f32,
     pub word_spacing: f32,
-    pub text_indent: TextIndent,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     pub list_style_image: BgImage,
@@ -2173,7 +2174,7 @@ pub struct RarerStyle {
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
-fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
+pub(crate) fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
     bytes / Rc::strong_count(owner)
 }
 
@@ -2266,6 +2267,7 @@ impl RareStyle {
             _ => 0,
         };
         content
+            + self.length_bytes()
             + images_bytes(&self.background_image)
             + layers_bytes(&self.background_position)
             + layers_bytes(&self.background_size)
@@ -2288,7 +2290,8 @@ impl RarerStyle {
         };
         let counters = |l: &CounterList| part(l, l.iter().map(|(n, _)| std::mem::size_of::<(String, i32)>() + n.capacity()).sum());
         let areas = &self.grid_template_areas;
-        crate::shape::bytes(&self.clip_path)
+        self.length_bytes()
+            + crate::shape::bytes(&self.clip_path)
             + crate::shape::bytes(&self.shape_outside)
             + images_bytes(&self.mask_image)
             + layers_bytes(&self.mask_position)
@@ -2357,6 +2360,7 @@ impl ComputedStyle {
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
             + custom_bytes(&self.custom)
+            + self.length_bytes()
             + self.group_bytes()
     }
 
@@ -2399,9 +2403,9 @@ impl ComputedStyle {
     fn new_initial() -> ComputedStyle {
         let rarer = RarerStyle {
             border_image_source: BgImage::None,
-            border_image_slice: BorderSlice { edges: [BorderImageEdge::Lp(LP::percent(1.0)); 4], fill: false },
-            border_image_width: [BorderImageEdge::Number(1.0); 4],
-            border_image_outset: [BorderImageEdge::Number(0.0); 4],
+            border_image_slice: BorderSlice { edges: [const { BorderImageEdge::Lp(LP::percent(1.0)) }; 4], fill: false },
+            border_image_width: [const { BorderImageEdge::Number(1.0) }; 4],
+            border_image_outset: [const { BorderImageEdge::Number(0.0) }; 4],
             border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
             mask_image: Layers::one(BgImage::None),
             mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
@@ -2454,7 +2458,7 @@ impl ComputedStyle {
             stop_opacity: SvgValue::default(),
             svg: Shared::new(SvgRare::default()),
             perspective: None,
-            perspective_origin: [LP::percent(0.5); 2],
+            perspective_origin: [const { LP::percent(0.5) }; 2],
             transform_style: TransformStyle::Flat,
             backface_visibility: BackfaceVisibility::Visible,
             in_space: false,
@@ -2509,9 +2513,9 @@ impl ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Size::Auto,
             justify_content: JustifyContent::Normal,
-            align_items: AlignItems::Stretch,
+            align_items: AlignItems::Normal,
             align_self: AlignSelf::Auto,
-            align_content: AlignContent::Stretch,
+            align_content: AlignContent::Normal,
             row_gap: LP::NORMAL,
             column_gap: LP::NORMAL,
             order: 0,
@@ -2533,7 +2537,7 @@ impl ComputedStyle {
             scale: Rc::from(Vec::new()),
             content: Content::Normal,
             object_fit: ObjectFit::Fill,
-            object_position: [LP::percent(0.5); 2],
+            object_position: [const { LP::percent(0.5) }; 2],
             rarer: Shared::new(rarer),
         };
         let inherited = InheritedStyle {
@@ -2640,7 +2644,6 @@ impl ComputedStyle {
             text_wrap_style: TextWrapStyle::Auto,
             letter_spacing: 0.0,
             word_spacing: 0.0,
-            text_indent: TextIndent::ZERO,
             list_style_type: ListStyleType::Style(CounterStyle::named("disc")),
             list_style_position: ListStylePosition::Outside,
             list_style_image: BgImage::None,
@@ -2694,7 +2697,6 @@ impl ComputedStyle {
             interpolate_size: parent.interpolate_size,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
-            text_indent: parent.text_indent,
             list_style_type: parent.list_style_type.clone(),
             list_style_position: parent.list_style_position,
             list_style_image: parent.list_style_image.clone(),

@@ -141,7 +141,7 @@ fn blocks(vm: &mut Vm, host: NodeId, start: Pos, end: Pos) -> JsResult<Vec<NodeI
         let container = block.unwrap_or(host);
         // The child of the container that has the node.
         let mut top = n;
-        while let Some(p) = vm.parent(top).filter(|p| *p != container) {
+        while let Some(p) = vm.parent(top).filter(|p| *p != container && top != container) {
             top = p;
         }
         let mixed = vm.children(container).any(|c| vm.is_element(c) && blockish(vm, c));

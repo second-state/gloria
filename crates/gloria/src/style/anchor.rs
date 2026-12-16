@@ -104,7 +104,7 @@ impl ComputedStyle {
             return;
         }
         for (size, i) in self.anchor_lengths() {
-            let Size::Lp(lp) = *size else { continue };
+            let Size::Lp(lp) = &*size else { continue };
             if !lp.has_anchor() {
                 continue;
             }
@@ -195,6 +195,11 @@ impl ScopeLink {
             return up.clone();
         }
         Some(Rc::new(ScopeLink { scope: scope.clone(), node, up: up.clone(), depth }))
+    }
+
+    /// The number of elements in the list.
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.depth)
     }
 
     /// The element that limits the name.
@@ -689,10 +694,10 @@ pub fn apply_tactics(style: &mut ComputedStyle, tactics: &[Option<Tactic>; 5], f
             }
         };
         let s = &mut *style;
-        let inset = [s.top, s.right, s.bottom, s.left];
-        [s.top, s.right, s.bottom, s.left] = step.map(|i| inset[i]);
-        let margin = [s.margin_top, s.margin_right, s.margin_bottom, s.margin_left];
-        [s.margin_top, s.margin_right, s.margin_bottom, s.margin_left] = step.map(|i| margin[i]);
+        let inset = [s.top.clone(), s.right.clone(), s.bottom.clone(), s.left.clone()];
+        [s.top, s.right, s.bottom, s.left] = step.map(|i| inset[i].clone());
+        let margin = [s.margin_top.clone(), s.margin_right.clone(), s.margin_bottom.clone(), s.margin_left.clone()];
+        [s.margin_top, s.margin_right, s.margin_bottom, s.margin_left] = step.map(|i| margin[i].clone());
         from = step.map(|i| from[i]);
         let (align, justify) = (s.align_self, s.justify_self);
         let Some(axis) = axis else {
@@ -721,12 +726,13 @@ pub fn apply_tactics(style: &mut ComputedStyle, tactics: &[Option<Tactic>; 5], f
 }
 
 impl AlignSelf {
-    /// The alignment of an item of a flex container or of a grid. `items` is the `align-items` of the container.
+    /// The alignment of an item of a flex container or of a grid. `items` is the `align-items` of the container. The
+    /// result is never `AlignItems::Normal`.
     pub fn item(self, items: AlignItems) -> AlignItems {
         use AlignSelf as A;
         match self {
-            A::Auto => items,
-            A::Normal | A::Stretch => AlignItems::Stretch,
+            A::Auto if items != AlignItems::Normal => items,
+            A::Auto | A::Normal | A::Stretch => AlignItems::Stretch,
             A::FlexStart | A::Start | A::SelfStart => AlignItems::FlexStart,
             A::FlexEnd | A::End | A::SelfEnd => AlignItems::FlexEnd,
             A::Center | A::AnchorCenter => AlignItems::Center,

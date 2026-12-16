@@ -18,6 +18,8 @@ pub struct TextStyle {
     pub hyphenate_character: Hyphen,
     /// `text-underline-offset`: `auto` or a length. A percentage is a part of the font size.
     pub underline_offset: Size,
+    /// `text-indent`.
+    pub indent: TextIndent,
     pub skip_ink: SkipInk,
     pub emphasis_style: TextEmphasisStyle,
     pub emphasis_color: CssColor,
@@ -39,6 +41,7 @@ impl TextStyle {
             text_justify: TextJustify::Auto,
             hyphenate_character: Hyphen(None),
             underline_offset: Size::Auto,
+            indent: TextIndent::ZERO,
             skip_ink: SkipInk::Auto,
             emphasis_style: TextEmphasisStyle::None,
             emphasis_color: CssColor::Current,
@@ -56,13 +59,13 @@ impl TextStyle {
             TextEmphasisStyle::Str(s) => super::part(s, s.len()),
             _ => 0,
         };
-        emphasis + self.hyphenate_character.0.as_ref().map_or(0, |s| super::part(s, s.len()))
+        crate::zoom::Scale::bytes(&self.underline_offset) + self.indent.length.bytes() + emphasis + self.hyphenate_character.0.as_ref().map_or(0, |s| super::part(s, s.len()))
     }
 
     /// True if the layout is the same with the two groups.
     pub(super) fn same_layout(&self, new: &TextStyle) -> bool {
         let mut s = self.clone();
-        s.underline_offset = new.underline_offset;
+        s.underline_offset = new.underline_offset.clone();
         s.skip_ink = new.skip_ink;
         s.emphasis_color = new.emphasis_color.clone();
         s.caret_color = new.caret_color.clone();
@@ -185,7 +188,7 @@ impl FromSv for Hyphen {
 }
 
 /// `text-indent`: a length, and the lines that have it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextIndent {
     pub length: LP,
     /// The indent is on each line that has none without this keyword.
@@ -266,7 +269,7 @@ impl FromSv for LineClamp {
 }
 
 /// `text-decoration-thickness`. A percentage is a part of the font size.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DecorThickness {
     Auto,
     /// The Text interface has no thickness for a font: the used value is the one of `auto`.
@@ -311,7 +314,7 @@ impl super::ComputedStyle {
         }
         let size = self.font_size;
         // The thickness that Chrome uses: a part of the font size without its fraction, or a length that is rounded.
-        let thickness = match self.text_decoration_thickness {
+        let thickness = match &self.text_decoration_thickness {
             DecorThickness::Auto | DecorThickness::FromFont => (size / 10.0).floor(),
             DecorThickness::Lp(l) => l.resolve(size).round(),
         };
@@ -320,7 +323,7 @@ impl super::ComputedStyle {
             style: self.text_decoration_style,
             color: self.text_decoration_color.resolve(self.color),
             thickness: thickness.max(1.0),
-            offset: match self.inherited.text.underline_offset {
+            offset: match &self.inherited.text.underline_offset {
                 Size::Lp(l) => Some(l.resolve(size)),
                 _ => None,
             },

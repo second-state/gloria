@@ -205,8 +205,8 @@ fn keyword_size(p: Prop, s: &ComputedStyle, v: Value) -> Value {
 /// values with different bases have no values between them.
 fn calc_size_mix(a: &Size, b: &Size, t: f32) -> Option<Size> {
     let parts = |s: &Size| match s {
-        Size::Lp(l) => Some((None, 0.0, *l)),
-        Size::Calc(c) => Some((Some(c.basis), c.scale, c.add)),
+        Size::Lp(l) => Some((None, 0.0, l.clone())),
+        Size::Calc(c) => Some((Some(c.basis), c.scale, c.add.clone())),
         _ => None,
     };
     let ((basis_a, scale_a, add_a), (basis_b, scale_b, add_b)) = (parts(a)?, parts(b)?);
@@ -236,13 +236,13 @@ impl Animate for FontStretch {
 impl Animate for DecorThickness {
     fn value(&self, _style: &ComputedStyle) -> Value {
         Value::Size(match self {
-            DecorThickness::Lp(l) => Size::Lp(*l),
+            DecorThickness::Lp(l) => Size::Lp(l.clone()),
             _ => Size::Auto,
         })
     }
     fn from_value(v: &Value) -> Option<Self> {
         match v {
-            Value::Size(Size::Lp(l)) => Some(DecorThickness::Lp(*l)),
+            Value::Size(Size::Lp(l)) => Some(DecorThickness::Lp(l.clone())),
             Value::Size(_) => Some(DecorThickness::Auto),
             _ => None,
         }
@@ -484,7 +484,7 @@ animatable! {
     LetterSpacing => letter_spacing,
     WordSpacing => word_spacing,
     FontStretch => inherited.font.stretch,
-    TextIndent => text_indent.length,
+    TextIndent => inherited.text.indent.length,
     TextDecorationThickness => text_decoration_thickness,
     TextUnderlineOffset => inherited.text.underline_offset,
     BorderSpacing => border_spacing,
@@ -523,11 +523,11 @@ fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
         let lp = |l: LP| if !l.has_percent() { LP::px(l.px.max(0.0)) } else { l };
         let v = match v {
             Value::Num(n) => Value::Num(n.max(0.0)),
-            Value::Lp(l) => Value::Lp(lp(*l)),
-            Value::Size(Size::Lp(l)) => Value::Size(Size::Lp(lp(*l))),
+            Value::Lp(l) => Value::Lp(lp(l.clone())),
+            Value::Size(Size::Lp(l)) => Value::Size(Size::Lp(lp(l.clone()))),
             // The end of a transition to a keyword is the keyword.
-            Value::Size(Size::Calc(c)) => Value::Size(c.simple()),
-            Value::Lp2(pair) => Value::Lp2(pair.map(lp)),
+            Value::Size(Size::Calc(c)) => Value::Size(c.clone().simple()),
+            Value::Lp2(pair) => Value::Lp2(pair.clone().map(lp)),
             other => other.clone(),
         };
         set_field(p, s, &v);
@@ -540,13 +540,8 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// True for a length without limits, a step, or a formula.
-fn linear(l: &LP) -> bool {
-    l.lo == f32::NEG_INFINITY && l.hi == f32::INFINITY
-}
-
 pub(crate) fn lp_mix(a: &LP, b: &LP, t: f32) -> Option<LP> {
-    if linear(a) && linear(b) {
+    if a.is_linear() && b.is_linear() {
         return Some(LP::new(lerp(a.px, b.px, t), lerp(a.percent, b.percent, t)));
     }
     if a.is_normal() || b.is_normal() { None } else { crate::css::math::combine(a, 1.0 - t, b, t) }
@@ -897,7 +892,7 @@ pub(crate) fn lp_add(a: &LP, b: &LP) -> Option<LP> {
 
 /// `a + b * n`.
 fn lp_sum(a: &LP, b: &LP, n: f32) -> Option<LP> {
-    if linear(a) && linear(b) {
+    if a.is_linear() && b.is_linear() {
         return Some(LP::new(a.px + b.px * n, a.percent + b.percent * n));
     }
     if a.is_normal() || b.is_normal() { None } else { crate::css::math::combine(a, 1.0, b, n) }

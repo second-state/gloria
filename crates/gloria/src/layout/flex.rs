@@ -77,9 +77,9 @@ fn item_cross<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &ComputedS
     let row = is_row(container);
     let given = if row { cx.definite_height(cs, cb.height, dims) } else { cx.definite_width(cs, cb.width, dims) };
     let (size, auto_margin) = if row {
-        (cs.height, cs.margin_top.is_auto() || cs.margin_bottom.is_auto())
+        (&cs.height, cs.margin_top.is_auto() || cs.margin_bottom.is_auto())
     } else {
-        (cs.width, cs.margin_left.is_auto() || cs.margin_right.is_auto())
+        (&cs.width, cs.margin_left.is_auto() || cs.margin_right.is_auto())
     };
     let stretches = size.is_auto() && !auto_margin && container.flex_wrap == FlexWrap::Nowrap && align(b, container) == AlignItems::Stretch;
     let size = match given {
@@ -115,7 +115,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
     let style = &b.style;
     let row = is_row(style);
     let items = flex_items(b);
-    let gap = if row { style.column_gap.px } else { 0.0 };
+    let gap = if row { style.column_gap.px.max(0.0) } else { 0.0 };
     let gaps = gap * items.len().saturating_sub(1) as f32;
     let (mut min, mut max) = (0.0f32, 0.0f32);
     for c in items {
@@ -126,7 +126,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
         let (mut cmin, mut cmax) = cx.contributions(c, height, own);
         let outer = dims.bp_h() + dims.margin.horizontal();
         // `stretch` as a limit has no containing block here.
-        let limits = ![c.style.min_width, c.style.max_width].iter().any(Size::needs_base);
+        let limits = ![&c.style.min_width, &c.style.max_width].into_iter().any(Size::needs_base);
         if row && (c.style.width.is_auto() || c.style.width.needs_base()) && !matches!(c.kind, BoxKind::Replaced(_)) {
             if let Some(w) = transferred(cx, c, style, cb, &dims) {
                 // The automatic minimum width of a box with a ratio is its min-content width.
@@ -136,7 +136,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
             }
         }
         // The flex base size, if it does not come from the content and does not need the size of the container.
-        let basis = match c.style.flex_basis {
+        let basis = match &c.style.flex_basis {
             _ if !row => None,
             Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(&c.style, lp.px.max(0.0), dims.bp_h())),
             Size::Auto | Size::Lp(_) | Size::Stretch => None,
@@ -222,8 +222,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // The height of the container, and the same height if the percentages of the items can read it.
     let definite_h = cx.known_height(style, height, cb.height, &dims);
     let item_cb = Cb { width: content_w, height: height.base(definite_h) };
-    let main_gap = if row { style.column_gap.resolve(content_w) } else { style.row_gap.resolve(item_cb.height.unwrap_or(0.0)) };
-    let cross_gap = if row { style.row_gap.resolve(item_cb.height.unwrap_or(0.0)) } else { style.column_gap.resolve(content_w) };
+    let main_gap = if row { style.column_gap.resolve_positive(content_w) } else { style.row_gap.resolve_positive(item_cb.height.unwrap_or(0.0)) };
+    let cross_gap = if row { style.row_gap.resolve_positive(item_cb.height.unwrap_or(0.0)) } else { style.column_gap.resolve_positive(content_w) };
     // The used main size of an item in a column is definite if the height of the container is (section 9.8), or
     // if the flex base size is.
     let main_height = |item: &Item| if item_cb.height.is_some() || item.definite { BoxHeight::Fixed(item.main) } else { BoxHeight::Loose(item.main) };
@@ -260,16 +260,16 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         };
         // `stretch`: the margin box has the main size of the container. `None` without a definite main size.
         let stretch = definite_main.map(|m| (m - bp_main - if row { idims.margin.horizontal() } else { idims.margin.vertical() }).max(0.0));
-        let definite = |size: Size| match size {
+        let definite = |size: &Size| match size {
             Size::Lp(lp) => lp.resolve_opt(if row { Some(content_w) } else { item_cb.height }).map(to_content),
             Size::Stretch => stretch,
             _ => None,
         };
-        let main_prop = if row { cs.width } else { cs.height };
-        let basis = if cs.flex_basis.is_auto() { main_prop } else { cs.flex_basis };
+        let main_prop = if row { &cs.width } else { &cs.height };
+        let basis = if cs.flex_basis.is_auto() { main_prop } else { &cs.flex_basis };
         // A content keyword is a width on the inline axis (the main axis of a row). On the block axis it is the
         // initial value of its property (CSS Sizing 3, section 3.2).
-        let keyword = |cx: &mut LayoutCx<'a>, size: Size| match size {
+        let keyword = |cx: &mut LayoutCx<'a>, size: &Size| match size {
             Size::MinContent | Size::MaxContent | Size::FitContent | Size::FitContentFn(_) if row && !matches!(c.kind, BoxKind::Replaced(_)) => {
                 Some(cx.keyword_width(c, size, content_w, content_w, &idims))
             }
@@ -324,7 +324,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 match basis {
                     // `calc-size()`: `size` is the size that the basis gives on the main axis.
                     Size::Calc(calc) => {
-                        let base = if row { keyword(cx, calc.keyword()).unwrap_or(content) } else { content };
+                        let base = if row { keyword(cx, &calc.keyword()).unwrap_or(content) } else { content };
                         calc.used(base, definite_main, bp_main, cs.box_sizing)
                     }
                     _ => content,
@@ -332,7 +332,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             }
         };
         // The minimum and the maximum on the main axis. `min-width: auto` is the content size (section 4.5).
-        let (min_prop, max_prop) = if row { (cs.min_width, cs.max_width) } else { (cs.min_height, cs.max_height) };
+        let (min_prop, max_prop) = if row { (&cs.min_width, &cs.max_width) } else { (&cs.min_height, &cs.max_height) };
         item.max_main = match max_prop {
             Size::Lp(_) | Size::Stretch => definite(max_prop).unwrap_or(f32::INFINITY),
             kw => keyword(cx, kw).unwrap_or(f32::INFINITY),
@@ -532,7 +532,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         None => cx.auto_height(b, lines_total, cb.height, &dims),
     };
     let free_cross = cross_size - lines_total;
-    if style.align_content == AlignContent::Stretch && free_cross > 0.0 && !lines.is_empty() {
+    if matches!(style.align_content, AlignContent::Normal | AlignContent::Stretch) && free_cross > 0.0 && !lines.is_empty() {
         let add = free_cross / lines.len() as f32;
         for c in &mut line_cross {
             *c += add;
@@ -544,12 +544,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         for item in &mut items[s..e] {
             let cs = &item.b.style;
             let (cross_prop, auto_margin) = if row {
-                (cs.height, cs.margin_top.is_auto() || cs.margin_bottom.is_auto())
+                (&cs.height, cs.margin_top.is_auto() || cs.margin_bottom.is_auto())
             } else {
-                (cs.width, cs.margin_left.is_auto() || cs.margin_right.is_auto())
+                (&cs.width, cs.margin_left.is_auto() || cs.margin_right.is_auto())
             };
             // `stretch` is `auto` if the container has no definite cross size.
-            let cross_prop = if cross_prop == Size::Stretch && definite_cross.is_none() { Size::Auto } else { cross_prop };
+            let cross_prop = if *cross_prop == Size::Stretch && definite_cross.is_none() { &Size::Auto } else { cross_prop };
             let Some(calc) = cross_prop.of_auto() else { continue };
             if item.align(style) != AlignItems::Stretch || auto_margin {
                 continue;
@@ -598,10 +598,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             .map(|i| {
                 let cs = &i.b.style;
                 let (a, z) = match (row, reverse) {
-                    (true, false) => (cs.margin_left, cs.margin_right),
-                    (true, true) => (cs.margin_right, cs.margin_left),
-                    (false, false) => (cs.margin_top, cs.margin_bottom),
-                    (false, true) => (cs.margin_bottom, cs.margin_top),
+                    (true, false) => (&cs.margin_left, &cs.margin_right),
+                    (true, true) => (&cs.margin_right, &cs.margin_left),
+                    (false, false) => (&cs.margin_top, &cs.margin_bottom),
+                    (false, true) => (&cs.margin_bottom, &cs.margin_top),
                 };
                 a.is_auto() as usize + z.is_auto() as usize
             })
@@ -612,10 +612,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             for item in line.iter_mut() {
                 let cs = &item.b.style;
                 let (a, z) = match (row, reverse) {
-                    (true, false) => (cs.margin_left, cs.margin_right),
-                    (true, true) => (cs.margin_right, cs.margin_left),
-                    (false, false) => (cs.margin_top, cs.margin_bottom),
-                    (false, true) => (cs.margin_bottom, cs.margin_top),
+                    (true, false) => (&cs.margin_left, &cs.margin_right),
+                    (true, true) => (&cs.margin_right, &cs.margin_left),
+                    (false, false) => (&cs.margin_top, &cs.margin_bottom),
+                    (false, true) => (&cs.margin_bottom, &cs.margin_top),
                 };
                 if a.is_auto() {
                     item.auto_margins[0] = each;
@@ -677,7 +677,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let free_cross = cross_size - (line_cross.iter().sum::<f32>() + cross_gaps);
     let (mut line_pos, mut line_between) = (0.0f32, 0.0f32);
     match style.align_content {
-        AlignContent::FlexStart | AlignContent::Stretch => {}
+        AlignContent::FlexStart | AlignContent::Normal | AlignContent::Stretch => {}
         AlignContent::FlexEnd => line_pos = free_cross,
         AlignContent::Center => line_pos = free_cross / 2.0,
         AlignContent::SpaceBetween => {
@@ -707,10 +707,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             let cs = &item.b.style;
             let m = &item.dims.margin;
             let (m_start, m_end, start, end) = match (row, cross_flipped) {
-                (true, false) => (m.top, m.bottom, cs.margin_top, cs.margin_bottom),
-                (true, true) => (m.bottom, m.top, cs.margin_bottom, cs.margin_top),
-                (false, false) => (m.left, m.right, cs.margin_left, cs.margin_right),
-                (false, true) => (m.right, m.left, cs.margin_right, cs.margin_left),
+                (true, false) => (m.top, m.bottom, &cs.margin_top, &cs.margin_bottom),
+                (true, true) => (m.bottom, m.top, &cs.margin_bottom, &cs.margin_top),
+                (false, false) => (m.left, m.right, &cs.margin_left, &cs.margin_right),
+                (false, true) => (m.right, m.left, &cs.margin_right, &cs.margin_left),
             };
             let (a_start, a_end) = (start.is_auto(), end.is_auto());
             let free = lc - item.cross - m_start - m_end;
@@ -722,7 +722,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 }
             } else {
                 match item.align(style) {
-                    AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                    AlignItems::FlexStart | AlignItems::Normal | AlignItems::Stretch => 0.0,
                     AlignItems::FlexEnd => free,
                     AlignItems::Center => free / 2.0,
                     AlignItems::Baseline => {
@@ -761,7 +761,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
         };
         let cross = match align(c, style) {
-            AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => 0.0,
+            AlignItems::FlexStart | AlignItems::Normal | AlignItems::Stretch | AlignItems::Baseline => 0.0,
             AlignItems::FlexEnd => 1.0,
             AlignItems::Center => 0.5,
         };

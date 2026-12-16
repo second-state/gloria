@@ -404,7 +404,32 @@
     }
     cloneContents() { return this.#contents(false); }
     extractContents() { return this.#contents(true); }
-    deleteContents() { this.#contents(true); }
+    // DOM Standard, section 5.5, "delete the contents". It moves no node into a fragment: a removed node has no parent.
+    deleteContents() {
+      const s = this.#s, so = this.#so, e = this.#e, eo = this.#eo;
+      if (this.#isCollapsed()) return;
+      const replace = (n, from, count) => P('CharacterData').replaceData.call(n, from, count, '');
+      if (s === e && isData(s)) return replace(s, so, eo - so);
+      const ends = new Set();
+      for (let n = e; n !== null; n = parentOf(n)) ends.add(n);
+      const gone = [], stop = isData(e) || eo >= childCount(e) ? next(e, true) : childAt(e, eo);
+      let n = isData(s) || so >= childCount(s) ? next(s, true) : childAt(s, so);
+      while (n !== null && n !== stop) {
+        const inside = !ends.has(n);
+        if (inside) gone.push(n);
+        n = next(n, inside);
+      }
+      let at = s, offset = so;
+      if (!ends.has(s)) {
+        while (parentOf(at) !== null && !ends.has(parentOf(at))) at = parentOf(at);
+        offset = index(at) + 1;
+        at = parentOf(at);
+      }
+      if (isData(s)) replace(s, so, length(s) - so);
+      for (const c of gone) if (parentOf(c) !== null) tree.removeChild(parentOf(c), c);
+      if (isData(e)) replace(e, 0, eo);
+      this.#set(at, offset, at, offset);
+    }
     insertNode(n) {
       node(n);
       const s = this.#s;
