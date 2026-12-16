@@ -709,6 +709,7 @@ Round 1 (this round):
 `column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
+`perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
@@ -740,14 +741,13 @@ elements that isolate their content get the rules of the user agent of the HTML 
 first strong character of the text, and `bdi` without `dir` is `auto`. A change of text or of a value below an element
 with `dir=auto` restyles that element (`Invalidation::auto_dir`). The tests are `crates/gloria/tests/bidi_style.rs`.
 
-`transform` has the functions of two dimensions: `translate()`, `translateX()`, `translateY()`, `scale()`, `scaleX()`,
-`scaleY()`, `rotate()`, `skew()`, `skewX()`, `skewY()`, and `matrix()`. A function of three dimensions parses only if
-its result is in the plane of the page: `translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotateZ()`,
-`rotate3d()` around the z axis, and a `matrix3d()` that has the form of a `matrix()`. The engine has no perspective, so
-a movement or a scale on the third axis does not change the picture. `rotateX()`, `rotateY()`, `perspective()`, and
-the properties `perspective`, `transform-style`, and `backface-visibility` do not parse. The matrix of a box is the
-product of `translate`, `rotate`, `scale`, and the list of `transform`, in this order, around `transform-origin`.
-A percentage in a translation and in `transform-origin` is a part of the border box.
+`transform` has the functions of CSS Transforms 2 of two and three dimensions. The computed value of a function of
+three dimensions is the function of two dimensions with the same matrix, if there is one (`TransformOp::simple`):
+`translateZ(0)` and `translate3d(x, y, 0)` are `translate()`. Thus they have the code and the display list of two
+dimensions. The matrix of a box is the product of `translate`, `rotate`, `scale`, and the list of `transform`, in this
+order, around `transform-origin`. The three properties are lists with one function; an empty list is `none`.
+A percentage in a translation and in `transform-origin` is a part of the border box. Section 7, "3D transforms",
+has the rules for the third dimension.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
 `::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, and `::-webkit-scrollbar` (only to
@@ -842,8 +842,7 @@ regions).
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: 3D transforms,
-`@container`, `::first-line`.
+Later rounds: `@container`, `::first-line`.
 
 ### Counter styles
 
@@ -936,8 +935,8 @@ engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offs
 border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
 `letter-spacing`, `word-spacing`, `text-indent`, the gaps, `column-count` (an integer), `column-width`, the width
 and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
-`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, `filter`,
-`backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
+`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `perspective`, `perspective-origin`,
+`object-position`, `border-spacing`, `filter`, `backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
 the same in the same order; the shorter list (also `none`) gets the missing functions with their initial values
 (Filter Effects 1, section 14.1). Other lists, and a list with `url()`, change at the middle. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
@@ -1064,7 +1063,7 @@ finds the damage of each property whose value changed, which says which stages m
 
 | Damage | Properties whose value changed | What runs |
 |---|---|---|
-| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow`, `filter`, `backdrop-filter` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
+| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `perspective-origin`, `backface-visibility`, `background-color`, the border colors, the radii, the outline, `box-shadow`, `filter`, `backdrop-filter` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
 | `Layout` | The other properties that are not inherited | Layout and the display list |
 | `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on), `text-decoration-color`, and `display` | The cascade for the descendants of the element. Then the display list, if the old and the new style have the same layout (`color`, `visibility`); if not, layout and the display list |
 
@@ -1121,10 +1120,11 @@ Animations 2 and CSS Transitions 2.
 
   | Kind of value | `add` | `accumulate` |
   |---|---|---|
-  | A number (`opacity`, the flex factors, `column-count`, `rotate`), a length or a percentage (the sizes, the offsets, the margins, the spacings, `font-size`), a pair (`transform-origin`, `translate`, `object-position`, `border-spacing`, a radius) | The sum | The sum |
+  | A number (`opacity`, the flex factors, `column-count`), a length or a percentage (the sizes, the offsets, the margins, the spacings, `font-size`), a pair (`transform-origin`, `translate`, `object-position`, `border-spacing`, a radius) | The sum | The sum |
   | `line-height` | The sum of two numbers or of two lengths | The same |
   | A color | The sum of the channels with the alpha multiplied in. Each channel stops at its largest value | The same |
   | `scale` | The product | The sum of the distances from 1 |
+  | `rotate` | The sum of the angles if the axes are the same; if not, the rotation of the keyframe and then the underlying rotation | The same |
   | `transform` | The list of the keyframe goes after the underlying list | The sum function by function, if the two lists have the same functions in the same order; the shorter list gets identity functions. A scale adds the distances from 1 |
   | `box-shadow`, `text-shadow` | The two lists together | The sum shadow by shadow; the shorter list gets shadows that show nothing |
   | `filter`, `backdrop-filter` | The two lists together | The sum function by function, if the functions are the same in the same order; the shorter list gets functions with their initial values. A function whose initial value is 1 adds the distances from 1 |
@@ -1878,7 +1878,8 @@ rendered legend is the first `legend` child that does not float and is in the fl
   empty box at the static position. If a block breaks the inline box into parts, the part with the box out of flow
   counts.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
-- A box with a transform (`transform`, `translate`, `rotate`, or `scale`) or with `filter` or `backdrop-filter`
+- A box with a transform (`transform`, `translate`, `rotate`, or `scale`), with `perspective` or `transform-style:
+  preserve-3d`, or with `filter` or `backdrop-filter`
   (not `none`) is the containing block of its `absolute` and `fixed` descendants, as a positioned box is (CSS
   Transforms 1, section 2; Filter Effects 1, section 6). For the root element, only a transform does this
   (`LayoutCx::abs_container`, `ComputedStyle::contains_fixed`). A `fixed` box in such a box
@@ -2993,6 +2994,41 @@ grid count in their order after the `order` property.
 A transform has no effect on an inline box (CSS Transforms 1, "transformable element").
 `opacity` less than 1, a transform, a `clip-path`, and a `z-index` on a positioned box make a stacking context.
 
+### 3D transforms
+
+The code is in `matrix.rs` (the matrices), `paint/space.rs` (the order of the planes), and `paint/build.rs`
+(`Builder::context_3d`). The tests are `crates/gloria/tests/transforms_3d.rs`, whose numbers are the results of
+Chrome, and `crates/gloria-ref/pages/transforms.html`.
+
+- **The cost for a page without a third dimension is zero.** A box goes into the code of three dimensions only if one
+  of its functions has no form of two dimensions, or if the box or its parent has `perspective` or `transform-style:
+  preserve-3d`. Each other box has the `PushTransform` item of two dimensions.
+- **The children of a space.** `perspective` and `preserve-3d` apply to the children in the flat tree; an element
+  with `display: contents` is not a level. The cascade records this in the style of the child
+  (`ComputedStyle::in_space`), because a fragment can be a child of another box than its element.
+- **The used value of `transform-style`** is `flat` if a property draws the box and its descendants as one picture:
+  `opacity` below 1, `filter`, `backdrop-filter`, `mix-blend-mode`, `isolation`, `clip-path`, `clip`, a mask, and
+  `overflow` that is not `visible` (`ComputedStyle::preserves_3d`).
+- **The item.** The projection of a turned plane without a perspective is an affine map, so its item is
+  `PushTransform`. Only a matrix with a perspective makes `PushProjection`: a matrix of 3 by 3 numbers, the bounds of
+  the items, and the nearest affine map for a host that cannot draw a projection.
+- **A 3D rendering context** starts at a box whose used value is `preserve-3d` and whose parent is not in one. The
+  builder puts the items of each box of the context into planes (`paint::space::Plane`). The items of a box are in
+  more than one plane if a child paints between them. `space::order` puts the planes in order: it compares two
+  planes at the center of the area that they have in common on the page, and the paint order decides for two planes
+  with the same depth. With more than 64 planes, the depth of the centers decides.
+- **Planes that intersect are not cut.** Chrome cuts them; here, one plane is above the other in its full area.
+- **`backface-visibility: hidden`** removes a plane whose back is to the viewer. A child of a `preserve-3d` box with
+  this value is a plane also without a transform.
+- **A point behind the viewer** (`W <= 0`) does not show and takes no pointer event. A distance of `perspective`
+  below 1 pixel is 1 pixel.
+- **The geometry.** `paint::build::Map` maps a box to the page for `getBoundingClientRect`, `Page::boxes`, and the
+  popups; new code that follows the transforms of the ancestors uses it. The scrollable overflow has the bounds of the
+  planes (`fragment::planes`).
+- **Interpolation.** `rotate3d()` with one axis interpolates the angle; two axes take the short way between the two
+  rotations. `perspective()` interpolates the inverse of the distance. Other lists become matrices, whose parts are
+  those of CSS Transforms 2, section 13.
+
 ### The hit test
 
 `paint::build::hit_test` finds the box at a point with the code that builds the display list. The builder walks the
@@ -3001,7 +3037,8 @@ test follows stacking contexts, `z-index`, positioned boxes, and floats exactly 
 
 - A box takes the point in its border box, with the border radii. A text fragment takes it in its rectangle.
 - A clip of `overflow` hides the parts of the descendants outside of the padding box.
-- A transform maps the point with the inverse of its matrix. A matrix without an inverse hits nothing.
+- A transform maps the point with the inverse of its matrix. A matrix without an inverse hits nothing. The planes of
+  a 3D rendering context have the order of their depth ("3D transforms").
 - A box with `pointer-events: none` or `visibility: hidden` does not take the point; its descendants can.
 - A box with an opacity of zero takes the point.
 - If only the viewport has the point, the result is the root element.
@@ -5431,7 +5468,7 @@ Implemented:
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`;
   bidirectional text with `direction`, `unicode-bidi`, `dir`, `bdi`, `bdo`, and `:dir()` (section 6, "Inline layout").
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
-  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms,
+  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, transforms of two and three dimensions (section 7, "3D transforms"),
   `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` (section 6, "Filters and blend modes").
 - Transitions and animations of CSS (section 5, "Transitions and animations"; the tests are `crates/gloria/tests/animation.rs`
   and the page `gloria-ref/pages/spinner.html`).
@@ -5456,8 +5493,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   works only for a box with a background color and an image file as the mask (section 6, "SVG").
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
-- Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
-  They do not parse (section 5).
+- `transform-box`. It does not parse: the reference box of a transform is the border box.
 - `background-blend-mode`. It does not parse.
 - A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
@@ -6165,4 +6201,3 @@ Each choice has two good answers. The recommended answer is used now.
 4. **Scroll offsets in the display list (now) or scroll layers.** With offsets in the list, each scroll needs a new list (cheap: only step 6 runs).
    With layers, the host scrolls without Gloria, which is smoother on a slow device, but the host must compose layers. Recommended: offsets now.
 5. **One `f32` unit (CSS pixels, now) or fixed-point layout units.** `f32` is simple and fast on the target machines. Fixed point (1/64 pixel) gives
-   the same result on all machines and no rounding drift. Recommended: `f32`, with positions snapped to device pixels by the host.

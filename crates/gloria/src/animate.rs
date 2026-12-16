@@ -28,6 +28,7 @@ use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::Color;
 use crate::layout::tree::Patch;
+use crate::matrix::{Matrix4, Quaternion};
 use crate::page::{Core, DomEvent, EventField, Page};
 use crate::style::*;
 use std::collections::{BTreeMap, HashMap};
@@ -112,6 +113,7 @@ pub(crate) enum Value {
     Size(Size),
     Color(Color),
     Lp2([LP; 2]),
+    Lp3([LP; 3]),
     Num2([f32; 2]),
     Transform(Rc<[TransformOp<LP>]>),
     /// Shadows. Their colors are resolved.
@@ -202,6 +204,7 @@ animate_plain!(LP, Lp);
 animate_plain!(Size, Size);
 animate_plain!(Color, Color);
 animate_plain!([LP; 2], Lp2);
+animate_plain!([LP; 3], Lp3);
 animate_plain!([f32; 2], Num2);
 animate_plain!(Rc<[TransformOp<LP>]>, Transform);
 animate_plain!(Visibility, Visibility);
@@ -218,6 +221,20 @@ impl Animate for Option<i32> {
     fn from_value(v: &Value) -> Option<Option<i32>> {
         match v {
             Value::Num(n) => Some(Some((n.round() as i32).max(1))),
+            Value::Size(Size::Auto) => Some(None),
+            _ => None,
+        }
+    }
+}
+
+/// `perspective`: a length, or `none`, which has no values between it and a length.
+impl Animate for Option<f32> {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        self.map_or(Value::Size(Size::Auto), Value::Num)
+    }
+    fn from_value(v: &Value) -> Option<Option<f32>> {
+        match v {
+            Value::Num(n) => Some(Some(n.max(0.0))),
             Value::Size(Size::Auto) => Some(None),
             _ => None,
         }
@@ -347,6 +364,8 @@ animatable! {
     Translate => translate,
     Rotate => rotate,
     Scale => scale,
+    Perspective => perspective,
+    PerspectiveOrigin => perspective_origin,
     ObjectPosition => object_position,
     Color => color,
     FontSize => font_size,
@@ -423,6 +442,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
         (Value::Size(x), Value::Size(y)) => Value::Size(calc_size_mix(x, y, t)?),
         (Value::Color(x), Value::Color(y)) => Value::Color(color_mix(*x, *y, t)),
         (Value::Lp2(x), Value::Lp2(y)) => Value::Lp2([lp_mix(&x[0], &y[0], t)?, lp_mix(&x[1], &y[1], t)?]),
+        (Value::Lp3(x), Value::Lp3(y)) => Value::Lp3([lp_mix(&x[0], &y[0], t)?, lp_mix(&x[1], &y[1], t)?, lp_mix(&x[2], &y[2], t)?]),
         (Value::Num2(x), Value::Num2(y)) => Value::Num2([lerp(x[0], y[0], t), lerp(x[1], y[1], t)]),
         (Value::Transform(x), Value::Transform(y)) => Value::Transform(transform_mix(x, y, t)?),
         (Value::Shadows(x), Value::Shadows(y)) => Value::Shadows(shadows_mix(x, y, t)?),
@@ -557,7 +577,56 @@ fn identity_of(op: &Op) -> Op {
         Op::Rotate(_) => Op::Rotate(0.0),
         Op::Skew(..) => Op::Skew(0.0, 0.0),
         Op::Matrix(_) => Op::Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        Op::Translate3(..) => Op::Translate3(LP::ZERO, LP::ZERO, LP::ZERO),
+        Op::Scale3(_) => Op::Scale3([1.0; 3]),
+        Op::Rotate3(axis, _) => Op::Rotate3(*axis, 0.0),
+        Op::Matrix3(_) => Op::Matrix3(Box::new(Matrix4::IDENTITY.0.map(|v| v as f32))),
+        Op::Perspective(_) => Op::Perspective(None),
     }
+}
+
+/// The two functions as functions of three dimensions, if one of them is one.
+fn same_space(x: Op, y: Op) -> (Op, Op) {
+    if x.is_3d() == y.is_3d() {
+        return (x, y);
+    }
+    let up = |op: Op| match op {
+        Op::Translate(x, y) => Op::Translate3(x, y, LP::ZERO),
+        Op::Scale(x, y) => Op::Scale3([x, y, 1.0]),
+        Op::Rotate(a) => Op::Rotate3([0.0, 0.0, 1.0], a),
+        Op::Matrix(m) => Op::Matrix3(Box::new(Matrix4::from_2d(m).0.map(|v| v as f32))),
+        other => other,
+    };
+    (up(x), up(y))
+}
+
+/// The rotation between two rotations (CSS Transforms 2, section 12.2): the angles with the same axis, or the
+/// short way between the two rotations.
+fn rotation_mix(a: ([f32; 3], f32), b: ([f32; 3], f32), t: f32) -> ([f32; 3], f32) {
+    let unit = |v: [f32; 3]| {
+        let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.map(|x| x / length.max(f32::MIN_POSITIVE))
+    };
+    let (ua, ub) = (unit(a.0), unit(b.0));
+    let same = ua.iter().zip(ub).all(|(x, y)| (x - y).abs() < 1e-5);
+    if same || b.1 == 0.0 {
+        return (a.0, lerp(a.1, b.1, t));
+    }
+    if a.1 == 0.0 {
+        return (b.0, lerp(a.1, b.1, t));
+    }
+    let turn = |(axis, angle)| Quaternion::of(axis, angle).or(Quaternion::of([0.0, 0.0, 1.0], 0.0));
+    match (turn(a), turn(b)) {
+        (Some(x), Some(y)) => x.slerp(y, t.into()).axis_angle(),
+        _ => a,
+    }
+}
+
+/// The distance between two distances of `perspective()`: the matrices have the inverse of the distance.
+fn perspective_mix(a: Option<LP>, b: Option<LP>, t: f32) -> Option<LP> {
+    let inverse = |d: Option<LP>| d.map_or(0.0, |d| 1.0 / d.px.max(1.0));
+    let v = lerp(inverse(a), inverse(b), t);
+    (v > 0.0).then(|| LP::px(1.0 / v))
 }
 
 /// The list between two `transform` lists. Two lists with the same functions are interpolated function by
@@ -572,24 +641,47 @@ fn transform_mix(a: &[Op], b: &[Op], t: f32) -> Option<Rc<[Op]>> {
                 (None, Some(y)) => (identity_of(y), y.clone()),
                 (None, None) => break,
             };
-            out.push(match (x, y) {
+            let mixed = match same_space(x, y) {
                 (Op::Translate(ax, ay), Op::Translate(bx, by)) => Op::Translate(lp_mix(&ax, &bx, t)?, lp_mix(&ay, &by, t)?),
                 (Op::Scale(ax, ay), Op::Scale(bx, by)) => Op::Scale(lerp(ax, bx, t), lerp(ay, by, t)),
                 (Op::Rotate(x), Op::Rotate(y)) => Op::Rotate(lerp(x, y, t)),
                 (Op::Skew(ax, ay), Op::Skew(bx, by)) => Op::Skew(lerp(ax, bx, t), lerp(ay, by, t)),
                 (Op::Matrix(x), Op::Matrix(y)) => Op::Matrix(matrix_mix(x, y, t)),
+                (Op::Translate3(ax, ay, az), Op::Translate3(bx, by, bz)) => Op::Translate3(lp_mix(&ax, &bx, t)?, lp_mix(&ay, &by, t)?, lp_mix(&az, &bz, t)?),
+                (Op::Scale3(x), Op::Scale3(y)) => Op::Scale3(std::array::from_fn(|i| lerp(x[i], y[i], t))),
+                (Op::Rotate3(x, a), Op::Rotate3(y, b)) => {
+                    let (axis, angle) = rotation_mix((x, a), (y, b), t);
+                    Op::Rotate3(axis, angle)
+                }
+                (Op::Perspective(x), Op::Perspective(y)) => Op::Perspective(perspective_mix(x, y, t)),
+                (x @ Op::Matrix3(_), y @ Op::Matrix3(_)) => mix_3d(&[x], &[y], t)?,
                 _ => return None,
-            });
+            };
+            out.push(mixed.simple());
         }
         Some(out)
     };
     if let Some(list) = pairs() {
         return Some(list.into());
     }
+    if a.iter().chain(b).any(Op::is_3d) {
+        return Some(Rc::from(vec![mix_3d(a, b, t)?]));
+    }
     Some(Rc::from(vec![Op::Matrix(matrix_mix(list_matrix(a)?, list_matrix(b)?, t))]))
 }
 
-/// The matrix of a list of functions, or `None` if a translation has a percentage: its length needs the box.
+/// The matrix between the matrices of two lists, or `None` if a list has a percentage or no inverse.
+fn mix_3d(a: &[Op], b: &[Op], t: f32) -> Option<Op> {
+    let percent = |op: &Op| matches!(op, Op::Translate(x, y) | Op::Translate3(x, y, _) if x.percent != 0.0 || y.percent != 0.0);
+    if a.iter().chain(b).any(percent) {
+        return None;
+    }
+    let m = Matrix4::of_list(a, (0.0, 0.0)).mix(&Matrix4::of_list(b, (0.0, 0.0)), t.into())?;
+    Some(Op::Matrix3(Box::new(m.0.map(|v| v as f32))).simple())
+}
+
+/// The matrix of a list of functions of two dimensions, or `None` if a translation has a percentage: its length
+/// needs the box.
 pub(crate) fn list_matrix(ops: &[Op]) -> Option<[f32; 6]> {
     let mul = |a: [f32; 6], b: [f32; 6]| {
         [
@@ -613,6 +705,7 @@ pub(crate) fn list_matrix(ops: &[Op]) -> Option<[f32; 6]> {
             }
             Op::Skew(x, y) => [1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0],
             Op::Matrix(m) => *m,
+            Op::Translate3(..) | Op::Scale3(_) | Op::Rotate3(..) | Op::Matrix3(_) | Op::Perspective(_) => return None,
         };
         m = mul(m, next);
     }
@@ -660,17 +753,17 @@ fn color_add(a: Color, b: Color, n: f32) -> Color {
 
 /// The value that `n` accumulations of `v` add (`iterationComposite: accumulate`): `v` with each number
 /// multiplied by `n`. A number whose value without an effect is 1 keeps that 1. `None`: the value has no sum.
-fn scaled(prop: Prop, v: &Value, n: f32) -> Option<Value> {
+fn scaled(v: &Value, n: f32) -> Option<Value> {
     let lp = |l: &LP| lp_add(l, l).map(|_| LP::new(l.px * n, l.percent * n));
     let one = |x: f32| 1.0 + (x - 1.0) * n;
     let color = |c: &CssColor| CssColor::Rgba(color_add(Color::TRANSPARENT, c.resolve(Color::BLACK), n));
     Some(match v {
-        Value::Num2(a) if prop == Prop::Scale => Value::Num2([one(a[0]), one(a[1])]),
         Value::Num(a) => Value::Num(a * n),
         Value::Lp(a) => Value::Lp(lp(a)?),
         Value::Size(Size::Lp(a)) => Value::Size(Size::Lp(lp(a)?)),
         Value::Color(a) => Value::Color(color_add(Color::TRANSPARENT, *a, n)),
         Value::Lp2(a) => Value::Lp2([lp(&a[0])?, lp(&a[1])?]),
+        Value::Lp3(a) => Value::Lp3([lp(&a[0])?, lp(&a[1])?, lp(&a[2])?]),
         Value::Num2(a) => Value::Num2([a[0] * n, a[1] * n]),
         Value::LineHeight(LineHeight::Number(a)) => Value::LineHeight(LineHeight::Number(a * n)),
         Value::LineHeight(LineHeight::Px(a)) => Value::LineHeight(LineHeight::Px(a * n)),
@@ -682,7 +775,10 @@ fn scaled(prop: Prop, v: &Value, n: f32) -> Option<Value> {
                     Op::Scale(x, y) => Op::Scale(one(*x), one(*y)),
                     Op::Rotate(a) => Op::Rotate(a * n),
                     Op::Skew(x, y) => Op::Skew(x * n, y * n),
-                    Op::Matrix(_) => return None,
+                    Op::Translate3(x, y, z) => Op::Translate3(lp(x)?, lp(y)?, lp(z)?),
+                    Op::Scale3(s) => Op::Scale3(s.map(one)),
+                    Op::Rotate3(axis, a) => Op::Rotate3(*axis, a * n),
+                    Op::Matrix(_) | Op::Matrix3(_) | Op::Perspective(_) => return None,
                 });
             }
             Value::Transform(out.into())
@@ -719,9 +815,9 @@ fn scaled(prop: Prop, v: &Value, n: f32) -> Option<Value> {
 /// The table of the kinds of value is in the design ("The Web Animations API", "The composite operations").
 fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
     let done = match (u, v) {
-        // `scale`: `add` multiplies, and `accumulate` adds the distances from 1 (CSS Transforms 2, section 12).
-        (Value::Num2(a), Value::Num2(b)) if prop == Prop::Scale && accumulate => Some(Value::Num2([a[0] + b[0] - 1.0, a[1] + b[1] - 1.0])),
-        (Value::Num2(a), Value::Num2(b)) if prop == Prop::Scale => Some(Value::Num2([a[0] * b[0], a[1] * b[1]])),
+        (Value::Transform(a), Value::Transform(b)) if !accumulate && matches!(prop, Prop::Translate | Prop::Rotate | Prop::Scale) => {
+            single_add(a, b).map(Value::Transform)
+        }
         (Value::Num(a), Value::Num(b)) => Some(Value::Num(a + b)),
         (Value::LineHeight(LineHeight::Number(a)), Value::LineHeight(LineHeight::Number(b))) => Some(Value::LineHeight(LineHeight::Number(a + b))),
         (Value::LineHeight(LineHeight::Px(a)), Value::LineHeight(LineHeight::Px(b))) => Some(Value::LineHeight(LineHeight::Px(a + b))),
@@ -730,6 +826,10 @@ fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
         (Value::Color(a), Value::Color(b)) => Some(Value::Color(color_add(*a, *b, 1.0))),
         (Value::Lp2(a), Value::Lp2(b)) => match (lp_add(&a[0], &b[0]), lp_add(&a[1], &b[1])) {
             (Some(x), Some(y)) => Some(Value::Lp2([x, y])),
+            _ => None,
+        },
+        (Value::Lp3(a), Value::Lp3(b)) => match (lp_add(&a[0], &b[0]), lp_add(&a[1], &b[1]), lp_add(&a[2], &b[2])) {
+            (Some(x), Some(y), Some(z)) => Some(Value::Lp3([x, y, z])),
             _ => None,
         },
         (Value::Num2(a), Value::Num2(b)) => Some(Value::Num2([a[0] + b[0], a[1] + b[1]])),
@@ -758,16 +858,46 @@ fn padded<T: Clone>(a: &[T], b: &[T], fill: impl Fn(&T) -> Option<T>) -> Option<
     Some(out)
 }
 
+/// The sum of two values of `translate`, `rotate`, or `scale` (CSS Transforms 2, section 12): a list with one
+/// function. The factors of a scale multiply. The other sums are those of `accumulate`.
+fn single_add(a: &Rc<[Op]>, b: &Rc<[Op]>) -> Option<Rc<[Op]>> {
+    let (Some(x), Some(y)) = (a.first(), b.first()) else {
+        return Some(if a.is_empty() { b.clone() } else { a.clone() });
+    };
+    match (x, y) {
+        (Op::Scale(ax, ay), Op::Scale(bx, by)) => Some(Rc::from(vec![Op::Scale(ax * bx, ay * by)])),
+        (x @ (Op::Scale(..) | Op::Scale3(_)), y @ (Op::Scale(..) | Op::Scale3(_))) => {
+            let factors = |op: &Op| match op {
+                Op::Scale(x, y) => [*x, *y, 1.0],
+                Op::Scale3(s) => *s,
+                _ => [1.0; 3],
+            };
+            let (x, y) = (factors(x), factors(y));
+            Some(Rc::from(vec![Op::Scale3(std::array::from_fn(|i| x[i] * y[i])).simple()]))
+        }
+        _ => transform_accumulate(a, b),
+    }
+}
+
 fn transform_accumulate(a: &[Op], b: &[Op]) -> Option<Rc<[Op]>> {
     let mut out = Vec::with_capacity(a.len().max(b.len()));
     for (x, y) in padded(a, b, |op| Some(identity_of(op)))? {
-        out.push(match (x, y) {
+        let sum = match same_space(x, y) {
             (Op::Translate(ax, ay), Op::Translate(bx, by)) => Op::Translate(lp_add(&ax, &bx)?, lp_add(&ay, &by)?),
             (Op::Scale(ax, ay), Op::Scale(bx, by)) => Op::Scale(ax + bx - 1.0, ay + by - 1.0),
             (Op::Rotate(x), Op::Rotate(y)) => Op::Rotate(x + y),
             (Op::Skew(ax, ay), Op::Skew(bx, by)) => Op::Skew(ax + bx, ay + by),
+            (Op::Translate3(ax, ay, az), Op::Translate3(bx, by, bz)) => Op::Translate3(lp_add(&ax, &bx)?, lp_add(&ay, &by)?, lp_add(&az, &bz)?),
+            (Op::Scale3(x), Op::Scale3(y)) => Op::Scale3(std::array::from_fn(|i| x[i] + y[i] - 1.0)),
+            (Op::Rotate3(x, a), Op::Rotate3(y, b)) if x == y => Op::Rotate3(x, a + b),
+            (Op::Rotate3(x, a), Op::Rotate3(y, b)) => {
+                let turn = |axis, angle| Quaternion::of(axis, angle).or(Quaternion::of([0.0, 0.0, 1.0], 0.0));
+                let (axis, angle) = turn(x, a)?.mul(&turn(y, b)?).axis_angle();
+                Op::Rotate3(axis, angle)
+            }
             _ => return None,
-        });
+        };
+        out.push(sum.simple());
     }
     Some(out.into())
 }
@@ -835,14 +965,15 @@ fn damage_of(p: Prop) -> Damage {
     use Prop as P;
     // `text-decoration-color` gives `decor_color`, which the descendants inherit. The descendants of a box
     // without `display` have no styles, so a change of `display` asks for their styles too.
-    if p.inherited() || p == P::TextDecorationColor || p == P::Display {
+    // The style of a child records if its parent makes a space (`ComputedStyle::in_space`).
+    if p.inherited() || matches!(p, P::TextDecorationColor | P::Display | P::Perspective | P::TransformStyle) {
         return Damage::Inherit;
     }
     match p {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
         | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::ColumnRuleWidth | P::BoxShadow | P::Transform | P::TransformOrigin
-        | P::Translate | P::Rotate | P::Scale | P::Filter | P::BackdropFilter => Damage::Paint,
+        | P::Translate | P::Rotate | P::Scale | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
         _ => Damage::Layout,
     }
 }
@@ -1385,7 +1516,7 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64) {
                 Some(f) => get(prop, &f.style),
                 None => under.clone(),
             };
-            last.and_then(|v| scaled(prop, &v, iteration as f32))
+            last.and_then(|v| scaled(&v, iteration as f32))
         } else {
             None
         };

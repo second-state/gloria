@@ -7,9 +7,11 @@ use crate::dom::{DomTree, NodeId};
 use crate::geom::{Point, Rect};
 use crate::net::url::Url;
 use crate::page::{LogLevel, Timer};
-use crate::style::Position;
+use crate::paint::build::Map;
+use crate::style::{ComputedStyle, Position};
 use gloria_js::{JsResult, ObjId, Value, Vm};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The function that runs the task of the page (`Core::task`). The page calls it through the engine, so that the
 /// Rust code of the task runs as a native function.
@@ -194,14 +196,14 @@ pub(crate) struct Place {
     /// The sum of the scroll offsets that move the node: the scroll containers around it, and the viewport.
     pub scroll: Point,
     /// The transforms of the boxes around the node, for coordinates after the scroll. The transform of the node
-    /// itself is in it. `None` is the identity.
-    pub map: Option<[f32; 6]>,
+    /// itself is in it.
+    pub map: Map,
 }
 
 impl Place {
     /// The bounds on the screen of a rectangle that the scroll offsets already moved.
     pub fn bounds(&self, r: Rect) -> Rect {
-        self.map.map_or(r, |m| crate::paint::build::bounds(&m, r))
+        self.map.bounds(r)
     }
 }
 
@@ -242,12 +244,18 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
         }
         at = chain[chain.len() - 1];
     }
-    let mut map: Option<[f32; 6]> = None;
+    let mut map = Map::None;
+    // The nearest box that makes a space for its children.
+    let mut space: Option<(Rc<ComputedStyle>, Rect)> = None;
     for (i, b) in chain.iter().enumerate().rev() {
-        if let Some((s, r)) = vm.transformable_style(*b).filter(|s| s.has_transform()).cloned().zip(vm.layout_rect(*b)) {
+        let wanted = |s: &&Rc<ComputedStyle>| s.has_transform() || s.in_space || s.makes_space();
+        if let Some((s, r)) = vm.transformable_style(*b).filter(wanted).cloned().zip(vm.layout_rect(*b)) {
             let shift = sticky.get(b).copied().unwrap_or_default();
-            let own = crate::paint::build::transform_matrix(&s, &r.translate(shift.x - scroll.x, shift.y - scroll.y));
-            map = Some(map.map_or(own, |m| crate::paint::build::mul(m, own)));
+            let rect = r.translate(shift.x - scroll.x, shift.y - scroll.y);
+            map = map.enter(&s, &rect, space.as_ref().map(|(s, r)| (&**s, r)));
+            if s.makes_space() {
+                space = Some((s, rect));
+            }
         }
         if i > 0 {
             let s = vm.scroll_offset(*b);

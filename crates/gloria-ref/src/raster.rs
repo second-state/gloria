@@ -9,6 +9,7 @@ use tiny_skia::{
     SpreadMode, Stroke, StrokeDash, Transform,
 };
 
+use crate::projection::Plane;
 use crate::text::{CosmicText, TextRun};
 
 /// Draws a display list. The size is in CSS pixels. `scale` is the device pixel ratio.
@@ -34,6 +35,7 @@ pub fn render<'a>(
         effects: Vec::new(),
         clips: Vec::new(),
         transforms: vec![Transform::from_scale(scale, scale)],
+        projections: Vec::new(),
         images,
         text,
     };
@@ -43,6 +45,9 @@ pub fn render<'a>(
     }
     for item in &list.items {
         renderer.draw(item);
+    }
+    while !renderer.projections.is_empty() {
+        renderer.pop_projection();
     }
     while renderer.layers.len() > 1 {
         renderer.pop_opacity();
@@ -62,8 +67,22 @@ struct Renderer<'r, 'a> {
     clips: Vec<Mask>,
     /// The last one maps CSS pixels to device pixels.
     transforms: Vec<Transform>,
+    /// The state of each open projection: the items of a projection draw into a picture of their own.
+    projections: Vec<Projection>,
     images: &'r dyn Fn(ImageId) -> Option<&'a Image>,
     text: &'r mut CosmicText,
+}
+
+/// An open group of a `PushProjection` item, and the state of the renderer at the push.
+struct Projection {
+    /// `None`: nothing of the plane shows.
+    plane: Option<Plane>,
+    layers: Vec<Pixmap>,
+    opacities: Vec<f32>,
+    blurs: Vec<(f32, Rect)>,
+    effects: Vec<Effect>,
+    clips: Vec<Mask>,
+    transforms: Vec<Transform>,
 }
 
 /// An open group of a `PushEffect` item.
@@ -157,6 +176,22 @@ impl Renderer<'_, '_> {
                     self.transforms.pop();
                 }
             }
+            DisplayItem::PushProjection { matrix, bounds, affine: _ } => {
+                let plane = Plane::new(matrix, bounds, self.transform(), self.size());
+                let (width, height) = plane.as_ref().map_or((1, 1), |p| p.size);
+                let picture = Pixmap::new(width, height).expect("the size of the picture of a plane has a limit");
+                let transform = plane.as_ref().map_or(Transform::identity(), Plane::transform);
+                self.projections.push(Projection {
+                    plane,
+                    layers: std::mem::replace(&mut self.layers, vec![picture]),
+                    opacities: std::mem::take(&mut self.opacities),
+                    blurs: std::mem::take(&mut self.blurs),
+                    effects: std::mem::take(&mut self.effects),
+                    clips: std::mem::take(&mut self.clips),
+                    transforms: std::mem::replace(&mut self.transforms, vec![transform]),
+                });
+            }
+            DisplayItem::PopProjection => self.pop_projection(),
             DisplayItem::PushOpacity { opacity, bounds: _ } => {
                 let (width, height) = self.size();
                 self.layers.push(Pixmap::new(width, height).expect("the size of the base layer is valid"));
@@ -187,6 +222,21 @@ impl Renderer<'_, '_> {
 
     fn size(&self) -> (u32, u32) {
         (self.layers[0].width(), self.layers[0].height())
+    }
+
+    /// Draws the picture of a plane through its projection and through the clips that were open at the push.
+    fn pop_projection(&mut self) {
+        let Some(state) = self.projections.pop() else { return };
+        let picture = std::mem::replace(&mut self.layers, state.layers).swap_remove(0);
+        self.opacities = state.opacities;
+        self.blurs = state.blurs;
+        self.effects = state.effects;
+        self.clips = state.clips;
+        self.transforms = state.transforms;
+        let size = self.size();
+        let Some((x, y, pixels)) = state.plane.and_then(|p| p.project(&picture, size)) else { return };
+        let below = self.layers.last_mut().expect("a layer");
+        below.draw_pixmap(x, y, pixels.as_ref(), &PixmapPaint::default(), Transform::identity(), self.clips.last());
     }
 
     /// Blends the top layer into the layer below it.

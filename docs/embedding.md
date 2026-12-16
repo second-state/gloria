@@ -261,6 +261,7 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 | `Image { rect, image, source, radii, sampling }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. `sampling` is the filter for an image that is drawn larger or smaller than its pixels: `Sampling::Smooth` (bilinear or better) or `Sampling::Nearest` (the nearest pixel, for `image-rendering: pixelated`). |
 | `PushClip { rect, radii }` … `PopClip` | The items between the two are drawn only inside of the rounded rectangle. Clips nest: the result is the intersection. |
 | `PushTransform { matrix }` … `PopTransform` | `matrix` is `[a, b, c, d, e, f]` as in CSS `matrix()`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`. It applies to the items between the two, in viewport coordinates, before the transforms that are open. |
+| `PushProjection { matrix, bounds, affine }` … `PopProjection` | Only a 3D transform with a perspective makes this item; each other transform is a `PushTransform`. Draw the items between the two into a separate layer, in the coordinates of the items; `bounds` contains them. Then draw the layer through `matrix`, through the open transforms, and through the clips that were open at the push. `matrix` has three rows with three numbers: the point (x, y) goes to (X / W, Y / W) with `X = m0*x + m1*y + m2`, `Y = m3*x + m4*y + m5`, `W = m6*x + m7*y + m8`. Do not draw a point with `W <= 0`: it is behind the viewer. The layer can have any resolution: choose the largest size that the layer has on the screen, and give it a limit. A host that cannot do this uses `affine` as the matrix of a `PushTransform`, and `PopProjection` as its `PopTransform`: the box has its place and its size, without the perspective. |
 | `PushClipPolygon { points, even_odd }` … `PopClip` | The same, and the clip is a polygon. The points are in page coordinates. The fill rule is `evenodd` if `even_odd` is true, and `nonzero` if not. |
 | `PushBlur { radius, bounds }` … `PopBlur` | Draw the items between the two into a separate layer. Blur the layer with a Gaussian function with a standard deviation of `radius / 2`. Then draw the layer. `bounds` contains the items before the blur. The engine uses this for `text-shadow`. A host that cannot blur can draw the items without a layer. |
 | `PushOpacity { opacity, bounds }` … `PopOpacity` | Draw the items between the two into a separate layer. Then blend the layer with the opacity. `bounds` contains all the items: a host can make the layer of this size. |
@@ -357,6 +358,9 @@ fn paint(list: &DisplayList, page: &Page) {
             DisplayItem::PopClip => println!("  pop clip"),
             DisplayItem::PushTransform { matrix } => println!("  push transform {matrix:?}"),
             DisplayItem::PopTransform => println!("  pop transform"),
+            // A host that cannot draw a projection uses its affine map as a transform.
+            DisplayItem::PushProjection { affine, .. } => println!("  push transform {affine:?}"),
+            DisplayItem::PopProjection => println!("  pop transform"),
             DisplayItem::PushOpacity { opacity, .. } => println!("  push opacity {opacity}"),
             DisplayItem::PopOpacity => println!("  pop opacity"),
             // The enum is `#[non_exhaustive]`: a host ignores an item that it does not know.

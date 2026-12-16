@@ -156,6 +156,38 @@ fn a_rotation_draws_inside_the_rotated_box() {
 }
 
 #[test]
+fn a_projection_draws_the_plane() {
+    // The x axis goes away from the viewer: W = 1 + x / 20. The right side of the square is at 20 / 2 = 10.
+    let matrix = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.05, 0.0, 1.0];
+    let bounds = Rect::new(0.0, 0.0, 20.0, 20.0);
+    let plane = |inner: Vec<DisplayItem>| {
+        let mut items = vec![DisplayItem::PushProjection { matrix, bounds, affine: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
+        items.extend(inner);
+        items.push(DisplayItem::PopProjection);
+        items
+    };
+    let p = draw(plane(vec![rect(0.0, 0.0, 10.0, 20.0, RED), rect(10.0, 0.0, 10.0, 20.0, BLUE)]), 30.0, 30.0, 1.0);
+    // The colors meet at 10 / 1.5 = 6.67. The bottom side goes from 20 to 10.
+    assert!(near(px(&p, 4, 5), (255, 0, 0)), "{:?}", px(&p, 4, 5));
+    assert!(near(px(&p, 8, 5), (0, 0, 255)), "{:?}", px(&p, 8, 5));
+    assert_eq!(px(&p, 11, 5), WHITE);
+    assert!(near(px(&p, 1, 17), (255, 0, 0)), "{:?}", px(&p, 1, 17));
+    assert_eq!(px(&p, 8, 14), WHITE);
+    // The open clip and the open transform apply to the picture.
+    let mut items = vec![DisplayItem::PushClip { rect: Rect::new(0.0, 0.0, 15.0, 30.0), radii: Radii::ZERO }, DisplayItem::PushTransform { matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 0.0] }];
+    items.extend(plane(vec![rect(0.0, 0.0, 20.0, 20.0, RED)]));
+    items.extend([DisplayItem::PopTransform, DisplayItem::PopClip, rect(25.0, 25.0, 2.0, 2.0, BLUE)]);
+    let p = draw(items, 30.0, 30.0, 1.0);
+    assert!(near(px(&p, 13, 5), (255, 0, 0)) && px(&p, 5, 5) == WHITE && px(&p, 17, 5) == WHITE);
+    assert_eq!(px(&p, 26, 26), (0, 0, 255), "the state of the renderer is the one before the projection");
+    // A plane behind the viewer does not show, and a very large one does not need more memory than the limit.
+    let behind = DisplayItem::PushProjection { matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0], bounds, affine: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
+    let large = DisplayItem::PushProjection { matrix, bounds: Rect::new(0.0, 0.0, 1e9, 1e9), affine: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
+    let p = draw(vec![behind, rect(0.0, 0.0, 20.0, 20.0, RED), DisplayItem::PopProjection, large, rect(0.0, 0.0, 20.0, 20.0, RED), DisplayItem::PopProjection], 30.0, 30.0, 1.0);
+    assert_eq!((p.width(), p.height()), (30, 30));
+}
+
+#[test]
 fn border_sides_have_their_colors() {
     let yellow = Color::rgb(255, 255, 0);
     let border = |styles, radii| DisplayItem::Border {

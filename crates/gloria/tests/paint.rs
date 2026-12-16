@@ -185,29 +185,35 @@ fn transforms_make_the_matrix_of_css() {
 }
 
 #[test]
-fn transforms_of_three_dimensions_do_not_parse() {
+fn the_values_of_the_transforms_parse() {
     use gloria::css::sheet::supports_declaration;
-    for value in ["rotate(45deg)", "translate3d(1px, 2px, 3px)", "scale3d(1, 2, 3)", "rotate3d(0, 0, 1, 45deg)", "scaleZ(2)"] {
-        assert!(supports_declaration("transform", value), "{value}");
-    }
     for value in [
+        "rotate(45deg)",
+        "translate3d(1px, 2px, 3px)",
+        "scale3d(1, 2, 3)",
+        "rotate3d(0, 0, 1, 45deg)",
+        "scaleZ(2)",
         "rotateX(45deg)",
         "rotateY(45deg)",
         "rotate3d(1, 0, 0, 45deg)",
         "perspective(100px)",
+        "perspective(none)",
         "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5, 0, 0, 0, 1)",
-        "translate(1px, 2px, 3px)",
-        "rotate(45)",
     ] {
+        assert!(supports_declaration("transform", value), "{value}");
+    }
+    for value in ["translate(1px, 2px, 3px)", "rotate(45)", "perspective(-1px)", "perspective(10%)", "translateZ(10%)", "translate3d(1px, 2px)", "rotate3d(1, 0, 45deg)"] {
         assert!(!supports_declaration("transform", value), "{value}");
     }
     assert!(supports_declaration("rotate", "45deg"));
-    assert!(!supports_declaration("rotate", "x 45deg"));
+    assert!(supports_declaration("rotate", "x 45deg"));
+    assert!(!supports_declaration("rotate", "x"));
+    assert!(!supports_declaration("rotate", "1 0 45deg"));
     assert!(supports_declaration("translate", "10px 20%"));
     assert!(supports_declaration("scale", "1.5"));
     assert!(supports_declaration("transform-origin", "left 20px"));
     for name in ["perspective", "transform-style", "backface-visibility"] {
-        assert!(!supports_declaration(name, "initial"), "{name}");
+        assert!(supports_declaration(name, "initial"), "{name}");
     }
 }
 

@@ -999,7 +999,7 @@ fn the_limits_of_the_design_hold() {
     assert_eq!(computed(&mut h, "a", "transform"), "matrix(0, 1, -1, 0, 5, 2)");
     assert_eq!(computed(&mut h, "a", "box-shadow"), "rgb(255, 0, 0) 1px 2px 3px 4px inset");
     assert_eq!(computed(&mut h, "a", "border-top-left-radius"), "4px");
-    assert_eq!(json(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.rotate, s.scale, s.translate, s.textShadow, s.transformOrigin]"), r#"["10deg","2 2","3px 4px","none","50% 50%"]"#);
+    assert_eq!(json(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.rotate, s.scale, s.translate, s.textShadow, s.transformOrigin]"), r#"["10deg","2","3px 4px","none","50px 10px"]"#);
 }
 
 // ---- Pseudo-elements ----
@@ -1304,7 +1304,7 @@ fn iteration_composite_adds_the_last_keyframe_for_each_iteration() {
     assert_eq!(third(&mut h, "{ opacity: [0, 0.2] }", "opacity"), "0.5");
     assert_eq!(third(&mut h, "{ backgroundColor: ['rgb(0, 0, 0)', 'rgb(10, 20, 30)'] }", "background-color"), "rgb(25, 50, 75)");
     assert_eq!(third(&mut h, "{ transform: ['translate(0px) scale(1)', 'translate(10px) scale(2)'] }", "transform"), "matrix(3.5, 0, 0, 3.5, 25, 0)");
-    assert_eq!(third(&mut h, "{ scale: ['1', '2'] }", "scale"), "3.5 3.5");
+    assert_eq!(third(&mut h, "{ scale: ['1', '2'] }", "scale"), "3.5");
     assert_eq!(third(&mut h, "{ filter: ['blur(0px)', 'blur(2px)'] }", "filter"), "blur(5px)");
     assert_eq!(third(&mut h, "{ boxShadow: ['0px 0px 0px 0px rgb(0, 0, 0)', '2px 2px 0px 0px rgb(10, 0, 0)'] }", "box-shadow"), "rgb(25, 0, 0) 5px 5px 0px 0px");
     // A value without a sum does not change with the iteration.

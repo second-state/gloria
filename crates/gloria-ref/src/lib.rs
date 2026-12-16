@@ -6,6 +6,7 @@
 
 mod entropy;
 mod net;
+mod projection;
 mod raster;
 mod replay;
 mod script;

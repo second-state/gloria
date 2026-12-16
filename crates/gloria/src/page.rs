@@ -2212,7 +2212,7 @@ impl Core {
         if patched {
             self.paint_dirty = true;
             // A transform moves the scrollable overflow of its box, without a layout.
-            if pairs.iter().any(|p| p.0.has_transform() || p.1.has_transform()) {
+            if pairs.iter().any(|p| [&p.0, &p.1].iter().any(|s| s.has_transform() || s.makes_space())) {
                 if let Some(root) = &mut self.fragment {
                     root.compute_overflow();
                 }

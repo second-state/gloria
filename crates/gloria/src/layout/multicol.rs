@@ -116,6 +116,7 @@ fn breakable(f: &Fragment) -> bool {
         && !s.is_out_of_flow()
         && !s.clips_overflow()
         && !s.has_transform()
+        && !s.makes_space()
         && !s.has_filter()
         && s.break_inside != BreakInside::Avoid
 }

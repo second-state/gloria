@@ -68,6 +68,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("html-deep-grid", format!("html:{}x", rep("<div style='display:grid'>", 5000))),
         ("html-deep-table", format!("html:{}x", rep("<table><tr><td>", 2000))),
         ("html-deep-float", format!("html:{}x", rep("<div style='float:left'>", 5000))),
+        ("html-deep-preserve-3d", format!("html:{}x", rep("<div style='transform-style:preserve-3d;transform:rotateX(1deg)'>", 5000))),
+        ("html-deep-perspective", format!("html:{}x", rep("<div style='perspective:100px;transform:rotateX(1deg)'>", 5000))),
         ("html-deep-abs", format!("html:{}x", rep("<div style='position:absolute;overflow:auto'>", 5000))),
         ("html-deep-list", format!("html:{}x", rep("<ul><li>", 5000))),
         ("html-deep-transform", format!("html:{}x", rep("<div style='transform:rotate(1deg);opacity:.9'>", 5000))),

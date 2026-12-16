@@ -895,6 +895,7 @@ impl<'a> Cx<'a> {
             self.ctx.rem = style.font_size;
         }
         fix_display(&mut style, is_root, parent_display);
+        style.note_parent(parent);
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
@@ -914,6 +915,7 @@ impl<'a> Cx<'a> {
                     let mut s = self.compute(&decls, parent, is_root);
                     self.recycle(decls);
                     fix_display(&mut s, is_root, parent_display);
+                    s.note_parent(parent);
                     s
                 });
                 style = animator.restyle(who, style, slot, starting, parent, &*self);
@@ -980,6 +982,7 @@ impl<'a> Cx<'a> {
                         Pseudo::Before | Pseudo::After => {
                             if matches!(ps.content, Content::Items(_)) && ps.display != Display::None {
                                 fix_display(&mut ps, false, Some(style.display));
+                                ps.note_parent(&style);
                                 slot = Some(Rc::new(ps));
                             }
                         }

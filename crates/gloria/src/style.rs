@@ -710,6 +710,26 @@ impl FromSv for [LP; 2] {
     }
 }
 
+impl FromSv for [LP; 3] {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[LP; 3]> {
+        match sv {
+            Sv::Origin(p) => Some([p[0].to_lp(ctx), p[1].to_lp(ctx), p[2].to_lp(ctx)]),
+            _ => None,
+        }
+    }
+}
+
+/// `perspective`: a length, or `none`.
+impl FromSv for Option<f32> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Option<f32>> {
+        match sv {
+            Sv::Len(l) => Some(Some(l.to_lp(ctx).px)),
+            Sv::Kw(_) => Some(None),
+            _ => None,
+        }
+    }
+}
+
 impl FromSv for [f32; 2] {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[f32; 2]> {
         match sv {
@@ -1008,6 +1028,44 @@ pub enum TransformOp<L> {
     /// Degrees.
     Skew(f32, f32),
     Matrix([f32; 6]),
+    /// The functions of three dimensions. A computed value has one of them only if the function does not stay in
+    /// the plane of the page (`TransformOp::simple`).
+    Translate3(L, L, L),
+    Scale3([f32; 3]),
+    /// The axis, and degrees.
+    Rotate3([f32; 3], f32),
+    /// The order of `matrix3d()`.
+    Matrix3(Box<[f32; 16]>),
+    /// The distance. `None` is `none`.
+    Perspective(Option<L>),
+}
+
+impl TransformOp<LP> {
+    /// The function of two dimensions with the same matrix, if there is one.
+    pub(crate) fn simple(self) -> TransformOp<LP> {
+        use TransformOp as T;
+        match self {
+            T::Translate3(x, y, z) if z == LP::ZERO => T::Translate(x, y),
+            T::Scale3([x, y, 1.0]) => T::Scale(x, y),
+            T::Rotate3([x, y, z], a) if x == 0.0 && y == 0.0 && z != 0.0 => T::Rotate(if z < 0.0 { -a } else { a }),
+            T::Matrix3(m) => {
+                let flat = [2, 3, 6, 7, 8, 9, 11, 14].iter().all(|k| m[*k] == 0.0) && m[10] == 1.0 && m[15] == 1.0;
+                if flat { T::Matrix([m[0], m[1], m[4], m[5], m[12], m[13]]) } else { T::Matrix3(m) }
+            }
+            other => other,
+        }
+    }
+
+    /// True for a function that does not stay in the plane of the page.
+    pub(crate) fn is_3d(&self) -> bool {
+        use TransformOp as T;
+        matches!(self, T::Translate3(..) | T::Scale3(_) | T::Rotate3(..) | T::Matrix3(_) | T::Perspective(_))
+    }
+}
+
+fn transform_bytes(list: &Rc<[TransformOp<LP>]>) -> usize {
+    let matrices = list.iter().filter(|op| matches!(op, TransformOp::Matrix3(_))).count() * std::mem::size_of::<[f32; 16]>();
+    part(list, std::mem::size_of_val(&**list) + matrices)
 }
 
 impl FromSv for Rc<[TransformOp<LP>]> {
@@ -1023,6 +1081,11 @@ impl FromSv for Rc<[TransformOp<LP>]> {
                         TransformOp::Rotate(a) => TransformOp::Rotate(*a),
                         TransformOp::Skew(x, y) => TransformOp::Skew(*x, *y),
                         TransformOp::Matrix(m) => TransformOp::Matrix(*m),
+                        TransformOp::Translate3(x, y, z) => TransformOp::Translate3(x.to_lp(ctx), y.to_lp(ctx), z.to_lp(ctx)).simple(),
+                        TransformOp::Scale3(s) => TransformOp::Scale3(*s).simple(),
+                        TransformOp::Rotate3(axis, a) => TransformOp::Rotate3(*axis, *a).simple(),
+                        TransformOp::Matrix3(m) => TransformOp::Matrix3(m.clone()).simple(),
+                        TransformOp::Perspective(d) => TransformOp::Perspective(d.as_ref().map(|d| d.to_lp(ctx))),
                     })
                     .collect(),
             ),
@@ -1107,6 +1170,8 @@ pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate
 }
 
 keywords!(Isolation { Auto = "auto", Isolate = "isolate" });
+keywords!(TransformStyle { Flat = "flat", Preserve3d = "preserve-3d" });
+keywords!(BackfaceVisibility { Visible = "visible", Hidden = "hidden" });
 // `allow-keywords`: `auto` and a content keyword of `width` or `height` interpolate with a length (`crate::animate`).
 keywords!(InterpolateSize { NumericOnly = "numeric-only", AllowKeywords = "allow-keywords" });
 
@@ -1610,13 +1675,11 @@ pub struct RareStyle {
     pub mix_blend_mode: crate::paint::BlendMode,
     pub isolation: Isolation,
     pub transform: Rc<[TransformOp<LP>]>,
-    pub transform_origin: [LP; 2],
-    /// The property `translate`.
-    pub translate: [LP; 2],
-    /// The property `rotate`, in degrees.
-    pub rotate: f32,
-    /// The property `scale`.
-    pub scale: [f32; 2],
+    pub transform_origin: [LP; 3],
+    /// The properties `translate`, `rotate`, and `scale`: a list with one function, or an empty list for `none`.
+    pub translate: Rc<[TransformOp<LP>]>,
+    pub rotate: Rc<[TransformOp<LP>]>,
+    pub scale: Rc<[TransformOp<LP>]>,
     pub content: Content,
     pub object_fit: ObjectFit,
     pub object_position: [LP; 2],
@@ -1692,6 +1755,14 @@ pub struct RarerStyle {
     pub animation_play_state: Layers<AnimationPlayState>,
     pub stop_color: SvgValue,
     pub stop_opacity: SvgValue,
+    /// `perspective` in pixels. `None` is `none`.
+    pub perspective: Option<f32>,
+    pub perspective_origin: [LP; 2],
+    pub transform_style: TransformStyle,
+    pub backface_visibility: BackfaceVisibility,
+    /// Not a property: the box above this one in the flat tree has a `perspective`, or `transform-style:
+    /// preserve-3d` (`ComputedStyle::note_parent`).
+    pub in_space: bool,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -1782,7 +1853,7 @@ impl RareStyle {
             + part(&self.box_shadow, std::mem::size_of_val(&*self.box_shadow))
             + filters_bytes(&self.filter)
             + filters_bytes(&self.backdrop_filter)
-            + part(&self.transform, std::mem::size_of_val(&*self.transform))
+            + [&self.transform, &self.translate, &self.rotate, &self.scale].map(transform_bytes).iter().sum::<usize>()
     }
 }
 
@@ -1922,6 +1993,11 @@ impl ComputedStyle {
             animation_play_state: Layers::one(AnimationPlayState::Running),
             stop_color: SvgValue::default(),
             stop_opacity: SvgValue::default(),
+            perspective: None,
+            perspective_origin: [LP::percent(0.5); 2],
+            transform_style: TransformStyle::Flat,
+            backface_visibility: BackfaceVisibility::Visible,
+            in_space: false,
         };
         let rare = RareStyle {
             border_top_left_radius: [LP::ZERO; 2],
@@ -1959,10 +2035,10 @@ impl ComputedStyle {
             mix_blend_mode: crate::paint::BlendMode::Normal,
             isolation: Isolation::Auto,
             transform: Rc::from(Vec::new()),
-            transform_origin: [LP::percent(0.5); 2],
-            translate: [LP::ZERO; 2],
-            rotate: 0.0,
-            scale: [1.0; 2],
+            transform_origin: [LP::percent(0.5), LP::percent(0.5), LP::ZERO],
+            translate: Rc::from(Vec::new()),
+            rotate: Rc::from(Vec::new()),
+            scale: Rc::from(Vec::new()),
             content: Content::Normal,
             object_fit: ObjectFit::Fill,
             object_position: [LP::percent(0.5); 2],
@@ -2206,7 +2282,12 @@ impl ComputedStyle {
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
+                perspective_origin backface_visibility in_space
             );
+            // These two make a containing block too, and they change seldom.
+            if to.perspective.is_some() == from.perspective.is_some() {
+                to.perspective = from.perspective;
+            }
             if same_image {
                 to.border_image_source = from.border_image_source.clone();
             }
@@ -2337,7 +2418,40 @@ impl ComputedStyle {
 
     /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.
     pub fn has_transform(&self) -> bool {
-        !self.transform.is_empty() || self.translate != [LP::ZERO; 2] || self.rotate != 0.0 || self.scale != [1.0; 2]
+        !self.transform.is_empty() || !self.translate.is_empty() || !self.rotate.is_empty() || !self.scale.is_empty()
+    }
+
+    /// True if one of the transform functions does not stay in the plane of the page.
+    pub(crate) fn has_3d_transform(&self) -> bool {
+        [&self.translate, &self.rotate, &self.scale, &self.transform].iter().any(|list| list.iter().any(TransformOp::is_3d))
+    }
+
+    /// True if the children of the box are in the space of the box: `perspective`, or `transform-style: preserve-3d`.
+    pub(crate) fn makes_space(&self) -> bool {
+        self.perspective.is_some() || self.transform_style == TransformStyle::Preserve3d
+    }
+
+    /// The used value of `transform-style` is `preserve-3d`. A property that draws the box and its descendants as
+    /// one picture makes the used value `flat` (CSS Transforms 2, section 5.1).
+    pub(crate) fn preserves_3d(&self) -> bool {
+        self.transform_style == TransformStyle::Preserve3d
+            && self.opacity >= 1.0
+            && !self.has_filter()
+            && self.mix_blend_mode == crate::paint::BlendMode::Normal
+            && self.isolation == Isolation::Auto
+            && matches!(self.clip_path, ClipPath::None)
+            && self.clip.is_none()
+            && !self.clips_overflow()
+            && self.mask_image.0.iter().all(|i| matches!(i, BgImage::None))
+    }
+
+    /// Records if the parent in the flat tree makes a space for its children. An element with `display: contents`
+    /// has no box: its children are the children of the box above it.
+    pub(crate) fn note_parent(&mut self, parent: &ComputedStyle) {
+        let in_space = if parent.display == Display::Contents { parent.in_space } else { parent.makes_space() };
+        if in_space != self.in_space {
+            self.in_space = in_space;
+        }
     }
 
     /// True if the style asks for a transition or for an animation: a transition with a time, or the name of an
@@ -2363,7 +2477,7 @@ impl ComputedStyle {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
             || !matches!(self.clip_path, ClipPath::None)
-            || (self.has_transform() && !inline)
+            || ((self.has_transform() || self.makes_space() || (self.in_space && self.backface_visibility == BackfaceVisibility::Hidden)) && !inline)
             || self.position == Position::Fixed
             || self.has_filter()
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
@@ -2375,7 +2489,7 @@ impl ComputedStyle {
     /// root element does not make a containing block, and a transform does (CSS Transforms 1, section 2).
     /// `inline` is true for an inline box: a transform has no effect on it.
     pub(crate) fn contains_fixed(&self, root: bool, inline: bool) -> bool {
-        (self.has_transform() && !inline) || (self.has_filter() && !root)
+        ((self.has_transform() || self.makes_space()) && !inline) || (self.has_filter() && !root)
     }
 
     /// True if `filter` or `backdrop-filter` is not `none`. Such a box is the containing block of its

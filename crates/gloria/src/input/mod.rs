@@ -39,7 +39,7 @@ use crate::host::Clipboard;
 use crate::layout::fragment::Fragment;
 use crate::page::{Key, Modifiers, Page, PointerButton};
 use crate::paint::{build, DisplayItem};
-use crate::style::Position;
+use crate::style::{ComputedStyle, Position};
 use std::collections::HashMap;
 
 /// The kind of a text control. The host selects the layout of its on-screen keyboard from it.
@@ -355,9 +355,10 @@ impl BoxGeom {
 impl Page {
     /// The first box of each element, in the coordinates of the viewport.
     pub(crate) fn boxes(&self) -> HashMap<NodeId, BoxGeom> {
-        type Map = Option<[f32; 6]>;
-        // `map` has the transforms of the boxes around `f`.
-        fn walk(page: &Page, f: &Fragment, off: Point, top: bool, mut map: Map, out: &mut HashMap<NodeId, BoxGeom>) {
+        use build::Map;
+        type Parent<'a> = Option<(&'a ComputedStyle, Rect)>;
+        // `map` has the transforms of the boxes around `f`, and `space` is the nearest box that makes a space.
+        fn walk<'a>(page: &Page, f: &'a Fragment, off: Point, top: bool, mut map: Map, mut space: Parent<'a>, out: &mut HashMap<NodeId, BoxGeom>) {
             if crate::guard::stack_low() {
                 return;
             }
@@ -366,12 +367,14 @@ impl Page {
             let mut scroll = Point::default();
             if let Some(b) = f.as_box() {
                 let mut rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
-                if b.style.has_transform() && !b.inline {
-                    let own = build::transform_matrix(&b.style, &rect);
-                    map = Some(map.map_or(own, |m| build::mul(m, own)));
+                if !b.inline {
+                    map = map.enter(&b.style, &rect, space.as_ref().map(|(s, r)| (*s, r)));
+                    if b.style.makes_space() {
+                        space = Some((&b.style, rect));
+                    }
                 }
-                if let Some(m) = &map {
-                    let bounds = build::bounds(m, rect);
+                if !matches!(map, Map::None) {
+                    let bounds = map.bounds(rect);
                     (rect.x, rect.y) = (bounds.x, bounds.y);
                 }
                 if let Some(n) = b.node {
@@ -387,13 +390,13 @@ impl Page {
                 // A fixed box does not scroll with the viewport.
                 let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
                 let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
-                walk(page, c, child_off, false, map, out);
+                walk(page, c, child_off, false, map.clone(), space, out);
             }
         }
         let mut out = HashMap::new();
         self.c.update_sticky(&self.dom);
         if let Some(f) = self.c.current_fragment(&self.dom) {
-            walk(self, f, Point::default(), true, None, &mut out);
+            walk(self, f, Point::default(), true, Map::None, None, &mut out);
         }
         out
     }

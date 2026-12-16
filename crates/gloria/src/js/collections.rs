@@ -786,7 +786,12 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
         return "none".to_string();
     }
     let matrix = |m: &[f32; 6]| format!("matrix({})", m.map(number_text).join(", "));
+    let matrix3 = |m: [f64; 16]| format!("matrix3d({})", m.map(six_digits).join(", "));
     if let Some((w, h)) = border_box {
+        if list.iter().any(T::is_3d) {
+            let m = crate::matrix::Matrix4::of_list(list, (w, h));
+            return m.as_2d().map_or_else(|| matrix3(m.0), |m| matrix(&m));
+        }
         let fixed: Vec<_> = list
             .iter()
             .map(|op| match op {
@@ -806,9 +811,50 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
             T::Rotate(a) => format!("rotate({}deg)", number_text(*a)),
             T::Skew(x, y) => format!("skew({}deg, {}deg)", number_text(*x), number_text(*y)),
             T::Matrix(m) => matrix(m),
+            T::Translate3(x, y, z) => format!("translate3d({}, {}, {})", lp_text(*x), lp_text(*y), lp_text(*z)),
+            T::Scale3(s) => format!("scale3d({})", s.map(number_text).join(", ")),
+            T::Rotate3(axis, a) => format!("rotate3d({}, {}deg)", axis.map(number_text).join(", "), number_text(*a)),
+            T::Matrix3(m) => matrix3(m.map(f64::from)),
+            T::Perspective(d) => format!("perspective({})", d.map_or("none".to_string(), lp_text)),
         })
         .collect();
     parts.join(" ")
+}
+
+/// A number with six digits, as browsers write the numbers of `matrix3d()`.
+fn six_digits(v: f64) -> String {
+    if v.abs() < 1e-10 || !v.is_finite() {
+        return "0".to_string();
+    }
+    let places = (5 - v.abs().log10().floor() as i32).clamp(0, 16);
+    let text = format!("{v:.*}", places as usize);
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
+}
+
+/// The computed value of `translate`, `rotate`, or `scale` as text: the shortest form.
+fn single_transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>]) -> String {
+    use crate::style::TransformOp as T;
+    let zero = crate::css::values::LP::ZERO;
+    match list.first() {
+        None => "none".to_string(),
+        Some(T::Translate(x, y)) if *y == zero => lp_text(*x),
+        Some(T::Translate(x, y)) => format!("{} {}", lp_text(*x), lp_text(*y)),
+        Some(T::Translate3(x, y, z)) => format!("{} {} {}", lp_text(*x), lp_text(*y), lp_text(*z)),
+        Some(T::Scale(x, y)) if x == y => number_text(*x),
+        Some(T::Scale(x, y)) => format!("{} {}", number_text(*x), number_text(*y)),
+        Some(T::Scale3(s)) => s.map(number_text).join(" "),
+        Some(T::Rotate(a)) => format!("{}deg", number_text(*a)),
+        Some(T::Rotate3(axis, a)) => {
+            let angle = format!("{}deg", number_text(*a));
+            match axis {
+                [x, y, z] if *x > 0.0 && *y == 0.0 && *z == 0.0 => format!("x {angle}"),
+                [x, y, z] if *x == 0.0 && *y > 0.0 && *z == 0.0 => format!("y {angle}"),
+                _ => format!("{} {angle}", axis.map(|v| six_digits(v.into())).join(" ")),
+            }
+        }
+        // The other functions are not a value of these properties.
+        Some(_) => "none".to_string(),
+    }
 }
 
 /// The computed value of `text-emphasis-style` as text. `filled` is the default, so it is not in the text.
@@ -1022,13 +1068,25 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "box-shadow" => shadows_text(&s.box_shadow, true, s),
         "text-shadow" => shadows_text(&s.text_shadow, false, s),
         "transform" => transform_text(&s.transform, el.and_then(|el| vm.layout_rect(el)).map(|r| (r.width, r.height))),
-        "transform-origin" => format!("{} {}", lp_text(s.transform_origin[0]), lp_text(s.transform_origin[1])),
-        "translate" if s.translate == [crate::css::values::LP::ZERO; 2] => "none".to_string(),
-        "translate" => format!("{} {}", lp_text(s.translate[0]), lp_text(s.translate[1])),
-        "rotate" if s.rotate == 0.0 => "none".to_string(),
-        "rotate" => format!("{}deg", number_text(s.rotate)),
-        "scale" if s.scale == [1.0, 1.0] => "none".to_string(),
-        "scale" => format!("{} {}", number_text(s.scale[0]), number_text(s.scale[1])),
+        // The resolved value of an origin is the used value, if the element has a box (CSSOM, section 9).
+        "transform-origin" | "perspective-origin" => {
+            let origin = if name == "transform-origin" { [s.transform_origin[0], s.transform_origin[1]] } else { s.perspective_origin };
+            let [x, y] = match el.and_then(|el| vm.layout_rect(el)) {
+                Some(r) => [px(origin[0].resolve(r.width)), px(origin[1].resolve(r.height))],
+                None => origin.map(lp_text),
+            };
+            match s.transform_origin[2] {
+                z if name == "transform-origin" && z.px != 0.0 => format!("{x} {y} {}", lp_text(z)),
+                _ => format!("{x} {y}"),
+            }
+        }
+        "translate" => single_transform_text(&s.translate),
+        "rotate" => single_transform_text(&s.rotate),
+        "scale" => single_transform_text(&s.scale),
+        "perspective" => s.perspective.map_or("none".to_string(), px),
+        "transform-style" if s.transform_style == crate::style::TransformStyle::Preserve3d => "preserve-3d".to_string(),
+        "transform-style" => "flat".to_string(),
+        "backface-visibility" => return kw(&s.backface_visibility),
         "clip" => s.clip.map_or("auto".to_string(), |edges| {
             let edge = |e: Option<f32>| e.map_or("auto".to_string(), |v| lp_text(crate::css::values::LP::px(v)));
             format!("rect({})", edges.map(edge).join(", "))

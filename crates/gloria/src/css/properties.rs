@@ -20,6 +20,8 @@ pub enum Sv {
     Families(Vec<String>),
     Image(BgImage),
     Pair(Len, Len),
+    /// `transform-origin`.
+    Origin([Len; 3]),
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
     ClipPath(ClipPath<Len>),
@@ -203,6 +205,8 @@ pub enum Syn {
     Translate,
     Rotate,
     Scale,
+    /// `perspective`: a length that is not negative, or `none`.
+    Perspective,
     Content,
     VAlign,
     DecorLine,
@@ -436,6 +440,10 @@ properties! {
     Translate, "translate", translate, false, Syn::Translate;
     Rotate, "rotate", rotate, false, Syn::Rotate;
     Scale, "scale", scale, false, Syn::Scale;
+    Perspective, "perspective", perspective, false, Syn::Perspective;
+    PerspectiveOrigin, "perspective-origin", perspective_origin, false, Syn::Position2;
+    TransformStyle, "transform-style", transform_style, false, kw!(TransformStyle);
+    BackfaceVisibility, "backface-visibility", backface_visibility, false, kw!(BackfaceVisibility);
     Content, "content", content, false, Syn::Content;
     CounterReset, "counter-reset", counter_reset, false, Syn::Counters(0);
     CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
@@ -1104,42 +1112,49 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::Transform => parse_transform(input).map(Sv::Transform),
         Syn::Origin => {
             let (x, y) = parse_position(input, 2)?;
-            let _ = input.try_parse(|i| parse_len(i, false, false));
-            Ok(Sv::Pair(x, y))
+            let z = input.try_parse(|i| parse_len(i, false, false)).unwrap_or(Len::ZERO);
+            Ok(Sv::Origin([x, y, z]))
         }
+        // `translate`, `rotate`, and `scale` are lists with one function. `none` is an empty list.
         Syn::Translate => {
             if ident_in(input, |s| s == "none").is_ok() {
-                return Ok(Sv::Pair(Len::ZERO, Len::ZERO));
+                return Ok(Sv::Transform(Vec::new()));
             }
             let x = parse_len(input, true, false)?;
             let y = input.try_parse(|i| parse_len(i, true, false)).unwrap_or(Len::ZERO);
-            // The length of the third axis does not change a box without a perspective.
-            let _ = input.try_parse(|i| parse_len(i, false, false));
-            Ok(Sv::Pair(x, y))
+            let z = input.try_parse(|i| parse_len(i, false, false)).unwrap_or(Len::ZERO);
+            Ok(Sv::Transform(vec![TransformOp::Translate3(x, y, z)]))
         }
         Syn::Rotate => {
             if ident_in(input, |s| s == "none").is_ok() {
-                return Ok(Sv::Num(0.0));
+                return Ok(Sv::Transform(Vec::new()));
             }
-            // Only a rotation around the z axis stays in the plane of the page.
-            let axis = |i: &mut Parser| i.try_parse(|i| i.expect_ident_matching("z")).is_ok();
+            let axis = |i: &mut Parser| {
+                let name = ident_in(i, |s| matches!(s, "x" | "y" | "z"));
+                if let Ok(name) = name {
+                    return Ok(match name.as_str() {
+                        "x" => [1.0, 0.0, 0.0],
+                        "y" => [0.0, 1.0, 0.0],
+                        _ => [0.0, 0.0, 1.0],
+                    });
+                }
+                i.try_parse(|i| -> PR<[f32; 3]> { Ok([parse_number(i)?, parse_number(i)?, parse_number(i)?]) })
+            };
             let before = axis(input);
             let angle = parse_angle(input)?;
-            if !before {
-                axis(input);
-            }
-            Ok(Sv::Num(angle))
+            let axis = before.or_else(|_| axis(input)).unwrap_or([0.0, 0.0, 1.0]);
+            Ok(Sv::Transform(vec![TransformOp::Rotate3(axis, angle)]))
         }
         Syn::Scale => {
             if ident_in(input, |s| s == "none").is_ok() {
-                return Ok(Sv::Pair(Len::Px(1.0), Len::Px(1.0)));
+                return Ok(Sv::Transform(Vec::new()));
             }
             let x = parse_number_or_percent(input)?;
             let y = input.try_parse(parse_number_or_percent).unwrap_or(x);
-            let _ = input.try_parse(parse_number_or_percent);
-            // The two factors are numbers. `Pair` holds them as pixel lengths.
-            Ok(Sv::Pair(Len::Px(x), Len::Px(y)))
+            let z = input.try_parse(parse_number_or_percent).unwrap_or(1.0);
+            Ok(Sv::Transform(vec![TransformOp::Scale3([x, y, z])]))
         }
+        Syn::Perspective => kw(input, &["none"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Content => kw(input, &["normal", "none"]).or_else(|_| parse_content(input).map(Sv::Content)),
         // `none`, a string, the name of a counter style, or `symbols()`. Each name is valid: a name without an
         // `@counter-style` rule is `decimal` (CSS Counter Styles 3, section 2).
@@ -1957,10 +1972,8 @@ fn parse_number_or_percent(input: &mut Parser) -> PR<f32> {
     input.try_parse(|i| i.expect_percentage()).map_err(|_| ()).or_else(|_| parse_number(input))
 }
 
-/// Parses a `transform` list. A function of three dimensions parses only if its result is in the plane of the
-/// page: `translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotateZ()`, `rotate3d()` around the z axis,
-/// and a `matrix3d()` that has the form of a `matrix()`. The engine has no perspective, so a movement or a scale
-/// on the third axis does not change the picture.
+/// Parses a `transform` list. The computed value of a function of three dimensions is the function of two
+/// dimensions with the same matrix, if there is one (`TransformOp::simple`).
 fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
     if ident_in(input, |s| s == "none").is_ok() {
         return Ok(Vec::new());
@@ -1996,13 +2009,9 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                             i.expect_comma().map_err(|_| ())?;
                             let y = parse_len(i, true, false)?;
                             i.expect_comma().map_err(|_| ())?;
-                            parse_len(i, false, false)?;
-                            TransformOp::Translate(x, y)
+                            TransformOp::Translate3(x, y, parse_len(i, false, false)?)
                         }
-                        "translatez" => {
-                            parse_len(i, false, false)?;
-                            TransformOp::Translate(Len::ZERO, Len::ZERO)
-                        }
+                        "translatez" => TransformOp::Translate3(Len::ZERO, Len::ZERO, parse_len(i, false, false)?),
                         "scale" => {
                             let x = parse_number_or_percent(i)?;
                             let y = if comma(i) || !i.is_exhausted() {
@@ -2014,31 +2023,29 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         }
                         "scalex" => TransformOp::Scale(parse_number_or_percent(i)?, 1.0),
                         "scaley" => TransformOp::Scale(1.0, parse_number_or_percent(i)?),
-                        "scalez" => {
-                            parse_number_or_percent(i)?;
-                            TransformOp::Scale(1.0, 1.0)
-                        }
+                        "scalez" => TransformOp::Scale3([1.0, 1.0, parse_number_or_percent(i)?]),
                         "scale3d" => {
                             let x = parse_number_or_percent(i)?;
                             i.expect_comma().map_err(|_| ())?;
                             let y = parse_number_or_percent(i)?;
                             i.expect_comma().map_err(|_| ())?;
-                            parse_number_or_percent(i)?;
-                            TransformOp::Scale(x, y)
+                            TransformOp::Scale3([x, y, parse_number_or_percent(i)?])
                         }
                         "rotate" | "rotatez" => TransformOp::Rotate(parse_angle(i)?),
+                        "rotatex" => TransformOp::Rotate3([1.0, 0.0, 0.0], parse_angle(i)?),
+                        "rotatey" => TransformOp::Rotate3([0.0, 1.0, 0.0], parse_angle(i)?),
                         "rotate3d" => {
                             let mut axis = [0.0; 3];
                             for slot in &mut axis {
                                 *slot = parse_number(i)?;
                                 i.expect_comma().map_err(|_| ())?;
                             }
-                            let angle = parse_angle(i)?;
-                            if axis[0] != 0.0 || axis[1] != 0.0 || axis[2] == 0.0 {
-                                return Err(());
-                            }
-                            TransformOp::Rotate(if axis[2] < 0.0 { -angle } else { angle })
+                            TransformOp::Rotate3(axis, parse_angle(i)?)
                         }
+                        "perspective" => match ident_in(i, |s| s == "none") {
+                            Ok(_) => TransformOp::Perspective(None),
+                            Err(_) => TransformOp::Perspective(Some(parse_len_nonneg(i, false)?)),
+                        },
                         "matrix3d" => {
                             let mut m = [0.0; 16];
                             for (k, slot) in m.iter_mut().enumerate() {
@@ -2047,12 +2054,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                                 }
                                 *slot = parse_number(i)?;
                             }
-                            // The matrix is in column order. The third row and the third column are those of the identity.
-                            let flat = [2, 3, 6, 7, 8, 9, 11, 14].iter().all(|k| m[*k] == 0.0) && m[10] == 1.0 && m[15] == 1.0;
-                            if !flat {
-                                return Err(());
-                            }
-                            TransformOp::Matrix([m[0], m[1], m[4], m[5], m[12], m[13]])
+                            TransformOp::Matrix3(Box::new(m))
                         }
                         "skew" => {
                             let x = parse_angle(i)?;

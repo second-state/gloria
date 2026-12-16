@@ -4,6 +4,7 @@
 
 mod border_image;
 pub mod build;
+mod space;
 pub(crate) mod text_clip;
 
 use crate::geom::{Color, Edges, Point, Radii, Rect};
@@ -250,6 +251,24 @@ pub enum DisplayItem {
         matrix: [f32; 6],
     },
     PopTransform,
+    /// Starts a projection: the picture of a plane that a 3D transform with a perspective turns. Only such a
+    /// transform makes this item; each other transform is a `PushTransform`. The host does these steps:
+    ///
+    /// 1. It starts a new transparent layer in the coordinates of the items. `bounds` contains the items.
+    /// 2. It draws the items up to the matching `PopProjection` into the layer.
+    /// 3. It draws the layer through `matrix` and through the transforms and the clips that are open at the push.
+    ///
+    /// `matrix` has three rows with three numbers. A point (x, y) of the items goes to the page point (X / W, Y / W)
+    /// with (X, Y, W) = matrix * (x, y, 1). A point with `W <= 0` is behind the viewer: the host does not draw it.
+    ///
+    /// A host that cannot draw a projection uses `affine` as the matrix of a `PushTransform`: it is the nearest
+    /// affine map at the center of the box.
+    PushProjection {
+        matrix: [f32; 9],
+        bounds: Rect,
+        affine: [f32; 6],
+    },
+    PopProjection,
     /// Starts a group. The host draws the items up to the matching `PopOpacity` together, then blends them with the opacity.
     PushOpacity {
         opacity: f32,

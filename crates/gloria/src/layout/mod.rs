@@ -1596,7 +1596,8 @@ pub(crate) const TRANSFORM_WALK: usize = 10_000;
 pub(crate) fn transform_moves_boxes(dom: &crate::dom::Dom, n: crate::dom::NodeId, old: &ComputedStyle, new: &ComputedStyle, room: &mut usize) -> bool {
     use crate::dom::{DomTree, Pseudo};
     use crate::style::Position;
-    if old.has_transform() == new.has_transform() {
+    let holds = |s: &ComputedStyle| s.has_transform() || s.makes_space();
+    if holds(old) == holds(new) {
         return false;
     }
     // Each element with a flag: no box from the changed one to it contains the absolute boxes.

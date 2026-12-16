@@ -4,6 +4,7 @@ use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::{Edges, Point, Rect};
 use std::cell::Cell;
 use crate::host::FontId;
+use crate::matrix::Matrix4;
 use crate::paint::ImageId;
 use crate::style::{Bullet, ComputedStyle};
 use std::fmt::Write;
@@ -233,15 +234,25 @@ impl Fragment {
 
     /// Computes the scrollable overflow of each box fragment below this fragment.
     pub fn compute_overflow(&mut self) -> Rect {
+        self.overflow_in(None)
+    }
+
+    /// `compute_overflow` in a space: the style and the border box of the nearest box around this fragment that
+    /// makes a space for its children (`ComputedStyle::makes_space`). The rectangle is relative to this fragment.
+    fn overflow_in(&mut self, space: Option<(&ComputedStyle, Rect)>) -> Rect {
         if crate::guard::stack_low() {
             return self.overflow();
         }
         let own = Rect::new(0.0, 0.0, self.rect.width, self.rect.height);
         let mut all = own;
+        let style = self.as_box().filter(|b| !b.inline && b.style.makes_space()).map(|b| b.style.clone());
+        let space = style.as_deref().map(|s| (s, own)).or(space);
         for c in &mut self.children {
-            let o = c.compute_overflow();
+            let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(-c.rect.x, -c.rect.y))));
             if o.width > 0.0 || o.height > 0.0 {
-                all = all.union(&transformed(c, o.translate(c.rect.x, c.rect.y)));
+                if let Some(o) = transformed(c, o.translate(c.rect.x, c.rect.y), space) {
+                    all = all.union(&o);
+                }
             }
         }
         if let FragKind::Box(b) = &mut self.kind {
@@ -256,12 +267,59 @@ impl Fragment {
 
 /// The bounds of `r` after the transform of the box `f`. `r` and the rectangle of `f` have the same origin.
 /// The scrollable overflow of a box has the place that paint gives to its children (CSS Overflow 3, section 2.2).
-fn transformed(f: &Fragment, r: Rect) -> Rect {
-    let Some(b) = f.as_box() else { return r };
-    if !b.style.has_transform() || b.inline {
-        return r;
+/// `space` is the nearest box around `f` that makes a space. `None`: `f` is a plane of the 3D rendering context of
+/// that box, which counts the bounds of its planes.
+fn transformed(f: &Fragment, r: Rect, space: Option<(&ComputedStyle, Rect)>) -> Option<Rect> {
+    use crate::paint::build::{bounds, transform_matrix};
+    let Some(b) = f.as_box().filter(|b| !b.inline) else { return Some(r) };
+    let parent = space.filter(|_| b.style.in_space);
+    if parent.is_none() && !b.style.has_3d_transform() && !b.style.preserves_3d() {
+        return Some(if b.style.has_transform() { bounds(&transform_matrix(&b.style, &f.rect), r) } else { r });
     }
-    crate::paint::build::bounds(&crate::paint::build::transform_matrix(&b.style, &f.rect), r)
+    if parent.is_some_and(|(s, _)| s.preserves_3d()) {
+        return None;
+    }
+    let m = plane_matrix(b, &f.rect, parent);
+    let mut all = m.homography().bounds(&r);
+    if b.style.preserves_3d() {
+        planes(f, &m, Point::default(), &mut all);
+    }
+    Some(all)
+}
+
+/// The matrix of a box at `rect` with the perspective of its parent.
+fn plane_matrix(b: &BoxFrag, rect: &Rect, parent: Option<(&ComputedStyle, Rect)>) -> Matrix4 {
+    use crate::paint::build::{perspective_matrix, transform_matrix_3d};
+    let own = transform_matrix_3d(&b.style, rect);
+    parent.map_or(own, |(s, r)| perspective_matrix(s, &r).mul(&own))
+}
+
+/// Adds the bounds of the planes in the 3D rendering context of `f`. `m` is the matrix of `f`, and `off` is the
+/// origin of its parent.
+fn planes(f: &Fragment, m: &Matrix4, off: Point, all: &mut Rect) {
+    let Some(b) = f.as_box() else { return };
+    let rect = f.rect.translate(off.x, off.y);
+    fn walk(parent: (&ComputedStyle, Rect), f: &Fragment, m: &Matrix4, off: Point, all: &mut Rect) {
+        if crate::guard::stack_low() {
+            return;
+        }
+        for c in &f.children {
+            match c.as_box() {
+                Some(b) if b.style.in_space && !b.inline => {
+                    let own = m.mul(&plane_matrix(b, &c.rect.translate(off.x, off.y), Some(parent)));
+                    let o = b.overflow.translate(off.x + c.rect.x, off.y + c.rect.y);
+                    *all = all.union(&own.homography().bounds(&o));
+                    if b.style.preserves_3d() {
+                        planes(c, &own, off, all);
+                    }
+                }
+                // A child of the box can be in a line or in an anonymous box.
+                Some(b) if b.node.is_some() => {}
+                _ => walk(parent, c, m, Point::new(off.x + c.rect.x, off.y + c.rect.y), all),
+            }
+        }
+    }
+    walk((&b.style, rect), f, m, Point::new(rect.x, rect.y), all);
 }
 
 fn num(v: f32) -> String {

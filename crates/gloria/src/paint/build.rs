@@ -7,8 +7,11 @@ use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
 use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use crate::layout::tree::ImageInfo;
+use crate::matrix::Matrix4;
+use super::space::Plane;
 use crate::style::*;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
@@ -99,6 +102,33 @@ struct Builder<'a> {
     bytes: usize,
     seen: usize,
     text: TextShapes,
+    /// The space of the box that `context` paints next: its parent has a perspective or keeps its children in its
+    /// 3D rendering context.
+    space: Option<Box<Space>>,
+    /// The planes of the 3D rendering context that paints now.
+    planes: Option<Box<Planes>>,
+}
+
+struct Space {
+    /// The matrix of the parent with its perspective.
+    base: Matrix4,
+    /// True if the box is a plane of `Builder::planes`.
+    plane: bool,
+}
+
+/// The space that a box makes for its children.
+struct ChildSpace {
+    base: Matrix4,
+    /// The plane of the box itself, if the box keeps its children in its 3D rendering context: its matrix, and
+    /// true if `backface-visibility` hides it.
+    own: Option<(Matrix4, bool)>,
+}
+
+#[derive(Default)]
+struct Planes {
+    list: Vec<Plane>,
+    /// The point of a hit test, in the coordinates of the box that started the context.
+    point: Option<Point>,
 }
 
 /// The text of the boxes with `background-clip: text`, and the work for it that is left for this list.
@@ -154,7 +184,7 @@ impl HitState {
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     if let Some(target) = b.hit.and_then(|h| h.found) {
@@ -330,7 +360,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new() };
+    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -485,17 +515,87 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
     Radii(radii)
 }
 
-/// The matrix of a `transform` list for a box at `rect` (page coordinates).
+/// The matrix of the transforms of a box at `rect` (page coordinates), with all three dimensions.
+pub(crate) fn transform_matrix_3d(style: &ComputedStyle, rect: &Rect) -> Matrix4 {
+    let [x, y, z] = &style.transform_origin;
+    let size = (rect.width, rect.height);
+    let lists = [&style.translate, &style.rotate, &style.scale, &style.transform];
+    let m = lists.iter().fold(Matrix4::IDENTITY, |m, list| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) });
+    m.around((rect.x + x.resolve(rect.width)).into(), (rect.y + y.resolve(rect.height)).into(), z.px.into())
+}
+
+/// The matrix that the `perspective` of a box at `rect` gives to its children.
+pub(crate) fn perspective_matrix(style: &ComputedStyle, rect: &Rect) -> Matrix4 {
+    let Some(distance) = style.perspective else { return Matrix4::IDENTITY };
+    let [x, y] = &style.perspective_origin;
+    Matrix4::perspective(distance).around((rect.x + x.resolve(rect.width)).into(), (rect.y + y.resolve(rect.height)).into(), 0.0)
+}
+
+/// The way from the plane of a box to the plane of the page, through the transforms around the box.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum Map {
+    /// No box has a transform.
+    #[default]
+    None,
+    Flat([f32; 6]),
+    /// A box is in a space of three dimensions: the way from the plane of the box that starts the 3D rendering
+    /// context, and the matrix in the context.
+    Space(Rc<[Matrix4; 2]>),
+}
+
+impl Map {
+    /// The map of a box in this map. `rect` is the place of the box without its transform, and `parent` is the
+    /// style and the place of the nearest box around it that makes a space (`ComputedStyle::makes_space`).
+    pub fn enter(self, style: &ComputedStyle, rect: &Rect, parent: Option<(&ComputedStyle, &Rect)>) -> Map {
+        let parent = parent.filter(|_| style.in_space);
+        if parent.is_none() && !style.has_3d_transform() {
+            if !style.has_transform() {
+                return self;
+            }
+            let own = transform_matrix(style, rect);
+            return match self {
+                Map::None => Map::Flat(own),
+                Map::Flat(m) => Map::Flat(mul(m, own)),
+                Map::Space(_) => Map::Space(Rc::new([self.plane(), Matrix4::from_2d(own)])),
+            };
+        }
+        let mut own = transform_matrix_3d(style, rect);
+        if let Some((parent, rect)) = parent {
+            own = perspective_matrix(parent, rect).mul(&own);
+        }
+        Map::Space(Rc::new(match &self {
+            Map::Space(of) if parent.is_some_and(|(s, _)| s.preserves_3d()) => [of[0], of[1].mul(&own)],
+            _ => [self.plane(), own],
+        }))
+    }
+
+    /// The matrix from the plane of the box to the page.
+    fn plane(&self) -> Matrix4 {
+        match self {
+            Map::None => Matrix4::IDENTITY,
+            Map::Flat(m) => Matrix4::from_2d(*m),
+            Map::Space(of) => of[0].mul(&of[1].flatten()),
+        }
+    }
+
+    /// The bounds of a rectangle of the box in the plane of the page.
+    pub fn bounds(&self, r: Rect) -> Rect {
+        match self {
+            Map::None => r,
+            Map::Flat(m) => bounds(m, r),
+            Map::Space(_) => self.plane().homography().bounds(&r),
+        }
+    }
+}
+
+/// The matrix of the transforms of a box at `rect` (page coordinates). A transform of three dimensions has
+/// `transform_matrix_3d` (`ComputedStyle::has_3d_transform`).
 pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
     let ox = rect.x + style.transform_origin[0].resolve(rect.width);
     let oy = rect.y + style.transform_origin[1].resolve(rect.height);
     // The properties `translate`, `rotate`, and `scale` come before the list of `transform`, in this order.
     let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
-    m = mul(m, [1.0, 0.0, 0.0, 1.0, style.translate[0].resolve(rect.width), style.translate[1].resolve(rect.height)]);
-    let (s, c) = style.rotate.to_radians().sin_cos();
-    m = mul(m, [c, s, -s, c, 0.0, 0.0]);
-    m = mul(m, [style.scale[0], 0.0, 0.0, style.scale[1], 0.0, 0.0]);
-    for op in style.transform.iter() {
+    for op in [&style.translate, &style.rotate, &style.scale, &style.transform].into_iter().flat_map(|list| list.iter()) {
         let t = match op {
             TransformOp::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(rect.width), y.resolve(rect.height)],
             TransformOp::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
@@ -505,6 +605,7 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
             }
             TransformOp::Skew(x, y) => [1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0],
             TransformOp::Matrix(m) => *m,
+            _ => continue,
         };
         m = mul(m, t);
     }
@@ -630,6 +731,7 @@ impl<'a> Builder<'a> {
     /// Paints a stacking context, or a box that paints as one (a float, an atomic inline, a positioned box).
     /// `off` is the page position of the origin of the parent fragment.
     fn context(&mut self, f: &Fragment, off: Point, real: bool) {
+        let space = self.space.take();
         // The stack is low (`gloria_js::guard`): the fragment and its descendants are not painted.
         // The same if the list is full.
         if crate::guard::stack_low() || self.full() {
@@ -648,17 +750,10 @@ impl<'a> Builder<'a> {
             return;
         }
         let group = real && b.role != "viewport";
-        let has_transform = group && style.has_transform() && !b.inline;
-        let mut entries: Vec<Entry> = Vec::new();
-        if real {
-            let mut clips = Vec::new();
-            self.collect(f, pos, &mut clips, &mut entries);
-            // Boxes with the same `z-index` paint in the order-modified document order. A box with more than one
-            // fragment keeps the order of its fragments.
-            entries.sort_by_key(|e| (e.z, e.frag.as_box().map_or(0, |b| b.order)));
+        if group && !b.inline && (space.is_some() || style.makes_space() || style.has_3d_transform()) {
+            return self.context_3d(f, b, pos, rect, space);
         }
-        let effect = if group && self.hit.is_none() { effect_of(style, rect, b.overflow.translate(pos.x, pos.y).union(&rect), &entries) } else { None };
-        let has_opacity = group && style.opacity < 1.0 && self.hit.is_none() && effect.is_none();
+        let has_transform = group && style.has_transform() && !b.inline;
         if has_transform {
             let matrix = transform_matrix(style, &rect);
             match &mut self.hit {
@@ -672,6 +767,147 @@ impl<'a> Builder<'a> {
                 None => self.items.push(DisplayItem::PushTransform { matrix }),
             }
         }
+        self.body(f, b, pos, rect, real, None);
+        if has_transform {
+            match &mut self.hit {
+                Some(h) => {
+                    h.points.pop();
+                }
+                None => self.items.push(DisplayItem::PopTransform),
+            }
+        }
+    }
+
+    /// `context` for a box with a transform of three dimensions, with a perspective, or in a 3D rendering context.
+    #[inline(never)]
+    fn context_3d(&mut self, f: &Fragment, b: &BoxFrag, pos: Point, rect: Rect, space: Option<Box<Space>>) {
+        let style = &b.style;
+        let own = if style.has_transform() { transform_matrix_3d(style, &rect) } else { Matrix4::IDENTITY };
+        let (matrix, plane) = space.map_or((own, false), |s| (s.base.mul(&own), s.plane));
+        let hidden = style.backface_visibility == BackfaceVisibility::Hidden && matrix.shows_back();
+        let keeps = style.preserves_3d();
+        let flat = style.perspective.map(|_| ChildSpace { base: perspective_matrix(style, &rect), own: None });
+        if !keeps && !plane {
+            // One picture, in the plane of the parent.
+            if hidden || matrix.homography().det().abs() < 1e-9 {
+                return;
+            }
+            let start = self.items.len();
+            let Some(end) = self.open_matrix(&matrix, rect, b.overflow.translate(pos.x, pos.y).union(&rect)) else { return };
+            self.body(f, b, pos, rect, true, flat.as_ref());
+            if self.hit.is_none() {
+                let inside = self.items.get(start + 1..).map(|items| super::space::bounds(rect, items));
+                if let (Some(DisplayItem::PushProjection { bounds, .. }), Some(inside)) = (self.items.get_mut(start), inside) {
+                    *bounds = bounds.union(&inside);
+                }
+                self.items.extend(end);
+            } else if let Some(h) = &mut self.hit {
+                h.points.pop();
+            }
+            return;
+        }
+        // The items of the box go into planes. The box that starts the context puts them in order.
+        self.full();
+        let outer = (std::mem::take(&mut self.items), self.hit.as_mut().and_then(|h| h.found.take()));
+        self.seen = 0;
+        let previous = (!plane).then(|| {
+            let point = self.hit.as_ref().and_then(|h| h.points.last().copied().flatten());
+            self.planes.replace(Box::new(Planes { list: Vec::new(), point }))
+        });
+        if let Some(h) = &mut self.hit {
+            let point = self.planes.as_ref().and_then(|p| p.point);
+            h.points.push(point.and_then(|p| matrix.homography().unproject(p)));
+        }
+        if keeps {
+            let space = ChildSpace { base: matrix.mul(&perspective_matrix(style, &rect)), own: Some((matrix, hidden)) };
+            self.body(f, b, pos, rect, true, Some(&space));
+        } else if !hidden {
+            self.body(f, b, pos, rect, true, flat.as_ref());
+        }
+        self.end_plane(&matrix, f, pos, hidden);
+        if let Some(h) = &mut self.hit {
+            h.points.pop();
+            h.found = outer.1;
+        }
+        self.items = outer.0;
+        self.seen = self.items.len();
+        if let Some(previous) = previous {
+            let planes = std::mem::replace(&mut self.planes, previous);
+            self.draw_planes(planes.map_or_else(Vec::new, |p| p.list));
+        }
+    }
+
+    /// Puts the items that the builder made after the last call into a plane of the 3D rendering context.
+    #[inline(never)]
+    fn end_plane(&mut self, matrix: &Matrix4, f: &Fragment, pos: Point, hidden: bool) {
+        self.full();
+        let items = std::mem::take(&mut self.items);
+        self.seen = 0;
+        let found = self.hit.as_mut().and_then(|h| h.found.take());
+        let Some(planes) = self.planes.as_mut().filter(|_| !hidden && (!items.is_empty() || found.is_some())) else { return };
+        let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        let overflow = f.as_box().map_or(rect, |b| b.overflow.translate(pos.x, pos.y).union(&rect));
+        let bounds = if matrix.homography().affine().is_some() { overflow } else { super::space::bounds(overflow, &items) };
+        planes.list.push(Plane { items, matrix: *matrix, rect, bounds, found });
+    }
+
+    /// Paints the planes of a 3D rendering context from the back to the front.
+    #[inline(never)]
+    fn draw_planes(&mut self, mut planes: Vec<Plane>) {
+        planes.retain(|p| p.matrix.homography().det().abs() >= 1e-9);
+        for i in super::space::order(&planes) {
+            let plane = &mut planes[i];
+            if let Some(h) = &mut self.hit {
+                h.found = plane.found.or(h.found);
+                continue;
+            }
+            let Some(end) = self.open_matrix(&plane.matrix, plane.rect, plane.bounds) else { continue };
+            self.items.append(&mut plane.items);
+            self.items.extend(end);
+        }
+        // `end_plane` counted the items.
+        self.seen = self.items.len();
+    }
+
+    /// Starts a matrix, and returns the item that ends it. `None`: nothing of the plane shows. In a hit test, the
+    /// point of the plane goes on the stack, and there is no item.
+    fn open_matrix(&mut self, matrix: &Matrix4, rect: Rect, bounds: Rect) -> Option<Option<DisplayItem>> {
+        let map = matrix.homography();
+        if let Some(h) = &mut self.hit {
+            let p = h.points.last().copied().flatten();
+            h.points.push(p.and_then(|p| map.unproject(p)));
+            return Some(None);
+        }
+        if let Some(matrix) = map.affine() {
+            self.items.push(DisplayItem::PushTransform { matrix });
+            return Some(Some(DisplayItem::PopTransform));
+        }
+        let m = map.0.map(|v| v as f32);
+        if map.quad(&bounds).is_empty() || m.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let affine = map.near(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        self.items.push(DisplayItem::PushProjection { matrix: m, bounds, affine });
+        Some(Some(DisplayItem::PopProjection))
+    }
+
+    /// Paints the content of a stacking context: the effects, the decorations, and the children. `space` is the
+    /// space of the children that are in the space of the box.
+    #[inline(always)] // `context` calls itself through this function for each level of the tree.
+    fn body(&mut self, f: &Fragment, b: &BoxFrag, pos: Point, rect: Rect, real: bool, space: Option<&ChildSpace>) {
+        let style = &b.style;
+        let group = real && b.role != "viewport";
+        let split_planes = space.is_some_and(|s| s.own.is_some());
+        let mut entries: Vec<Entry> = Vec::new();
+        if real {
+            let mut clips = Vec::new();
+            self.collect(f, pos, &mut clips, &mut entries);
+            // Boxes with the same `z-index` paint in the order-modified document order. A box with more than one
+            // fragment keeps the order of its fragments.
+            entries.sort_by_key(|e| (e.z, e.frag.as_box().map_or(0, |b| b.order)));
+        }
+        let effect = if group && self.hit.is_none() && !split_planes { effect_of(style, rect, b.overflow.translate(pos.x, pos.y).union(&rect), &entries) } else { None };
+        let has_opacity = group && style.opacity < 1.0 && self.hit.is_none() && effect.is_none();
         let rect_clip = rect_clip(b, rect);
         if let Some(clip) = rect_clip {
             self.push_clip(clip, Radii::default());
@@ -693,14 +929,14 @@ impl<'a> Builder<'a> {
         let split = entries.partition_point(|e| e.z < 0);
         let (negative, rest) = entries.split_at(split);
         for e in negative {
-            self.entry(e);
+            self.entry_in(e, f, pos, space);
         }
         self.children(f, pos, Phase::Block);
         self.children(f, pos, Phase::Float);
         self.children(f, pos, Phase::Inline);
         self.outline(f, pos);
         for e in rest {
-            self.entry(e);
+            self.entry_in(e, f, pos, space);
         }
 
         self.scrollbars(f, pos);
@@ -716,14 +952,21 @@ impl<'a> Builder<'a> {
         if rect_clip.is_some() {
             self.pop_clip();
         }
-        if has_transform {
-            match &mut self.hit {
-                Some(h) => {
-                    h.points.pop();
-                }
-                None => self.items.push(DisplayItem::PopTransform),
-            }
+    }
+
+    /// `entry` for a box of the stacking context of `f`, whose children can be in the space of `f`.
+    #[inline(always)]
+    fn entry_in(&mut self, e: &Entry, f: &Fragment, pos: Point, space: Option<&ChildSpace>) {
+        let Some(space) = space.filter(|_| e.real && e.frag.as_box().is_some_and(|b| b.style.in_space && !b.inline)) else {
+            return self.entry(e);
+        };
+        if let Some((matrix, hidden)) = &space.own {
+            // The items of the box up to here are below the child in the paint order.
+            self.end_plane(matrix, f, pos, *hidden);
         }
+        self.space = Some(Box::new(Space { base: space.base, plane: space.own.is_some() }));
+        self.entry(e);
+        self.space = None;
     }
 
     fn entry(&mut self, e: &Entry) {

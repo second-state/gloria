@@ -68,6 +68,9 @@ fn paint(list: &DisplayList, page: &Page) {
             DisplayItem::PopClip => println!("  pop clip"),
             DisplayItem::PushTransform { matrix } => println!("  push transform {matrix:?}"),
             DisplayItem::PopTransform => println!("  pop transform"),
+            // A host that cannot draw a projection uses its affine map as a transform.
+            DisplayItem::PushProjection { affine, .. } => println!("  push transform {affine:?}"),
+            DisplayItem::PopProjection => println!("  pop transform"),
             DisplayItem::PushOpacity { opacity, .. } => println!("  push opacity {opacity}"),
             DisplayItem::PopOpacity => println!("  pop opacity"),
             // The enum is `#[non_exhaustive]`: a host ignores an item that it does not know.

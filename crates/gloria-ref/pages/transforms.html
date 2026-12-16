@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>3D transforms</title>
+<style>
+  body { margin: 16px; font: 14px sans-serif; background: #f4f6f8; color: #223; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  .row { display: flex; gap: 24px; margin-bottom: 24px; }
+  .scene { width: 180px; height: 160px; background: #fff; border: 1px solid #ccd; perspective: 400px; }
+  .box { width: 100px; height: 100px; margin: 30px 40px; }
+  .card { background: #2a6; color: #fff; text-align: center; line-height: 100px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0, 0, 0, .4); }
+  .cube { transform-style: preserve-3d; transform: rotateX(-25deg) rotateY(35deg); position: relative; }
+  .cube div { position: absolute; inset: 0; border: 2px solid #124; text-align: center; line-height: 96px; background: rgba(60, 130, 240, .85); color: #fff; }
+  .cube .f { transform: translateZ(50px); }
+  .cube .b { transform: rotateY(180deg) translateZ(50px); }
+  .cube .r { transform: rotateY(90deg) translateZ(50px); background: rgba(240, 120, 60, .85); }
+  .cube .l { transform: rotateY(-90deg) translateZ(50px); }
+  .cube .t { transform: rotateX(90deg) translateZ(50px); background: rgba(80, 190, 110, .85); }
+  .cube .u { transform: rotateX(-90deg) translateZ(50px); }
+  .flip { transform-style: preserve-3d; position: relative; }
+  .flip div { position: absolute; inset: 0; backface-visibility: hidden; }
+  .flip .back { background: #c43; transform: rotateY(180deg); }
+</style>
+<h2>Perspective of the parent</h2>
+<div class="row">
+  <div class="scene"><div class="box card" style="transform: rotateY(50deg)">rotateY</div></div>
+  <div class="scene"><div class="box card" style="transform: rotateX(50deg)">rotateX</div></div>
+  <div class="scene" style="perspective-origin: 0 0"><div class="box card" style="transform: rotate3d(1, 1, 0, 50deg)">rotate3d</div></div>
+</div>
+<h2>A 3D rendering context</h2>
+<div class="row">
+  <div class="scene"><div class="box cube"><div class="b">back</div><div class="l">left</div><div class="u">under</div><div class="f">front</div><div class="r">right</div><div class="t">top</div></div></div>
+  <div class="scene"><div class="box flip" style="transform: rotateY(30deg)"><div class="card">front</div><div class="card back">back</div></div></div>
+  <div class="scene"><div class="box flip" style="transform: rotateY(210deg)"><div class="card">front</div><div class="card back">back</div></div></div>
+</div>

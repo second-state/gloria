@@ -73,12 +73,12 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::TextShadows
         | Syn::Origin
         | Syn::Translate
+        | Syn::Perspective
         | Syn::VAlign
         | Syn::Gap
         | Syn::ColumnWidth
         | Syn::Tracks
         | Syn::AutoTracks => Zero::Px,
-        Syn::Rotate => Zero::Deg,
         _ => Zero::Number,
     };
     Rules { zero, names: matches!(syn, Syn::Families | Syn::Items(ItemSyn::AnimationName)) }
@@ -309,6 +309,7 @@ fn initial_text(prop: Prop, value: &Sv) -> String {
         Sv::Num(v) => number(*v),
         Sv::Len(l) => len_text(l),
         Sv::Pair(a, b) => format!("{} {}", len_text(a), len_text(b)),
+        Sv::Origin(p) => p.iter().map(len_text).collect::<Vec<_>>().join(" "),
         Sv::Color(CssColor::Rgba(Color::TRANSPARENT)) => "transparent".to_string(),
         Sv::Color(c) => c.used_text(Color::TRANSPARENT.into(), "currentcolor"),
         Sv::Easing(e) => e.text(),

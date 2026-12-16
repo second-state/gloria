@@ -587,6 +587,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   is in the line of its base. `unicode::in_category` of `gloria-js` gives the general category of a character.
   The tests are `crates/gloria/tests/ruby.rs`, `tests/pages/ruby-*.html`, `tests/pages/emphasis.html`, and
   `crates/gloria-ref/pages/ruby.html`.
+- 3D transforms are done: `perspective`, `transform-style: preserve-3d`, `backface-visibility`, the functions of
+  three dimensions, and their interpolation (`docs/browser-design.md`, section 7, "3D transforms"; `matrix.rs`,
+  `paint/space.rs`; tests: `crates/gloria/tests/transforms_3d.rs`, `crates/gloria-ref/pages/transforms.html`). Only a
+  matrix with a perspective makes the item `PushProjection`; each other transform is `PushTransform`. Planes that
+  intersect are not cut. New code that follows the transforms of the ancestors uses `paint::build::Map`, and new code
+  that reads a transform function matches the variants of three dimensions of `TransformOp` too.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the
