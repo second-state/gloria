@@ -957,7 +957,7 @@
     return made;
   };
   // The old list goes away with its files: the budget of the Blob objects gets their bytes back.
-  const setFiles = (el, files) => { fileLists.delete(el); $.setFiles(el, files); };
+  const setFiles = S.setFiles = (el, files) => { fileLists.delete(el); $.setFiles(el, files); };
   // The user selected files with the picker of the host.
   hooks.pickedFiles = (el, files) => { setFiles(el, S.files.native(files.map((f) => S.files.fromHost(...f)))); };
   // `v` is a string that the caller converted.

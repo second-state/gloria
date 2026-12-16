@@ -240,3 +240,29 @@ fn the_backdrops_are_in_the_limit_of_the_layout() {
     let out = h.page.take_events().iter().any(|e| matches!(e, gloria::navigate::PageEvent::OutOfMemory { .. }));
     assert!(out, "the page reports the limit");
 }
+
+/// The members of the new interfaces with a `this` value and arguments of another type: each gives an error of
+/// JavaScript or does nothing, and no event is trusted at a target that a script selected.
+#[test]
+fn the_members_with_another_this() {
+    let mut h = page("<input id=i type=file><div id=p popover>p</div><dialog id=d></dialog><button id=b>b</button><iframe id=f srcdoc='<p id=q>q'></iframe>");
+    h.settle();
+    let out = eval(&mut h, "const names = ['HTMLElement', 'HTMLDialogElement', 'HTMLButtonElement', 'HTMLInputElement', 'CloseWatcher', 'ToggleEvent', 'CommandEvent', 'DragEvent', 'DataTransfer', 'DataTransferItem', 'DataTransferItemList', 'FileList'];
+        const things = () => [undefined, null, 1, {}, window, document, document.createTextNode('t'), document.createDocumentFragment(), document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+            document.createElement('p'), $('p'), $('d'), $('i'), new Event('x'), new DataTransfer(), new EventTarget(), $('f').contentDocument.getElementById('q'), frames[0], Object.create(HTMLDialogElement.prototype), Object.prototype];
+        let trusted = 0, calls = 0;
+        for (const t of [window, document, $('p'), $('d')]) for (const k of ['toggle', 'beforetoggle', 'command', 'cancel', 'close', 'drop', 'dragstart']) t.addEventListener(k, (e) => { if (e.isTrusted && !(e.target instanceof HTMLElement)) trusted++; });
+        for (const name of names) for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(window[name].prototype))) {
+            if (key === 'constructor' || key === 'click' || key === 'innerText' || key === 'outerText') continue;
+            for (const that of things()) for (const f of [d.get, d.set, typeof d.value === 'function' ? d.value : undefined]) {
+                if (f === undefined) continue;
+                for (const arg of things()) { calls++; try { f.call(that, arg, arg); } catch (e) { if (!(e instanceof Error || e instanceof DOMException || e instanceof frames[0].DOMException)) throw e; } if (d.get === f) break; }
+            }
+        }
+        return [trusted, calls > 10000, tryIt(() => HTMLDialogElement.prototype.showModal.call($('p'))), tryIt(() => CloseWatcher.prototype.close.call({})), tryIt(() => Object.hasOwn(Object.prototype, 'open'))].join()");
+    assert_eq!(out, "0,true,TypeError,TypeError,false");
+    h.settle();
+    tasks(&mut h);
+    h.page.gc();
+    h.page.check_incremental().unwrap();
+}

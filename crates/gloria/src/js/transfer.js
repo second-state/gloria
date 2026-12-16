@@ -93,10 +93,11 @@
       this.#sync();
     }
     static { syncList = (list) => list.#sync(); }
+    // A script can freeze the list. That must not stop the end of an event.
     #sync() {
       const items = this.#store.mode === 'none' ? [] : this.#store.items;
-      for (let i = 0; i < items.length; i++) Object.defineProperty(this, i, { value: objectOf(this.#store, items[i]), enumerable: true, configurable: true });
-      for (let i = items.length; i < this.#count; i++) delete this[i];
+      for (let i = 0; i < items.length; i++) Reflect.defineProperty(this, i, { value: objectOf(this.#store, items[i]), enumerable: true, configurable: true });
+      for (let i = items.length; i < this.#count; i++) Reflect.deleteProperty(this, i);
       this.#count = items.length;
     }
     get length() { return this.#store.mode === 'none' ? 0 : this.#store.items.length; }
@@ -260,5 +261,5 @@
   });
   hooks.closeTransfer = S.transfers.close;
   // The files of a drop become the files of a file control.
-  hooks.droppedFiles = (control, t) => $.setFiles(control, S.files.native(storeOf(t).items.filter((i) => i.kind === 'file').map((i) => i.value)));
+  hooks.droppedFiles = (control, t) => S.setFiles(control, S.files.native(storeOf(t).items.filter((i) => i.kind === 'file').map((i) => i.value)));
 })

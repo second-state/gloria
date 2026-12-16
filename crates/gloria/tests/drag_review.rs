@@ -208,3 +208,19 @@ fn the_text_of_a_password_control_stays() {
     h.settle();
     assert_eq!(eval(&mut h, "return take() + '|' + $('t').value"), "|");
 }
+
+/// A listener freezes the list of the items: the object has no data after the event, and the drag comes to its end.
+#[test]
+fn a_frozen_list_does_not_stop_the_end() {
+    let mut h = page(&format!("{ZONES}<script>for (const t of ['dragstart', 'dragover', 'drop', 'dragend']) document.addEventListener(t, (e) => {{ log.push(t); globalThis.dt = e.dataTransfer; Object.freeze(dt.items); e.preventDefault(); }});
+        $('src').ondragstart = (e) => e.stopPropagation();</script>"));
+    let (s, z) = (h.rect("src"), h.rect("zone"));
+    drag(&mut h, (s.x + 5.0, s.y + 5.0), (z.x + 5.0, z.y + 5.0));
+    h.settle();
+    assert_eq!(eval(&mut h, "return take()"), "dragover drop dragend");
+    let data = outside(&[("text/plain", "secret")]);
+    h.page.drag_over(z.x + 5.0, z.y + 5.0, &data);
+    h.page.drop_content(z.x + 5.0, z.y + 5.0, data);
+    assert_eq!(eval(&mut h, "return take() + '|' + dt.getData('text') + dt.items.length + dt.types.length + (dt.items[0]?.type ?? '')"), "dragover dragover drop|00");
+    assert_eq!(h.page.take_log().iter().filter(|l| l.text.contains("Uncaught")).count(), 0);
+}
