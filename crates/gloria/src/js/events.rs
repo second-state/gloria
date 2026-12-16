@@ -1092,13 +1092,17 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                 }
             }
             (false, None) => {
-                // The other default actions (a link, a submit button, a label) belong to the page.
                 // A submit button of a form whose `formdata` event runs now submits nothing.
                 let form = crate::forms::is_submit_button(vm, a).then(|| crate::forms::form_owner(vm, a)).flatten();
                 let constructing = form.is_some_and(|f| super::net::constructing(vm, f));
                 if !constructing && !vm.state(a).contains(ElementState::DISABLED) {
                     // A script that calls `click()` reads the state of the popover after the call.
                     super::toplayer::invoke_button(vm, a, path[0])?;
+                    // The same is true for the state of a form. A click of the user has its action in the page, after the event.
+                    if !with_event(vm, event, |e| e.trusted) && activate_form_part(vm, a, form, checkpoint)? {
+                        return Ok(true);
+                    }
+                    // The other default actions (a link, a picker) belong to the page.
                     vm.document_data_mut().pinned.push(a);
                     // A script often revokes a `blob:` URL after `click()`: the page reads the file now.
                     // A longer URL is not a `blob:` URL of the page, or it has a long fragment.
@@ -1112,6 +1116,36 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
         }
     }
     Ok(!canceled)
+}
+
+/// The activation behavior of a submit button, of a reset button, and of a label for a click of a script. The result is
+/// false for an element of another kind. `form` is the form of a submit button.
+fn activate_form_part(vm: &mut Vm, a: NodeId, form: Option<NodeId>, checkpoint: bool) -> JsResult<bool> {
+    use crate::forms;
+    if let Some(form) = form {
+        forms::submit(vm, form, Some(a), (0, 0), true, checkpoint)?;
+        return Ok(true);
+    }
+    if forms::is_reset_button(vm, a) {
+        if let Some(form) = forms::form_owner(vm, a) {
+            if fire(vm, form.value(), "Event", "reset", true, true, checkpoint)? && vm.is_connected(form) {
+                forms::reset(vm, form);
+                super::queue_form_resets(vm, form)?;
+            }
+        }
+        return Ok(true);
+    }
+    if vm.is_html(a, "label") {
+        let Some(control) = crate::input::labeled_control(vm, a).filter(|c| !forms::is_disabled(vm, *c)) else { return Ok(true) };
+        script_focus(vm, control, false)?;
+        if crate::input::text_control_kind(vm, control).is_none() {
+            let click = crate::page::DomEvent::pointer("PointerEvent", "click", 0.0, 0.0, crate::page::PointerButton::Primary, false);
+            let init = click.init(vm);
+            fire_with(vm, control.value(), click.interface, &click.kind, init, checkpoint)?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Makes an event of an interface of the prelude and dispatches it. The event is trusted.

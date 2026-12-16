@@ -14,12 +14,12 @@ fn text_security_hides_the_characters() {
     let html = "<style>body { margin: 0; font-size: 20px } ::selection { color: red }</style><div id=a style='-webkit-text-security: disc'>aé日b</div>";
     let mut h = harness(html);
     assert_eq!(h.texts().join("|"), "\u{2022}\u{2022}\u{2022}\u{2022}");
-    // The selection and the text of the page have the characters of the node.
+    // The text of the selection has the marks, as in Chrome.
     for (start, end) in [(0, 1), (1, 2), (2, 4), (0, 4)] {
         js(&mut h, &format!("getSelection().setBaseAndExtent(a.firstChild, {start}, a.firstChild, {end})"));
         h.settle();
         assert!(h.texts().iter().all(|t| t.chars().all(|c| c == '\u{2022}')), "{start} {end}: {:?}", h.texts());
-        assert_eq!(js(&mut h, "String(getSelection())"), js(&mut h, &format!("a.textContent.slice({start}, {end})")));
+        assert_eq!(js(&mut h, "String(getSelection())"), "\u{2022}".repeat(end - start));
     }
     h.down(1.0, 10.0);
     h.moved(35.0, 10.0);

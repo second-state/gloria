@@ -9,7 +9,7 @@
 
 use super::{arg, core, define, string, this_el, with_core, R};
 use crate::dom;
-use crate::frames::{can_read, ensure_initial_realm, ensure_record, frame_window};
+use crate::frames::{can_read, ensure_initial_realm, ensure_record, frame_window, target_frame};
 use crate::net::url::Url;
 use crate::budget::Charge;
 use crate::page::{Action, CrossMessage, DocOrigin};
@@ -123,7 +123,14 @@ fn own_origin(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 /// The window of the frame that a name of `window.open` names, or `null`.
 fn frame_target(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let name = string(vm, arg(args, 0))?;
-    match core(vm).and_then(|c| c.target_frame(&name)) {
+    let frame = with_core(vm, |vm, c| {
+        let id = target_frame(vm, c, &name)?;
+        if let Some(at) = c.frames.iter().position(|f| f.id == id) {
+            ensure_initial_realm(vm, c, at, false);
+        }
+        Some(id)
+    });
+    match frame.flatten() {
         Some(id) => frame_window(vm, id),
         None => Ok(Value::NULL),
     }

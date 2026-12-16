@@ -514,7 +514,7 @@ fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let hit = with_core(vm, |vm, c| {
         c.update_layout(vm);
         c.hit_steps.set(0);
-        (c.hit_test(vm, x, y), c.hit_steps.get())
+        (c.point_of_script(x, y).and_then(|(x, y)| c.hit_test(vm, x, y)), c.hit_steps.get())
     });
     let (hit, steps) = hit.unwrap_or_default();
     vm.tick(steps)?;
@@ -653,6 +653,7 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 let style = vm.flat_parent_element(c).and_then(|p| vm.style(p));
                 let collapse = style.is_none_or(|s| !s.keeps_spaces());
                 let mark = style.and_then(|s| s.inherited.text.security.mark());
+                let t = &*style.map_or(t.into(), |s| crate::layout::tree::transformed_part(t, 0..t.len(), s.text_transform));
                 if let Some(mark) = mark.filter(|_| !collapse || !t.trim_ascii().is_empty() || !(out.is_empty() || out.ends_with('\n'))) {
                     // The text is the text that shows (`-webkit-text-security`).
                     out.extend(std::iter::repeat_n(mark, t.chars().count()));
@@ -829,17 +830,14 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "submit" => {
             let form = super::this_el(vm, arg(args, 1))?;
             let submitter = super::opt_node_arg(vm, arg(args, 2))?;
-            if super::net::constructing(vm, form) {
-                return Ok(Value::UNDEFINED);
-            }
-            // The page holds the nodes of an action until the end of the task. The GC must keep them until then.
-            vm.document_data_mut().pinned.extend(submitter.into_iter().chain([form]));
-            Action::Submit { form, submitter, request: vm.to_boolean(arg(args, 3)) }
+            let request = vm.to_boolean(arg(args, 3));
+            crate::forms::submit(vm, form, submitter, (0, 0), request, false)?;
+            return Ok(Value::UNDEFINED);
         }
         "reportValidity" => {
             let el = super::this_el(vm, arg(args, 1))?;
             vm.document_data_mut().pinned.push(el);
-            Action::ReportValidity(el, string(vm, arg(args, 2))?)
+            Action::ReportValidity(el, None, string(vm, arg(args, 2))?)
         }
         "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)) },
         "reload" => Action::Reload,

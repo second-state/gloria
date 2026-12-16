@@ -1,0 +1,25 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<body><iframe name=f></iframe></body>
+<script src=lib.js></script><script>
+test(() => {
+const make=(html='<input name=a value=1>')=>{const m=document.createElement('form'); m.action='about:blank'; m.target='f'; m.innerHTML=html; document.body.append(m); return m;};
+// The time of the events.
+let m=make('<input name=a value=1><button id=b name=b value=2>x</button>');
+m.addEventListener('submit',(e)=>out('submit '+(e.submitter&&e.submitter.id))); m.addEventListener('formdata',(e)=>out('formdata '+[...e.formData].join(';')));
+out('1'); m.requestSubmit(); out('2'); m.querySelector('button').click(); out('3'); m.submit(); out('4');
+m.a.value='later'; 
+// Validation
+let v=make('<input name=a required>'); v.a.addEventListener('invalid',()=>out('invalid')); out('5'); v.requestSubmit(); out('6');
+// reset, checkbox
+let c=make('<input type=checkbox name=c><input type=reset><input type=submit>'); c.addEventListener('reset',()=>out('reset')); c.addEventListener('submit',(e)=>{out('submit c'); e.preventDefault()}); out('7'); c.querySelector('[type=reset]').click(); out('8'); c.querySelector('[type=submit]').click(); out('9');
+// dispatchEvent of a click
+c.querySelector('[type=submit]').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})); out('10');
+// not connected
+let n=document.createElement('form'); n.addEventListener('submit',()=>out('submit n')); n.addEventListener('formdata',()=>out('formdata n')); n.requestSubmit(); n.submit(); out('11');
+// details, dialog, label
+document.body.insertAdjacentHTML('beforeend','<details id=d><summary id=s>x</summary></details><dialog id=dl><form method=dialog id=df><button id=db value=ok>x</button></form></dialog><label id=l for=lc>x</label><input type=checkbox id=lc>');
+s.click(); out('details '+d.open); dl.show(); db.click(); out('dialog '+dl.open+' '+dl.returnValue); l.click(); out('label '+lc.checked);
+// in a submit listener: nested
+let k=make(); let times=0; k.addEventListener('submit',(e)=>{out('k '+(++times)); if(times<3) k.requestSubmit(); out('k end');}); k.requestSubmit(); out('12');
+});
+</script>

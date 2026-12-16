@@ -114,6 +114,19 @@ fn caret_at(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 const MODIFY_STEPS: u64 = 200;
 const MODIFY_LINE_STEPS: u64 = 20;
 
+/// `$.selText(document)`: the text of the selection as the user sees it.
+fn sel_text(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    if doc != vm.document() {
+        return Ok(vm.str(""));
+    }
+    with_core(vm, |vm, c| c.update_layout(vm));
+    let Some((start, end, _)) = editing::range(vm) else { return Ok(vm.str("")) };
+    let (text, steps) = editing::shown_text(vm, start, end);
+    vm.tick(steps)?;
+    Ok(vm.str(&text))
+}
+
 /// `$.selModify(document, alter, direction, granularity)`: moves the focus of the selection of the document
 /// that the page shows. An argument that is not a keyword changes nothing.
 fn sel_modify(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -933,6 +946,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("selSet", 5, sel_set),
         ("selWatch", 1, sel_watch),
         ("selModify", 4, sel_modify),
+        ("selText", 1, sel_text),
         ("caretAt", 2, caret_at),
         ("execCommand", 3, exec_command),
         ("commandSupported", 1, command_supported),

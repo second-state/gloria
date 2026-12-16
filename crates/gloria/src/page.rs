@@ -665,8 +665,9 @@ pub(crate) enum Action {
     SaveBlob(Box<crate::download::BlobFile>),
     /// `showPicker()` of a control. The call used the action of the user.
     ShowPicker(NodeId),
-    /// `form.submit()` (`request` is false) and `form.requestSubmit()`.
-    Submit { form: NodeId, submitter: Option<NodeId>, request: bool },
+    /// A form that a script or the user submitted: the request has the entries of the form at that time (`forms::submit`).
+    /// `target` is a frame (`frames::target_frame`).
+    Send { form: NodeId, target: Option<u32>, request: Box<NavRequest> },
     /// `location.href = url`, `location.assign(url)`, and `location.replace(url)`. `hash`: `location.hash = text`,
     /// which does nothing if the document has the fragment already.
     Navigate { url: String, replace: bool, hash: bool },
@@ -686,8 +687,9 @@ pub(crate) enum Action {
     Close,
     /// `window.print()`.
     Print,
-    /// `reportValidity()` of a control that is not valid: the page shows the message.
-    ReportValidity(NodeId, String),
+    /// A control that is not valid, for `reportValidity()` or for a submission: the page shows the message. The host gets
+    /// the problem of a submission.
+    ReportValidity(NodeId, Option<crate::forms::ValidationProblem>, String),
 }
 
 /// The parts of the `sandbox` attribute of a frame that the page enforces. A true field forbids the thing.
@@ -949,6 +951,7 @@ frame_core! {
     clipboard_writes: u32 = 0,
     print_asked: bool = false,
     constructing: Vec<(NodeId, u64)> = Vec::new(),
+    submitting: Vec<(NodeId, u64)> = Vec::new(),
     task_number: u64 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
@@ -1314,6 +1317,8 @@ pub(crate) struct Core {
     pub(crate) print_asked: bool,
     /// The forms whose `formdata` event runs now, with the number of the task (`js::net::constructing`).
     pub(crate) constructing: Vec<(NodeId, u64)>,
+    /// The same for the events of a submission before `formdata` (`forms::submit`).
+    pub(crate) submitting: Vec<(NodeId, u64)>,
     /// The number of the tasks of this global scope until now. A task in slices is one task.
     pub(crate) task_number: u64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
@@ -3399,6 +3404,13 @@ impl Core {
         path.iter().rev().find_map(|h| h.node).or_else(|| path.first().and_then(|_| dom.root_element()))
     }
 
+    /// The point that a script asks about (CSSOM View 1, `elementFromPoint`), or `None` for a point out of the viewport:
+    /// it has no element. As in Chrome, the rounded point decides.
+    pub(crate) fn point_of_script(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let within = |v: f32, size: f32| (0.0..size).contains(&(v + 0.5).floor()).then_some(v.max(0.0));
+        Some((within(x, self.viewport.width)?, within(y, self.viewport.height)?))
+    }
+
     /// The elements at a point of the viewport, from the top (`paint::build::hit_list`). The work is in `hit_steps`.
     pub(crate) fn hit_list(&self, dom: &Dom, x: f32, y: f32) -> Vec<NodeId> {
         let (list, visited) = self.with_hit_input(dom, false, |root, input| crate::paint::build::hit_list(root, input, x, y)).unwrap_or_default();
@@ -3708,6 +3720,7 @@ impl Page {
             clipboard_writes: 0,
             print_asked: false,
             constructing: Vec::new(),
+            submitting: Vec::new(),
             picker_spent: false,
             fullscreen: Default::default(),
             task_number: 0,
@@ -4255,8 +4268,7 @@ impl Page {
                 Action::Activate(n) => self.activate(n),
                 Action::SaveBlob(file) => self.save_blob(*file),
                 Action::ShowPicker(n) => self.show_picker(n),
-                Action::Submit { form, submitter, request: true } => self.submit_form(form, submitter),
-                Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
+                Action::Send { target, request, .. } => self.navigate_to(target, *request),
                 Action::Navigate { url, replace, hash } => {
                     let url = resolve(&self.c.base_url, &url);
                     if hash && crate::navigate::fragment_of(&url).unwrap_or("") == crate::navigate::fragment_of(&self.c.url).unwrap_or("") {
@@ -4271,7 +4283,14 @@ impl Page {
                         self.schedule_refresh(&refresh);
                     }
                 }
-                Action::ReportValidity(node, message) => self.show_validation(node, message),
+                Action::ReportValidity(node, problem, message) => {
+                    // A form-associated custom element can name another element for the focus and the message.
+                    let at = problem.and_then(|_| crate::forms::validation_anchor(&self.dom, node)).unwrap_or(node);
+                    if let Some(problem) = problem {
+                        self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });
+                    }
+                    self.show_validation(at, message);
+                }
             }
         }
         self.c.acting = outer;
@@ -4322,8 +4341,7 @@ impl Page {
         self.c.actions.retain(|a| {
             let keep = match a {
                 Action::Activate(n) | Action::ShowPicker(n) => !gone(n) || loose(n),
-                Action::ReportValidity(n, _) => !gone(n),
-                Action::Submit { form, .. } => !gone(form),
+                Action::ReportValidity(n, ..) => !gone(n),
                 _ => true,
             };
             older -= usize::from(!keep && at < waiting);
@@ -4331,11 +4349,6 @@ impl Page {
             keep
         });
         self.c.older_actions = older;
-        for a in self.c.actions.iter_mut() {
-            if let Action::Submit { submitter, .. } = a {
-                *submitter = submitter.filter(|s| !gone(s));
-            }
-        }
         self.c.dynamic_scripts.retain(|n| !gone(n));
         self.c.animator.forget(&gone);
         if let Some(n) = select {
@@ -6593,11 +6606,9 @@ pub(crate) fn held_nodes(
     held.extend(resource_events.iter().map(|(n, _)| *n));
     for action in actions {
         match action {
-            Action::Activate(n) | Action::ShowPicker(n) | Action::ReportValidity(n, _) => held.push(*n),
-            Action::Submit { form, submitter, .. } => {
-                held.push(*form);
-                held.extend(*submitter);
-            }
+            Action::Activate(n) | Action::ShowPicker(n) | Action::ReportValidity(n, ..) => held.push(*n),
+            // A new node must not get the identity of the form while the request waits.
+            Action::Send { form, .. } => held.push(*form),
             Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
         }
     }

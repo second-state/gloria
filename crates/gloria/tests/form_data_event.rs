@@ -43,7 +43,7 @@ fn the_interface() {
     assert_eq!(eval(&mut h, code), "TypeError,TypeError,TypeError,TypeError,true,true,false,2,[object FormDataEvent],true,true,true,1");
 }
 
-/// Gloria submits the form at the end of the task, also for `click()`. The list is complete before the event.
+/// The list is complete before the event.
 #[test]
 fn the_submission_sends_the_list_of_the_event() {
     let mut h = page(FORM);
@@ -91,7 +91,9 @@ fn a_stopped_listener_does_not_lock_the_form() {
     eval(&mut h, "f.onformdata = () => { for (;;); }; 0");
     assert!(h.page.eval("new FormData(f)").is_err());
     assert_eq!(eval(&mut h, "f.onformdata = null; [...new FormData(f).keys()].join()"), "a");
-    eval(&mut h, "f.onformdata = () => { for (;;); }; f.submit(); 0");
+    eval(&mut h, "f.onformdata = () => { for (;;); }; 0");
+    // The event runs in the call, so the page stops the script that submits.
+    assert!(h.page.eval("f.submit()").is_err());
     h.settle();
     assert_eq!(h.net.requests().len(), 0);
     eval(&mut h, "f.onformdata = null; f.submit(); 0");

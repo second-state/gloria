@@ -14,7 +14,8 @@ pub(crate) mod format;
 pub(crate) mod geom;
 
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pos};
-use crate::style::{Display, UserSelect};
+use crate::layout::tree::transformed_part;
+use crate::style::{Display, TextTransform, UserSelect, Visibility};
 use std::cmp::Ordering;
 
 /// The nodes from the root to `n`. A shadow root is below its host.
@@ -294,15 +295,75 @@ fn walk_range(dom: &Dom, start: Pos, end: Pos, visit: &mut dyn FnMut(NodeId, usi
     }
 }
 
-/// The text of a range as the user sees it, for the clipboard of the host: white space collapses as the style
+/// The text of a range as the user sees it, for the clipboard of the host and for the text of a `Selection`: white space collapses as the style
 /// says, a block and a `br` element start a new line, and text that has no box or that has `user-select: none`
-/// is not in the result.
+/// is not in the result. The second result is the work, as steps of a task.
+pub(crate) fn shown_text(dom: &Dom, start: Pos, end: Pos) -> (String, u64) {
+    let mut steps = 0;
+    let mut text = collect_text(dom, start, end, true, &mut steps);
+    if text.ends_with(' ') && ends_a_line(dom, end, &mut steps) {
+        text.pop();
+    }
+    (text, steps)
+}
+
+/// True if a collapsible space before the boundary point does not show: only white space is between the point and the
+/// end of its block or a `br` element.
+fn ends_a_line(dom: &Dom, at: Pos, steps: &mut u64) -> bool {
+    let keeps = |n: NodeId| element_of(dom, n).and_then(|e| dom.style(e)).is_none_or(|s| s.keeps_spaces());
+    if keeps(at.node) {
+        return false;
+    }
+    // The next node, and the node whose end comes before it.
+    let (mut next, mut from) = match dom.text(at.node) {
+        Some(t) if !t[at.offset.min(t.len())..].trim_ascii().is_empty() => return false,
+        Some(_) => (dom.next_sibling(at.node), dom.parent(at.node)),
+        None => (dom.child_at(at.node, at.offset), Some(at.node)),
+    };
+    loop {
+        *steps += 1;
+        let Some(n) = next else {
+            let Some(p) = from.filter(|p| dom.is_element(*p)) else { return true };
+            if !dom.style(p).is_some_and(|s| s.display.is_inline_box()) {
+                return true;
+            }
+            (next, from) = (dom.next_sibling(p), dom.parent(p));
+            continue;
+        };
+        if let Some(t) = dom.text(n) {
+            if dom.kind(n) == NodeKind::Text && (keeps(n) || !t.trim_ascii().is_empty()) {
+                return false;
+            }
+        } else if dom.is_element(n) && !is_hidden(dom, n) {
+            if dom.is_html(n, "br") || is_block(dom, n) {
+                return true;
+            }
+            if is_atom(dom, n) || !dom.style(n).is_some_and(|s| s.display.is_inline_box()) {
+                return false;
+            }
+            if let Some(c) = dom.first_child(n) {
+                (next, from) = (Some(c), Some(n));
+                continue;
+            }
+        }
+        next = dom.next_sibling(n);
+    }
+}
+
+/// The same without `text-transform`: the text that an input method edits.
 pub(crate) fn text_of(dom: &Dom, start: Pos, end: Pos) -> String {
+    collect_text(dom, start, end, false, &mut 0)
+}
+
+fn collect_text(dom: &Dom, start: Pos, end: Pos, transform: bool, steps: &mut u64) -> String {
     let mut out = String::new();
+    // A space between two words shows, also if the range starts with it.
+    let mut in_line = transform && dom.text(start.node).is_some_and(|t| t[..start.offset.min(t.len())].ends_with(|c: char| !c.is_ascii_whitespace()));
     // A line break waits until the next text: the text of a range has no line break at its end.
     let mut breaks = 0usize;
     walk_range(dom, start, end, &mut |n, from, to, step| {
         let enter = step != Step::Leave;
+        *steps += 1 + (to - from) as u64 / 16;
         if let Some(text) = dom.text(n) {
             if dom.kind(n) != NodeKind::Text {
                 return false;
@@ -311,8 +372,12 @@ pub(crate) fn text_of(dom: &Dom, start: Pos, end: Pos) -> String {
             if user_select(dom, parent) == UserSelect::None {
                 return false;
             }
-            let part = &text[from..to];
-            let keep = dom.style(parent).is_some_and(|s| s.keeps_spaces());
+            let Some(style) = dom.style(parent) else { return false };
+            if transform && style.visibility != Visibility::Visible {
+                return false;
+            }
+            let part = transformed_part(text, from..to, if transform { style.text_transform } else { TextTransform::NONE });
+            let keep = style.keeps_spaces();
             // The marks of `-webkit-text-security` are the text that the user sees. White space between blocks has none.
             let mark = mark_of(dom, parent).filter(|_| keep || !text.trim_ascii().is_empty() || (breaks == 0 && !out.is_empty()));
             for c in part.chars() {
@@ -320,9 +385,10 @@ pub(crate) fn text_of(dom: &Dom, start: Pos, end: Pos) -> String {
                 let space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C');
                 if space && !keep {
                     // A collapsible space goes away at the start of a line and after a space.
-                    if breaks == 0 && !out.is_empty() && !out.ends_with([' ', '\n']) {
+                    if breaks == 0 && (in_line || !out.is_empty()) && !out.ends_with([' ', '\n']) {
                         out.push(' ');
                     }
+                    in_line = false;
                     continue;
                 }
                 if breaks > 0 {

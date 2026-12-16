@@ -284,7 +284,7 @@ impl Page {
             return value[a..b].to_string();
         }
         match editing::range(&self.dom) {
-            Some((start, end, _)) => editing::text_of(&self.dom, start, end),
+            Some((start, end, _)) => editing::shown_text(&self.dom, start, end).0,
             None => String::new(),
         }
     }

@@ -5189,14 +5189,26 @@ impl Page {
 
   A check box and a radio button change before the `click` listeners run, and a canceled `click` puts the old state back.
   After the `click` they get `input` and `change`. A text control gets `change` before its `blur`. A form gets `reset`
-  (cancelable), `invalid` on the first control that is not valid, and `submit` (cancelable) before the page makes the request.
+  (cancelable), `invalid` on each control that is not valid, and `submit` (cancelable) before the page makes the request.
 - **Functions of a script call the page.** `click()` dispatches a `click` with its activation behavior. `focus()` and
   `blur()` move the focus of the page. `select()`, `setSelectionRange()`, `selectionStart`, and `selectionEnd` use the
   selection of the text control (in UTF-16 code units). `form.reset()` uses `forms::reset`. `checkValidity()`,
   `reportValidity()`, `validity`, and `setCustomValidity()` use `forms::validate`; `reportValidity()` shows the message of
-  the page. `form.submit()`, `form.requestSubmit()`, `location.href`, `location.assign()`, `location.replace()`,
-  `location.reload()`, and `history.go()` do their work after the current task ends. A `javascript:` URL runs as one
-  task in the document, and the page does not navigate.
+  the page. `location.href`, `location.assign()`, `location.replace()`, `location.reload()`, and `history.go()` do their
+  work after the current task ends. A `javascript:` URL runs as one task in the document, and the page does not navigate.
+- **A submission runs in the call of the script** (`forms::submit`; tests: `crates/gloria/tests/form_submit_call.rs`,
+  `crates/gloria-ref/tests/chrome/form-events.html`). `form.submit()`, `form.requestSubmit()`, and `click()` of a submit
+  button dispatch the events, construct the entry list, and make the request before they return. Only the navigation
+  waits for the end of the task (`Action::Send`). Thus a script can remove the form or clear a password after the call. A
+  second submission of the same form in the task replaces the first one. The request counts in the budget of the messages
+  while it waits.
+- **The target of a navigation** is the frame that has the name at the time of the call (`frames::target_frame`). It reads
+  the `iframe` elements of now, because a script often adds a frame and navigates it in the same task.
+- **The text of a `Selection`** is the text that the user sees, as in Chrome (`editing::shown_text`): with the line breaks of
+  the blocks and `text-transform`, with the marks of `-webkit-text-security`, and without hidden text. The text of a
+  `Range` is the text of the nodes. The test is `crates/gloria-ref/tests/chrome/selection-text.html`.
+- **`elementFromPoint` and `elementsFromPoint`** give no element for a point out of the viewport. The rounded point decides
+  (`Core::point_of_script`).
 - **The positions of errors.** The engine records a position for each function call, each `new`, each read of a
   property, and each statement (js-engine-design.md, section 4a). The page gives the engine the URL of each script.
   For an inline script it also gives the line of the `script` element in the text of the document: html5ever

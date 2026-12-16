@@ -195,7 +195,7 @@ fn shadow_hit(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let hit = with_core(vm, |vm, c| {
         c.update_layout(vm);
         c.hit_steps.set(0);
-        (c.hit_test(vm, x, y), c.hit_steps.get())
+        (c.point_of_script(x, y).and_then(|(x, y)| c.hit_test(vm, x, y)), c.hit_steps.get())
     });
     let (hit, steps) = hit.unwrap_or_default();
     vm.tick(steps)?;
@@ -214,7 +214,7 @@ fn hit_list(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let found = with_core(vm, |vm, c| {
             c.update_layout(vm);
             c.hit_steps.set(0);
-            (c.hit_list(vm, x, y), c.hit_steps.get())
+            (c.point_of_script(x, y).map(|(x, y)| c.hit_list(vm, x, y)).unwrap_or_default(), c.hit_steps.get())
         });
         let (found, steps) = found.unwrap_or_default();
         vm.tick(steps)?;

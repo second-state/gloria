@@ -1,0 +1,26 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<body><div id=e></div></body>
+<script src=lib.js></script><script>
+test(() => {
+for (const html of ['a  b', '<p>a</p><p>b</p>', '<div>a</div><div>b</div>', 'a<br>b', '<div>a<br></div>b', '<pre>a  b\nc</pre>', '<ul><li>a<li>b</ul>', 'a <b> b</b> c',
+    '<table><tr><td>a<td>b<tr><td>c<td>d</table>', '<span style="-webkit-text-security:disc">ab c</span>', 'a<span style="display:none">b</span>c', 'a<span style="visibility:hidden">b</span>c',
+    'a<span style="user-select:none">b</span>c', '<span style="text-transform:uppercase">abc</span>', '<div>a</div>  <div></div> <div>b</div>', 'a<script>1<\/script>b', 'a<style>b{}</style>b', '<h1>a</h1>b',
+    'a<input value=x>b', 'a<button>x</button>b', 'a<textarea>x</textarea>b', '&nbsp;a&nbsp;', '<div>a<div>b<div>c</div></div></div>', '<span style="display:inline-block">a</span>b', '<p>a</p>', ' a ', 'a<img alt=x>b', 'a<wbr>b&shy;c', '<select><option>x</select>a']) {
+    e.innerHTML = html;
+    getSelection().selectAllChildren(e);
+    out(html.replaceAll('\n', '\\n') + ' => ' + JSON.stringify(String(getSelection())));
+}
+e.innerHTML = '<p>one two</p><p>three</p>';
+const [p, q] = e.children;
+for (const [a, i, b, j] of [[p.firstChild, 1, q.firstChild, 2], [q.firstChild, 2, p.firstChild, 1], [p.firstChild, 3, p.firstChild, 4], [p.firstChild, 2, p.firstChild, 4], [p.firstChild, 2, p.firstChild, 2], [e, 1, e, 2]]) {
+    getSelection().setBaseAndExtent(a, i, b, j);
+    out(i, j, JSON.stringify(String(getSelection())), JSON.stringify(String(getSelection().getRangeAt(0))));
+}
+getSelection().removeAllRanges();
+out(JSON.stringify(String(getSelection())));
+// The points out of the viewport.
+const w = innerWidth, h = innerHeight;
+for (const [name, x, y] of [['left', -1, 5], ['top', 5, -1], ['right', w, 5], ['bottom', 5, h], ['last', w - 1, h - 1], ['first', 0, 0], ['-0.4', -0.4, 0], ['-0.6', -0.6, 0], ['-0.9', 0, -0.9], ['w-0.6', w - 0.6, 0],
+    ['w-0.4', w - 0.4, 0], ['w-0.1', 0, h - 0.1], ['far', 1e9, 1e9]]) out(name, document.elementFromPoint(x, y)?.localName, document.elementsFromPoint(x, y).length);
+});
+</script>

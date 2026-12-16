@@ -412,6 +412,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `navigate.rs`; `docs/browser-design.md`, sections 8, 9, and 12). The default actions are functions of `Page`
   (`activate`, `default_key_action`, `submit_form`, `follow_link`): `handle_event` dispatches the DOM events first, and it
   calls them if no listener canceled the event.
+  A submission of a script runs in its call (`forms::submit`), and only the navigation waits (`Action::Send`; tests:
+  `tests/form_submit_call.rs`). Code that finds a frame by its name calls `frames::target_frame`.
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.

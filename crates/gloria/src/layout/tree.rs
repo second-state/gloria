@@ -746,6 +746,17 @@ fn shown_text(text: &str, style: &ComputedStyle) -> String {
     }
 }
 
+/// A part of a text after `text-transform`, for a text that a script or the clipboard gets. The text before the part
+/// decides about `capitalize`.
+pub(crate) fn transformed_part<'a>(text: &'a str, part: std::ops::Range<usize>, transform: TextTransform) -> std::borrow::Cow<'a, str> {
+    let plain = &text[part.clone()];
+    if transform == TextTransform::NONE {
+        return plain.into();
+    }
+    let before = transform_text(&text[..part.start], transform).len();
+    transform_text(&text[..part.end], transform).get(before..).map_or(plain.into(), |t| t.to_string().into())
+}
+
 /// The offset of each character of a text with marks of `-webkit-text-security`, and the end of the text.
 fn hidden_text(text: &str, style: &ComputedStyle) -> Option<Rc<[u32]>> {
     style.inherited.text.security.mark()?;

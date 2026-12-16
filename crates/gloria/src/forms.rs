@@ -9,13 +9,15 @@
 
 pub mod number;
 
-use crate::page::{DomEvent, EventField};
+use crate::js;
+use crate::page::{Action, Core, DomEvent, EventField, LogLevel};
 use crate::dom::{DomTree, Dom, ElementState, FormValue, NodeId, Table};
 use crate::input::edit::utf16_len;
-use crate::navigate::{NavRequest, PageEvent};
+use crate::navigate::NavRequest;
 use crate::net::form::{build_submission_with, generate_boundary, Entry, EntryValue, FormEnctype, FormFile, FormMethod};
 use crate::net::url::{serialize_urlencoded, Url};
 use crate::page::Page;
+use gloria_js::{JsResult, Vm};
 
 /// The type of an `input` element in ASCII lowercase. An element without the attribute, or with a value that is not
 /// a known type, has the type `text`.
@@ -71,6 +73,11 @@ pub fn is_submit_button(dom: &Dom, n: NodeId) -> bool {
     } else {
         is_input_of(dom, n, &["submit", "image"])
     }
+}
+
+/// True for a button that resets its form.
+pub fn is_reset_button(dom: &Dom, n: NodeId) -> bool {
+    (dom.is_html(n, "input") || dom.is_html(n, "button")) && dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("reset"))
 }
 
 /// True for a form control that is disabled: it has the `disabled` attribute, or it is in a disabled `fieldset`
@@ -913,35 +920,16 @@ impl Page {
     /// `submitter` is the button that the user activated. If a control is not valid, the page does not navigate:
     /// the control gets the focus and `validation_message` gives the message.
     pub fn submit_form(&mut self, form: NodeId, submitter: Option<NodeId>) {
+        // The place of the click in an image button, relative to its box.
+        let point = submitter
+            .and_then(|s| self.box_of(s))
+            .zip(self.input.last_down)
+            .map(|(geom, (_, at, _))| ((at.x - geom.rect.x).round() as i32, (at.y - geom.rect.y).round() as i32))
+            .filter(|(x, y)| *x >= 0 && *y >= 0)
+            .unwrap_or((0, 0));
         // A listener can remove the two elements, and the collector can run before the next step.
         let nodes: Vec<NodeId> = submitter.into_iter().chain([form]).collect();
-        self.holding(&nodes, |page| page.validate_and_submit(form, submitter));
-    }
-
-    fn validate_and_submit(&mut self, form: NodeId, submitter: Option<NodeId>) {
-        let no_validate = self.dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| self.dom.has_attr(s, "formnovalidate"));
-        // Also without the validation (HTML Standard, section 4.10.22.3, step 6).
-        for n in form_controls(&self.dom, form) {
-            self.dom.set_state(n, ElementState::USER_VALIDITY, true);
-        }
-        if !no_validate {
-            if let Some((node, problem, message)) = first_invalid(&self.dom, form) {
-                // A listener of the `invalid` event can cancel the message of the page. The form does not submit.
-                if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {
-                    self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });
-                    // A form-associated custom element can name another element for the focus and the message.
-                    self.show_validation(validation_anchor(&self.dom, node).unwrap_or(node), message);
-                }
-                return;
-            }
-        }
-        // A listener of the `submit` event can cancel the submission.
-        let event = DomEvent::new("submit", true, true).interface("SubmitEvent").with("submitter", EventField::Node(submitter));
-        if !self.dispatch_event(form, event) || !self.dom.is_connected(form) {
-            return;
-        }
-        let submitter = submitter.filter(|s| self.dom.is_connected(*s));
-        self.submit_now(form, submitter);
+        self.holding(&nodes, |page| page.task(move |vm| submit(vm, form, submitter, point, true, true)));
     }
 
     /// Gives a control the focus and shows a validation message below it.
@@ -950,108 +938,171 @@ impl Page {
         self.input.validation = Some((node, message));
         self.c.paint_dirty = true;
     }
+}
 
-    /// Submits a form without validation and without a `submit` event: constructs the entry list and navigates
-    /// the page. `form.submit()` of a script does this.
-    pub(crate) fn submit_now(&mut self, form: NodeId, submitter: Option<NodeId>) {
-        let nodes: Vec<NodeId> = submitter.into_iter().chain([form]).collect();
-        self.holding(&nodes, |page| page.send_form(form, submitter));
-        self.dom.document_data_mut().form_files.clear();
+/// Submits a form (HTML Standard, "submit"). With `request`, the controls are validated and the form gets the event
+/// `submit`, as `requestSubmit()` and a button do. The entry list and the URL come from the form as it is now: a script
+/// often removes the form or clears a password after the call. The page navigates later (`Action::Send`).
+/// `checkpoint`: no script is on the stack, so the microtasks run after each listener.
+pub(crate) fn submit(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point: (i32, i32), request: bool, checkpoint: bool) -> JsResult<()> {
+    if !vm.is_connected(form) || js::net::constructing(vm, form) {
+        return Ok(());
     }
-
-    fn send_form(&mut self, form: NodeId, submitter: Option<NodeId>) {
-        if self.c.sandbox.forms {
-            self.c.log(crate::page::LogLevel::Warn, "The sandbox attribute of the frame does not allow a form submission.".to_string());
-            return;
-        }
-        // The place of the click in an image button, relative to its box.
-        let point = submitter
-            .and_then(|s| self.box_of(s))
-            .zip(self.input.last_down)
-            .map(|(geom, (_, at, _))| ((at.x - geom.rect.x).round() as i32, (at.y - geom.rect.y).round() as i32))
-            .filter(|(x, y)| *x >= 0 && *y >= 0)
-            .unwrap_or((0, 0));
-        // The entry list, after the listeners of `formdata` changed it. A form that constructs its list already sends
-        // nothing, and the same is true for a form that a listener removed.
-        let Some(entries) = self.task(move |vm| crate::js::net::construct_entries(vm, form, submitter, point)).flatten() else { return };
-        if !self.dom.is_connected(form) {
-            return;
-        }
-        let submitter = submitter.filter(|s| self.dom.is_connected(*s));
-        let dom = &self.dom;
-        // The method `dialog` closes the dialog around the form, and it sends nothing. The result is the value of
-        // the button.
-        let method = submitter.and_then(|s| dom.attr(s, "formmethod")).or_else(|| dom.attr(form, "method"));
-        if method.is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
-            let dialog = std::iter::successors(dom.parent_element(form), |n| dom.parent_element(*n)).find(|n| dom.is_html(*n, "dialog"));
-            let Some(dialog) = dialog.filter(|d| dom.has_attr(*d, "open")) else { return };
-            let result = match submitter {
-                Some(s) if dom.is_html(s, "input") && dom.attr(s, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => Some(format!("{},{}", point.0, point.1)),
-                Some(s) => dom.attr(s, "value").map(str::to_string),
-                None => None,
-            };
-            self.task(move |vm| {
-                let result = crate::js::opt_str(vm, result.as_deref());
-                crate::js::hook(vm, "closeDialog", &[dialog.value(), result, crate::js::nv(submitter)]).map(|_| ())
-            });
-            return;
-        }
-        // Many controls can have the same files, so the body can be much larger than the files. It counts in the budget
-        // of the messages, as the bodies of the other requests do.
-        let foreign = crate::frames::foreign_document(dom);
-        let memory = self.c.workers.memory.clone();
-        let size: usize = entries.iter().map(|e| e.name.len() + match &e.value {
-            EntryValue::Text(text) => text.len(),
-            EntryValue::File(f) => f.name.len() + selected_bytes(dom, f).len(),
-        }).fold(0, usize::saturating_add);
-        let refuse = |c: &mut crate::page::Core| c.log(crate::page::LogLevel::Error, "The page has no memory for the body of the form (Page::set_message_limit).".to_string());
-        if size > memory.room(foreign) {
-            return refuse(&mut self.c);
-        }
-        let attr = |own: &str, of_form: &str| submitter.and_then(|s| dom.attr(s, own)).or_else(|| dom.attr(form, of_form));
-        let action = attr("formaction", "action").filter(|a| !a.is_empty());
-        let action = match action {
-            Some(a) => crate::navigate::resolve(&self.c.base_url, a),
-            None => self.c.url.clone(),
-        };
-        let method = attr("formmethod", "method").and_then(FormMethod::from_attribute).unwrap_or(FormMethod::Get);
-        let enctype = FormEnctype::from_attribute(attr("formenctype", "enctype").unwrap_or(""));
-
-        let mut request = match Url::parse(&action, None) {
-            Ok(url) => {
-                let boundary = generate_boundary(&mut || self.c.random());
-                let mut submission = build_submission_with(&url, method, enctype, &entries, &boundary, &|file| selected_bytes(dom, file));
-                // A document in a legacy encoding submits its entries in that encoding. `multipart/form-data` and
-                // `text/plain` stay UTF-8.
-                let pairs = crate::net::form::name_value_pairs(&entries);
-                if let Some(text) = crate::net::encoding::urlencoded_legacy(&pairs, self.c.encoding) {
-                    match &mut submission.body {
-                        Some(body) if enctype == FormEnctype::Urlencoded => body.bytes = text.into_bytes(),
-                        Some(_) => {}
-                        None if matches!(url.scheme(), "http" | "https") => submission.url.set_query(Some(&text)),
-                        None => {}
-                    }
-                }
-                let mut request = NavRequest::get(&submission.url.href());
-                if let Some(body) = submission.body {
-                    request.method = "POST".to_string();
-                    request.content_type = Some(body.content_type);
-                    request.body = body.bytes;
-                    let Some(held) = crate::budget::Charge::take(&memory, request.body.len(), foreign) else { return refuse(&mut self.c) };
-                    request.held = Some(std::rc::Rc::new(held));
-                }
-                request
-            }
-            // A path of a local file is not a URL: the entries go into a query, and the reference backend reads the file.
-            Err(_) => {
-                let pairs = crate::net::form::name_value_pairs(&entries);
-                let path = action.split(['?', '#']).next().unwrap_or("");
-                NavRequest::get(&format!("{path}?{}", serialize_urlencoded(&pairs)))
-            }
-        };
-        let target = attr("formtarget", "target").unwrap_or("").to_string();
-        // `form-action` of the document decides about the URL and about its redirects.
-        request.client = (!self.c.csp.is_empty() || self.c.csp.upgrades()).then(|| self.c.client(true));
-        self.navigate_target(&target, request);
+    let Some(c) = js::core(vm) else { return Ok(()) };
+    if c.sandbox.forms {
+        c.log(LogLevel::Warn, "The sandbox attribute of the frame does not allow a form submission.".to_string());
+        return Ok(());
     }
+    if request {
+        // The form submits nothing while its own events run ("firing submission events"). The state ends with its task,
+        // because the page can stop a listener.
+        let now = (form, c.task_number);
+        if c.submitting.contains(&now) {
+            return Ok(());
+        }
+        c.submitting.retain(|(_, task)| *task == now.1);
+        c.submitting.push(now);
+        let goes = submission_events(vm, form, submitter, checkpoint);
+        if let Some(c) = js::core(vm) {
+            c.submitting.retain(|s| *s != now);
+        }
+        if !goes? || !vm.is_connected(form) {
+            return Ok(());
+        }
+    }
+    let submitter = submitter.filter(|s| !request || vm.is_connected(*s));
+    let out = send_form(vm, form, submitter, point);
+    vm.document_data_mut().form_files.clear();
+    out
+}
+
+/// Validates the controls of a form, and dispatches the event `submit`. The result is false if the form does not submit.
+fn submission_events(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, checkpoint: bool) -> JsResult<bool> {
+    let no_validate = vm.has_attr(form, "novalidate") || submitter.is_some_and(|s| vm.has_attr(s, "formnovalidate"));
+    // Also without the validation (HTML Standard, section 4.10.22.3, step 6).
+    let controls = form_controls(vm, form);
+    for n in &controls {
+        vm.set_state(*n, ElementState::USER_VALIDITY, true);
+    }
+    if !no_validate {
+        let invalid: Vec<_> = controls.into_iter().filter_map(|n| validate(vm, n).map(|(problem, message)| (n, problem, message))).collect();
+        if !invalid.is_empty() {
+            // Each control gets the event. A listener can cancel the message of the page. The form does not submit.
+            let mut shown = None;
+            for (node, problem, message) in invalid {
+                if js::events::fire(vm, node.value(), "Event", "invalid", false, true, checkpoint)? && shown.is_none() && vm.is_connected(node) {
+                    shown = Some(Action::ReportValidity(node, Some(problem), message));
+                }
+            }
+            if let Some(c) = js::core(vm) {
+                c.actions.extend(shown);
+            }
+            return Ok(false);
+        }
+    }
+    // A listener of the `submit` event can cancel the submission.
+    let event = DomEvent::new("submit", true, true).interface("SubmitEvent").with("submitter", EventField::Node(submitter));
+    let init = event.init(vm);
+    js::events::fire_with(vm, form.value(), event.interface, &event.kind, init, checkpoint)
+}
+
+/// Constructs the entry list of a form and its request.
+fn send_form(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point: (i32, i32)) -> JsResult<()> {
+    // The entry list, after the listeners of `formdata` changed it. A form that constructs its list already sends
+    // nothing, and the same is true for a form that a listener removed.
+    let Some(entries) = js::net::construct_entries(vm, form, submitter, point)? else { return Ok(()) };
+    if !vm.is_connected(form) {
+        return Ok(());
+    }
+    // The method `dialog` closes the dialog around the form, and it sends nothing. The result is the value of
+    // the button.
+    let method = submitter.and_then(|s| vm.attr(s, "formmethod")).or_else(|| vm.attr(form, "method"));
+    if method.is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
+        let dialog = std::iter::successors(vm.parent_element(form), |n| vm.parent_element(*n)).find(|n| vm.is_html(*n, "dialog"));
+        let Some(dialog) = dialog.filter(|d| vm.has_attr(*d, "open")) else { return Ok(()) };
+        let result = match submitter {
+            Some(s) if vm.is_html(s, "input") && vm.attr(s, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => Some(format!("{},{}", point.0, point.1)),
+            Some(s) => vm.attr(s, "value").map(str::to_string),
+            None => None,
+        };
+        let result = js::opt_str(vm, result.as_deref());
+        return js::hook(vm, "closeDialog", &[dialog.value(), result, js::nv(submitter)]).map(|_| ());
+    }
+    js::with_core(vm, |dom, c| {
+        if let Some(request) = form_request(dom, c, form, submitter, &entries) {
+            let target = submitter.and_then(|s| dom.attr(s, "formtarget")).or_else(|| dom.attr(form, "target")).unwrap_or("").to_string();
+            let target = crate::frames::target_frame(dom, c, &target);
+            // A new submission takes the place of an older one of the form that waits (HTML Standard, "plan to navigate").
+            let older = c.older_actions;
+            if let Some(at) = c.actions.iter().skip(older).position(|a| matches!(a, Action::Send { form: f, .. } if *f == form)) {
+                c.actions.remove(older + at);
+            }
+            c.actions.push_back(Action::Send { form, target, request: Box::new(request) });
+        }
+    });
+    Ok(())
+}
+
+/// The request of a submission. `None`: the page has no memory for it.
+fn form_request(dom: &Dom, c: &mut Core, form: NodeId, submitter: Option<NodeId>, entries: &[Entry]) -> Option<NavRequest> {
+    // Many controls can have the same files, so the body can be much larger than the files. It counts in the budget
+    // of the messages, as the bodies of the other requests do.
+    let foreign = crate::frames::foreign_core(dom, c);
+    let memory = c.workers.memory.clone();
+    let size: usize = entries.iter().map(|e| e.name.len() + match &e.value {
+        EntryValue::Text(text) => text.len(),
+        EntryValue::File(f) => f.name.len() + selected_bytes(dom, f).len(),
+    }).fold(0, usize::saturating_add);
+    let refuse = |c: &mut Core| {
+        c.log(LogLevel::Error, "The page has no memory for the body of the form (Page::set_message_limit).".to_string());
+        None
+    };
+    if size > memory.room(foreign) {
+        return refuse(c);
+    }
+    let attr = |own: &str, of_form: &str| submitter.and_then(|s| dom.attr(s, own)).or_else(|| dom.attr(form, of_form));
+    let action = attr("formaction", "action").filter(|a| !a.is_empty());
+    let action = match action {
+        Some(a) => crate::navigate::resolve(&c.base_url, a),
+        None => c.url.clone(),
+    };
+    let method = attr("formmethod", "method").and_then(FormMethod::from_attribute).unwrap_or(FormMethod::Get);
+    let enctype = FormEnctype::from_attribute(attr("formenctype", "enctype").unwrap_or(""));
+
+    let mut request = match Url::parse(&action, None) {
+        Ok(url) => {
+            let boundary = generate_boundary(&mut || c.random());
+            let mut submission = build_submission_with(&url, method, enctype, entries, &boundary, &|file| selected_bytes(dom, file));
+            // A document in a legacy encoding submits its entries in that encoding. `multipart/form-data` and
+            // `text/plain` stay UTF-8.
+            let pairs = crate::net::form::name_value_pairs(entries);
+            if let Some(text) = crate::net::encoding::urlencoded_legacy(&pairs, c.encoding) {
+                match &mut submission.body {
+                    Some(body) if enctype == FormEnctype::Urlencoded => body.bytes = text.into_bytes(),
+                    Some(_) => {}
+                    None if matches!(url.scheme(), "http" | "https") => submission.url.set_query(Some(&text)),
+                    None => {}
+                }
+            }
+            let mut request = NavRequest::get(&submission.url.href());
+            if let Some(body) = submission.body {
+                request.method = "POST".to_string();
+                request.content_type = Some(body.content_type);
+                request.body = body.bytes;
+            }
+            request
+        }
+        // A path of a local file is not a URL: the entries go into a query, and the reference backend reads the file.
+        Err(_) => {
+            let pairs = crate::net::form::name_value_pairs(entries);
+            let path = action.split(['?', '#']).next().unwrap_or("");
+            NavRequest::get(&format!("{path}?{}", serialize_urlencoded(&pairs)))
+        }
+    };
+    // A script can submit many forms in one task, and each request waits: the URL counts too.
+    let Some(held) = crate::budget::Charge::take(&memory, request.url.len() + request.body.len(), foreign) else { return refuse(c) };
+    request.held = Some(std::rc::Rc::new(held));
+    // `form-action` of the document decides about the URL and about its redirects.
+    request.client = (!c.csp.is_empty() || c.csp.upgrades()).then(|| c.client(true));
+    Some(request)
 }

@@ -1,0 +1,49 @@
+a  b => "a b"
+<p>a</p><p>b</p> => "a\n\nb"
+<div>a</div><div>b</div> => "a\nb"
+a<br>b => "a\nb"
+<div>a<br></div>b => "a\nb"
+<pre>a  b\nc</pre> => "a  b\nc"
+<ul><li>a<li>b</ul> => "a\nb"
+a <b> b</b> c => "a b c"
+<table><tr><td>a<td>b<tr><td>c<td>d</table> => "a\tb\nc\td"
+<span style="-webkit-text-security:disc">ab c</span> => "••••"
+a<span style="display:none">b</span>c => "ac"
+a<span style="visibility:hidden">b</span>c => "ac"
+a<span style="user-select:none">b</span>c => "ac"
+<span style="text-transform:uppercase">abc</span> => "ABC"
+<div>a</div>  <div></div> <div>b</div> => "a\nb"
+a<script>1</script>b => "ab"
+a<style>b{}</style>b => "ab"
+<h1>a</h1>b => "a\nb"
+a<input value=x>b => "ab"
+a<button>x</button>b => "axb"
+a<textarea>x</textarea>b => "ab"
+&nbsp;a&nbsp; => " a "
+<div>a<div>b<div>c</div></div></div> => "a\nb\nc"
+<span style="display:inline-block">a</span>b => "ab"
+<p>a</p> => "a"
+ a  => "a"
+a<img alt=x>b => "ab"
+a<wbr>b&shy;c => "ab­c"
+<select><option>x</select>a => "a"
+1 2 "ne two\n\nth" "ne twoth"
+2 1 "ne two\n\nth" "ne twoth"
+3 4 " " " "
+2 4 "e " "e "
+2 2 "" ""
+1 2 "three" "three"
+""
+left  0
+top  0
+right  0
+bottom  0
+last html 1
+first html 1
+-0.4 html 1
+-0.6  0
+-0.9  0
+w-0.6 html 1
+w-0.4  0
+w-0.1  0
+far  0

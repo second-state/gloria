@@ -131,20 +131,18 @@ impl Core {
         self.stale_images.extend(old.image_urls.ready().map(|(_, info)| info.id.0));
     }
 
-    /// The frame that a `target` attribute or the name of `window.open` names, for a navigation from the frame
-    /// of this state. `None`: the name is `_blank`, or no frame has the name.
-    pub(crate) fn target_frame(&self, target: &str) -> Option<u32> {
+    /// The frame that a keyword of a `target` names, for a navigation from the frame of this state. `_blank` names no
+    /// frame. `None`: the target is a name.
+    fn target_keyword(&self, target: &str) -> Option<Option<u32>> {
         let me = self.frame_id;
         if target.is_empty() || target.eq_ignore_ascii_case("_self") {
-            Some(me)
+            Some(Some(me))
         } else if target.eq_ignore_ascii_case("_parent") {
-            Some(self.frames.iter().find(|f| f.id == me).map_or(0, |f| f.parent))
+            Some(Some(self.frames.iter().find(|f| f.id == me).map_or(0, |f| f.parent)))
         } else if target.eq_ignore_ascii_case("_top") {
-            Some(0)
-        } else if target.eq_ignore_ascii_case("_blank") {
-            None
+            Some(Some(0))
         } else {
-            self.frames.iter().find(|f| f.name == target && f.never.is_none()).map(|f| f.id)
+            target.eq_ignore_ascii_case("_blank").then_some(None)
         }
     }
 
@@ -395,6 +393,34 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, attr_name: name.clone(), name, name_charge: None, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
+}
+
+/// Gives the window of a frame the `name` attribute of its element, if the attribute changed. `window.name` does not
+/// change the attribute.
+fn sync_name(dom: &Dom, frame: &mut FrameRec) {
+    let name = dom.attr(frame.element, "name").unwrap_or("");
+    if frame.attr_name != name {
+        (frame.name, frame.attr_name, frame.name_charge) = (name.to_string(), name.to_string(), None);
+    }
+}
+
+/// The frame that a `target` attribute or the name of `window.open` names, for a navigation from the current frame.
+/// `None`: the name is `_blank`, or no frame has the name. A script often adds an `iframe`, or changes its name, and
+/// navigates it in the same task, before `Page::sync_frames`: the elements of now decide.
+pub(crate) fn target_frame(vm: &mut Vm, core: &mut Core, target: &str) -> Option<u32> {
+    if let Some(id) = core.target_keyword(target) {
+        return id;
+    }
+    let document = vm.document();
+    let element = dom::indexed(vm, document, dom::Table::Name, target).find(|n| dom::in_doc(vm, *n) && vm.is_html(*n, "iframe") && vm.attr(*n, "name") == Some(target));
+    if let Some(element) = element {
+        ensure_record(vm, core, element);
+    }
+    let me = core.frame_id;
+    for frame in core.frames.iter_mut().filter(|f| f.parent == me) {
+        sync_name(vm, frame);
+    }
+    core.frames.iter().find(|f| f.name == target && f.never.is_none() && vm.is_connected(f.element)).map(|f| f.id)
 }
 
 /// Makes a realm with an empty document and the bindings for the frame of a record. The current realm does not
@@ -732,12 +758,7 @@ impl Page {
             }
             let Some(at) = ensure_record(&mut self.dom, &mut self.c, element) else { continue };
             let id = self.c.frames[at].id;
-            let name = self.dom.attr(element, "name").unwrap_or("").to_string();
-            // A change of the attribute changes the name of the window, and `window.name` does not change the attribute.
-            if self.c.frames[at].attr_name != name {
-                let frame = &mut self.c.frames[at];
-                (frame.name, frame.attr_name, frame.name_charge) = (name.clone(), name, None);
-            }
+            sync_name(&self.dom, &mut self.c.frames[at]);
             let key = (self.dom.attr(element, "src").map(str::to_string), self.dom.attr(element, "srcdoc").map(str::to_string));
             if self.c.frames[at].key.as_ref() != Some(&key) {
                 self.load_frame(id, key);
@@ -1078,12 +1099,6 @@ impl Page {
 
     // ---- Navigation with a target ----
 
-    /// The frame that a `target` attribute or the name of `window.open` names, for a navigation from the current
-    /// frame. `None`: the name is `_blank`, or no frame has the name.
-    pub(crate) fn target_frame(&self, target: &str) -> Option<u32> {
-        self.c.target_frame(target)
-    }
-
     /// Decides if a script or an element of the current frame can navigate another frame (HTML Standard,
     /// "allowed to navigate"). A frame navigates itself and the frames in it. It navigates the top frame if it has
     /// the origin of the top document, or if the user did something in it a short time ago; the `sandbox`
@@ -1153,9 +1168,14 @@ impl Page {
     /// Starts a navigation in the frame that a target names. A target that names no frame (`_blank`, or a name
     /// that no frame has) names the current frame: the page has one view.
     pub(crate) fn navigate_target(&mut self, target: &str, request: NavRequest) {
-        let me = self.frame;
-        match self.target_frame(target) {
-            Some(id) if id != me => self.navigate_other(id, request, NavKind::New),
+        let frame = target_frame(&mut self.dom, &mut self.c, target);
+        self.navigate_to(frame, request);
+    }
+
+    /// The same for a target that is known.
+    pub(crate) fn navigate_to(&mut self, frame: Option<u32>, request: NavRequest) {
+        match frame {
+            Some(id) if id != self.frame => self.navigate_other(id, request, NavKind::New),
             _ => self.start_navigation(request),
         }
     }
@@ -1180,7 +1200,7 @@ impl Page {
     pub(crate) fn open_window(&mut self, url: String, name: &str, entry: Option<Sandbox>) {
         let url = resolve(&self.c.base_url, &url);
         let blank = name.is_empty() || name.eq_ignore_ascii_case("_blank");
-        if !blank && self.target_frame(name).is_some() {
+        if !blank && target_frame(&mut self.dom, &mut self.c, name).is_some() {
             self.navigate_target(name, self.nav_request(&url));
         } else {
             self.hand_to_host(url, HandOff::NewView, entry.unwrap_or(self.c.sandbox));

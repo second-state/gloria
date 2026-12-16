@@ -751,7 +751,8 @@
       $.selModify(doc, alter, direction, granularity);
       this.#sync();
     }
-    toString() { this.#sync(); return this.#range === null ? '' : RP.toString.call(this.#range); }
+    // The text that the user sees, as in Chrome: not the text of the range.
+    toString() { this.#sync(); return $.selText(doc); }
   }
   const SP = Selection.prototype;
   tag(Selection, 'Selection');

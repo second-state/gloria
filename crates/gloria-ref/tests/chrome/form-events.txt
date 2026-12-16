@@ -1,0 +1,26 @@
+1
+submit null
+formdata a,1
+2
+submit b
+formdata a,1;b,2
+3
+formdata a,1
+4
+5
+invalid
+6
+7
+reset
+8
+submit c
+9
+submit c
+10
+11
+details true
+dialog false ok
+label true
+k 1
+k end
+12
