@@ -2889,8 +2889,9 @@ while an animation runs. The document has an `Animator` of its own (section 5, "
 - A canvas and a file in a file show the file without its CSS animations.
 
 *The copies of `use`.* A copy inherits from its `use` element only the properties that the element does not declare.
-`ComputedStyle::declared` has one bit for each inherited property of a drawing (`Prop::drawing_bit`), and `inline::spec_of` keeps a
-property with its bit, also if the value is the one of the parent. A new inherited property of a drawing needs a bit.
+A drawing has only the properties whose value is not the one of the parent. So `InheritedStyle::declared` has one bit for each
+property (`Prop::drawing_bit`) that an element declares with the value of its parent, and `inline::spec_of` keeps it. A new inherited
+property of a drawing needs a bit and a line in `ComputedStyle::same_drawing`.
 
 *Differences from Chrome that stay.* A selector matches the original element, not its copy in a `use` element, and an animation
 runs on the original. A declaration with `!important` does not win over an animation. Chrome does not draw a link in a link. Chrome ignores

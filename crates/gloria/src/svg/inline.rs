@@ -258,7 +258,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
     };
     let parent: Option<&ComputedStyle> = if root { None } else { dom.parent(node).and_then(|p| hidden.style(dom, p)).map(|p| &**p) };
     // The parent of a copy in a `use` element is another one: a property with a value of its own stays.
-    let own = |p: Prop| s.declared & p.drawing_bit() != 0;
+    let own = |p: Prop| s.inherited.declared & p.drawing_bit() != 0;
     macro_rules! text {
         ($($field:ident $name:literal $initial:literal $prop:ident)*) => {
             $(if let Some(value) = &s.inherited.$field.0 {
@@ -377,7 +377,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
 /// Gives a spec the text properties, and the properties that few drawings set, that are different from the ones of
 /// the parent.
 fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
-    let own = |p: Prop| s.declared & p.drawing_bit() != 0;
+    let own = |p: Prop| s.inherited.declared & p.drawing_bit() != 0;
     let differs = |p: Prop, same: fn(&ComputedStyle, &ComputedStyle) -> bool| own(p) || parent.is_none_or(|p| !same(p, s));
     if differs(Prop::FontFamily, |a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
         spec.text().families = Some(s.font_family.clone());

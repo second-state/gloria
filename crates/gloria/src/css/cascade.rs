@@ -860,6 +860,7 @@ impl RuleSet {
             partial,
             scope_roots: ScopeRoots::default(),
             reads_parent: Cell::new(false),
+            declared: Cell::new(0),
         }
     }
 
@@ -1199,6 +1200,8 @@ struct Cx<'a> {
     scope_roots: ScopeRoots,
     /// `ComputedStyle::reads_parent` of the style that `compute_with` makes now.
     reads_parent: Cell<bool>,
+    /// The properties of `Prop::drawing_bit` that have a declaration in the style that `compute_with` makes now.
+    declared: Cell<u32>,
 }
 
 /// True if the selector of a rule matches the element.
@@ -1396,6 +1399,7 @@ impl<'a> Cx<'a> {
         let Some(parent) = parent else { return false };
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, &parent, false);
+        self.note_declared(dom, node, &mut style, &parent);
         self.recycle(decls);
         style.note_parent(&parent);
         crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
@@ -1488,6 +1492,7 @@ impl<'a> Cx<'a> {
         let sized = self.levels.stack.last().is_some_and(|l| l.sized);
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, parent, is_root);
+        self.note_declared(dom, node, &mut style, parent);
         if is_root {
             self.set_root(Some(&Rc::new(style.clone())));
         }
@@ -1537,6 +1542,7 @@ impl<'a> Cx<'a> {
                 });
                 let again = |effects: &Effects| {
                     let mut s = self.compute_with(&decls, parent, is_root, effects);
+                    self.note_declared(dom, node, &mut s, parent);
                     placed(&mut s);
                     s
                 };
@@ -2238,6 +2244,17 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Records the properties of a drawing that the last call of `compute` found (`InheritedStyle::declared`).
+    fn note_declared(&self, dom: &Dom, node: NodeId, style: &mut ComputedStyle, parent: &ComputedStyle) {
+        if self.declared.get() == 0 && style.inherited.declared == 0 || dom.element(node).is_none_or(|e| e.name.ns != html5ever::ns!(svg)) {
+            return;
+        }
+        let declared = style.same_drawing(parent, self.declared.get());
+        if style.inherited.declared != declared {
+            style.inherited.declared = declared;
+        }
+    }
+
     /// The style of an element or of a pseudo-element from its declarations.
     fn compute(&self, decls: &[(Key, Found<Declaration>)], parent: &ComputedStyle, is_root: bool) -> ComputedStyle {
         self.compute_with(decls, parent, is_root, &[])
@@ -2609,10 +2626,12 @@ impl<'a> Cx<'a> {
         if reverts {
             roll_back_longhands(&mut longhands, key, |p| !first(p));
         }
+        let mut declared = 0;
         for l in &longhands {
             let bit = l.prop.drawing_bit();
-            style.declared = if matches!(*l.value, PValue::Value(_) | PValue::Initial) { style.declared | bit } else { style.declared & !bit };
+            declared = if matches!(*l.value, PValue::Value(_) | PValue::Initial) { declared | bit } else { declared & !bit };
         }
+        self.declared.set(declared);
 
         // Step 4: the other properties in cascade order.
         ctx.em = style.font_size;
