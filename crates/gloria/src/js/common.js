@@ -462,6 +462,9 @@
     }
     return { root, records, ports: [] };
   };
+  // A record of a database is text and bytes as a message of a channel is (`indexeddb.js`).
+  S.packData = packData;
+  S.channelData = channelData;
   // Rust gives a message to the channel `id` of this global scope (`Page::give_broadcasts`). A channel that closed
   // gets nothing. `deserialize` makes only plain values from the text.
   hooks.broadcast = (id, text, buffers, origin) => {

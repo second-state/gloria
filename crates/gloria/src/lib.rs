@@ -25,6 +25,7 @@ pub mod frames;
 pub mod geom;
 pub mod host;
 pub mod html;
+pub mod idb;
 pub mod image;
 pub mod js;
 mod keepalive;

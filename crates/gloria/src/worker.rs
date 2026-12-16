@@ -1169,6 +1169,7 @@ impl Page {
             let has_child = hub.recs.iter().any(|c| c.parent == Some(r.id) && c.life != Life::Dead)
                 || hub.ends.values().any(|e| e.home.is_some_and(|h| h.worker == r.id))
                 || self.c.channels.held_by_worker(r.id)
+                || self.c.databases_hold_worker(r.id)
                 || self.c.sockets.held_by_worker(r.id);
             let busy = r.life != Life::Running
                 || !r.inbox.is_empty()

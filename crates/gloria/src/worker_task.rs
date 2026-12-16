@@ -481,6 +481,7 @@ impl Page {
                 Stage::Rejections { round } => {
                     // A promise that is rejected and has no handler after the jobs: the page reports it.
                     let reported = self.long_part(task, left, |vm| {
+                        js::idb::checkpoint(vm);
                         let unhandled = vm.take_unhandled_rejections();
                         for (promise, reason) in &unhandled {
                             js::hook(vm, "unhandledRejection", &[*promise, *reason])?;

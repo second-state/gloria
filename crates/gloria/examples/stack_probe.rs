@@ -49,6 +49,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("data-json-stringify", js("var a=[];for(var i=0;i<100000;i++)a=[a]; try{JSON.stringify(a).length}catch(e){e.name}".to_string())),
         ("data-json-parse", js(format!("try{{JSON.parse('{}{}').length}}catch(e){{e.name}}", rep("[", 100000), rep("]", 100000)))),
         ("data-structured-clone", js("var a=[];for(var i=0;i<100000;i++)a=[a]; try{structuredClone(a).length}catch(e){e.name}".to_string())),
+        ("data-database-key", js("var a=[];for(var i=0;i<2000;i++)a=[a]; var b=a;for(var i=0;i<100000;i++)b=[b]; var r=indexedDB.cmp([1],2); for(var k of [a,b]) try{indexedDB.cmp(k,1);r+='ok'}catch(e){r+=e.name} r".to_string())),
         ("data-rope", js("var s='';for(var i=0;i<300000;i++)s+='a'; var t='';for(var i=0;i<300000;i++)t='a'+t; s.length+t.length+(s==t)".to_string())),
         ("data-linked-list-gc", js("var h=null;for(var i=0;i<1000000;i++)h={n:h}; 1".to_string())),
         ("data-closure-chain-gc", js("var f=()=>0;for(var i=0;i<300000;i++){let g=f;f=()=>g} 1".to_string())),

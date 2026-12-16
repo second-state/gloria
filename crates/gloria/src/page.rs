@@ -1097,6 +1097,8 @@ pub(crate) struct Core {
     pub(crate) workers: crate::worker::Hub,
     /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
     pub(crate) channels: crate::broadcast::Channels,
+    /// The databases of IndexedDB, and the use of them by the page (`crate::idb`).
+    pub(crate) idb: crate::idb::Attachment,
     /// The `WebSocket` objects of all global scopes of the page, and the number of the open connections
     /// (`crate::sockets`).
     pub(crate) sockets: crate::sockets::Sockets,
@@ -2867,6 +2869,7 @@ impl Page {
             messages: Vec::new(),
             workers: Default::default(),
             channels: Default::default(),
+            idb: Default::default(),
             sockets: Default::default(),
             frame_id: 0,
             worker_id: 0,
@@ -3209,7 +3212,7 @@ impl Page {
             }
             // The parser can change the nodes of a slot.
             js::shadow::slot_signals(vm)?;
-            gloria_js::builtins::promise::run_jobs(vm)?;
+            js::run_jobs(vm)?;
             // A `details` element that opened or closed in this task gets its `toggle` event in a later task.
             js::shadow::details_signals(vm)?;
             // A promise that is rejected and has no handler after the jobs: the page reports it.
@@ -3238,7 +3241,7 @@ impl Page {
                         _ => {}
                     }
                 }
-                gloria_js::builtins::promise::run_jobs(vm)?;
+                js::run_jobs(vm)?;
             }
             Ok(Value::UNDEFINED)
         }));
@@ -3641,6 +3644,7 @@ impl Page {
         core.top_url = base_url.to_string();
         core.messages.clear();
         core.channels.clear();
+        core.clear_databases();
         core.close_sockets(None);
         core.doc_id = core.new_doc_id();
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
@@ -4140,6 +4144,8 @@ impl Page {
         self.run_workers();
         // The messages of `BroadcastChannel` objects of the documents and of the workers.
         self.give_broadcasts();
+        // The events of the databases of the documents and of the workers.
+        self.run_databases();
         // The events of `WebSocket` objects of the documents and of the workers.
         self.give_socket_events();
         self.give_violations();
@@ -4191,7 +4197,7 @@ impl Page {
         });
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }

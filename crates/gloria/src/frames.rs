@@ -114,6 +114,7 @@ impl Core {
         self.blobs.retain(|_, b| b.doc != old.doc_id);
         // The `BroadcastChannel` objects of the global scope close.
         self.channels.forget(old.doc_id);
+        self.forget_databases(old.doc_id);
         self.close_sockets(Some(old.doc_id));
         for id in old.loads.keys() {
             self.hosts.network.cancel(*id);

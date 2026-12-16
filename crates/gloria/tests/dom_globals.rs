@@ -28,7 +28,7 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent Worker Worker.prototype.postMessage Worker.prototype.terminate
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Worker Worker.prototype.postMessage Worker.prototype.terminate
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection AbstractRange StaticRange InputEvent.prototype.getTargetRanges
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
@@ -101,7 +101,7 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages visualViewport document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    navigator.languages visualViewport indexedDB document.createElement('iframe').sandbox document.fonts document.fonts.ready
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.
@@ -120,7 +120,7 @@ const VALUES: &str = "
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
 /// `ScrollTimeline` and the others here have no partial object in their place.
 const ABSENT: &str = "
-    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification indexedDB caches
+    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
     location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share

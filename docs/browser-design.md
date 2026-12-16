@@ -4349,6 +4349,7 @@ Each path between two documents uses them:
 | `blob:` URLs | only a document of the origin that made the URL reads it |
 | `BroadcastChannel` | nothing: a message goes only to the channels of the origin of the sender (section 9, "BroadcastChannel") |
 | `WebSocket`, `EventSource` | the `Origin` header and the cookies of the document of the frame; the connection closes with the document (section 9, "WebSocket and EventSource") |
+| `indexedDB` | the key is the origin of the document; an opaque origin gets a `SecurityError` (section 9, "IndexedDB") |
 | `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save. This is also true for the document of the page (a `data:` URL, for example): its store goes away at the next navigation. The documents of local files share one store |
 | Cookies | the URL of the document; a frame of another site is a cross-site context for `SameSite` |
 | `fetch`, `XMLHttpRequest`, the `Referer` and `Origin` headers | the origin and the URL of the document of the frame |
@@ -5078,6 +5079,81 @@ by the GC ("The end of a worker" above).
 
 **Not implemented.** A partition of the channels by the site of the top document (a storage key with the top
 site): a frame of the origin A in a frame of the origin B shares the channels of A with a document of A.
+
+### IndexedDB
+
+IndexedDB (Indexed Database API 3.0) is done for documents and for dedicated workers. The databases are in Rust:
+`crates/gloria/src/idb/` (`mod.rs`: connections, transactions, and events; `store.rs`: object stores, indexes, and
+the undo list; `key.rs`: keys; `record.rs`: key paths; `snapshot.rs`: the bytes for a host). The native functions are
+in `js/idb.rs`, and the interfaces are in `js/indexeddb.js`. The tests are `tests/indexed_db.rs` and
+`tests/indexed_db_security.rs`. `tests/idb/cases.js` has cases for the order of the events, the exceptions, and the
+results. `tests/idb/chrome.py` runs the same cases in headless Chrome and writes `tests/idb/cases.txt`: Gloria must
+give the same lines, in a document and in a worker.
+
+**The origin.** The key of the databases is the origin of the document in `page::Core`, as for `localStorage`. There
+is no partition by the site of the top document: a frame of the origin A in a page of the origin B has the databases
+of A. (The HTTP cache has such a partition, because the time of a load tells one site about another site. A
+database gives its data only to its own origin.) A document with an opaque origin gets a `SecurityError`. The local
+files of the top frame share one key (`file://`), as they share one `localStorage`.
+
+**The numbers are not facts.** An object of a script has private numbers: a connection, a transaction, an object
+store. `State::tx_of` and `State::check` compare each number with the page and the document of the caller. A number
+of another global scope does nothing.
+
+**Keys.** A key is a string of bytes, and the order of the bytes is the order of the standard (`key::Key`). The
+conversion of a value of a script to a key has its own stack in the heap: a deep key needs no stack of the thread.
+A key has at most 4 MiB and at most 2000 levels of arrays; a larger one is a `DataError`. The bindings hold a key as a string
+with one character for each byte, so a comparison of two keys in the bindings needs no call of Rust.
+
+**Values.** A value is the text and the buffers of the structured clone for another heap (`packData` in
+`common.js`), as a message of a `BroadcastChannel` is. Rust reads the key paths from the text (`record::Clone`), so no script of
+the page runs between the clone and the key. A key generator writes its number into the text. The object of the
+value is made when the event of its request comes.
+
+**Transactions.** A transaction starts when no earlier transaction with a common object store writes, or when both
+only read (`store::Live`). Each request has one event in the queue of the page. `Page::run_databases` (a stage of
+`pump`) runs one task for each event: the task does the operation, makes the result, and dispatches the event. Thus
+only one result is in memory, and the work counts as steps of the task. An upgrade transaction does its operations in the call
+of the script, because `createIndex` and `deleteObjectStore` come after the operations before them; the lists of its
+results that wait have a limit of 64 MiB. A transaction changes the records at once and keeps an undo list
+(`store::Log`); an abort reads the list backwards.
+
+**The end of a transaction.** A new transaction is active until the microtasks of the task are complete
+(`js::run_jobs` calls `idb::checkpoint`). A transaction without a request commits by itself. An event goes to the request, the transaction, and the connection
+(`dom::Target::parent`). An exception in a listener aborts the transaction (`EventData::threw`), and an
+error event that no listener cancels does so too. If the step budget stops a task of a transaction, the transaction
+aborts. When a document goes away, its transactions abort and its connections close. The GC does not close a
+connection: only `close` and the end of the document or of the worker do it.
+
+**The limits.**
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| The bytes of the databases of an origin: the keys, the values, and the index entries, with a part for each | 64 MiB (`Databases::set_quota`) | The request fails with `QuotaExceededError` |
+| The bytes of all databases. The documents that are foreign in their page write at most one half | 256 MiB (`Databases::set_limit`) | The same |
+| The databases of an origin, the object stores of a database, and the indexes of an object store | 256, 1024, 256 | `open` fails, or the method throws `QuotaExceededError` |
+| The connections of a page, with the requests for a connection | 1024; the foreign documents get 512 | `open` throws `QuotaExceededError` |
+| The transactions and the requests of a page that are not at their end | 65536 and 1048576; the foreign documents get one half | The method throws `QuotaExceededError` |
+| The length of a name | 4096 code units | The method throws `QuotaExceededError` |
+| The tasks of databases in one `pump` | 1024 | The other events wait for the next `pump` |
+
+A worker in a task that runs in slices gets its events after the task.
+
+**The host.** The databases are in memory (`gloria::idb::Databases`, a handle). Each page has its own handle until the host gives
+it one (`Page::set_databases`). Two pages with one handle share the databases, the `versionchange` events, and the order of the
+transactions. `PageEvent::DatabasesChanged` names an origin after a transaction that changed something.
+`Databases::snapshot` gives the complete transactions of an origin as bytes with a version number of the format, and
+`load` reads them. `load` checks each byte and changes nothing if the bytes are damaged. The engine does not write a
+file.
+
+**Two decisions about Chrome.** A key path that finds the value `undefined` is a `DataError`, also with a key
+generator: Chrome and Firefox do this, and the standard puts a number there. `getAllRecords` and the dictionary argument of
+`getAll` and `getAllKeys` are done, as in the standard.
+
+**Not implemented.**
+
+- The `relaxed` and `strict` durability are the same: the host decides when it saves.
+- A snapshot has all databases of an origin. There is no snapshot of one change.
 
 ### WebSocket and EventSource
 
@@ -5860,7 +5936,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
-| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
+| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB") | `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |

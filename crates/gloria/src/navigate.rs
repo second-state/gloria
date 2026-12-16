@@ -68,6 +68,9 @@ pub enum PageEvent {
     CloseRequest,
     /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.
     StorageChanged { origin: String },
+    /// A transaction changed the databases of IndexedDB of this origin. A host that keeps them saves
+    /// `Databases::snapshot` of the origin (`Page::databases`).
+    DatabasesChanged { origin: String },
     /// A form submission stopped because a control is not valid.
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
     /// The user activated a date field or a color well. A host that has a picker shows it and gives the value

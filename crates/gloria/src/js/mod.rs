@@ -19,6 +19,7 @@ pub(crate) mod events;
 pub(crate) mod fonts;
 pub(crate) mod frames;
 pub(crate) mod globals;
+pub(crate) mod idb;
 pub(crate) mod internals;
 pub(crate) mod named;
 pub(crate) mod net;
@@ -48,9 +49,9 @@ pub(crate) const BYTES_PER_STEP: u64 = 64;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
 const WORKER_INTERFACES: &[(&str, &str)] = &[
@@ -80,6 +81,8 @@ const WORKER_INTERNAL: &[&str] = &[
     "canvasPng", "c2dSetTransform", "c2dTransform", "c2dMeasure", "c2dGetImageData", "c2dPutImageData", "pathRoundRect", "isPath", "pathAdd", "patternTransform",
     "isBitmap", "bitmapCreate", "bitmapFromData", "bitmapDecode", "bitmapCheck", "bitmapClone", "bitmapMove", "bitmapBytes", "bitmapMake",
     "isOffscreen", "offscreenCheck", "offscreenMove", "offscreenLeave", "offscreenArrive",
+    "idbKey", "idbKeyLike", "idbKeyValue", "idbPathOk", "idbOpen", "idbList", "idbClose", "idbEstimate", "idbTx", "idbState", "idbPause", "idbCommit", "idbAbort",
+    "idbSchema", "idbCheck", "idbPut", "idbRun", "setParent",
     "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch",
 ];
 
@@ -414,6 +417,14 @@ pub(crate) fn boundary(vm: &mut Vm) {
 
 pub(crate) use internals::queue_form_resets;
 
+/// Runs the microtasks, and ends the time in which the new transactions of IndexedDB are active (HTML Standard,
+/// "perform a microtask checkpoint").
+pub(crate) fn run_jobs(vm: &mut Vm) -> JsResult<()> {
+    gloria_js::builtins::promise::run_jobs(vm)?;
+    idb::checkpoint(vm);
+    Ok(())
+}
+
 /// Fills `import.meta` of a module of the page: the prelude adds `url` and `resolve`.
 fn import_meta(vm: &mut Vm, meta: ObjId, module: &str) -> JsResult<()> {
     let url = vm.str(module);
@@ -515,7 +526,7 @@ fn event_target_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     }
     let proto = js(vm).proto("EventTarget");
     let nt = vm.new_target;
-    let o = vm.create_from_ctor(nt, proto, ObjectKind::Host(Box::new(Target { js: Default::default() })))?;
+    let o = vm.create_from_ctor(nt, proto, ObjectKind::Host(Box::new(Target::default())))?;
     Ok(Value::obj(o))
 }
 
@@ -569,7 +580,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     canvas::install(vm, &protos);
     let global = vm.realm.global;
     vm.heap.set_proto(global, Value::obj(protos["DedicatedWorkerGlobalScope"]));
-    vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target { js: Default::default() }));
+    vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target::default()));
     vm.data(global, "self", Value::obj(global), ENUMERABLE | CONFIGURABLE);
     let trampoline = window::trampoline(vm);
     vm.data(anchor, "trampoline", trampoline, WEC);
@@ -580,6 +591,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     globals::install_internal(vm, all);
     worker::install_internal(vm, all);
     broadcast::install_internal(vm, all);
+    idb::install_internal(vm, all);
     sockets::install_internal(vm, all);
     compression::install_internal(vm, all);
     crypto::install_internal(vm, all);
@@ -619,7 +631,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     let global = vm.realm.global;
     vm.heap.set_proto(global, Value::obj(protos["Window"]));
     named::install(vm, &protos);
-    vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target { js: Default::default() }));
+    vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target::default()));
     let document = vm.document();
     vm.heap.set_proto(ObjId(document.0), Value::obj(protos["Document"]));
     vm.data(anchor, "document", document.value(), WEC);
@@ -650,6 +662,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     offscreen::install_internal(vm, internal);
     worker::install_internal(vm, internal);
     broadcast::install_internal(vm, internal);
+    idb::install_internal(vm, internal);
     sockets::install_internal(vm, internal);
     compression::install_internal(vm, internal);
     crypto::install_internal(vm, internal);
