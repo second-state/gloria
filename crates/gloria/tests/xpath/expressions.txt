@@ -1,0 +1,333 @@
+//span => 4:#s1 #s2
+//SPAN => 4:#s1 #s2
+//Span[1] => 4:#s1
+//span[last()] => 4:#s2
+//div => 4:#d1 #d2 #host
+//div//p => 4:#p1 #p2
+//div/span => 4:#s1 #s2
+//p/.. => 4:#d2 BODY
+//p/ancestor::div => 4:#d2 #d1
+//p/ancestor::* => 4:#d2 #d1 BODY HTML
+(//p/ancestor::*)[1] => 4:HTML
+//p/ancestor::*[1] => 4:#d2 BODY
+//p/ancestor-or-self::*[2] => 4:#d2 BODY
+//@id => 4:@id=d1 @id=s1 @id=s2 @id=b1 @id=d2 @id=p1 @id=p2 @id=sv @id=g1 @id=lg @id=in @id=ul @id=ws @id=host @id=out
+//@ID => 4:@id=d1 @id=s1 @id=s2 @id=b1 @id=d2 @id=p1 @id=p2 @id=in @id=ul @id=ws @id=host @id=out
+//div/@Data-X => 4:@data-x=5
+//div/@data-x => 4:@data-x=5
+//*[@class] => 4:#d1
+//div/@* => 4:@id=d1 @class=a b @title=T @id=d2 @data-x=5 @id=host
+//svg => 4:
+//lineargradient => 4:
+//linearGradient => 4:
+//*[local-name()="linearGradient"] => 4:#lg
+//*[local-name()="svg"] => 4:#sv
+//*[name()="div"] => 4:#d1 #d2 #host
+name(//div) => s:"div"
+local-name(//div) => s:"div"
+namespace-uri(//div) => s:"http://www.w3.org/1999/xhtml"
+namespace-uri(//@id) => s:""
+name(//svg) => s:""
+namespace-uri(//*[name()="svg"]) => s:"http://www.w3.org/2000/svg"
+/ => 4:#document
+/* => 4:HTML
+/node() => 4:html HTML
+/html => 4:HTML
+/HTML/body/div => 4:#d1 #host
+/child::node()[1] => 4:html
+//comment() => 4:#comment #comment
+//text()[normalize-space()] => 4:#text #text #text #text #text #text #text #text #text #text
+//div[1]/node() => 4:#s1 #s2 #comment #d2 #p1 #p2
+//processing-instruction() => 4:
+//processing-instruction("a") => 4:
+id("s1 p2 b1") => 4:#s1 #p2 #b1
+id("s1")/.. => 4:#d1
+id(//li) => 4:
+count(//li) => n:3
+sum(//li) => n:6
+sum(//p) => n:NaN
+//li[position()=2] => 4:LI
+//li[position()>1]/text() => 4:#text #text
+//li[2]/preceding-sibling::li => 4:LI
+//li[2]/preceding-sibling::li[1] => 4:LI
+//li[2]/following-sibling::* => 4:LI
+//li[2]/following::*[1] => 4:LI
+//b/preceding::*[1] => 4:#s1
+//b/following::p => 4:#p1 #p2 #ws
+//b/preceding::node() => 4:#text #text #s1 #comment META HEAD html
+//li[3]/preceding::li => 4:LI LI
+//b/preceding::* => 4:#s1 META HEAD
+string(//li) => s:"1"
+string(//zz) => s:""
+number("12") => n:12
+number(" -12.5 ") => n:-12.5
+number("1e3") => n:NaN
+number("+1") => n:NaN
+number("-") => n:NaN
+number(".") => n:NaN
+number("1.") => n:1
+number(".5") => n:0.5
+number("- 1") => n:NaN
+number("") => n:NaN
+number("0x10") => n:NaN
+number("Infinity") => n:NaN
+number(true()) => n:1
+1 div 0 => n:Infinity
+-1 div 0 => n:-Infinity
+0 div 0 => n:NaN
+string(1 div 0) => s:"Infinity"
+string(-1 div 0) => s:"-Infinity"
+string(0 div 0) => s:"NaN"
+string(-0) => s:"0"
+-0 => n:-0
+5 mod 2 => n:1
+-5 mod 2 => n:-1
+5 mod -2 => n:1
+5.5 mod 2 => n:1.5
+1 - -1 => n:2
+--1 => n:1
+2 * 3 + 4 => n:10
+2+3*4 => n:14
+(2+3)*4 => n:20
+7 div 2 => n:3.5
+string(1 div 3) => s:"0.333333"
+string(0.1+0.2) => s:"0.3"
+string(1000000*1000000*1000000*1000000) => s:"1.00000e+24"
+string(0.0000001) => s:"1.00000e-7"
+string(123456789012345678) => s:"1.23457e+17"
+string(1.50) => s:"1.5"
+string(100) => s:"100"
+string(-0.5) => s:"-0.5"
+1. => n:1
+.5 => n:0.5
+string(12345.678901234567) => s:"12345.7"
+round(2.5) => n:3
+round(-2.5) => n:-2
+round(-0.4) => n:-0
+round(0 div 0) => n:NaN
+round(2.4) => n:2
+floor(-2.5) => n:-3
+ceiling(-2.5) => n:-2
+ceiling(-0.5) => n:-0
+1 div round(-0.4) => n:-Infinity
+1 div ceiling(-0.5) => n:-Infinity
+1 div -0 => n:-Infinity
+concat("a","b",1,true()) => s:"ab1true"
+concat("a") => SyntaxError
+starts-with("abc","ab") => b:true
+starts-with("abc","") => b:true
+contains("abc","bc") => b:true
+contains("abc","") => b:true
+substring-before("1999/04/01","/") => s:"1999"
+substring-after("1999/04/01","/") => s:"04/01"
+substring-before("a","x") => s:""
+substring-after("a","x") => s:""
+substring-after("abc","") => s:"abc"
+substring("12345",2,3) => s:"234"
+substring("12345",2) => s:"2345"
+substring("12345",1.5,2.6) => s:"234"
+substring("12345",0,3) => s:"12"
+substring("12345",0 div 0,3) => s:""
+substring("12345",1,0 div 0) => s:""
+substring("12345",-42,1 div 0) => s:"12345"
+substring("12345",-1 div 0,1 div 0) => s:""
+substring("12345",-1 div 0) => s:""
+substring("12345",2,-1) => s:""
+substring("😀abc",2) => s:"\ude00abc"
+string-length("😀") => n:2
+string-length(//zz) => n:0
+string-length() => n:12
+translate("bar","abc","AB") => s:"BAr"
+translate("--aaa--","abc-","ABC") => s:"AAA"
+translate("aab","aa","xy") => s:"xxb"
+normalize-space(id("ws")) => s:"a b c"
+normalize-space(" a ") => s:" a"
+normalize-space() => s:"onetwobold34"
+true() => b:true
+not(1) => b:false
+not("") => b:true
+boolean("false") => b:true
+boolean(0) => b:false
+boolean(0 div 0) => b:false
+boolean(//zz) => b:false
+boolean(//p) => b:true
+lang("en") => b:false
+//p[lang("en")] => 4:
+//p[lang("EN-us")] => 4:
+1=1 => b:true
+1="1" => b:true
+"a"="a" => b:true
+true()="x" => b:true
+true()=//zz => b:false
+false()=//zz => b:true
+//li=2 => b:true
+//li="2" => b:true
+//li!=2 => b:true
+//li>2 => b:true
+//li>3 => b:false
+//li<//p => b:true
+//li=//p => b:true
+//li!=//li => b:true
+//zz=//zz => b:false
+//zz!="a" => b:false
+//li=true() => b:true
+1<2<3 => b:true
+3>2>1 => b:false
+1 = 1 = 1 => b:true
+"1"<"2" => b:true
+"a"<"b" => b:false
+not(//li=5) => b:true
+//p|//li => 4:#p1 #p2 #ws LI LI LI
+//li|//p|//li => 4:LI LI LI #p1 #p2 #ws
+//li | 1 => SyntaxError
+1|2 => SyntaxError
+//p[1 or 0] => 4:#p1 #p2 #ws
+//p[1 and 0] => 4:
+//p[0.5] => 4:
+//p["a"] => 4:#p1 #p2 #ws
+//p[""] => 4:
+//p[//zz] => 4:
+(//p)[2] => 4:#p2
+(//p)[2]/@id => 4:@id=p2
+//p[2][1] => 4:#p2
+//li[last()-1] => 4:LI
+//li[position() mod 2 = 1] => 4:LI LI
+child => 4:
+div => 4:#d2
+* => 4:#s1 #s2 #d2
+*[*] => 4:#s2 #d2
+child::* => 4:#s1 #s2 #d2
+child::div => 4:#d2
+self::node() => 4:#d1
+self::* => 4:#d1
+. => 4:#d1
+.. => 4:BODY
+.//p => 4:#p1 #p2
+../.. => 4:HTML
+//. => 4:#document html HTML HEAD META #comment BODY #d1 #s1 #text #s2 #text #b1 #text #comment #d2 #p1 #text #p2 #text #text #sv #g1 #lg #in #ul LI #text LI #text LI #text #ws #text #host #text #out #text SCRIPT #text
+//.. => 4:#document HTML HEAD BODY #d1 #s1 #s2 #b1 #d2 #p1 #p2 #sv #g1 #ul LI LI LI #ws SCRIPT
+descendant::p => 4:#p1 #p2
+descendant-or-self::p => 4:#p1 #p2
+attribute::id => 4:@id=d1
+@id/.. => 4:#d1
+//@id/.. => 4:#d1 #s1 #s2 #b1 #d2 #p1 #p2 #sv #g1 #lg #in #ul #ws #host #out
+//@id/parent::* => 4:#d1 #s1 #s2 #b1 #d2 #p1 #p2 #sv #g1 #lg #in #ul #ws #host #out
+//@id/self::node() => 4:@id=d1 @id=s1 @id=s2 @id=b1 @id=d2 @id=p1 @id=p2 @id=sv @id=g1 @id=lg @id=in @id=ul @id=ws @id=host @id=out
+//@id/child::node() => 4:
+//@id/following::p[1] => 4:#p1 #p2 #ws
+//@id/preceding::span => 4:#s1 #s2
+//@id/ancestor::body => 4:BODY
+//@class/following-sibling::node() => 4:
+//p/namespace::* => 4:
+namespace::node() => 4:
+count(namespace::*) => n:0
+$x => s:""
+$x + 1 => n:NaN
+$a:b => SyntaxError
+foo() => SyntaxError
+foo:bar() => SyntaxError
+a:b => 4:
+a:* => 4:
+//html:div => 4:#d1 #d2 #host
+//html:* => 4:HTML HEAD META BODY #d1 #s1 #s2 #b1 #d2 #p1 #p2 #in #ul LI LI LI #ws #host #out SCRIPT
+//html:DIV => 4:#d1 #d2 #host
+@html:id => 4:
+xml:a => NamespaceError
+ => SyntaxError
+   => SyntaxError
+/  => 4:#document
+// => SyntaxError
+a b => SyntaxError
+1 + => SyntaxError
+[1] => SyntaxError
+a[ => SyntaxError
+a[] => SyntaxError
+a[1 => SyntaxError
+(a => SyntaxError
+a) => SyntaxError
+"x => SyntaxError
+a/ => SyntaxError
+a// => SyntaxError
+/.. => 4:
+a::b => SyntaxError
+child:: a => 4:
+@ => SyntaxError
+@@a => SyntaxError
+..[1] => SyntaxError
+.[1] => SyntaxError
+a..b => 4:
+1..2 => SyntaxError
+a!b => SyntaxError
+! => SyntaxError
+text() => 4:
+text () => 4:
+text(1) => SyntaxError
+node("x") => SyntaxError
+comment() => 4:
+processing-instruction(x) => SyntaxError
+or => 4:
+and or and => b:false
+div div div => n:1
+mod => 4:
+* * * => n:NaN
+//*[. = "two"] => 4:
+id => 4:
+last() => n:1
+position() => n:1
+count() => SyntaxError
+count(1) => SyntaxError
+count(//p,//p) => SyntaxError
+id() => SyntaxError
+string(1,2) => SyntaxError
+substring("a") => SyntaxError
+true(1) => SyntaxError
+not() => SyntaxError
+local-name(1) => s:""
+sum(1) => n:0
+concat() => SyntaxError
+lang() => SyntaxError
+translate("a","b") => SyntaxError
+string-length(1,2) => SyntaxError
+normalize-space(1) => s:"1"
+floor("a") => n:NaN
+boolean() => SyntaxError
+-//li => n:-1
+- - 1 => n:1
+1 div 2 div 2 => n:0.25
+2 mod 2 * 3 => n:0
+a | b => 4:
+//p/text() => 4:#text #text #text
+//p/string() => SyntaxError
+(1) => n:1
+(//p)/.. => 4:#d2 BODY
+(1)/a => SyntaxError
+("a")[1] => SyntaxError
+id("p1")[1] => 4:#p1
+id("p1")/text() => 4:#text
+//p[position()] => 4:#ws #p1 #p2
+//p[count(preceding-sibling::*)=1] => 4:#p2
+//div[p] => 4:#d2
+//div[p="3"] => 4:#d2
+//div[.//p] => 4:#d1 #d2
+//*[self::p or self::li] => 4:#p1 #p2 LI LI LI #ws
+//li[not(position()=last())] => 4:LI LI
+//*[contains(concat(" ",@class," ")," a ")] => 4:#d1
+//*[text()="one"] => 4:#s1
+//text()[.="3"]/.. => 4:#p1 LI
+//body//*[starts-with(@id,"p")] => 4:#p1 #p2
+//a:b => 4:
+//p/@lang/.. => 4:#p1
+élément => 4:
+a-b => 4:
+a.b => 4:
+a -b => n:NaN
+3-1 => n:2
+a-1 => 4:
+1-a => n:NaN
+/html/body/*[3] => 4:#in
+//*[@id="in"]/@value => 4:@value=x
+//ul/li[1]/text() => 4:#text
+'a"b' => s:"a\"b"
+child::text() => 4:
+node() => 4:#s1 #s2 #comment #d2
+//head/title => 4:

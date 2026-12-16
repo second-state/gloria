@@ -523,6 +523,8 @@ pub struct DocumentData {
     /// The changes since the last `take_changes`. `None` means: all of the document can be different.
     /// The nodes of the changes are roots.
     changes: Option<Vec<Change>>,
+    /// The number of changes of the nodes, the attributes, and the texts that have this document.
+    pub(crate) tree_changes: u64,
     /// The `slot` elements whose assigned nodes changed and that did not get their `slotchange` event. They are roots.
     slot_signals: Vec<NodeId>,
     /// The `details` elements whose `open` attribute changed and that did not get their `toggle` event, each with
@@ -1084,6 +1086,7 @@ impl DocumentData {
             parser_nodes: Vec::new(),
             pinned: Vec::new(),
             changes: None,
+            tree_changes: 0,
             slot_signals: Vec::new(),
             details_toggles: Vec::new(),
             adopted: Vec::new(),
@@ -1453,6 +1456,9 @@ fn push_change(vm: &mut Vm, change: Change) {
     let [Some(n), _] = change.nodes() else { return };
     let document = node(vm, n).document.unwrap_or(n);
     let NodeData::Document(d) = &mut node_mut(vm, document).data else { return };
+    if matches!(change, Change::Attr { .. } | Change::Insert { .. } | Change::Remove { .. } | Change::Text(_)) {
+        d.tree_changes += 1;
+    }
     if !d.shown {
         return;
     }

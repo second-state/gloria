@@ -53,6 +53,7 @@ mod toplayer;
 mod webp;
 pub mod worker;
 mod worker_task;
+pub(crate) mod xpath;
 pub mod woff2;
 pub mod writing;
 #[doc(hidden)]

@@ -557,6 +557,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   of an element is `style.inherited.dark`. A new color of the style sheet of the engine (`css/ua.rs`) uses
   `light-dark()`, and code that paints with a color of its own reads `inherited.dark`. A computed value that holds a
   color comes from `CssColor::in_scheme`. A new setting of the user is a field of `page::Prefs`: the frames get it too.
+- XPath 1.0 is done (`crates/gloria/src/xpath/`, `js/xpath.js`; `docs/browser-design.md`, section 12, "XPath", has the
+  rules, the limits, and the differences from Chrome; tests: `crates/gloria/tests/xpath.rs`, whose pages in
+  `tests/xpath/` run in Chrome too). The evaluation calls no script. A new loop over nodes calls `Eval::work`, and a new
+  list calls `Eval::grow`.
 - The hit test is the paint builder with a `HitState` (`paint::build::hit_test`, `hit_list`; `docs/browser-design.md`,
   section 7; tests: `crates/gloria/tests/elements_from_point.rs`). `elementsFromPoint` reads each layer of the same walk
   (`Core::hit_list`), so a new thing that the pointer can hit needs no other code. The owner of a pseudo-element gets the point.
