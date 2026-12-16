@@ -2680,8 +2680,9 @@ its box and shows nothing, and `drawImage` throws an `InvalidStateError`. `decod
 host.
 
 *Measured* (macOS, `gloria-ref --replay`, 1280 x 800, the largest footprint of the process): people-news 121 MiB before and
-63 MiB after; the other saved pages have the same numbers, because their images are small. A page with 40 JPEG photos of
-3000 by 2000 pixels in boxes of 300 by 200: 1019 MiB before and 107 MiB after. The largest
+60 MiB after; the other nine pages that were measured did not change by more than 9 MiB, because their images are small. A page
+with 200 JPEG photos of 3000 by 2000 pixels (0.27 MB each) in boxes of 300 by 200, with a scroll to its end: 4678 MiB before and
+154 MiB after. The largest
 value of `Page::image_memory` of the 48 saved pages, with a scroll of each page to its end, is 162 MiB (pypi-login, one picture in its
 decoder); the next is 98 MiB (oschina-login), and 41 pages need less than 20 MiB. With a limit of 32 MiB and two device pixels for each CSS pixel, three of these pages have
 an image that does not show.
