@@ -355,8 +355,7 @@ outlines of the text, and no new kind of item. An underline has gaps where an ou
 premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, ICO, WebP, and the first frame of a GIF or of an animated WebP; the Exif
 orientation of a JPEG is already applied to the pixels. Gloria draws SVG itself: an SVG picture is an `Image` item
 whose image has the size of its `rect` in device pixels. When the size of the box changes, the item names another
-image, and Gloria frees the old one; the id of a freed image can name a new image later. A host that keeps its own
-form of an image by its id must thus not keep it for an id that the display list does not name. A `canvas` is an
+image, and Gloria frees the old one. A `canvas` is an
 `Image` item too: the image has the size of the bitmap, and each draw of a script gives the item another id, so a
 host that keeps textures by id needs no other signal. `Page::canvas_memory` gives the bytes that the canvases of
 the page hold; the page stops at 256 MiB (the canvas then loses its context). A host on a small device sets a
@@ -364,8 +363,20 @@ smaller number with `Page::set_canvas_limit`. The canvases of the frames whose o
 page hold at most one half of that number together, so such a frame cannot take the memory of the page.
 For an `img` with `srcset`, Gloria selects the source with the
 device pixel ratio of the `Viewport`, so the `source` of an `Image` item can have more pixels than its `rect` has
-CSS pixels. An `ImageId` is valid for one document: after
-`PageEvent::NavigationCommitted` the host drops its own forms of the images.
+CSS pixels.
+
+The rules for a host that keeps its own form of an image (a texture) by the id:
+
+1. An id never names other pixels, also after a navigation. A form that the host has is always right.
+2. `Page::image` gives `None` for an image that no part of the viewport shows: the page decodes it when it shows, and it can free
+   the pixels of an image that does not show. The pixels come again with the same id. The host can use the form that it kept.
+3. `Page::image` can give `None` for an item that shows: the data of the file is not valid, or the page has no memory. Draw
+   nothing for the item. The next paint can have the pixels.
+4. Ask for the pixels after each `pump` that has `needs_paint`, for the display list of that `pump`.
+5. Drop the form of an id that the display list does not name, if the host needs the memory. The display list names all images of the
+   document, also the ones outside of the viewport. After `PageEvent::NavigationCommitted`, drop all forms.
+6. Read the size from the `Image`, and the part to draw from `source`. A large picture in a small box has fewer pixels than its
+   file, and its item then names another id. When the box or the device pixel ratio grows, the item names an id with more pixels.
 
 **When to paint.** Paint when `Pump::needs_paint` is true. `Page::take_dirty()` gives the region that changed
 since the last call; now it is always the full viewport.
@@ -1124,7 +1135,7 @@ impl Page {
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
 | `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), the response forbids a frame (`X-Frame-Options`, `frame-ancestors`), or the document around the frame does not permit the URL (`frame-src` of its `Content-Security-Policy`, or a URL without TLS in a document with HTTPS). The frame is an empty box. A sandboxed frame without `allow-popups-to-escape-sandbox` called `window.open(url)`: the page does not give the host a view that must keep the sandbox, and the frame keeps its document. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
 | `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
-| `OutOfMemory { url }` | A task of a script needed more memory than the heap limit of the page, and the page stopped the task. `url` is the document of the task. The script cannot catch this end. Or the styles and the layout of the document `url` needed more memory than the layout limit, and the page does not show that document ("The layout limit", below). | The page runs its next task, but the documents keep their memory, and the next task can end in the same way. Navigate away, or close the view, if the page must not stay in this state. |
+| `OutOfMemory { url }` | A task of a script needed more memory than the heap limit of the page, and the page stopped the task. `url` is the document of the task. The script cannot catch this end. Or the styles and the layout of the document `url` needed more memory than the layout limit, and the page does not show that document ("The layout limit", below). Or an image of the document `url` had no room in the image limit, and the page does not show that image ("The image limit", below); the event comes one time for each document, and the page continues as usual. | The page runs its next task, but the documents keep their memory, and the next task can end in the same way. Navigate away, or close the view, if the page must not stay in this state. |
 | `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
 | `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
 | `DatabasesChanged { origin }` | A transaction of a script changed the IndexedDB databases of this origin. One `pump` gives at most one event for each origin. | Save `page.databases().snapshot(&origin)` (section 8), or ignore it. |
@@ -1422,6 +1433,7 @@ limit for each of them, as it has for the canvases:
 | The states of the session history (`history.pushState`, `history.replaceState`) of the page and of its frames. The history stays when the page navigates, so this budget is apart from the messages: the states of an earlier site do not take the memory of the next site | 32 MiB | `Page::set_history_limit(bytes)` | `Page::history_memory()` | The page removes the oldest entries of other documents of the frame that have a state; if the states of the current document do not fit, `pushState` throws `DataCloneError` |
 | The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
 | The styles, the fragment trees, and the display lists of the documents | 256 MiB | `Page::set_layout_limit(bytes)` | `Page::layout_memory()` | The document shows nothing, and the host gets `PageEvent::OutOfMemory` ("The layout limit", below) |
+| The images: the files, the decoded pixels, and the drawings of SVG | 256 MiB | `Page::set_image_limit(bytes)` | `Page::image_memory()` | The image does not show, and the host gets `PageEvent::OutOfMemory` ("The image limit", below) |
 | The databases of IndexedDB. The budget belongs to the `Databases` handle: pages that share the handle share the budget, and the databases stay when a page navigates | 64 MiB for one origin, 256 MiB for all | `Databases::set_quota(bytes)`, `Databases::set_limit(bytes)` | `Databases::usage(origin)` | The request of the script fails with `QuotaExceededError` |
 | The states of the compression streams (`CompressionStream`, `DecompressionStream`) | 64 MiB | No setter | `Page::stream_memory()` | The constructor throws a `RangeError` |
 | The heap of the documents | 512 MiB | `Page::set_heap_limit(bytes)` | `Page::heap_memory()` | A `RangeError`, or the task ends and the host gets `PageEvent::OutOfMemory` ("The heap limit", below) |
@@ -1497,14 +1509,25 @@ the largest value. The frames whose origin is not the origin of the page get at 
 - The largest page of the acceptance run needs 107 MiB, the next needs 20 MiB, and a login page needs 0.1 MiB to
   6 MiB.
 
+**The image limit.** `Page::set_image_limit(bytes)` sets the largest number of bytes that the images of a page hold; the default is
+`gloria::budget::DEFAULT_IMAGE_BYTES` (256 MiB). `Page::image_memory()` gives the bytes now and the largest value. The frames
+whose origin is not the origin of the page get at most one half together.
+
+- The page keeps the files, and it decodes the pictures that show. Above one half of the limit it frees the pixels that
+  do not show. So a long page with many pictures needs the memory of its files and of one view.
+- A decoder needs the memory of the full picture while it works: 4 to 8 bytes for each pixel of the file. A photo with 12 Mi pixels needs
+  about 100 MB. An image that needs more than the limit does not show.
+- The largest pages of the acceptance run need 162 MiB and 98 MiB, and 41 of 48 pages need less than 20 MiB.
+- The forms that the host keeps are the memory of the host.
+
 Advice for a small device:
 
 1. Set the heap limit and the worker heap limit to numbers that fit the memory of the device. The memory of
    all workers is the worker limit (`set_worker_limit`) times the worker heap limit.
-2. Set the canvas limit (`set_canvas_limit`) and the layout limit (`set_layout_limit`): the bitmaps of the
-   canvases and the layout of the documents are not in the heap.
+2. Set the canvas limit (`set_canvas_limit`), the layout limit (`set_layout_limit`), and the image limit
+   (`set_image_limit`): the bitmaps of the canvases, the layout of the documents, and the images are not in the heap.
 3. Keep a limit of the operating system for the process (a memory cgroup, `RLIMIT_AS`, or the limit of the
-   system for an application). The limits of the page do not cover all memory of a page: the decoded images, the
+   system for an application). The limits of the page do not cover all memory of a page: the
    bodies of responses, and the text that the host shaped are outside them, and the system allocator keeps
    free blocks. Measured on macOS with a heap limit of 256 MiB and a layout limit of 256 MiB: scripts that
    fill the heap with small objects ended at a resident size of 0.26 GiB to 0.70 GiB, and scripts that add
@@ -1632,7 +1655,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `gloria::idb::Databases`, `LoadError`, `Page::databases`, `set_databases`, `has_database_events` | New. A later version reads the bytes of `snapshot` of this version. |
 | `NavSettings` | Fields will come. |
-| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_history_limit`, `history_memory`, `set_layout_limit`, `layout_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
+| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_history_limit`, `history_memory`, `set_layout_limit`, `layout_memory`, `set_image_limit`, `image_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |

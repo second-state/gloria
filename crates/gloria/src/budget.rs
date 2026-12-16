@@ -1,8 +1,9 @@
 //! A limit for one kind of memory that the scripts of a page control.
 //!
-//! A page has four budgets: the memory of the canvases (`Page::set_canvas_limit`), the messages that wait
+//! A page has five budgets: the memory of the canvases (`Page::set_canvas_limit`), the messages that wait
 //! (`Page::set_message_limit`; also the bodies of requests that the host did not send), the Blob objects with the
-//! `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`), and the states of the session history (`Page::set_history_limit`).
+//! `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`), the states of the session history (`Page::set_history_limit`),
+//! and the images (`Page::set_image_limit`).
 //! Each thing that holds bytes owns a `Charge`. The bytes go back to the budget when the `Charge` drops, so the
 //! number of a budget is always the sum of the things that exist.
 
@@ -28,6 +29,10 @@ pub const DEFAULT_HISTORY_BYTES: usize = 32 << 20;
 /// The largest number of bytes of the results of the layout of the documents of a page, if the host sets no
 /// other number (`Page::set_layout_limit`).
 pub const DEFAULT_LAYOUT_BYTES: usize = 256 << 20;
+
+/// The largest number of bytes of the images of a page, if the host sets no other number (`Page::set_image_limit`).
+/// The saved pages of the acceptance run need at most 162 MiB: one picture of 40 Mi pixels while its decoder works.
+pub const DEFAULT_IMAGE_BYTES: usize = 256 << 20;
 
 /// The memory of one kind of one page: the bytes that the page holds now, and the limit.
 ///
@@ -141,6 +146,11 @@ impl Charge {
     /// The number of bytes of the part.
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// True if the part belongs to a foreign document.
+    pub fn foreign(&self) -> bool {
+        self.foreign
     }
 }
 

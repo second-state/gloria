@@ -1168,7 +1168,8 @@ impl<'a> Renderer<'a> {
             let image = Image { width: pw as u32, height: ph as u32, rgba: layer.px };
             return Some(Op::Image(Rc::new(image), Tf::translate(x, y).then(&Tf::scale(w / pw as f32, h / ph as f32)), area));
         }
-        let (px, pw, ph) = picture.pixels(self.images)?;
+        let pixels = picture.pixels(self.images)?;
+        let (px, pw, ph) = (&pixels.rgba[..], pixels.width as usize, pixels.height as usize);
         self.work = self.work.saturating_sub((pw * ph) as u64 / 2);
         let (place, _) = fit(Some([0.0, 0.0, pw as f32, ph as f32]), aspect, area);
         let image = Image { width: pw as u32, height: ph as u32, rgba: super::server::premultiplied(px) };

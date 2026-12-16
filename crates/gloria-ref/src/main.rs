@@ -12,6 +12,7 @@
 //! load for `scripts/acceptance.py`: one line for each fact, with a tab between the fields.
 //! `--heap-limit MIB` sets the heap limit of the page and of each worker, in MiB (`Page::set_heap_limit`).
 //! `--layout-limit MIB` sets the layout limit of the page, in MiB (`Page::set_layout_limit`).
+//! `--image-limit MIB` sets the limit of the images of the page, in MiB (`Page::set_image_limit`).
 //! `--dark` states that the user prefers a dark color scheme (`Page::set_color_scheme`).
 //! `--touch` states a touch screen with 5 fingers (`Page::set_touch_points`): the page has `ontouchstart`, and the
 //! media feature `pointer` is `coarse`. The page reads `<meta name=viewport>` only with it. The steps `tap`, `swipe`, and
@@ -32,7 +33,7 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--downloads DIR] [--cache] [--touch] [--wide] [--dark] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--image-limit MIB] [--downloads DIR] [--cache] [--touch] [--wide] [--dark] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -50,6 +51,7 @@ fn main() -> ExitCode {
     let (mut settle_ms, mut time_limit, mut events) = (0.0f32, 0.0f32, false);
     let mut heap_limit = None;
     let mut layout_limit = None;
+    let mut image_limit = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = |name: &str| -> Option<f32> {
@@ -86,6 +88,10 @@ fn main() -> ExitCode {
             },
             "--layout-limit" => match number("--layout-limit") {
                 Some(v) => layout_limit = Some((v as usize) << 20),
+                None => return ExitCode::FAILURE,
+            },
+            "--image-limit" => match number("--image-limit") {
+                Some(v) => image_limit = Some((v as usize) << 20),
                 None => return ExitCode::FAILURE,
             },
             "--replay" => replay = args.next(),
@@ -155,6 +161,9 @@ fn main() -> ExitCode {
     }
     if let Some(bytes) = layout_limit {
         page.set_layout_limit(bytes);
+    }
+    if let Some(bytes) = image_limit {
+        page.set_image_limit(bytes);
     }
     if dark {
         page.set_color_scheme(ColorScheme::Dark);
@@ -349,6 +358,9 @@ impl Record {
         // The bytes of the results of the layout of the documents: now, and the largest value.
         let (layout, layout_peak) = page.layout_memory();
         self.line(&["layout", &layout.to_string(), &layout_peak.to_string()]);
+        // The same for the images.
+        let (images, images_peak) = page.image_memory();
+        self.line(&["images", &images.to_string(), &images_peak.to_string()]);
         let size = page.content_size();
         self.line(&["content-size", &size.width.to_string(), &size.height.to_string()]);
         self.line(&["title", page.title()]);

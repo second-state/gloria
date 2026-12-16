@@ -48,6 +48,7 @@ pub mod paint;
 pub mod shape;
 pub mod srcset;
 pub mod page;
+mod pictures;
 mod policy;
 mod script_time;
 mod sockets;

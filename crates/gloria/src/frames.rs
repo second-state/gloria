@@ -21,7 +21,7 @@ use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::{Url, MAX_URL_LEN};
-use crate::page::{ColorScheme, Core, Creator, CrossMessage, Initiator, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Prefs, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::page::{ColorScheme, Core, Creator, CrossMessage, Initiator, Later, DocOrigin, FrameCore, FrameRec, InputEvent, LogLevel, Page, Phase, Prefs, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
 use crate::worker::Home;
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
@@ -127,11 +127,7 @@ impl Core {
         if let Some(parser) = old.parser.take() {
             self.keep_spare(parser.into_spare());
         }
-        for state in old.image_urls.values() {
-            if let ImageState::Ready(info) = state {
-                self.stale_images.push(info.id.0);
-            }
-        }
+        self.stale_images.extend(old.image_urls.ready().map(|(_, info)| info.id.0));
     }
 
     /// The frame that a `target` attribute or the name of `window.open` names, for a navigation from the frame

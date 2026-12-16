@@ -2611,6 +2611,84 @@ The data is not trusted:
 of `crates/gloria/tests/webp/` come from `make.py` of that directory, and each has the pixels of the reference
 decoder as a PNG file.
 
+**The memory of images.** One picture of 6000 by 4000 pixels has 96 MB of pixels, and a page can show hundreds. So the
+images of a page have a budget (`crates/gloria/src/pictures.rs`): `Page::set_image_limit(bytes)`, with the default
+`budget::DEFAULT_IMAGE_BYTES` (256 MiB). `Page::image_memory()` gives the bytes now and the largest value. The foreign
+documents hold at most one half.
+
+*What counts.* Each thing owns a `Charge`:
+
+- The file of each image with its URL, and the document of each SVG file with the pictures in it.
+- The decoded pixels of `img`, of the images of CSS (backgrounds, masks, `border-image`, `image-set()`, list markers, and
+  generated content), of posters, and of `input type=image`.
+- The drawings of SVG, and the copies of the canvases that the display list shows.
+- The memory of a decoder while it works, also for an icon and for `createImageBitmap` of a Blob (`Header::work`).
+- An icon until the host takes it.
+
+An `ImageBitmap` and the source of a pattern are in the budget of the canvases. The document of an `svg` element is in the
+layout limit.
+
+*The size comes first.* `image::header` reads the size from the head of the file, and no decoder allocates before the check
+of that size and of the budget. The natural size, the box, and the `load` event need no pixels.
+
+*The pixels come late.* After the paint, `Pictures::show` walks the display list. It decodes each image that a part of the
+viewport shows and that has no pixels. An image outside of the viewport or outside of a clip gets none. The walk follows the
+transforms, and a blur or a shadow makes the clip larger. Below a projection and below an SVG filter, each image counts as
+an image that shows.
+
+*The pixels go away.* Above one half of the limit, the page frees the pixels of the images that do not show, the oldest use
+first. They come again from the file when the image shows again, with the same id. The pixels that the current display list
+shows stay: the page frees nothing that the viewport shows, so no picture flickers. An animated SVG file and a canvas have
+their own rules ("Drawings" and "Canvas" below).
+
+*The size of the pixels.* An image that shows smaller than its pixels gets a form with fewer pixels: each side is divided by
+2, 4, 8, 16, 32, or 64, and each new pixel is the average of a block, with premultiplied colors. The form has at least one
+pixel for each pixel of the device, so a new device pixel ratio, a zoom, or a transform can ask for a larger form. The form
+has its own id, and the `source` of the item is in its pixels. The result is at least as good as the full picture: a host
+that reads four pixels for each pixel of the screen skips the other ones, and the picture then has false patterns. These cases
+use all pixels:
+
+- A picture with less than 1 MiB of pixels.
+- An item that shows less than one half of a side of the picture (a sheet of icons): an average would mix two icons.
+- `image-rendering: pixelated` and `crisp-edges`, and an item in a projection.
+- `drawImage`, `createPattern`, `createImageBitmap`, and `image` and `feImage` of SVG.
+
+No decoder makes the small form directly: `zune-jpeg` has no scaled decoding. So the decoder needs the memory of the full picture
+while it works, and the gain is the time after it.
+
+*Above the limit.* There are three cases. In each of them the host gets one `PageEvent::OutOfMemory` for each document, and
+the log gets one `Error` line.
+
+- The file has no room, or the decoder of the image needs more than the limit even for the smallest form: the image failed. It
+  gets an `error` event and the box of a file that the page cannot decode. The files hold at most three quarters of the limit,
+  so what shows has room for its pixels.
+- The pixels of an image that shows have no room now: the image keeps its box and its natural size, `Page::image` gives
+  `None`, and the next paint tries again. `drawImage` draws nothing.
+- A picture in an SVG file has no room: the file failed.
+
+*The files that nothing uses.* A script can load images without an end. When the files need more than three quarters of their
+part, or when an image had no room, the page searches the documents for the images that no element of the tree and no style
+uses (`Page::forget_images`). It forgets them until the images hold one half of the limit. The images that a script gave
+to an element are the last ones, because the element can be outside of the tree. Such an element has no natural size after
+that, and `drawImage` loads the image again.
+
+*Files that are not valid.* A file whose decoder needs at most 1 MiB, and each ICO file, decodes when it arrives: a file that is not
+valid gets an `error` event. A larger file gets its `load` event after its header. If its data is not valid, it has
+its box and shows nothing, and `drawImage` throws an `InvalidStateError`. `decode()` of such an `img` resolves.
+
+*The ids.* An id never names other pixels, also after a navigation. `docs/embedding.md`, section 3.2, has the rules for a
+host.
+
+*Measured* (macOS, `gloria-ref --replay`, 1280 x 800, the largest footprint of the process): people-news 121 MiB before and
+60 MiB after; the other nine pages that were measured did not change by more than 9 MiB, because their images are small. A page
+with 200 JPEG photos of 3000 by 2000 pixels (0.27 MB each) in boxes of 300 by 200, with a scroll to its end: 4678 MiB before and
+154 MiB after. The largest
+value of `Page::image_memory` of the 48 saved pages, with a scroll of each page to its end, is 162 MiB (pypi-login, one picture in its
+decoder); the next is 98 MiB (oschina-login), and 41 pages need less than 20 MiB. With a limit of 32 MiB and two device pixels for each CSS pixel, three of these pages have
+an image that does not show.
+
+The tests are `crates/gloria/tests/image_memory.rs`.
+
 **The source of an `img`.** `srcset::select` gives the URL and the pixel density of the source that an `img` shows:
 
 1. If the parent is a `picture`, the `source` elements before the `img` come first, in order. A `source` is skipped
@@ -2912,7 +2990,8 @@ The tests are `crates/gloria/tests/svg_css.rs` and `tests/svg_css_review.rs`. Th
 its box in device pixels. The store keeps a drawing by its source and its size, so a new size or a new device pixel
 ratio makes a new drawing. For an `svg` element, each paint builds the tree of the element again and compares it
 with the last one; a change drops the drawings of the element. After the paint, the store frees each drawing that
-the display list does not show. The id of a freed image can name a new image later.
+the display list does not show. The pixels of a drawing are in the limit of the images ("The memory of images"), and they
+stay while the display list names the drawing.
 The base image of an SVG file (`Page::image` with the id that the layout uses) is empty; the items of the display
 list name the drawings.
 
@@ -3404,7 +3483,7 @@ half of the limit, again after each 32 MiB more, and when a context or a pattern
 each frame comes to the limit.
 
 **The cost that stays.** The image of the display list is a second copy of the bitmap of a canvas that shows
-(`Page::image`); the limit of 256 MiB does not count it. Each draw of a canvas that shows copies the bitmap one time
+(`Page::image`); the limit of the images counts it ("The memory of images"), and the limit of 256 MiB does not. Each draw of a canvas that shows copies the bitmap one time
 at the next paint.
 
 **The memory of frames.** The limit of 256 MiB is one number for all documents of a page (`budget::Budget`; the
@@ -4950,6 +5029,8 @@ impl Page {
     pub fn stream_memory(&self) -> usize;                         // the states of the compression streams
     pub fn set_layout_limit(&mut self, bytes: usize);             // styles, fragment trees, display lists; the default is 256 MiB
     pub fn layout_memory(&self) -> (usize, usize);                // the bytes now, and the largest value
+    pub fn set_image_limit(&mut self, bytes: usize);              // files, pixels, and drawings of images; the default is 256 MiB
+    pub fn image_memory(&self) -> (usize, usize);                 // the bytes now, and the largest value
     pub fn memory_peaks(&self) -> (usize, usize);                 // the largest values of the two numbers
     pub fn take_log(&mut self) -> Vec<LogEntry>;                  // the console, and the errors of the page
     pub fn eval(&mut self, source: &str) -> Result<String, String>;
@@ -5207,7 +5288,7 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 | The computed styles, the box tree, the fragment tree, the display list, and the documents of the `svg` elements | `Page::set_layout_limit` ("The layout limit" below) |
 | The text that the host shaped, and the glyphs that it keeps | None in the page: the host owns this memory |
 | The bitmaps of the canvases | `Page::set_canvas_limit` |
-| Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
+| The images: the files, the decoded pixels, and the drawings of SVG | `Page::set_image_limit` (section 6, "The memory of images"); 64 * 1024 * 1024 pixels for one image |
 | The bodies of responses, and the cache of the files of modules | None |
 | The HTTP cache | The limit of the `HttpCache` of the host ("The HTTP cache"). It is not a part of a page |
 | The messages that wait, the bodies of requests that the host did not send, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
@@ -5453,7 +5534,7 @@ What the count does not have, and why the resident memory is above the sum of th
   tree gets the new styles.
 - The segments of one part of a text (`inline::TEXT_PART`, 64 KiB) before they become units.
 - The display items of the text controls and of the list of a `select`.
-- The decoded images (no limit for the sum), the drawings of SVG (`svg::inline::MAX_STORE_PIXELS`), and the
+- The images and the drawings of SVG (`Page::set_image_limit`), and the
   bitmaps of the canvases (`Page::set_canvas_limit`).
 - The values that a computed style shares with the style sheet or makes for one element: a list of shadows,
   the tracks of a grid, the layers of a background.
@@ -5960,9 +6041,10 @@ kinds of memory without a limit for the page: 8 workers and 16 ports with 60 MiB
 a worker that made 4 `blob:` URLs of 50 MiB and ended left 401 MiB. The two budgets of the next paragraph are the
 answer, and the two measurements are tests with exact numbers now.
 
-**The memory of messages and of Blob objects.** A page has four budgets for memory that its scripts control
+**The memory of messages and of Blob objects.** A page has five budgets for memory that its scripts control
 (`crates/gloria/src/budget.rs`): the canvases (section 6, "Canvas"), the messages that wait, the Blob objects
-with the `blob:` URLs, and the states of the session history ("The budget of the session history" below). A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
+with the `blob:` URLs, the states of the session history ("The budget of the session history" below), and the images
+(section 6, "The memory of images"). A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
 owns a `Charge`, and the bytes go back when the `Charge` drops. Thus the number of a budget is always the sum of
 the things that exist, and no code path gives bytes back by hand. The foreign documents and their workers
 together hold at most one half of each limit (`frames::foreign_document`, `worker::Rec::foreign`), so a frame of

@@ -4,6 +4,7 @@
 //! `Page::page_info` gives the result for the device of now. The page loads an icon only if the host asks for it.
 //! `docs/browser-design.md`, section 12, "The icons and the theme color", has the rules.
 
+use crate::budget::Charge;
 use crate::css::sheet::{Device, MediaList};
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::Color;
@@ -178,7 +179,7 @@ pub(crate) struct Icons {
     seen: Option<(u64, u64, Device)>,
     info: PageInfo,
     /// `None`: the icon loads.
-    images: Vec<(String, Option<Image>)>,
+    images: Vec<(String, Option<(Image, Charge)>)>,
 }
 
 impl Icons {
@@ -238,12 +239,14 @@ impl Page {
     /// Gives the image of an icon after `PageEvent::IconLoaded`, one time.
     pub fn take_icon(&mut self, url: &str) -> Option<Image> {
         let i = self.icons.images.iter().position(|(u, image)| u == url && image.is_some())?;
-        self.icons.images.remove(i).1
+        self.icons.images.remove(i).1.map(|(image, _)| image)
     }
 
     /// The load of an icon ended. `None`: it failed.
     pub(crate) fn icon_done(&mut self, url: &str, size: u32, bytes: Option<&[u8]>) {
-        let image = bytes.and_then(|b| self.c.decode_icon(b, size)).filter(|i| i.width <= MAX_SIDE && i.height <= MAX_SIDE);
+        let image = bytes.and_then(|b| self.c.decode_icon(b, size));
+        // The image waits for `take_icon`.
+        let image = image.and_then(|i| self.c.pictures.reserve(i.rgba.len(), false).map(|charge| (i, charge)));
         let ok = image.is_some();
         let Some(i) = self.icons.images.iter().position(|(u, _)| u == url) else { return };
         match image {
@@ -272,12 +275,22 @@ impl Page {
 
 impl Core {
     fn decode_icon(&mut self, bytes: &[u8], size: u32) -> Option<Image> {
-        match crate::image::sniff(bytes) {
-            Some(crate::image::Format::Ico) => crate::ico::decode(bytes, Some(size)),
+        let format = crate::image::sniff(bytes);
+        let ico = format == Some(crate::image::Format::Ico);
+        let header = if ico { crate::ico::header(bytes, Some(size)) } else { crate::image::header(bytes) };
+        // The memory of the decoder, or of the drawing.
+        let need = match header {
+            Some(h) if h.width > MAX_SIDE || h.height > MAX_SIDE => return None,
+            Some(h) => h.work(0),
+            None => size as usize * size as usize * 4,
+        };
+        let _working = self.pictures.reserve(need, false)?;
+        match format {
+            Some(_) if ico => crate::ico::decode(bytes, Some(size)).filter(|i| i.width <= MAX_SIDE && i.height <= MAX_SIDE),
             Some(_) => crate::image::decode(bytes),
             None => {
                 let document = crate::svg::Document::parse(bytes)?;
-                let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(self.hosts.text.get_mut()), images: &[], languages: &self.settings.accept_language };
+                let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(self.hosts.text.get_mut()), images: &|_| None, languages: &self.settings.accept_language };
                 let side = size as f32;
                 Some(document.draw(env, side, side, size, size).0)
             }
