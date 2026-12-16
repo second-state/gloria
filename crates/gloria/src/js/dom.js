@@ -879,8 +879,10 @@
     blur() { $.blur(this); },
     click() {
       if ($.attr(this, 'disabled') !== null && ['button', 'input', 'select', 'textarea'].includes(localNameOf(this))) return;
+      if (!$.clicking(this, true)) return;
       // The one event of the bindings that is not trusted.
       P('EventTarget').dispatchEvent.call(this, new PointerEvent('click', { __proto__: null, bubbles: true, cancelable: true, composed: true, view: win }));
+      $.clicking(this, false);
     },
   });
 

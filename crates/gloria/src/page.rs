@@ -952,6 +952,7 @@ frame_core! {
     print_asked: bool = false,
     constructing: Vec<(NodeId, u64)> = Vec::new(),
     submitting: Vec<(NodeId, u64)> = Vec::new(),
+    clicking: Vec<(NodeId, u64)> = Vec::new(),
     task_number: u64 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
@@ -1319,6 +1320,8 @@ pub(crate) struct Core {
     pub(crate) constructing: Vec<(NodeId, u64)>,
     /// The same for the events of a submission before `formdata` (`forms::submit`).
     pub(crate) submitting: Vec<(NodeId, u64)>,
+    /// The elements whose `click()` runs, with the number of the task (HTML Standard, "click in progress flag").
+    pub(crate) clicking: Vec<(NodeId, u64)>,
     /// The number of the tasks of this global scope until now. A task in slices is one task.
     pub(crate) task_number: u64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
@@ -3721,6 +3724,7 @@ impl Page {
             print_asked: false,
             constructing: Vec::new(),
             submitting: Vec::new(),
+            clicking: Vec::new(),
             picker_spent: false,
             fullscreen: Default::default(),
             task_number: 0,
@@ -5235,9 +5239,9 @@ impl Page {
             let actions = (selected || !page.c.actions.is_empty()).then(|| page.c.clock_now());
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
-        // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, and
-        // the rest of a text search wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
+        // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, the
+        // rest of a text search, and a navigation to a `javascript:` URL that such a URL started wait for the next call.
+        let next_timer = if self.later.is_empty() && self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }

@@ -1369,8 +1369,24 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
     );
 }
 
+/// `$.clicking(node, start)`: the start and the end of `click()`. The start is false if the `click()` of the element runs
+/// already. The state ends with its task, because the page can stop a listener.
+fn internal_clicking(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let node = super::node_arg(vm, arg(args, 0))?;
+    let start = vm.to_boolean(arg(args, 1));
+    let Some(c) = core(vm) else { return Ok(Value::FALSE) };
+    let now = (node, c.task_number);
+    let first = !c.clicking.contains(&now);
+    c.clicking.retain(|e| e.1 == now.1 && (start || *e != now));
+    if start && first {
+        c.clicking.push(now);
+    }
+    Ok(Value::bool(first))
+}
+
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "dispatch", 1, internal_dispatch);
+    vm.method(internal, "clicking", 2, internal_clicking);
     vm.method(internal, "setEvent", 4, set_event);
     vm.method(internal, "blankEvent", 1, blank_event);
     vm.method(internal, "listens", 2, internal_listens);

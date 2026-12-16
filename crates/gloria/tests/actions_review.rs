@@ -104,8 +104,8 @@ fn the_document_goes_away_in_its_action() {
 /// A page that acts without an end gives the control back to the host in each `pump`.
 #[test]
 fn an_endless_action_gives_the_control_back() {
-    let mut h = page("<input type=checkbox id=c><label id=l for=c>l</label><p id=p>p</p>");
-    eval(&mut h, "globalThis.n = 0; $('c').onclick = () => { n++; if (!globalThis.halt) $('l').click(); }; $('l').click()");
+    let mut h = page("<a id=l href='javascript:void next()'>l</a><p id=p>p</p>");
+    eval(&mut h, "globalThis.n = 0; globalThis.next = () => { n++; if (!globalThis.halt) $('l').click(); }; $('l').click()");
     let first: u32 = eval(&mut h, "return n").parse().unwrap();
     assert!(first <= 101, "{first}");
     let pump = h.page.pump();
@@ -115,6 +115,14 @@ fn an_endless_action_gives_the_control_back() {
     h.settle();
     h.settle();
     assert!(h.page.pump().next_timer.is_none());
+}
+
+/// A label that a listener clicks again does nothing in its own click, as in Chrome.
+#[test]
+fn a_label_in_its_own_click() {
+    let mut h = page("<input type=checkbox id=c><label id=l for=c>l</label>");
+    eval(&mut h, "globalThis.n = 0; $('c').onclick = () => { n++; $('l').click(); }; $('l').click()");
+    assert_eq!(eval(&mut h, "return n + ' ' + $('c').checked"), "1 true");
 }
 
 /// A script that puts a script into the document again and again.

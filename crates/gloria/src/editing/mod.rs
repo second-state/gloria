@@ -376,7 +376,9 @@ fn collect_text(dom: &Dom, start: Pos, end: Pos, transform: bool, steps: &mut u6
             if transform && style.visibility != Visibility::Visible {
                 return false;
             }
-            let part = transformed_part(text, from..to, if transform { style.text_transform } else { TextTransform::NONE });
+            // Hidden text has one mark for each character of the node, as the layout gives it.
+            let transform = if transform && style.inherited.text.security.mark().is_none() { style.text_transform } else { TextTransform::NONE };
+            let part = transformed_part(text, from..to, transform);
             let keep = style.keeps_spaces();
             // The marks of `-webkit-text-security` are the text that the user sees. White space between blocks has none.
             let mark = mark_of(dom, parent).filter(|_| keep || !text.trim_ascii().is_empty() || (breaks == 0 && !out.is_empty()));

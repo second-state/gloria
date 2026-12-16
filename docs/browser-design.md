@@ -5190,7 +5190,8 @@ impl Page {
   A check box and a radio button change before the `click` listeners run, and a canceled `click` puts the old state back.
   After the `click` they get `input` and `change`. A text control gets `change` before its `blur`. A form gets `reset`
   (cancelable), `invalid` on each control that is not valid, and `submit` (cancelable) before the page makes the request.
-- **Functions of a script call the page.** `click()` dispatches a `click` with its activation behavior. `focus()` and
+- **Functions of a script call the page.** `click()` dispatches a `click` with its activation behavior. The `click()` of an
+  element whose `click()` runs already does nothing. `focus()` and
   `blur()` move the focus of the page. `select()`, `setSelectionRange()`, `selectionStart`, and `selectionEnd` use the
   selection of the text control (in UTF-16 code units). `form.reset()` uses `forms::reset`. `checkValidity()`,
   `reportValidity()`, `validity`, and `setCustomValidity()` use `forms::validate`; `reportValidity()` shows the message of

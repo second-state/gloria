@@ -653,7 +653,7 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 let style = vm.flat_parent_element(c).and_then(|p| vm.style(p));
                 let collapse = style.is_none_or(|s| !s.keeps_spaces());
                 let mark = style.and_then(|s| s.inherited.text.security.mark());
-                let t = &*style.map_or(t.into(), |s| crate::layout::tree::transformed_part(t, 0..t.len(), s.text_transform));
+                let t = &*style.filter(|_| mark.is_none()).map_or(t.into(), |s| crate::layout::tree::transformed_part(t, 0..t.len(), s.text_transform));
                 if let Some(mark) = mark.filter(|_| !collapse || !t.trim_ascii().is_empty() || !(out.is_empty() || out.ends_with('\n'))) {
                     // The text is the text that shows (`-webkit-text-security`).
                     out.extend(std::iter::repeat_n(mark, t.chars().count()));
