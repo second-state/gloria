@@ -8,15 +8,41 @@
   // False in the global scope of a worker: it has no document.
   const dom = win.document !== undefined;
   const P = (name) => win[name].prototype;
-  const expose = (name, value) => Object.defineProperty(win, name, { value, writable: true, configurable: true, enumerable: false });
-  // Copies the properties of `source` to an interface. They are enumerable, as WebIDL says.
-  const mix = (proto, source) => {
-    for (const key of Reflect.ownKeys(source)) {
-      const d = Object.getOwnPropertyDescriptor(source, key);
-      d.enumerable = typeof key === 'string';
-      Object.defineProperty(proto, key, d);
-    }
+  // A name of a class or of a namespace is not enumerable, and a function of the global scope is (Web IDL).
+  const expose = (name, value) => Object.defineProperty(win, name, { value, writable: true, configurable: true, enumerable: /^[a-z]/.test(name) && name !== 'console' && name !== 'webkitURL' });
+  // An interface of a list that the bindings make: `length`, `item`, and a property for each index. The result makes a
+  // list. `read` gives the items again at each use of the list: the list is live.
+  const listClass = (name) => {
+    const key = {};
+    const C = { [name]: class {
+      #read;
+      #items = [];
+      constructor(...args) {
+        if (args[0] !== key) throw new TypeError('Illegal constructor');
+        this.#read = args[1];
+        this.#now();
+      }
+      #now() {
+        const old = this.#items, items = this.#read();
+        for (let i = 0; i < items.length; i++) if (items[i] !== old[i]) Object.defineProperty(this, i, { value: items[i], enumerable: true, configurable: true });
+        for (let i = items.length; i < old.length; i++) delete this[i];
+        this.#items = items;
+        return items;
+      }
+      static now(list) { return list.#now(); }
+      get length() { return this.#now().length; }
+      item(index) { return this.#now()[num(index) >>> 0] ?? null; }
+    } }[name];
+    const now = C.now;
+    delete C.now;
+    Object.defineProperty(C.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    expose(name, C);
+    return { make: (read) => new C(key, read), now };
   };
+  const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  // Moves the members of an object literal to an interface. A member with a name is enumerable, as Web IDL says.
+  const mix = $.mix;
   const isNode = dom ? (v) => v !== null && typeof v === 'object' && $.kind(v) !== 0 : () => false;
   // The state of a node, with the getters of the start. A script can give a node its own `parentNode`,
   // `isConnected`, `ownerDocument`, `nodeName`, or `localName`. A getter of a script can give a false value, and
@@ -159,19 +185,58 @@
     NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24,
     DataCloneError: 25,
   };
+  // A constant of an interface is a property of the constructor and of the prototype.
+  const constant = (C, name, value) => {
+    Object.defineProperty(C, name, { value, enumerable: true });
+    Object.defineProperty(C.prototype, name, { value, enumerable: true });
+  };
+  let messageOf;
   class DOMException extends Error {
-    #name;
+    #name; #message;
+    static { messageOf = (e) => e.#message; }
     constructor(message = '', name = 'Error') {
-      super(str(message));
+      super();
+      // The stack of the engine has the message of the error object, so the object gets it for a moment.
+      this.#message = str(message);
       this.#name = str(name);
     }
+    get message() { return this.#message; }
     get name() { return this.#name; }
     get code() { return codes[this.#name] || 0; }
   }
   Object.defineProperty(DOMException.prototype, Symbol.toStringTag, { value: 'DOMException', configurable: true });
+  // The constants of the older names (Web IDL, 4.3): `NotFoundError` has the code 8 and the constant `NOT_FOUND_ERR`.
+  ['INDEX_SIZE_ERR', 'DOMSTRING_SIZE_ERR', 'HIERARCHY_REQUEST_ERR', 'WRONG_DOCUMENT_ERR', 'INVALID_CHARACTER_ERR', 'NO_DATA_ALLOWED_ERR', 'NO_MODIFICATION_ALLOWED_ERR',
+    'NOT_FOUND_ERR', 'NOT_SUPPORTED_ERR', 'INUSE_ATTRIBUTE_ERR', 'INVALID_STATE_ERR', 'SYNTAX_ERR', 'INVALID_MODIFICATION_ERR', 'NAMESPACE_ERR', 'INVALID_ACCESS_ERR',
+    'VALIDATION_ERR', 'TYPE_MISMATCH_ERR', 'SECURITY_ERR', 'NETWORK_ERR', 'ABORT_ERR', 'URL_MISMATCH_ERR', 'QUOTA_EXCEEDED_ERR', 'TIMEOUT_ERR', 'INVALID_NODE_TYPE_ERR',
+    'DATA_CLONE_ERR'].forEach((name, i) => constant(DOMException, name, i + 1));
   expose('DOMException', DOMException);
-  hooks.domException = (message, name) => new DOMException(message, name);
-  const fail = (name, message) => { throw new DOMException(message, name); };
+  // Web IDL, 4.3.2: the numbers are null if the thing that failed does not say them.
+  let quotaParts;
+  class QuotaExceededError extends DOMException {
+    #quota = null; #requested = null;
+    static { quotaParts = (v) => (#quota in v ? [messageOf(v), v.#quota, v.#requested] : null); }
+    constructor(message = '', options = undefined) {
+      super(message, 'QuotaExceededError');
+      const read = (name) => {
+        let v = member(options, name);
+        if (v === undefined) return null;
+        v = num(v);
+        if (!Number.isFinite(v)) throw new TypeError(`The member ${name} is not a finite number`);
+        if (v < 0) throw new RangeError(`The member ${name} is negative`);
+        return v;
+      };
+      this.#quota = read('quota');
+      this.#requested = read('requested');
+      if (this.#quota !== null && this.#requested !== null && this.#requested < this.#quota) throw new RangeError('The requested amount is less than the quota');
+    }
+    get quota() { return this.#quota; }
+    get requested() { return this.#requested; }
+  }
+  Object.defineProperty(QuotaExceededError.prototype, Symbol.toStringTag, { value: 'QuotaExceededError', configurable: true });
+  expose('QuotaExceededError', QuotaExceededError);
+  const makeException = hooks.domException = (message, name) => (name === 'QuotaExceededError' ? new QuotaExceededError(message) : new DOMException(message, name));
+  const fail = (name, message) => { throw makeException(message, name); };
 
   // ---- Errors ----
 
@@ -231,27 +296,30 @@
     }
     return d;
   };
-  const props = (C, defaults, get) => {
-    for (const k of Object.keys(defaults)) {
-      Object.defineProperty(C.prototype, k, { get() { return get(this)[k]; }, enumerable: true, configurable: true });
-    }
-  };
+  // A function of an interface needs its arguments (Web IDL, "arguments list").
+  const needs = (args, count) => { if (args.length < count) throw new TypeError(`The function needs ${count} argument${count === 1 ? '' : 's'}`); };
+  // True for the dictionary of an event that Rust makes.
+  const fromRust = (init) => init !== null && init === rustInit;
+  const props = (C, defaults, get) => $.fields(C.prototype, Object.keys(defaults), get);
   const Event = win.Event;
   for (const [name, value] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]]) {
-    Object.defineProperty(Event, name, { value, enumerable: true });
-    Object.defineProperty(Event.prototype, name, { value, enumerable: true });
+    constant(Event, name, value);
   }
   const customF = { detail: null };
   class CustomEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, customF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, customF); }
     get detail() { return this.#d.detail; }
-    initCustomEvent(type, bubbles, cancelable, detail) { this.initEvent(type, bubbles, cancelable); this.#d.detail = detail; }
+    initCustomEvent(type, bubbles = false, cancelable = false, detail = null) {
+      this.#d;
+      needs(arguments, 1);
+      if ($.setEvent(this, str(type), bubbles, cancelable)) this.#d = { detail };
+    }
   }
   const errorF = { message: '', filename: '', lineno: 0, colno: 0, error: undefined };
   class ErrorEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, errorF); }
+    constructor(type, init = undefined) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, errorF); }
     static { props(this, errorF, (o) => o.#d); }
   }
   // The interfaces of the events that Rust makes. `dom.js` adds the interfaces of the events of a document.
@@ -288,7 +356,7 @@
     get aborted() { return this.#aborted; }
     get reason() { return this.#reason; }
     throwIfAborted() { if (this.#aborted) throw this.#reason; }
-    static abort(reason) { const s = new AbortSignal(secret); abortSignal(s, reason); return s; }
+    static abort(reason = undefined) { const s = new AbortSignal(secret); abortSignal(s, reason); return s; }
     static timeout(ms) {
       // `unsigned long long` with [EnforceRange] (DOM Standard): an integer from 0 to 2^53 - 1.
       ms = num(ms);
@@ -330,8 +398,10 @@
     // A TaskController gives its TaskSignal (`platform.js`).
     constructor(...args) { this.#signal = args[0] === secret ? args[1] : new AbortSignal(secret); }
     get signal() { return this.#signal; }
-    abort(reason) { abortSignal(this.#signal, reason); }
+    abort(reason = undefined) { abortSignal(this.#signal, reason); }
   }
+  tag(AbortSignal, 'AbortSignal');
+  tag(AbortController, 'AbortController');
   expose('AbortSignal', AbortSignal);
   expose('AbortController', AbortController);
   hooks.signalAborted = (signal) => isAborted(signal);
@@ -339,13 +409,9 @@
 
   // ---- Event handlers (`onclick`) ----
 
-  const handlerAccessor = (target, kind, forward) => Object.defineProperty(target, 'on' + kind, {
-    get() { return $.handler(forward || this, kind); },
-    set(f) { $.setHandler(forward || this, kind, f); },
-    enumerable: true,
-    configurable: true,
-  });
-  handlerAccessor(AbortSignal.prototype, 'abort');
+  // `handlers(target, types, forward)`: the event handler IDL attributes of an interface or of the global object.
+  const handlers = (target, types, forward) => $.handlers(target, types.map((type) => 'on' + type), forward);
+  handlers(AbortSignal.prototype, ['abort']);
 
   // ---- Timers and animation frames ----
 
@@ -368,7 +434,7 @@
     id = num(id);
     if (timers.delete(id)) $.clearTimer(id);
   };
-  const clearScriptTimer = (id) => {
+  const clearScriptTimer = (id = undefined) => {
     id = num(id);
     if (timers.get(id)?.script) clearTimer(id);
   };
@@ -390,8 +456,8 @@
     if (!t.repeat) timers.delete(id);
     return [t.handler, ...t.args];
   };
-  expose('setTimeout', (handler, delay, ...args) => setTimer(false, handler, delay, args, true));
-  expose('setInterval', (handler, delay, ...args) => setTimer(true, handler, delay, args, true));
+  expose('setTimeout', (handler, delay = undefined, ...args) => setTimer(false, handler, delay, args, true));
+  expose('setInterval', (handler, delay = undefined, ...args) => setTimer(true, handler, delay, args, true));
   expose('clearTimeout', clearScriptTimer);
   expose('clearInterval', clearScriptTimer);
   expose('queueMicrotask', (callback) => {
@@ -459,13 +525,14 @@
     error(...args) { $.log('error', line(args)); },
     debug(...args) { $.log('debug', line(args)); },
     trace(...args) { $.log('log', 'Trace' + (args.length > 0 ? ': ' + line(args) : '') + $.stackNow()); },
-    dir(v) { $.log('log', format(v, 1, [])); },
-    table(v) { $.log('log', format(v, 1, [])); },
+    dir(v = undefined) { $.log('log', format(v, 1, [])); },
+    dirxml(...args) { $.log('log', line(args)); },
+    table(v = undefined) { $.log('log', format(v, 1, [])); },
     group(...args) { if (args.length > 0) $.log('log', line(args)); },
     groupCollapsed(...args) { if (args.length > 0) $.log('log', line(args)); },
     groupEnd() {},
     clear() {},
-    assert(condition, ...args) { if (!condition) $.log('error', 'Assertion failed' + (args.length > 0 ? ': ' + line(args) : '')); },
+    assert(condition = undefined, ...args) { if (!condition) $.log('error', 'Assertion failed' + (args.length > 0 ? ': ' + line(args) : '')); },
     count(label = 'default') { label = str(label); const n = (counts.get(label) || 0) + 1; counts.set(label, n); $.log('log', `${label}: ${n}`); },
     countReset(label = 'default') { counts.delete(str(label)); },
     time(label = 'default') { clocks.set(str(label), $.now()); },
@@ -524,6 +591,22 @@
   const noClone = (what) => fail('DataCloneError', `${what} cannot be cloned`);
   // `ready`, if it is there, gets the transfer list, the root, and the records before the transfer. It throws if
   // the message cannot go, and then each object stays with its owner.
+  // The small serializable interfaces: the class, a function that gives the values of an object or `null` for another
+  // object, and a function that makes an object from the values. A subclass comes before its parent.
+  const clones = [];
+  const cloned = (C, parts, make) => { clones.push({ C, name: C.name, parts, make }); };
+  // The record of an object of these interfaces, or null.
+  const cloneParts = (v) => {
+    const proto = Reflect.getPrototypeOf(v);
+    if (proto === Object.prototype || proto === Array.prototype || proto === null) return null;
+    for (const { C, name, parts } of clones) {
+      const list = v instanceof C ? parts(v) : null;
+      if (list !== null) return [name, list];
+    }
+    return null;
+  };
+  cloned(QuotaExceededError, quotaParts,
+    (message, quota, requested) => new QuotaExceededError(message, { __proto__: null, quota: quota ?? undefined, requested: requested ?? undefined }));
   const serialize = (value, text, transfer, ready) => {
     const list = transfer === undefined || transfer === null ? [] : [...transfer];
     const moving = new Set();
@@ -590,6 +673,11 @@
       const files = blobs.files(v);
       if (files !== null) {
         r.push('FileList', files.map(enc));
+        return [id];
+      }
+      const parts = cloneParts(v);
+      if (parts !== null) {
+        r.push('Interface', parts[0], parts[1].map(enc));
         return [id];
       }
       const tag = Object.prototype.toString.call(v).slice(8, -1);
@@ -691,6 +779,11 @@
           if (r[4] !== null) Object.defineProperty(out, 'cause', { value: dec(r[4][0]), writable: true, enumerable: false, configurable: true });
           return out;
         case 'DOMException': return (made[id] = new DOMException(r[1], r[2]));
+        case 'Interface':
+          for (const { name, make } of clones) {
+            if (name === r[1] && Array.isArray(r[2])) return (made[id] = make(...r[2].map(dec)));
+          }
+          break;
         case 'Blob': case 'File': {
           const file = r[0] === 'File';
           if (typeof r[3] !== 'string' || (file && (typeof r[4] !== 'string' || typeof r[5] !== 'number'))) break;
@@ -735,7 +828,7 @@
     };
     return dec(root);
   };
-  expose('structuredClone', (value, options) => {
+  expose('structuredClone', (value, options = undefined) => {
     const transfer = member(options, 'transfer');
     return deserialize(serialize(value, false, transfer === undefined ? undefined : seq(transfer, objectItem)));
   });
@@ -743,42 +836,89 @@
   // The time origin of the global scope does not change. The page reads it at the first use after the bindings
   // (`$.timeOrigin` gives null while the page installs them).
   let timeOrigin = null;
-  // The properties are on the object, not on the interface, as the properties of `navigator`.
   class Performance extends win.EventTarget {
+    #own = true;
     constructor() {
       if (arguments[0] !== secret) throw new TypeError('Illegal constructor');
       super();
     }
+    now() { this.#own; return $.now(); }
+    get timeOrigin() { this.#own; return originOfTime(); }
+    toJSON() { this.#own; return { timeOrigin: originOfTime(), ...S.performanceParts() }; }
   }
+  const originOfTime = () => {
+    if (timeOrigin === null) timeOrigin = $.timeOrigin();
+    return timeOrigin === null ? Date.now() : timeOrigin;
+  };
   Object.defineProperty(Performance.prototype, Symbol.toStringTag, { value: 'Performance', configurable: true });
-  handlerAccessor(Performance.prototype, 'resourcetimingbufferfull');
+  handlers(Performance.prototype, ['resourcetimingbufferfull']);
   expose('Performance', Performance);
-  expose('performance', Object.defineProperties(new Performance(secret), Object.getOwnPropertyDescriptors({
-    now: () => $.now(),
-    get timeOrigin() {
-      if (timeOrigin === null) timeOrigin = $.timeOrigin();
-      return timeOrigin === null ? Date.now() : timeOrigin;
-    },
-    mark() {},
-    measure() {},
-    getEntriesByName: () => [],
-    getEntriesByType: () => [],
-  })));
-  // The properties are on the object, not on the interface. A page finds the interface with `instanceof`.
+  const performance = new Performance(secret);
+  // `navigator` (HTML, 8.10). `net.js` gives the values that come from the settings of the page.
   const navigatorName = dom ? 'Navigator' : 'WorkerNavigator';
-  const Navigator = { [navigatorName]: class { constructor() { throw new TypeError('Illegal constructor'); } } }[navigatorName];
+  const Navigator = { [navigatorName]: class { constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); } } }[navigatorName];
+  Object.defineProperty(Navigator.prototype, Symbol.toStringTag, { value: navigatorName, configurable: true });
   expose(navigatorName, Navigator);
-  const navigator = Object.assign(Object.create(Navigator.prototype), {
-    userAgent: 'Mozilla/5.0 (Gloria)', appCodeName: 'Mozilla', appName: 'Netscape', appVersion: '5.0 (Gloria)', product: 'Gecko', platform: '',
-    language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, hardwareConcurrency: 1,
-  });
-  if (dom) Object.assign(navigator, { vendor: '', cookieEnabled: false });
-  if (dom) Object.defineProperty(navigator, 'maxTouchPoints', { get() { return $.touchPoints(); }, enumerable: true, configurable: true });
-  expose('navigator', navigator);
+  const navigator = new Navigator(secret);
+  // The members of `navigator`: a getter reads no state of the object, so the check of `this` is here.
+  const onNavigator = (members) => mix(Navigator.prototype, members);
+  const theNavigator = (v) => { if (v !== navigator) throw new TypeError('Illegal invocation'); };
+  $.replaceable({ get performance() { return performance; } });
+  mix(win, { get navigator() { return navigator; } });
 
   // The values that the other parts of the bindings use.
-  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, soon, abortSignal, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
+  const S = hooks.shared = { needs, fromRust, tag, listClass, onNavigator, theNavigator, navigator, performance, constant, dom, P, serialize, deserialize, ports, blobs, keys, crossWindows, cloned, describe, secret, expose, mix, fail, DOMException, report, setTimer, soon, abortSignal, clearTimer, clearScriptTimer, dispatch, addListener, removeListener,
+    handlers, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem, trimAscii, trimHttp };
+
+  // ---- Rectangles (Geometry Interfaces, section 4) ----
+
+  let setRect, rectParts;
+  const makeRect = (C, r) => {
+    const height = num(member(r, 'height') ?? 0), width = num(member(r, 'width') ?? 0), x = num(member(r, 'x') ?? 0), y = num(member(r, 'y') ?? 0);
+    return new C(x, y, width, height);
+  };
+  class DOMRectReadOnly {
+    #r;
+    constructor(x = 0, y = 0, width = 0, height = 0) { this.#r = [num(x), num(y), num(width), num(height)]; }
+    get x() { return this.#r[0]; }
+    get y() { return this.#r[1]; }
+    get width() { return this.#r[2]; }
+    get height() { return this.#r[3]; }
+    get top() { return Math.min(this.#r[1], this.#r[1] + this.#r[3]); }
+    get bottom() { return Math.max(this.#r[1], this.#r[1] + this.#r[3]); }
+    get left() { return Math.min(this.#r[0], this.#r[0] + this.#r[2]); }
+    get right() { return Math.max(this.#r[0], this.#r[0] + this.#r[2]); }
+    // Web IDL, the default `toJSON`: the getters of the interface, also if the object has own properties.
+    toJSON() { const out = {}; for (const k of ['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left']) out[k] = Reflect.get(DOMRectReadOnly.prototype, k, this); return out; }
+    static fromRect(r = undefined) {
+      // The members of `DOMRectInit`, in the order of Web IDL.
+      return makeRect(DOMRectReadOnly, r);
+    }
+    static { setRect = (o, i, v) => { o.#r[i] = num(v); }; rectParts = (o) => (#r in o ? o.#r : null); }
+  }
+  class DOMRect extends DOMRectReadOnly {
+    get x() { return super.x; }
+    set x(v) { setRect(this, 0, v); }
+    get y() { return super.y; }
+    set y(v) { setRect(this, 1, v); }
+    get width() { return super.width; }
+    set width(v) { setRect(this, 2, v); }
+    get height() { return super.height; }
+    set height(v) { setRect(this, 3, v); }
+    static fromRect(r = undefined) { return makeRect(DOMRect, r); }
+  }
+  tag(DOMRectReadOnly, 'DOMRectReadOnly');
+  tag(DOMRect, 'DOMRect');
+  expose('DOMRectReadOnly', DOMRectReadOnly);
+  expose('DOMRect', DOMRect);
+  cloned(DOMRect, rectParts, (...r) => new DOMRect(...r));
+  cloned(DOMRectReadOnly, rectParts, (...r) => new DOMRectReadOnly(...r));
+  // The rectangles of a list of `$.rects` or of `$.textRects`: four numbers for each one.
+  S.rectList = (list) => {
+    const out = [];
+    for (let i = 0; i < list.length; i += 4) out.push(new DOMRect(list[i], list[i + 1], list[i + 2], list[i + 3]));
+    return out;
+  };
   return hooks;
 })

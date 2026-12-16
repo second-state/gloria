@@ -603,14 +603,17 @@ fn r42_define_property_on_a_cross_origin_window_denied() {
 
 // ============ window.name as a cross-origin data channel ============
 
+// HTML, 7.4.6.1: the name of a frame stays when the frame gets a document of another origin, and Chrome does the same.
+// The name has only what `b` itself wrote into it. The name of the page goes away (`tests/dom_state.rs`).
 #[test]
-fn r43_window_name_does_not_leak_bytes_from_b_to_a_after_navigation() {
+fn r43_the_name_of_a_frame_stays_and_the_page_does_not_see_it() {
     let mut h = page(&format!("<iframe id=f src='{B}/frame'></iframe>"), &[(&format!("{B}/frame"), other("<script>try { window.name = 'secret-of-b'; } catch(e){}</script>")), (&format!("{A}/same"), ScriptedResponse::html(&doc("<script>window.grabbed = (typeof name==='string') ? name : '';</script>")))]);
     settle(&mut h);
     let _ = eval(&mut h, "document.getElementById('f').src='http://a.test/same'; return 1");
     settle(&mut h);
     let grabbed = eval_frame(&mut h, 0, "return (typeof window.grabbed==='string') ? window.grabbed : ''");
-    assert!(!grabbed.contains("secret-of-b"), "window.name carried b's bytes into the a.test document: {grabbed}");
+    assert_eq!(grabbed, "\"secret-of-b\"");
+    assert_eq!(eval(&mut h, "return [name, document.getElementById('f').name]"), r#"["",""]"#);
 }
 
 // ============ Reentrancy ============
@@ -863,7 +866,7 @@ fn s11_reads_across_origins() {
         ("parent.document", "throws SecurityError"), ("frameElement", "null"), ("parent.constructor", "throws SecurityError"), ("Object.getPrototypeOf(parent)", "null"),
         ("parent.then", "undefined:undefined"), ("parent.toString", "throws SecurityError"), ("parent.kid === window", "throws SecurityError"), ("parent.f", "throws SecurityError"),
         ("parent.history", "throws SecurityError"), ("parent.localStorage", "throws SecurityError"), ("parent.eval", "throws SecurityError"), ("parent.scrollY", "throws SecurityError"),
-        ("parent.innerWidth", "throws SecurityError"), ("top.opener", "null"), ("document.domain", "string:b.test"), ("(document.domain = 'test', document.domain)", "string:b.test"),
+        ("parent.innerWidth", "throws SecurityError"), ("top.opener", "null"), ("document.domain", "string:b.test"), ("(document.domain = 'test', document.domain)", "throws SecurityError"), ("(document.domain = 'b.test', document.domain)", "string:b.test"),
         ("Object.getOwnPropertyDescriptor(parent, 'postMessage').value.constructor === Function", "boolean:true"), ("history.length", "number:1"),
         ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://b.test/frame"), ("document.cookie", "string:"), ("parent.parent === parent && parent === top", "boolean:true"),
         ("parent.frames === parent", "boolean:true"), ("parent.location.ancestorOrigins", "throws SecurityError"), ("parent.name", "throws SecurityError"), ("parent.origin", "throws SecurityError"),
@@ -1391,11 +1394,11 @@ fn s28_nested_foreign_frames_have_one_part_together() {
     assert_page_has_its_heap(&mut h, "a sandboxed frame and a foreign frame");
     // A frame with the origin of the page is not foreign: its values count for the page.
     let mut h = heap_pair("<iframe id=own src='/inner'></iframe>", "");
-    assert_eq!(h.page.eval_in_frame(0, "var mine = new Uint8Array(28 << 20); origin").as_deref(), Ok("http://a.test"));
+    assert_eq!(h.page.eval_in_frame(0, "var mine = new Uint8Array(31 << 20); origin").as_deref(), Ok("http://a.test"));
     let heap = h.page.heap_memory();
     assert!(heap.foreign_bytes < 12 * MIB && heap.bytes > 28 * MIB, "{heap:?}");
     // The frame of b.test has what the page left: 64 MiB minus the heap of the page.
-    assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(29 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
+    assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(31 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
     assert_eq!(h.page.eval_in_frame(1, "var some = new Uint8Array(4 << 20); origin").as_deref(), Ok("http://b.test"));
 }
 

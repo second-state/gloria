@@ -107,13 +107,10 @@ impl Vm {
             _ => {}
         }
         // Trusted code reads the kept copy of a guarded object (docs/js-engine-design.md, section 2c).
-        let obj = self.heap.obj(self.heap.view(o));
-        let Some((slot, flags)) = self.heap.shape_lookup(obj.shape, key) else { return self.unshaped_own_prop(o, key) };
-        Some(if flags & ACCESSOR != 0 {
-            Prop::Accessor { get: obj.slots[slot as usize], set: obj.slots[slot as usize + 1], flags }
-        } else {
-            Prop::Data { value: obj.slots[slot as usize], flags }
-        })
+        let holder = self.heap.view(o);
+        let Some((slot, flags)) = self.heap.lookup(holder, key) else { return self.unshaped_own_prop(o, key) };
+        let (value, set) = self.own_slots(o, holder, key, slot, flags);
+        Some(if flags & ACCESSOR != 0 { Prop::Accessor { get: value, set, flags } } else { Prop::Data { value, flags } })
     }
 
     /// The part of [[GetOwnProperty]] of a module namespace object that can throw:

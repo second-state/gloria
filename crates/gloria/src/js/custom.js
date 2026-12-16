@@ -277,7 +277,7 @@
     constructor(key) {
       if (key !== secret) throw new TypeError('Illegal constructor');
     }
-    define(name, ctor, options) {
+    define(name, ctor, options = undefined) {
       name = str(name);
       if (typeof ctor !== 'function' || !Reflect.ownKeys(ctor).includes('prototype')) throw new TypeError('The second argument is not a constructor');
       let extended = member(options, 'extends');
@@ -374,7 +374,7 @@
   Object.defineProperty(CustomElementRegistry.prototype, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
   expose('CustomElementRegistry', CustomElementRegistry);
   const registry = new CustomElementRegistry(secret);
-  Object.defineProperty(win, 'customElements', { get: () => registry, enumerable: true, configurable: true });
+  S.mix(win, { get customElements() { return registry; } });
 
   // The `is` member of `(DOMString or ElementCreationOptions)`. The conversion runs for the getters of the script.
   const isOption = (options) => {
@@ -405,7 +405,7 @@
     },
     // The copy is in this document, so its elements are upgraded before the call returns. Thus each element of
     // the copy has its class when the first `connectedCallback` runs (a template that a library copies).
-    importNode(n, options) {
+    importNode(n, options = undefined) {
       if (!isNode(n)) throw new TypeError('The argument is not a Node');
       // `(boolean or ImportNodeOptions)`: a dictionary copies the descendants unless `selfOnly` is true.
       let deep = Boolean(options);
@@ -438,7 +438,7 @@
   // The validity of a form-associated custom element, with the shape of the validity of the other controls (`dom.js`).
   const validityOf = (bits) => {
     const on = (name) => (bits & (1 << FLAGS.indexOf(name))) !== 0;
-    return Object.freeze({ valueMissing: on('valueMissing'), typeMismatch: on('typeMismatch'), patternMismatch: on('patternMismatch'), tooLong: on('tooLong'),
+    return ({ valueMissing: on('valueMissing'), typeMismatch: on('typeMismatch'), patternMismatch: on('patternMismatch'), tooLong: on('tooLong'),
       tooShort: on('tooShort'), rangeUnderflow: on('rangeUnderflow'), rangeOverflow: on('rangeOverflow'), stepMismatch: on('stepMismatch'), badInput: on('badInput'),
       customError: on('customError'), valid: bits === 0 });
   };
@@ -489,7 +489,6 @@
       });
     }
   };
-  S.reflect('Element', Object.fromEntries(ARIA.map((name) => [name, ['maybe', ariaAttribute(name)]])));
   // The lists that the getters of the elements gave.
   const ariaLists = new WeakMap();
   ariaElements(P('Element'), (el, name, attr, one) => {
@@ -526,7 +525,7 @@
       this.#target = target;
     }
     get shadowRoot() { return $.shadowRoot(targetOf(this)); }
-    setFormValue(value, restore) {
+    setFormValue(value, restore = undefined) {
       targetOf(this);
       const v = formValue(value);
       // The state for a restore is converted only: the page does not restore a state.
@@ -535,7 +534,7 @@
       $.internals('setValue', el, v[0], v[1]);
     }
     get form() { return $.control(faceOf(this), 'form'); }
-    setValidity(flags, message, anchor) {
+    setValidity(flags, message = undefined, anchor) {
       targetOf(this);
       let bits = 0;
       for (const name of FLAG_MEMBERS) {
@@ -550,7 +549,7 @@
       }
     }
     get willValidate() { return !$.internals('barred', faceOf(this)); }
-    get validity() { return validityOf($.internals('validity', faceOf(this))[0]); }
+    get validity() { return S.validityState(faceOf(this), (el) => validityOf($.internals('validity', el)[0])); }
     get validationMessage() { return $.internals('validity', faceOf(this))[1]; }
     checkValidity() { return checkFaceValidity(faceOf(this), false); }
     reportValidity() { return checkFaceValidity(faceOf(this), true); }
@@ -624,7 +623,7 @@
       set.clear();
       $.internals('states', this.#el, 'clear');
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       const set = CustomStateSet.#of(this);
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (const v of set) Reflect.apply(callback, thisArg, [v, v, this]);

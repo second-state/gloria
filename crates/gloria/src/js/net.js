@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit, trimHttp } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlers, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit, trimHttp } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -57,7 +57,7 @@
     #changed() { if (this.#owner) this.#owner(this.toString()); }
     get size() { return this.#list.length; }
     append(name, value) { this.#list.push([usv(name), usv(value)]); this.#changed(); }
-    delete(name, value) {
+    delete(name, value = undefined) {
       name = usv(name);
       const v = value === undefined ? undefined : usv(value);
       this.#list = this.#list.filter((p) => !(p[0] === name && (v === undefined || p[1] === v)));
@@ -65,7 +65,7 @@
     }
     get(name) { name = usv(name); const p = this.#list.find((p) => p[0] === name); return p ? p[1] : null; }
     getAll(name) { name = usv(name); return this.#list.filter((p) => p[0] === name).map((p) => p[1]); }
-    has(name, value) {
+    has(name, value = undefined) {
       name = usv(name);
       const v = value === undefined ? undefined : usv(value);
       return this.#list.some((p) => p[0] === name && (v === undefined || p[1] === v));
@@ -85,7 +85,7 @@
       this.#list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
       this.#changed();
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (let i = 0; i < this.#list.length; i++) Reflect.apply(callback, thisArg, [this.#list[i][1], this.#list[i][0], this]);
     }
@@ -114,14 +114,14 @@
   class URL {
     #p;
     #params = null;
-    constructor(url, base) {
+    constructor(url, base = undefined) {
       url = usv(url);
       const p = $.urlParse(url, base === undefined ? undefined : usv(base));
       if (p === null) throw new TypeError(`'${url}' is not a valid URL`);
       this.#p = p;
     }
-    static canParse(url, base) { return $.urlParse(usv(url), base === undefined ? undefined : usv(base)) !== null; }
-    static parse(url, base) {
+    static canParse(url, base = undefined) { return $.urlParse(usv(url), base === undefined ? undefined : usv(base)) !== null; }
+    static parse(url, base = undefined) {
       url = usv(url);
       base = base === undefined ? undefined : usv(base);
       return URL.canParse(url, base) ? new URL(url, base) : null;
@@ -200,7 +200,7 @@
     #bytes;
     #type;
     #hold;
-    constructor(parts, options) {
+    constructor(parts = undefined, options) {
       let chunks, type, shared;
       if (parts === made) [chunks, type, shared] = options;
       else {
@@ -221,7 +221,7 @@
     }
     get size() { return this.#bytes.length; }
     get type() { return this.#type; }
-    slice(start, end, contentType) {
+    slice(start = undefined, end, contentType) {
       start = start === undefined ? 0 : num(start);
       end = end === undefined ? this.#bytes.length : num(end);
       const type = contentType === undefined ? '' : str(contentType);
@@ -245,7 +245,7 @@
   class File extends Blob {
     #name;
     #lastModified;
-    constructor(bits, name, options) {
+    constructor(bits, name, options = undefined) {
       let chunks, fileName, type, time, shared;
       if (bits === made) [chunks, fileName, type, time, shared] = name;
       else {
@@ -263,6 +263,7 @@
     }
     get name() { return this.#name; }
     get lastModified() { return this.#lastModified; }
+    get lastModifiedDate() { return new Date(this.#lastModified); }
     get webkitRelativePath() { return ''; }
     static {
       isFile = (v) => v !== null && typeof v === 'object' && #name in v;
@@ -322,7 +323,7 @@
 
   class ProgressEvent extends Event {
     #f;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       super(eventType(arguments.length, type), eventInit(init));
       const lengthComputable = member(init, 'lengthComputable'), loaded = member(init, 'loaded'), total = member(init, 'total');
       this.#f = { lengthComputable: Boolean(lengthComputable), loaded: loaded === undefined ? 0 : num(loaded) || 0, total: total === undefined ? 0 : num(total) || 0 };
@@ -380,7 +381,7 @@
       }, 0, []);
     }
     readAsArrayBuffer(blob) { this.#read(blob, (bytes) => bytes.slice().buffer); }
-    readAsText(blob, encoding) {
+    readAsText(blob, encoding = undefined) {
       if (!isBlob(blob)) throw new TypeError('The argument is not a Blob');
       const label = encoding === undefined ? undefined : str(encoding);
       this.#read(blob, (bytes) => {
@@ -408,7 +409,7 @@
     }
   }
   constants(FileReader, [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]]);
-  for (const kind of ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend']) handlerAccessor(FileReader.prototype, kind);
+  handlers(FileReader.prototype, ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend']);
   tag(FileReader, 'FileReader');
   expose('FileReader', FileReader);
 
@@ -443,7 +444,7 @@
     #ignoreBOM;
     // The decoder of Rust. It keeps the bytes of a character that is not complete.
     #state;
-    constructor(label, options) {
+    constructor(label = undefined, options) {
       label = label === undefined ? 'utf-8' : str(label);
       const fatal = Boolean(member(options, 'fatal'));
       const ignoreBOM = Boolean(member(options, 'ignoreBOM'));
@@ -457,7 +458,7 @@
     get encoding() { return this.#name; }
     get fatal() { return this.#fatal; }
     get ignoreBOM() { return this.#ignoreBOM; }
-    decode(input, options) {
+    decode(input = undefined, options) {
       // Web IDL converts the two arguments before the steps copy the bytes.
       if (input !== undefined && !isBuffer(input) && !ArrayBuffer.isView(input)) throw new TypeError('The input is not a buffer or a view');
       const stream = Boolean(member(options, 'stream'));
@@ -482,7 +483,7 @@
   };
   class FormData {
     #list = [];
-    constructor(form, submitter) {
+    constructor(form = undefined, submitter) {
       if (form === undefined) return;
       if (!isNode(form) || !$.isHtml(form, 'form')) throw new TypeError('The argument is not a form');
       if (submitter === undefined) submitter = null;
@@ -492,12 +493,12 @@
       // A copy: the object of the event stays with its listeners.
       this.#list = formList(data).map((e) => [e[0], e[1]]);
     }
-    append(name, value, fileName) { this.#list.push([usv(name), entryValue(value, fileName)]); }
+    append(name, value, fileName = undefined) { this.#list.push([usv(name), entryValue(value, fileName)]); }
     delete(name) { name = usv(name); this.#list = this.#list.filter((e) => e[0] !== name); }
     get(name) { name = usv(name); const e = this.#list.find((e) => e[0] === name); return e ? e[1] : null; }
     getAll(name) { name = usv(name); return this.#list.filter((e) => e[0] === name).map((e) => e[1]); }
     has(name) { name = usv(name); return this.#list.some((e) => e[0] === name); }
-    set(name, value, fileName) {
+    set(name, value, fileName = undefined) {
       name = usv(name);
       const entry = [name, entryValue(value, fileName)];
       const at = this.#list.findIndex((e) => e[0] === name);
@@ -507,7 +508,7 @@
         this.#list = this.#list.filter((e, i) => i <= at || e[0] !== name);
       }
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (let i = 0; i < this.#list.length; i++) Reflect.apply(callback, thisArg, [this.#list[i][1], this.#list[i][0], this]);
     }
@@ -606,7 +607,7 @@
     #list = [];
     // `none`, `request`, `request-no-cors`, `response`, or `immutable`.
     #guard = 'none';
-    constructor(init) {
+    constructor(init = undefined) {
       if (init !== undefined) this.#fill(headersInit(init));
     }
     // `pairs` is a list of the bindings (`headersInit`).
@@ -669,7 +670,7 @@
       }
       return out;
     }
-    forEach(callback, thisArg) {
+    forEach(callback, thisArg = undefined) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       for (const [name, value] of this.#sorted()) Reflect.apply(callback, thisArg, [value, name, this]);
     }
@@ -819,7 +820,7 @@
   let requestState;
   class Request {
     #s;
-    constructor(input, init) {
+    constructor(input, init = undefined) {
       if (!Request.#is(input)) input = usv(input);
       init = requestInit(init);
       let s;
@@ -966,7 +967,7 @@
       if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`The status ${status} is not a redirect status`);
       return makeResponse({ status, headers: [['Location', u[HREF]]] });
     }
-    static json(data, init) {
+    static json(data, init = undefined) {
       const text = JSON.stringify(data);
       if (text === undefined) throw new TypeError('The value has no JSON text');
       const r = new Response();
@@ -1368,7 +1369,7 @@
   // The functions that the bindings of the workers and of the sockets use (`worker.js`, `scope.js`, `sockets.js`).
   S.net = { fetching, resolveUrl, baseHref, documentParts, utf8, utf8Text, findHeader, exact, copyBytes, isBlob, blobBytes, constants, HREF, PROTOCOL, ORIGIN };
 
-  expose('fetch', (input, init) => new Promise((resolve, reject) => {
+  expose('fetch', (input, init = undefined) => new Promise((resolve, reject) => {
     const s = requestState(new Request(input, init));
     const signal = s.signal;
     if (isAborted(signal)) return reject(reasonOf(signal));
@@ -1430,8 +1431,10 @@
 
   // ---- XMLHttpRequest ----
 
-  class XMLHttpRequestEventTarget extends EventTarget {}
-  for (const kind of ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend']) handlerAccessor(XMLHttpRequestEventTarget.prototype, kind);
+  class XMLHttpRequestEventTarget extends EventTarget {
+    constructor() { if (new.target === XMLHttpRequestEventTarget) throw new TypeError('Illegal constructor'); super(); }
+  }
+  handlers(XMLHttpRequestEventTarget.prototype, ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend']);
   tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
   class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {
     constructor(key) {
@@ -1721,7 +1724,7 @@
     }
   }
   constants(XMLHttpRequest, [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]);
-  handlerAccessor(XMLHttpRequest.prototype, 'readystatechange');
+  handlers(XMLHttpRequest.prototype, ['readystatechange']);
   tag(XMLHttpRequest, 'XMLHttpRequest');
   expose('XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
   expose('XMLHttpRequestUpload', XMLHttpRequestUpload);
@@ -1744,55 +1747,96 @@
     return list.length ? list : ['en'];
   };
   let languageList = null;
-  Object.defineProperties(win.navigator, {
-    userAgent: { get: () => $.env()[0], enumerable: true, configurable: true },
-    onLine: { get: () => $.env()[2], enumerable: true, configurable: true },
-    language: { get: () => languages()[0], enumerable: true, configurable: true },
-    languages: {
-      // The same array until the languages change.
-      get: () => {
-        const now = languages();
-        if (languageList === null || languageList.join() !== now.join()) languageList = Object.freeze(now);
-        return languageList;
-      },
-      enumerable: true,
-      configurable: true,
+  const own = S.theNavigator;
+  const appVersion = () => $.env()[0].replace(/^Mozilla\//, '');
+  S.onNavigator({
+    get appCodeName() { own(this); return 'Mozilla'; },
+    get appName() { own(this); return 'Netscape'; },
+    get appVersion() { own(this); return appVersion(); },
+    get platform() { own(this); return ''; },
+    get product() { own(this); return 'Gecko'; },
+    get hardwareConcurrency() { own(this); return 1; },
+    get userAgent() { own(this); return $.env()[0]; },
+    get onLine() { own(this); return $.env()[2]; },
+    get language() { own(this); return languages()[0]; },
+    // The same array until the languages change.
+    get languages() {
+      own(this);
+      const now = languages();
+      if (languageList === null || languageList.join() !== now.join()) languageList = Object.freeze(now);
+      return languageList;
     },
   });
+  let plugins, mimeTypes, activation;
+  if (dom) {
+    class MimeTypeArray {
+      #own = true;
+      constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+      get length() { this.#own; return 0; }
+      item(index) { this.#own; num(index); return null; }
+      namedItem(name) { this.#own; str(name); return null; }
+    }
+    class PluginArray {
+      #own = true;
+      constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+      get length() { this.#own; return 0; }
+      item(index) { this.#own; num(index); return null; }
+      namedItem(name) { this.#own; str(name); return null; }
+      refresh() { this.#own; }
+    }
+    class UserActivation {
+      #own = true;
+      constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+      get hasBeenActive() { this.#own; return $.activation() > 0; }
+      get isActive() { this.#own; return $.activation() > 1; }
+    }
+    for (const C of [MimeTypeArray, PluginArray]) S.mix(C.prototype, { [Symbol.iterator]: Array.prototype.values });
+    for (const C of [MimeTypeArray, PluginArray, UserActivation]) { tag(C, C.name); expose(C.name, C); }
+    mimeTypes = new MimeTypeArray(secret);
+    plugins = new PluginArray(secret);
+    activation = new UserActivation(secret);
+  }
   // The navigator of a worker has no cookies and no `sendBeacon`.
-  if (dom) Object.defineProperties(win.navigator, {
-    cookieEnabled: { get: () => { const d = documentParts(); return Boolean(d) && (d[PROTOCOL] === 'http:' || d[PROTOCOL] === 'https:'); }, enumerable: true, configurable: true },
-    sendBeacon: {
-      value(url, data = null) {
-        url = usv(url);
-        if (data !== null && data !== undefined) data = bodyInit(data);
-        const u = resolveUrl(url);
-        if (u === null || (u[PROTOCOL] !== 'http:' && u[PROTOCOL] !== 'https:')) throw new TypeError(`'${url}' is not an HTTP URL`);
-        const headers = [];
-        let bytes = null;
-        let mode = 'no-cors';
-        if (data !== null && data !== undefined) {
-          const [b, type] = extractBody(data);
-          bytes = b;
-          if (type !== null) {
-            headers.push(['Content-Type', type]);
-            if (!$.http('safelistedRequest', 'Content-Type', type)) mode = 'cors';
-          }
+  if (dom) S.onNavigator({
+    get productSub() { own(this); return '20030107'; },
+    get vendor() { own(this); return ''; },
+    get vendorSub() { own(this); return ''; },
+    get doNotTrack() { own(this); return null; },
+    get webdriver() { own(this); return false; },
+    get maxTouchPoints() { own(this); return $.touchPoints(); },
+    // Gloria has no viewer for PDF files, so the two lists are empty (HTML, 8.10.1.6).
+    get pdfViewerEnabled() { own(this); return false; },
+    get plugins() { own(this); return plugins; },
+    get mimeTypes() { own(this); return mimeTypes; },
+    get userActivation() { own(this); return activation; },
+    get cookieEnabled() { own(this); const d = documentParts(); return Boolean(d) && (d[PROTOCOL] === 'http:' || d[PROTOCOL] === 'https:'); },
+    sendBeacon(url, data = null) {
+      own(this);
+      url = usv(url);
+      if (data !== null && data !== undefined) data = bodyInit(data);
+      const u = resolveUrl(url);
+      if (u === null || (u[PROTOCOL] !== 'http:' && u[PROTOCOL] !== 'https:')) throw new TypeError(`'${url}' is not an HTTP URL`);
+      const headers = [];
+      let bytes = null;
+      let mode = 'no-cors';
+      if (data !== null && data !== undefined) {
+        const [b, type] = extractBody(data);
+        bytes = b;
+        if (type !== null) {
+          headers.push(['Content-Type', type]);
+          if (!$.http('safelistedRequest', 'Content-Type', type)) mode = 'cors';
         }
-        // The page sends the request and does not read the response. The request outlives the document. The
-        // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
-        // the page has no memory for the body.
-        let refused = false;
-        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true, initiator: 'beacon' }, null, {
-          response() {},
-          done() {},
-          fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },
-        });
-        return !refused;
-      },
-      writable: true,
-      enumerable: true,
-      configurable: true,
+      }
+      // The page sends the request and does not read the response. The request outlives the document. The
+      // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
+      // the page has no memory for the body.
+      let refused = false;
+      fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true, initiator: 'beacon' }, null, {
+        response() {},
+        done() {},
+        fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },
+      });
+      return !refused;
     },
   });
 })

@@ -55,7 +55,7 @@
       if (root !== null) d.appendChild(root);
       return d;
     }
-    createHTMLDocument(title) {
+    createHTMLDocument(title = undefined) {
       if (title !== undefined) title = str(title);
       const d = $.createDocument(true, 'text/html');
       urls.set(d, this.#document.URL);
@@ -469,7 +469,7 @@
     }
     // The rectangles of each element that the range has in full and whose parent it does not have in full, and
     // the rectangles of the part of each text node in the range (CSSOM View, section 8).
-    getClientRects() { return S.rectList(this.#rects()); }
+    getClientRects() { return S.domRectList(this.#rects()); }
     getBoundingClientRect() {
       const list = this.#rects();
       let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
@@ -503,6 +503,63 @@
   const RP = Range.prototype;
   tag(Range, 'Range');
   expose('Range', Range);
+
+  // ---- The boundary point at a point of the viewport (CSSOM View, section 6) ----
+
+  const isControl = (n) => $.isHtml(n, 'input') || $.isHtml(n, 'textarea');
+  class CaretPosition {
+    #node; #offset;
+    constructor(key, n, offset) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#node = n;
+      this.#offset = offset;
+    }
+    get offsetNode() { return this.#node; }
+    get offset() { return this.#offset; }
+    getClientRect() {
+      const n = this.#node;
+      if (isControl(n)) { const r = tree.boundingRect(n); return S.rectList([r.x, r.y, 0, r.height])[0]; }
+      const range = new Range();
+      RP.setStart.call(range, n, this.#offset);
+      return RP.getBoundingClientRect.call(range);
+    }
+  }
+  tag(CaretPosition, 'CaretPosition');
+  expose('CaretPosition', CaretPosition);
+  // A node in a shadow tree that the caller does not know becomes the place of the host.
+  const caretAt = (x, y, roots, controls) => {
+    const at = $.caretAt(x, y);
+    if (at === null) return null;
+    let [n, offset] = at;
+    const up = (el) => { offset = index(el); n = parentOf(el); };
+    if (!controls && isControl(n)) up(n);
+    for (;;) {
+      const root = tree.root(n), host = $.kind(root) === 11 ? $.shadowHost(root) : null;
+      if (host === null || roots.includes(root)) return [n, offset];
+      up(host);
+    }
+  };
+  S.mix(P('Document'), {
+    caretPositionFromPoint(x, y, options = undefined) {
+      document(this);
+      S.needs(arguments, 2);
+      [x, y] = [S.finite(x), S.finite(y)];
+      const given = S.member(options, 'shadowRoots');
+      const roots = given === undefined ? [] : S.seq(given, (r) => { if (!isNode(r) || $.kind(r) !== 11 || $.shadowHost(r) === null) throw new TypeError('A value of shadowRoots is not a ShadowRoot'); return r; });
+      const at = this === doc ? caretAt(x, y, roots, true) : null;
+      return at === null ? null : new CaretPosition(secret, at[0], at[1]);
+    },
+    // The older function of Chrome and of Safari.
+    caretRangeFromPoint(x = 0, y = 0) {
+      document(this);
+      x = S.num(x) | 0; y = S.num(y) | 0;
+      const at = this === doc ? caretAt(x, y, [], false) : null;
+      if (at === null) return null;
+      const range = new Range();
+      RP.setStart.call(range, at[0], at[1]);
+      return range;
+    },
+  });
 
   // ---- Selection ----
 
@@ -576,6 +633,17 @@
     get anchorOffset() { this.#sync(); return this.#range === null ? 0 : this.#points()[this.#backward ? 3 : 1]; }
     get focusNode() { this.#sync(); return this.#range === null ? null : this.#points()[this.#backward ? 0 : 2]; }
     get focusOffset() { this.#sync(); return this.#range === null ? 0 : this.#points()[this.#backward ? 1 : 3]; }
+    get baseNode() { return this.anchorNode; }
+    get baseOffset() { return this.anchorOffset; }
+    get extentNode() { return this.focusNode; }
+    get extentOffset() { return this.focusOffset; }
+    // The selection has no boundary point in a shadow tree, so `shadowRoots` changes nothing.
+    getComposedRanges(options = undefined) {
+      this.#sync();
+      const roots = S.member(options, 'shadowRoots');
+      if (roots !== undefined) S.seq(roots, (r) => { if (!(r instanceof win.ShadowRoot)) throw new TypeError('A value is not a ShadowRoot'); return r; });
+      return this.#range === null ? [] : [S.newStaticRange(...this.#points())];
+    }
     get isCollapsed() { this.#sync(); return this.#range === null || this.#collapsed(); }
     get type() { this.#sync(); return this.#range === null ? 'None' : this.#collapsed() ? 'Caret' : 'Range'; }
     get direction() { this.#sync(); return this.#range === null || this.#collapsed() ? 'none' : this.#backward ? 'backward' : 'forward'; }

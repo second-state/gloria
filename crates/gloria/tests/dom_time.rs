@@ -343,8 +343,11 @@ fn a_named_property_of_a_form_follows_the_tree() {
                  roots.forEach((root) => all(root).filter((e) => e.tagName === 'FORM').forEach((f) => {
                      var list = owned(f, root);
                      names.forEach((n) => {
-                         var want = list.find((e) => e.getAttribute('name') === n || e.id === n);
-                         if (f[n] !== want) throw new Error(step + ': the name ' + n + ' of a form gives ' + f[n] + ', not ' + want);
+                         // An image button is not in the list, and two elements with one name give a `RadioNodeList`.
+                         var found = list.filter((e) => !(e.tagName === 'INPUT' && e.type === 'image') && (e.getAttribute('name') === n || e.id === n));
+                         var want = found[0], got = f[n];
+                         if (found.length > 1 && got instanceof RadioNodeList && got === f.elements[n] && got.length === found.length && found.every((e, i) => got[i] === e)) return;
+                         if (got !== want) throw new Error(step + ': the name ' + n + ' of a form gives ' + f[n] + ', not ' + want);
                      });
                      var elements = list.filter((e) => !(e.tagName === 'INPUT' && e.type === 'image'));
                      if (f.elements.length !== elements.length || elements.some((e, i) => f.elements[i] !== e))

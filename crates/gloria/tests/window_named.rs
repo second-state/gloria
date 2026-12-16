@@ -48,7 +48,7 @@ fn an_id_gives_the_element() {
             "const b = document.getElementById('box');
              return [window.box === b, box === b, self['box'] === b, frames.box === b, 'box' in window, typeof box, window['with space'].tagName, typeof pic, BOX.title, '' in window, attempt(() => nothing), typeof nothing]"
         ),
-        r#"[true,true,true,true,true,"object","P","undefined","upper",false,"throws ReferenceError","undefined"]"#
+        r#"[true,true,true,true,true,"object","P","object","upper",false,"throws ReferenceError","undefined"]"#
     );
 }
 

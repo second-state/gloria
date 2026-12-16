@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, setTimer, clearTimer, dispatch, handlerAccessor, str, usv, num, member, eventType, eventInit, messageEvent } = S;
+  const { expose, fail, setTimer, clearTimer, dispatch, handlers, str, usv, num, member, eventType, eventInit, messageEvent } = S;
   const { fetching, resolveUrl, baseHref, utf8, findHeader, exact, copyBytes, isBlob, blobBytes, constants, HREF, ORIGIN } = S.net;
   const Event = win.Event, EventTarget = win.EventTarget, U8 = win.Uint8Array;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -15,7 +15,7 @@
 
   class CloseEvent extends Event {
     #f;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       super(eventType(arguments.length, type), eventInit(init));
       const code = member(init, 'code'), reason = member(init, 'reason'), wasClean = member(init, 'wasClean');
       this.#f = { wasClean: Boolean(wasClean), code: code === undefined ? 0 : num(code) & 0xFFFF, reason: reason === undefined ? '' : usv(reason) };
@@ -101,7 +101,7 @@
     }
   }
   constants(WebSocket, [['CONNECTING', 0], ['OPEN', 1], ['CLOSING', 2], ['CLOSED', 3]]);
-  for (const kind of ['open', 'message', 'error', 'close']) handlerAccessor(WebSocket.prototype, kind);
+  handlers(WebSocket.prototype, ['open', 'message', 'error', 'close']);
   tag(WebSocket, 'WebSocket');
   expose('WebSocket', WebSocket);
   // Rust gives an event to the socket `id` of this global scope (`Page::give_socket_events`), in a task of its own.
@@ -236,7 +236,7 @@
     }
   }
   constants(EventSource, [['CONNECTING', 0], ['OPEN', 1], ['CLOSED', 2]]);
-  for (const kind of ['open', 'message', 'error']) handlerAccessor(EventSource.prototype, kind);
+  handlers(EventSource.prototype, ['open', 'message', 'error']);
   tag(EventSource, 'EventSource');
   expose('EventSource', EventSource);
 })

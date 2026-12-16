@@ -144,13 +144,8 @@ impl Vm {
 
     /// Define an accessor property with native functions. Without `set`, the property is read-only.
     pub fn accessor(&mut self, obj: ObjId, name: &str, get: NativeFn, set: Option<NativeFn>) {
-        let g = Value::obj(self.make_installed(&format!("get {name}"), 0, get));
-        let s = match set {
-            Some(f) => Value::obj(self.make_installed(&format!("set {name}"), 1, f)),
-            None => Value::UNDEFINED,
-        };
         let k = self.key(name);
-        self.heap.add_prop(obj, k, ENUMERABLE | CONFIGURABLE | ACCESSOR, g, s);
+        self.accessor_key(obj, k, get, set, ENUMERABLE | CONFIGURABLE);
     }
 
     /// Makes a weak reference to an object. The GC does not keep the object for it. The host must keep the

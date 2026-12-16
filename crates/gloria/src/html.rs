@@ -206,6 +206,7 @@ impl<A: Access> TreeSink for Sink<A> {
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
         self.access.with(|dom| {
             let n = dom.create_element_in(self.owner, name, convert(attrs));
+            dom.clear_force_async(n);
             if self.keep {
                 // A script and an event handler attribute report their errors with this line.
                 dom.set_source_line(n, self.line.get());

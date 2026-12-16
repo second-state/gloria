@@ -208,6 +208,8 @@ pub struct ElementData {
     selected: Option<bool>,
     /// The selection of a text control: the anchor and the focus, as byte offsets in the value.
     selection: (usize, usize),
+    /// The direction of the selection of a text control (`selectionDirection`): 0 none, 1 forward, 2 backward.
+    selection_direction: u8,
     /// The message of `setCustomValidity`. An empty message means: no custom error.
     custom_validity: String,
     /// The state of an autonomous custom element that a script gave a form association or custom states
@@ -228,6 +230,9 @@ pub struct ElementData {
     /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
     /// parser of the document did not make.
     source_line: u32,
+    /// The "force async" flag of a `script` element (HTML Standard, section 4.12.1.1). It is true for an element that a
+    /// script made, until the element gets the `async` attribute or a value for the `async` property.
+    force_async: bool,
     /// The facts for the security policies of the document.
     pub(crate) policy: ElementPolicy,
 }
@@ -595,6 +600,8 @@ pub struct DocumentData {
     pub(crate) highlights: crate::highlight::Highlights,
     /// The list of the live ranges in the nodes of the document (`ranges`).
     ranges: Option<Value>,
+    /// `window.event`: the event whose listener runs now.
+    pub(crate) current_event: Value,
     /// A script has the Range object of the selection (`js/editing.rs`, `sel_watch`).
     pub(crate) selection_watch: bool,
     /// The histories of the editing hosts for undo and redo. The hosts are roots.
@@ -1017,6 +1024,7 @@ impl HostObject for Node {
                 for n in d.pointer_nodes() {
                     tracer.mark(n.value());
                 }
+                tracer.mark(d.current_event);
                 for range in d.highlights.ranges.iter().flatten().chain(&d.ranges) {
                     tracer.mark(*range);
                 }
@@ -1032,9 +1040,11 @@ impl HostObject for Node {
     }
 
     fn hooks(&self) -> Option<&'static HostHooks> {
-        // A form and a document have properties with the names of their controls and elements.
+        // A form and a document have properties with the names of their controls and elements. A form and a `select`
+        // element have their controls and options with an index.
         match &self.data {
-            NodeData::Element(e) if e.is_html("form") => Some(&crate::js::collections::NAMED_NODE_HOOKS),
+            NodeData::Element(e) if e.is_html("form") => Some(&crate::js::collections::FORM_HOOKS),
+            NodeData::Element(e) if e.is_html("select") => Some(&crate::js::collections::SELECT_HOOKS),
             NodeData::Document(_) => Some(&crate::js::collections::NAMED_NODE_HOOKS),
             _ => None,
         }
@@ -1149,6 +1159,7 @@ impl DocumentData {
             selection_epoch: 0,
             highlights: Default::default(),
             ranges: None,
+            current_event: Value::UNDEFINED,
             selection_watch: false,
             edits: Default::default(),
             design_mode: false,
@@ -1272,7 +1283,7 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
     let s = state(vm);
     let proto = match (&s.js, &data) {
         (None, _) => s.node_proto,
-        (Some(js), NodeData::Document(d)) => js.proto(if d.html { "Document" } else { "XMLDocument" }),
+        (Some(js), NodeData::Document(d)) => js.proto(if d.html { "HTMLDocument" } else { "XMLDocument" }),
         (Some(js), NodeData::Doctype { .. }) => js.proto("DocumentType"),
         (Some(js), NodeData::Element(e)) => js.element_proto(&e.name),
         (Some(js), NodeData::Text(_)) => js.proto("Text"),
@@ -2819,6 +2830,17 @@ pub trait DomTree {
         self.element(n).map_or(0, |e| e.source_line)
     }
 
+    /// The "force async" flag of a `script` element.
+    fn force_async(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.force_async)
+    }
+
+    fn clear_force_async(&mut self, n: NodeId) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.force_async = false;
+        }
+    }
+
     fn set_source_line(&mut self, n: NodeId, line: u32) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             e.source_line = line;
@@ -2993,6 +3015,17 @@ pub trait DomTree {
     fn set_selection(&mut self, n: NodeId, anchor: usize, focus: usize) {
         if let Some(e) = self.element_mut(n) {
             e.selection = (anchor, focus);
+            e.selection_direction = 0;
+        }
+    }
+
+    fn selection_direction(&self, n: NodeId) -> u8 {
+        self.element(n).map_or(0, |e| e.selection_direction)
+    }
+
+    fn set_selection_direction(&mut self, n: NodeId, direction: u8) {
+        if let Some(e) = self.element_mut(n) {
+            e.selection_direction = direction;
         }
     }
 
@@ -3042,6 +3075,7 @@ pub trait DomTree {
             checked_dirty: false,
             selected: None,
             selection: (0, 0),
+            selection_direction: 0,
             custom_validity: String::new(),
             custom: None,
             is_value,
@@ -3050,6 +3084,7 @@ pub trait DomTree {
             files: Vec::new(),
             scroll: Point::default(),
             source_line: 0,
+            force_async: true,
             policy: ElementPolicy::default(),
         };
         e.policy.nonce = e.attr("nonce").map(Into::into);
@@ -3368,6 +3403,7 @@ pub trait DomTree {
             e.refresh();
             e.references.retain(|r| &*r.0 != key);
             e.policy.attr_changed(key, Some(value));
+            e.force_async &= key != "async";
             let meta = matches!(key, "http-equiv" | "content") && &*e.name.local == "meta";
             let checked = key == "checked" && e.refresh_checked();
             let details = matches!(key, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);

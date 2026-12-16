@@ -7,17 +7,16 @@
 (function ($, hooks, S) {
   'use strict';
   const self = globalThis;
-  const { secret, expose, fail, handlerAccessor, messageEvent, pack, unpack, usv } = S;
+  const { mix, secret, expose, fail, handlers, messageEvent, pack, unpack, usv } = S;
   const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, ORIGIN } = S.net;
 
   // The attributes of a global scope are properties of the global object (WebIDL, `[Global]`): `var onmessage`
   // of a script then sets the handler.
-  for (const kind of ['message', 'messageerror', 'error', 'unhandledrejection', 'rejectionhandled', 'online', 'offline', 'languagechange']) handlerAccessor(self, kind);
-  const attribute = (key, get) => Object.defineProperty(self, key, { get, enumerable: true, configurable: true });
+  handlers(self, ['message', 'messageerror', 'error', 'unhandledrejection', 'rejectionhandled', 'online', 'offline', 'languagechange']);
 
   // ---- Messages ----
 
-  expose('postMessage', (message, options) => {
+  expose('postMessage', (message, options = undefined) => {
     const [text, buffers, ends, canvases] = pack(message, options);
     if (!$.workerSend(text, buffers, ends, canvases)) fail('QuotaExceededError', 'Too many messages wait for the owner of the worker');
   });
@@ -91,20 +90,32 @@
   // ---- location, navigator, and small values ----
 
   class WorkerLocation {
-    constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
-    toString() { return Reflect.get(WorkerLocation.prototype, 'href', this); }
+    #own = true;
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
+    static { part = (v, i) => { v.#own; const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; }; }
+    get href() { return part(this, 0); }
+    get protocol() { return part(this, 1); }
+    get host() { return part(this, 2); }
+    get hostname() { return part(this, 3); }
+    get port() { return part(this, 4); }
+    get pathname() { return part(this, 5); }
+    get search() { return part(this, 6); }
+    get hash() { return part(this, 7); }
+    get origin() { return part(this, 8); }
+    toString() { return part(this, 0); }
   }
-  ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach((part, i) => Object.defineProperty(WorkerLocation.prototype, part, {
-    get() { const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; },
-    enumerable: true,
-    configurable: true,
-  }));
-  Object.defineProperty(WorkerLocation.prototype, Symbol.toStringTag, { value: 'WorkerLocation', configurable: true });
+  var part;
+  S.tag(WorkerLocation, 'WorkerLocation');
   expose('WorkerLocation', WorkerLocation);
   const location = new WorkerLocation(secret);
-  attribute('location', () => location);
-  attribute('name', () => $.workerInfo()[0]);
-  attribute('origin', () => { const d = documentParts(); return d ? d[ORIGIN] : 'null'; });
-  attribute('isSecureContext', () => $.workerInfo()[3]);
-  for (const key of ['navigator', 'performance', 'crypto', 'console']) Object.defineProperty(self, key, { enumerable: true });
+  mix(self, {
+    get location() { return location; },
+    get isSecureContext() { return $.workerInfo()[3]; },
+    get crossOriginIsolated() { return false; },
+  });
+  // A script can put its own value in the place of these two: `name` and `origin` are `[Replaceable]`.
+  $.replaceable({
+    get name() { return $.workerInfo()[0]; },
+    get origin() { const d = documentParts(); return d ? d[ORIGIN] : 'null'; },
+  });
 })

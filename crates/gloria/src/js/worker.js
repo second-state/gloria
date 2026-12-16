@@ -10,7 +10,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, dispatch, handlerAccessor, setTimer, messageEvent, pack, unpack, str, usv, member } = S;
+  const { expose, fail, dispatch, handlers, setTimer, messageEvent, pack, unpack, str, usv, member } = S;
   const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN } = S.net;
   const Event = win.Event, ErrorEvent = win.ErrorEvent, WeakRef = win.WeakRef;
 
@@ -32,7 +32,7 @@
     #id = 0;
     // Stops the request for the script.
     #stop = null;
-    constructor(url, options) {
+    constructor(url, options = undefined) {
       if (arguments.length === 0) throw new TypeError('The constructor needs the URL of a script');
       // The URL, then the members of `WorkerOptions` in the order of their names, as the script sees them.
       url = usv(url);
@@ -87,7 +87,7 @@
         fail(kind, message) { end(message); },
       });
     }
-    postMessage(message, options) {
+    postMessage(message, options = undefined) {
       const [text, buffers, ends, canvases] = pack(message, options);
       // A worker that ended takes each message and does nothing with it: the page closes the ports.
       if (!$.workerPost(this.#id, text, buffers, ends, canvases)) full();
@@ -130,7 +130,7 @@
       };
     }
   }
-  for (const kind of ['message', 'messageerror', 'error']) handlerAccessor(Worker.prototype, kind);
+  handlers(Worker.prototype, ['message', 'messageerror', 'error']);
   Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: 'Worker', configurable: true });
   expose('Worker', Worker);
 

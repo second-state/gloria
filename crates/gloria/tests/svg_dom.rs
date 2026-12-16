@@ -11,7 +11,11 @@ use std::fmt::Write;
 const NS: &str = "http://www.w3.org/2000/svg";
 
 fn load(body: &str) -> Harness {
-    let mut h = harness(&format!("<!doctype html>{PLAIN}<style>svg {{ display: block }}</style>{body}"));
+    load_into(common::empty(), body)
+}
+
+fn load_into(mut h: Harness, body: &str) -> Harness {
+    h.page.load_html(&format!("<!doctype html>{PLAIN}<style>svg {{ display: block }}</style>{body}"), "http://portal.test/");
     h.settle();
     let script = format!(
         "var $ = (id) => document.getElementById(id); var make = (name, attrs = {{}}) => {{ const e = document.createElementNS('{NS}', name); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }};
@@ -112,7 +116,10 @@ fn the_boxes_and_the_matrices_have_the_numbers_of_chrome() {
 
 #[test]
 fn a_shape_gives_its_length_and_its_points() {
-    let mut h = load(DRAWING);
+    shape_points(load(DRAWING));
+}
+
+fn shape_points(mut h: Harness) {
     check(
         &mut h,
         &[
@@ -131,6 +138,14 @@ fn a_shape_gives_its_length_and_its_points() {
         ],
     );
     check(&mut h, &[("($('p').setAttribute('d', 'M0 0H10'), $('p').getTotalLength() + ' ' + $('p').getPointAtLength(4).x)", "10 4")]);
+}
+
+/// The page keeps the lines of the last path by its node. After a collection, a new element can have the place of that node.
+#[test]
+fn a_new_shape_does_not_get_the_lines_of_a_freed_one() {
+    let mut h = common::empty();
+    h.page.set_engine_setup(Box::new(|engine| engine.set_gc_stress(1)));
+    shape_points(load_into(h, DRAWING));
 }
 
 #[test]
@@ -283,7 +298,10 @@ fn the_geometry_of_input_that_is_not_trusted_has_an_end() {
 /// A loop of geometry calls costs steps, so the budget of a task ends it.
 #[test]
 fn the_geometry_of_a_large_path_costs_steps() {
-    let mut h = load("<svg width=100 height=100><rect id=r width=9 height=9 /><path id=p /></svg>");
+    // A collection drops the lines that the page keeps. With a collection at each safepoint, each call makes them again.
+    let mut h = common::empty();
+    h.page.set_engine_setup(Box::new(|engine| engine.set_gc_stress(0)));
+    let mut h = load_into(h, "<svg width=100 height=100><rect id=r width=9 height=9 /><path id=p /></svg>");
     let mut steps = |setup: &str, body: &str| {
         h.page.eval(&format!("{setup}; 0")).unwrap();
         h.page.eval(&format!("{body}; 0")).unwrap();

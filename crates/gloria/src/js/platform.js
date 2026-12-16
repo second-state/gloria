@@ -4,7 +4,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, str, num, member, DOMException, handlerAccessor, isSignal, isAborted, reasonOf, follow, setTimer } = S;
+  const { dom, secret, expose, fail, str, num, member, DOMException, handlers, isSignal, isAborted, reasonOf, follow, setTimer } = S;
   const EventTarget = win.EventTarget, Event = win.Event;
   const only = (key) => { if (key !== secret) throw new TypeError('Illegal constructor'); };
   const need = (args, count) => { if (args.length < count) throw new TypeError(`The method needs ${count} argument${count === 1 ? '' : 's'}`); };
@@ -18,7 +18,7 @@
     Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true });
     expose(C.name, C);
   };
-  const onNavigator = (name, value) => Object.defineProperty(win.navigator, name, { get: () => value, enumerable: true, configurable: true });
+  const onNavigator = (name, value) => S.onNavigator({ get [name]() { S.theNavigator(this); return value; } });
   // A member that is an AbortSignal, or undefined.
   const signalOf = (options) => {
     const signal = member(options, 'signal');
@@ -45,7 +45,7 @@
     get name() { return this.#name; }
     get state() { return this.#state; }
   }
-  handlerAccessor(PermissionStatus.prototype, 'change');
+  handlers(PermissionStatus.prototype, ['change']);
   define(PermissionStatus);
   class Permissions {
     #ok = true;
@@ -254,7 +254,7 @@
     }
     get priority() { return this.#priority; }
   }
-  handlerAccessor(TaskSignal.prototype, 'prioritychange');
+  handlers(TaskSignal.prototype, ['prioritychange']);
   define(TaskSignal);
   class TaskController extends win.AbortController {
     #signal;
@@ -367,5 +367,5 @@
   }
   define(Scheduler);
   const scheduler = new Scheduler(secret);
-  Object.defineProperty(win, 'scheduler', { get: () => scheduler, set(v) { Object.defineProperty(win, 'scheduler', { value: v, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true });
+  $.replaceable({ get scheduler() { return scheduler; } });
 })

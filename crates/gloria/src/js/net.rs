@@ -7,6 +7,7 @@
 
 use super::{arg, core, string, R};
 use crate::budget::{much_memory, Charge};
+use crate::dom::DomTree;
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
 use crate::navigate::{add_fetch_metadata, no_public_suffix, referrer_with, same_site, ReferrerPolicy};
 use crate::csp::Kind;
@@ -590,19 +591,71 @@ fn url_set(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let part = string(vm, arg(args, 1))?;
     let value = string(vm, arg(args, 2))?;
     let Ok(mut u) = Url::parse(&href, None) else { return Ok(Value::NULL) };
-    match part.as_str() {
-        "protocol" => u.set_protocol(&value),
-        "username" => u.set_username(&value),
-        "password" => u.set_password(&value),
-        "host" => u.set_host(&value),
-        "hostname" => u.set_hostname(&value),
-        "port" => u.set_port(&value),
-        "pathname" => u.set_pathname(&value),
-        "search" => u.set_search(&value),
-        "hash" => u.set_hash(&value),
+    set_part(&mut u, &part, &value);
+    Ok(url_parts(vm, &u))
+}
+
+/// The setter of one part of a URL.
+fn set_part(u: &mut Url, part: &str, value: &str) {
+    match part {
+        "protocol" => u.set_protocol(value),
+        "username" => u.set_username(value),
+        "password" => u.set_password(value),
+        "host" => u.set_host(value),
+        "hostname" => u.set_hostname(value),
+        "port" => u.set_port(value),
+        "pathname" => u.set_pathname(value),
+        "search" => u.set_search(value),
+        "hash" => u.set_hash(value),
         _ => {}
     }
-    Ok(url_parts(vm, &u))
+}
+
+/// The URL of the `href` attribute of an `a` or `area` element, and the text of the attribute.
+fn link_url(vm: &mut Vm, el: Value) -> gloria_js::JsResult<(Option<Url>, String)> {
+    let el = super::this_el(vm, el)?;
+    let Some(text) = vm.attr(el, "href").map(str::to_string) else { return Ok((None, String::new())) };
+    let base = core(vm).and_then(|c| Url::parse(&c.base_url, None).ok());
+    Ok((Url::parse(&text, base.as_ref()).ok(), text))
+}
+
+/// `$.linkPart(el, part)`: a part of the URL of a link (HTML, 4.6.3). Without a URL, the protocol is `:`, `href` is the
+/// text of the attribute, and each other part is empty.
+fn link_part(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let part = string(vm, arg(args, 1))?;
+    let text = match link_url(vm, arg(args, 0))? {
+        (None, text) => match part.as_str() {
+            "protocol" => ":".to_string(),
+            "href" => text,
+            _ => String::new(),
+        },
+        (Some(u), _) => match part.as_str() {
+            "href" => u.href(),
+            "protocol" => u.protocol(),
+            "username" => u.username().to_string(),
+            "password" => u.password().to_string(),
+            "host" => u.host(),
+            "hostname" => u.hostname(),
+            "port" => u.port(),
+            "pathname" => u.pathname(),
+            "search" => u.search(),
+            "hash" => u.hash(),
+            _ => u.origin().serialize(),
+        },
+    };
+    Ok(vm.str(&text))
+}
+
+/// `$.setLinkPart(el, part, value)`: change a part of the URL of a link, and write the URL into the attribute. A link
+/// without a URL does not change.
+fn set_link_part(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = super::this_el(vm, arg(args, 0))?;
+    let (part, value) = (string(vm, arg(args, 1))?, string(vm, arg(args, 2))?);
+    if let (Some(mut u), _) = link_url(vm, arg(args, 0))? {
+        set_part(&mut u, &part, &value);
+        super::node::set_attribute(vm, el, "href", &u.href())?;
+    }
+    Ok(Value::UNDEFINED)
 }
 
 /// `$.formDecode(text)`: the pairs of an `application/x-www-form-urlencoded` text.
@@ -1247,6 +1300,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("netSync", 10, net_sync),
         ("urlParse", 2, url_parse),
         ("urlSet", 3, url_set),
+        ("linkPart", 2, link_part),
+        ("setLinkPart", 3, set_link_part),
         ("formDecode", 1, form_decode),
         ("formEncode", 1, form_encode),
         ("dataUrl", 1, data_url),

@@ -3,7 +3,7 @@
 //!
 //! A live collection reads the tree at each access. It keeps no list.
 
-use super::node::{remove_attribute, remove_attribute_ns, set_attribute, set_attribute_ns};
+use super::node::{remove_attribute, remove_attribute_ns, set_attribute, set_attribute_ns, SLOT_LIST};
 use super::{arg, define, js, js_mut, nv, opt_str, string, this_el, with_core, R};
 use crate::css::declarations::{Block, BlockKind};
 use crate::css::properties::{canonical_name, longhand_names, standard_name, Prop as CssProp, LOGICAL_LONGHANDS};
@@ -21,6 +21,8 @@ pub(crate) enum Kind {
     Children,
     /// `getElementsByTagName`.
     Tag(String),
+    /// `getElementsByTagNameNS`: the namespace (an empty text for no namespace) and the name.
+    TagNs(String, String),
     /// `getElementsByClassName`.
     Class(Vec<String>),
     /// `getElementsByName`: a live `NodeList`.
@@ -35,8 +37,14 @@ pub(crate) enum Kind {
     FormElements,
     /// `fieldset.elements`: the listed elements below the root.
     Listed,
+    /// The controls of a form with a name: the `RadioNodeList` of `form.elements[name]`.
+    Controls(String),
     /// `select.options`.
     Options,
+    /// `select.selectedOptions`.
+    SelectedOptions,
+    /// `document.anchors`: the `a` elements with a `name` attribute.
+    Anchors,
     /// The child elements with one of these names: `table.tBodies`, the `rows` of a table section, `row.cells`.
     ChildTags(&'static [&'static str]),
     /// `table.rows`: the rows of the `thead` elements, then the rows of the table and of its `tbody` elements, then
@@ -101,7 +109,11 @@ pub(crate) struct Collection {
     root: Value,
     kind: Kind,
     cache: Cache,
+    /// The `RadioNodeList` objects that the `elements` of a form gave (`MAX_RADIOS` at most): a name gives one object.
+    radios: Vec<(Box<str>, Value)>,
 }
+
+const MAX_RADIOS: usize = 64;
 
 /// The nodes of a live collection that the last reads found: the first nodes of the collection in tree order,
 /// or all of them. A script reads `list.length` and `list[i]` in a loop, and each read must not walk the tree.
@@ -129,6 +141,9 @@ impl HostObject for Collection {
     }
     fn trace(&self, tracer: &mut Tracer) {
         tracer.mark(self.root);
+        for (_, v) in &self.radios {
+            tracer.mark(*v);
+        }
         if let Kind::Static(list) = &self.kind {
             for v in list {
                 tracer.mark(*v);
@@ -219,7 +234,10 @@ pub(crate) fn attr_data_mut(vm: &mut Vm, v: Value) -> Option<&mut AttrRef> {
 pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
     let name = match kind {
         Kind::ChildNodes | Kind::Name(_) | Kind::Static(_) => "NodeList",
-        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
+        Kind::Controls(_) => "RadioNodeList",
+        Kind::FormElements => "HTMLFormControlsCollection",
+        Kind::Options => "HTMLOptionsCollection",
+        Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Listed | Kind::SelectedOptions | Kind::Anchors | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
@@ -227,7 +245,7 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_) => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
-    Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind, cache: Cache::new() })))
+    Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind, cache: Cache::new(), radios: Vec::new() })))
 }
 
 /// The collection of a node that is the same object at each read (`childNodes`, `classList`, `style`).
@@ -252,6 +270,12 @@ fn root_node(vm: &Vm, c: &Collection) -> Option<NodeId> {
 /// The listed elements of HTML. The form-associated custom elements are listed elements too (`forms::is_form_associated`).
 const LISTED: &[&str] = &["button", "fieldset", "input", "object", "output", "select", "textarea"];
 
+/// True if the element can be in `form.elements`: a listed element that is not an image button.
+fn is_form_control(vm: &Vm, n: NodeId) -> bool {
+    (LISTED.iter().any(|t| vm.is_html(n, t)) || crate::forms::is_form_associated(vm, n))
+        && !(vm.is_html(n, "input") && vm.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")))
+}
+
 /// How a live collection finds its nodes.
 enum Walk {
     /// The children of the root, in order.
@@ -265,7 +289,7 @@ enum Walk {
 fn walk_of(kind: &Kind) -> Walk {
     match kind {
         Kind::ChildNodes | Kind::Children | Kind::ChildTags(_) => Walk::Children,
-        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Options | Kind::Listed => Walk::Descendants,
+        Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::Name(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Options | Kind::Anchors | Kind::Listed => Walk::Descendants,
         _ => Walk::Full,
     }
 }
@@ -274,7 +298,7 @@ fn walk_of(kind: &Kind) -> Walk {
 /// insertion or a removal: an element keeps its name. The other collections read attributes.
 fn cache_version(vm: &Vm, kind: &Kind) -> u64 {
     match kind {
-        Kind::ChildNodes | Kind::Children | Kind::Tag(_) | Kind::Tags(_, false) | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => {
+        Kind::ChildNodes | Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Tags(_, false) | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => {
             vm.structure_version()
         }
         _ => vm.version(),
@@ -295,11 +319,13 @@ fn in_collection(vm: &Vm, kind: &Kind, n: NodeId) -> bool {
             let local = &*e.name.local;
             name == "*" || local == name || (local.len() == name.len() && local.bytes().zip(name.bytes()).all(|(l, n)| l == n.to_ascii_lowercase()))
         }
+        Kind::TagNs(ns, name) => (ns == "*" || *e.name.ns == **ns) && (name == "*" || *e.name.local == **name),
         Kind::Class(names) => !names.is_empty() && names.iter().all(|c| e.classes().iter().any(|x| x == c)),
         Kind::Name(name) => e.attr("name") == Some(name.as_str()),
         Kind::WindowNames(name) => super::named::has_name(vm, n, name),
         Kind::Tags(tags, href) => tags.iter().any(|t| e.is_html(t)) && (!href || e.attr("href").is_some()),
         Kind::Options => e.is_html("option"),
+        Kind::Anchors => e.is_html("a") && e.attr("name").is_some(),
         Kind::Listed => LISTED.iter().any(|t| e.is_html(t)) || crate::forms::is_form_associated(vm, n),
         Kind::ChildTags(tags) => tags.iter().any(|t| e.is_html(t)),
         _ => false,
@@ -313,12 +339,14 @@ fn all_nodes(vm: &Vm, kind: &Kind, root: NodeId) -> Vec<Value> {
             // The controls of the form can be outside of the form element (the `form` attribute).
             crate::forms::owned_by_form(vm, root)
                 .into_iter()
-                .filter(|n| {
-                    (LISTED.iter().any(|t| vm.is_html(*n, t)) || crate::forms::is_form_associated(vm, *n))
-                        && !(vm.is_html(*n, "input") && vm.attr(*n, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")))
-                })
+                .filter(|n| is_form_control(vm, *n))
                 .map(NodeId::value)
                 .collect()
+        }
+        Kind::Controls(name) => with_name(vm, &all_nodes(vm, &Kind::FormElements, root), name),
+        Kind::SelectedOptions => {
+            let shown = vm.selected_index(root);
+            vm.select_options(root).into_iter().enumerate().filter(|(i, o)| shown == Some(*i) || vm.option_selected(*o)).map(|(_, o)| o.value()).collect()
         }
         Kind::TableRows => {
             let rows = |section: NodeId| vm.children(section).filter(|n| vm.is_html(*n, "tr")).collect::<Vec<_>>();
@@ -1443,14 +1471,13 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             read_only(rule)
         }
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
-        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
+        (Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::SelectedOptions | Kind::Anchors | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
             // The check of the prototypes is first: a read of `length` must not search the nodes.
             if !named_shows(vm, o, key) {
                 return None;
             }
-            let list = nodes(vm, o);
-            let found = named(vm, &list, &name)?;
+            let found = named_member(vm, o, &name)?;
             Some(Prop::Data { value: found, flags: CONFIGURABLE })
         }
         _ => None,
@@ -1469,6 +1496,40 @@ fn named_shows(vm: &mut Vm, o: ObjId, key: PropKey) -> bool {
         Some(proto) => !vm.has_property(proto, key).unwrap_or(true),
         None => true,
     }
+}
+
+/// The elements of a list that have this id or this name.
+fn with_name(vm: &Vm, list: &[Value], name: &str) -> Vec<Value> {
+    let has = |n: NodeId| vm.attr(n, "id") == Some(name) || vm.attr(n, "name") == Some(name);
+    list.iter().copied().filter(|v| NodeId::from_value(vm, *v).is_some_and(has)).collect()
+}
+
+/// The value of a named property of a collection of elements. Two or more controls of a form with one name give a
+/// `RadioNodeList` (HTML, 2.6.4.2).
+fn named_member(vm: &mut Vm, o: ObjId, name: &str) -> Option<Value> {
+    let list = nodes(vm, o);
+    let c = data(vm, o)?;
+    if let (Kind::FormElements, false) = (&c.kind, name.is_empty()) {
+        if with_name(vm, &list, name).len() > 1 {
+            return Some(radio_list(vm, o, name));
+        }
+    }
+    named(vm, &list, name)
+}
+
+fn radio_list(vm: &mut Vm, elements: ObjId, name: &str) -> Value {
+    let c = data(vm, elements).expect("a collection");
+    if let Some((_, v)) = c.radios.iter().find(|(n, _)| &**n == name) {
+        return *v;
+    }
+    let root = c.root;
+    let list = new(vm, root, Kind::Controls(name.to_string()));
+    let c = vm.host_data_mut::<Collection>(Value::obj(elements)).expect("a collection");
+    if c.radios.len() == MAX_RADIOS {
+        c.radios.remove(0);
+    }
+    c.radios.push((name.into(), list));
+    list
 }
 
 /// The first element of a list that has this id or this name.
@@ -1500,6 +1561,10 @@ fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value) -> JsResult<Option<boo
         }
         (Kind::Computed(_), PropKey::Atom(_)) => Ok(key_name(vm, key).and_then(|n| css_name(&n)).map(|_| false)),
         (Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_), _) => Ok(None),
+        (Kind::Options, PropKey::Index(_)) => match c.root.as_obj() {
+            Some(select) => select_set(vm, select, key, value),
+            None => Ok(None),
+        },
         (_, PropKey::Index(_)) => Ok(Some(false)),
         _ => Ok(None),
     }
@@ -1543,6 +1608,42 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
 // ---- The named properties of a form and of a document ----
 
 pub(crate) static NAMED_NODE_HOOKS: HostHooks = HostHooks { get_own: Some(node_get_own), ..HostHooks::NONE };
+pub(crate) static FORM_HOOKS: HostHooks = HostHooks { get_own: Some(form_get_own), own_keys: Some(list_keys), ..HostHooks::NONE };
+pub(crate) static SELECT_HOOKS: HostHooks = HostHooks { get_own: Some(select_get_own), set: Some(select_set), own_keys: Some(list_keys), ..HostHooks::NONE };
+
+/// The `elements` of a form, or the `options` of a `select` element.
+fn list_of(vm: &mut Vm, o: ObjId) -> Option<ObjId> {
+    let kind = if vm.is_html(NodeId(o.0), "form") { Kind::FormElements } else { Kind::Options };
+    cached(vm, Value::obj(o), SLOT_LIST, kind).as_obj()
+}
+
+fn list_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
+    let count = list_of(vm, o).map_or(0, |list| count(vm, list));
+    (0..count as u32).map(PropKey::Index).collect()
+}
+
+fn form_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
+    match key {
+        PropKey::Index(i) => {
+            let list = list_of(vm, o)?;
+            Some(Prop::Data { value: node_at(vm, list, i as usize)?, flags: ENUMERABLE | CONFIGURABLE })
+        }
+        _ => node_get_own(vm, o, key),
+    }
+}
+
+fn select_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
+    let PropKey::Index(i) = key else { return None };
+    let list = list_of(vm, o)?;
+    Some(Prop::Data { value: node_at(vm, list, i as usize)?, flags: ENUMERABLE | CONFIGURABLE | WRITABLE })
+}
+
+/// `select[2] = option`: the bindings do the steps ("set the value of a new indexed property", HTML, 2.6.4.3).
+fn select_set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value) -> JsResult<Option<bool>> {
+    let PropKey::Index(i) = key else { return Ok(None) };
+    super::hook(vm, "setOption", &[Value::obj(o), Value::num(i as f64), value])?;
+    Ok(Some(true))
+}
 
 fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
     // The names of a document and of a form hide the members of the interface, as the HTML Standard says for
@@ -1577,13 +1678,14 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             .into_iter()
             .find(|d| dom::NAMED_ELEMENTS.iter().any(|t| vm.is_html(*d, t)) && vm.attr(*d, "name") == Some(name.as_str()))?
     } else {
-        let listed = |d: NodeId| LISTED.iter().any(|t| vm.is_html(d, t)) || crate::forms::is_form_associated(vm, d);
+        let listed = |d: NodeId| is_form_control(vm, d);
         let named = |d: NodeId| vm.attr(d, "name") == Some(name.as_str()) || vm.attr(d, "id") == Some(name.as_str());
         if dom::in_doc(vm, n) {
             // Most reads of a property find no control (`form.appendChild`). The tables of the names and of the ids
             // of the document give the elements with the name: the search does not walk the document.
             let doc = vm.document_of(n);
             let mut found: Option<NodeId> = None;
+            let mut count = 0;
             for t in [Table::Name, Table::Id] {
                 for d in dom::indexed(vm, doc, t, &name) {
                     if dom::in_doc(vm, d)
@@ -1591,19 +1693,36 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
                         && named(d)
                         && listed(d)
                         && crate::forms::form_owner(vm, d) == Some(n)
-                        && found.is_none_or(|f| super::node::precedes(vm, d, f))
+                        && found != Some(d)
                     {
-                        found = Some(d);
+                        count += 1;
+                        if found.is_none_or(|f| super::node::precedes(vm, d, f)) {
+                            found = Some(d);
+                        }
                     }
                 }
+            }
+            if count > 1 {
+                return controls(vm, o, name);
             }
             found?
         } else {
             let top = vm.root_of(n);
-            crate::forms::owned_by(vm, top, Some(n)).into_iter().find(|d| listed(*d) && named(*d))?
+            let mut found = crate::forms::owned_by(vm, top, Some(n)).into_iter().filter(|d| listed(*d) && named(*d));
+            let first = found.next()?;
+            if found.next().is_some() {
+                return controls(vm, o, name);
+            }
+            first
         }
     };
     Some(Prop::Data { value: found.value(), flags: CONFIGURABLE })
+}
+
+/// The property of a form for a name that two or more controls have.
+fn controls(vm: &mut Vm, form: ObjId, name: String) -> Option<Prop> {
+    let elements = list_of(vm, form)?;
+    Some(Prop::Data { value: named_member(vm, elements, &name)?, flags: CONFIGURABLE })
 }
 
 // ---- The native functions ----
@@ -1652,8 +1771,7 @@ fn named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
             None => Value::NULL,
         });
     }
-    let list = nodes(vm, o);
-    Ok(named(vm, &list, &name).unwrap_or(Value::NULL))
+    Ok(named_member(vm, o, &name).unwrap_or(Value::NULL))
 }
 
 /// `$.owner(collection, kind)`: the element of a token list, of a style object, or of a list of options.
@@ -1669,7 +1787,7 @@ fn internal_owner(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     }
     let ok = matches!(
         (&c.kind, want.as_str()),
-        (Kind::Tokens(_), "tokens") | (Kind::Style, "style") | (Kind::Computed(_), "computed") | (Kind::Options, "options") | (Kind::Attrs, "attrs")
+        (Kind::Tokens(_), "tokens") | (Kind::Style, "style") | (Kind::Computed(_), "computed") | (Kind::Options, "options") | (Kind::Controls(_), "controls") | (Kind::Attrs, "attrs")
     ) || want == "list";
     if !ok {
         return vm.type_err("Illegal invocation");
@@ -1687,14 +1805,28 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if string(vm, arg(args, 1))? == "rules" {
         return Ok(new(vm, arg(args, 0), Kind::Rules));
     }
-    this_el(vm, arg(args, 0))?;
+    super::this_node(vm, arg(args, 0))?;
     let kind = match string(vm, arg(args, 1))?.as_str() {
-        "formElements" => Kind::FormElements,
-        "options" => Kind::Options,
+        "formElements" => return Ok(cached(vm, arg(args, 0), SLOT_LIST, Kind::FormElements)),
+        "options" => return Ok(cached(vm, arg(args, 0), SLOT_LIST, Kind::Options)),
+        "selectedOptions" => Kind::SelectedOptions,
+        "forms" => Kind::Tags(&["form"], false),
+        "images" => Kind::Tags(&["img"], false),
+        "links" => Kind::Tags(&["a", "area"], true),
+        "scripts" => Kind::Tags(&["script"], false),
+        "embeds" => Kind::Tags(&["embed"], false),
+        "applets" => Kind::Tags(&[], false),
+        "anchors" => Kind::Anchors,
+        "static" => {
+            let list = arg(args, 2);
+            Kind::Static(vm.array_elems(list).to_vec())
+        }
+        "part" => Kind::Tokens("part"),
         "listed" => Kind::Listed,
         "datalistOptions" => Kind::Tags(&["option"], false),
         "areas" => Kind::Tags(&["area"], false),
         "htmlFor" => Kind::Tokens("for"),
+        "sizes" => Kind::Tokens("sizes"),
         "tBodies" => Kind::ChildTags(&["tbody"]),
         "sectionRows" => Kind::ChildTags(&["tr"]),
         "cells" => Kind::ChildTags(&["td", "th"]),
@@ -1706,7 +1838,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 None => StyleOf::Element,
             })
         }
-        "rel" => Kind::Tokens("rel"),
+        "linkRel" | "sheetRel" => Kind::Tokens("rel"),
         "sandbox" => Kind::Tokens("sandbox"),
         _ => return vm.type_err("The collection kind is not known"),
     };
@@ -1751,9 +1883,22 @@ fn css_text(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let o = this_writable(vm, this)?;
-    let text = string(vm, arg(args, 0))?;
+    let block = css_argument(vm, arg(args, 0))?;
+    store_block(vm, o, &block)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// The declarations of a value that a script gives to `cssText`. `null` is the empty text.
+fn css_argument(vm: &mut Vm, v: Value) -> JsResult<Block> {
+    let text = if v.is_null() { String::new() } else { string(vm, v)? };
     super::count_css(vm, text.len())?;
-    store_block(vm, o, &Block::parse(&text))?;
+    Ok(Block::parse(&text))
+}
+
+/// `element.style = text` sets the `cssText` of the style of the element.
+pub(crate) fn set_element_css(vm: &mut Vm, el: NodeId, v: Value) -> R {
+    let block = css_argument(vm, v)?;
+    set_style(vm, el, &block.text())?;
     Ok(Value::UNDEFINED)
 }
 

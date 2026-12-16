@@ -118,6 +118,14 @@ const FUNCTIONS: &str = "
     document.body.classList.add document.body.classList.toggle document.body.style.setProperty document.body.style.getPropertyValue
    
     localStorage.getItem sessionStorage.setItem
+    webkitRequestAnimationFrame webkitCancelAnimationFrame moveTo moveBy resizeTo resizeBy captureEvents releaseEvents
+    location.ancestorOrigins.contains Screen ScreenOrientation History Location Crypto Performance PerformanceTiming PerformanceNavigation
+    IdleDeadline BarProp External MimeTypeArray PluginArray UserActivation HTMLDocument MathMLElement RadioNodeList
+    HTMLFormControlsCollection HTMLOptionsCollection ValidityState DOMRectList StyleSheetList
+    document.getElementsByTagNameNS document.clear document.captureEvents document.releaseEvents getSelection().getComposedRanges
+    HTMLInputElement.prototype.setRangeText HTMLSelectElement.prototype.namedItem
+    SVGStringList SVGAnimatedInteger SVGAnimatedBoolean StyleSheet CaretPosition DOMQuad WebKitCSSMatrix WebKitMutationObserver
+    QuotaExceededError TextEvent document.caretPositionFromPoint document.caretRangeFromPoint
 ";
 
 /// Expressions that must have the type `object` and not be null.
@@ -128,6 +136,8 @@ const OBJECTS: &str = "
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
     navigator.languages visualViewport indexedDB scheduler navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    screen.orientation location.ancestorOrigins navigator.plugins navigator.mimeTypes navigator.userActivation menubar toolbar locationbar
+    clientInformation external document.anchors document.embeds document.plugins document.applets document.body.part
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.
@@ -141,6 +151,8 @@ const VALUES: &str = "
     number:screen.width number:screen.height number:screen.availWidth number:screen.colorDepth number:length number:history.length
     number:navigator.maxTouchPoints number:navigator.hardwareConcurrency number:performance.timeOrigin
     number:document.timeline.currentTime number:document.documentElement.clientWidth number:document.body.offsetHeight number:Node.ELEMENT_NODE number:NodeFilter.SHOW_ELEMENT
+    string:document.lastModified string:document.dir string:document.bgColor string:history.scrollRestoration string:navigator.productSub
+    boolean:crossOriginIsolated boolean:originAgentCluster boolean:navigator.webdriver number:screenLeft number:screenTop
 ";
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
@@ -148,7 +160,7 @@ const VALUES: &str = "
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     ScrollTimeline ViewTimeline GroupEffect SequenceEffect
-    location.ancestorOrigins PerformancePaintTiming
+    PerformancePaintTiming
     navigator.storage navigator.locks StorageManager LockManager Lock
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext
@@ -157,12 +169,12 @@ const ABSENT: &str = "
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
-    showModalDialog openDatabase webkitRequestAnimationFrame
+    showModalDialog openDatabase
     TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
-    Audio screen.orientation
+    Audio
     document.createElement('video').canPlayType document.all
     SVGAnimationElement.prototype.getStartTime SVGAnimationElement.prototype.getSimpleDuration
-    SVGStringList SVGAnimatedInteger SVGAnimatedBoolean SVGSVGElement.prototype.getIntersectionList SVGSVGElement.prototype.checkIntersection
+    MimeType Plugin SVGSVGElement.prototype.getIntersectionList SVGSVGElement.prototype.checkIntersection
     HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
 ";
 

@@ -1103,7 +1103,7 @@ pub fn install(vm: &mut Vm) {
         vm.method(map_proto, name, len, f);
     }
     vm.getter(map_proto, "size", map_size);
-    let entries = vm.method(map_proto, "entries", 0, map_entries);
+    let entries = vm.method_now(map_proto, "entries", 0, map_entries);
     vm.heap.add_prop(map_proto, PropKey::Symbol(sym_iterator), WC, entries, Value::UNDEFINED);
 
     // Set.
@@ -1129,7 +1129,7 @@ pub fn install(vm: &mut Vm) {
     }
     vm.getter(set_proto, "size", set_size);
     // `keys` and `[Symbol.iterator]` are the same function object as `values`.
-    let values = vm.method(set_proto, "values", 0, set_values);
+    let values = vm.method_now(set_proto, "values", 0, set_values);
     vm.data(set_proto, "keys", values, WC);
     vm.heap.add_prop(set_proto, PropKey::Symbol(sym_iterator), WC, values, Value::UNDEFINED);
 

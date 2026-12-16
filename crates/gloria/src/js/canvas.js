@@ -26,7 +26,7 @@
     const w = read('w', 1), x = read('x', 0), y = read('y', 0), z = read('z', 0);
     return [x, y, z, w];
   };
-  let setPoint, applyMatrix;
+  let setPoint, pointPart, pointParts, applyMatrix;
   class DOMPointReadOnly {
     #p;
     constructor(x = 0, y = 0, z = 0, w = 1) { this.#p = [num(x), num(y), num(z), num(w)]; }
@@ -34,10 +34,10 @@
     get y() { return this.#p[1]; }
     get z() { return this.#p[2]; }
     get w() { return this.#p[3]; }
-    matrixTransform(matrix) { const m = DOMMatrixReadOnly.fromMatrix(matrix); return applyMatrix(m, this.#p.slice()); }
+    matrixTransform(matrix = undefined) { const m = DOMMatrixReadOnly.fromMatrix(matrix); return applyMatrix(m, this.#p.slice()); }
     toJSON() { const p = this.#p; return { x: p[0], y: p[1], z: p[2], w: p[3] }; }
-    static fromPoint(p) { const [x, y, z, w] = pointInit(p); return new this(x, y, z, w); }
-    static { setPoint = (o, i, v) => { o.#p[i] = num(v); }; }
+    static fromPoint(p = undefined) { const [x, y, z, w] = pointInit(p); return new DOMPointReadOnly(x, y, z, w); }
+    static { setPoint = (o, i, v) => { o.#p[i] = num(v); }; pointPart = (o, i) => o.#p[i]; pointParts = (o) => (#p in o ? o.#p : null); }
   }
   class DOMPoint extends DOMPointReadOnly {
     get x() { return super.x; }
@@ -48,11 +48,14 @@
     set z(v) { setPoint(this, 2, v); }
     get w() { return super.w; }
     set w(v) { setPoint(this, 3, v); }
+    static fromPoint(p = undefined) { const [x, y, z, w] = pointInit(p); return new DOMPoint(x, y, z, w); }
   }
   tag(DOMPointReadOnly, 'DOMPointReadOnly');
   tag(DOMPoint, 'DOMPoint');
   expose('DOMPointReadOnly', DOMPointReadOnly);
   expose('DOMPoint', DOMPoint);
+  S.cloned(DOMPoint, pointParts, (...p) => new DOMPoint(...p));
+  S.cloned(DOMPointReadOnly, pointParts, (...p) => new DOMPointReadOnly(...p));
 
   // ---- DOMMatrix ----
 
@@ -229,7 +232,7 @@
   class DOMMatrixReadOnly {
     #m;
     #flat;
-    constructor(init) {
+    constructor(init = undefined) {
       if (init === undefined) { this.#m = IDENTITY.slice(); this.#flat = true; return; }
       // `(DOMString or sequence<unrestricted double>)`: an object with an iterator is a sequence.
       const list = init !== null && (typeof init === 'object' || typeof init === 'function') ? $.sequence(init, num) : null;
@@ -242,25 +245,25 @@
       make = (C, m, flat) => setState(new C(), m, flat);
       isMatrix = (o) => o !== null && typeof o === 'object' && #m in o;
     }
-    static fromMatrix(other) { const [m, flat] = matrixOf(other); return make(this, m.slice(), flat); }
-    static fromFloat32Array(array) { const [m, flat] = fromValues(floats(array, 'Float32')); return make(this, m, flat); }
-    static fromFloat64Array(array) { const [m, flat] = fromValues(floats(array, 'Float64')); return make(this, m, flat); }
+    static fromMatrix(other = undefined) { const [m, flat] = matrixOf(other); return make(DOMMatrixReadOnly, m.slice(), flat); }
+    static fromFloat32Array(array) { const [m, flat] = fromValues(floats(array, 'Float32')); return make(DOMMatrixReadOnly, m, flat); }
+    static fromFloat64Array(array) { const [m, flat] = fromValues(floats(array, 'Float64')); return make(DOMMatrixReadOnly, m, flat); }
     get is2D() { return this.#flat; }
     get isIdentity() { return this.#m.every((v, i) => v === IDENTITY[i]); }
     translate(tx = 0, ty = 0, tz = 0) { return DOMMatrix.fromMatrix(this).translateSelf(tx, ty, tz); }
-    scale(sx, sy, sz, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, sz, ox, oy, oz); }
+    scale(sx = undefined, sy, sz, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, sz, ox, oy, oz); }
     scaleNonUniform(sx = 1, sy = 1) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, 1, 0, 0, 0); }
-    scale3d(scale, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scale3dSelf(scale, ox, oy, oz); }
-    rotate(rx, ry, rz) { return DOMMatrix.fromMatrix(this).rotateSelf(rx, ry, rz); }
-    rotateFromVector(x, y) { return DOMMatrix.fromMatrix(this).rotateFromVectorSelf(x, y); }
-    rotateAxisAngle(x, y, z, angle) { return DOMMatrix.fromMatrix(this).rotateAxisAngleSelf(x, y, z, angle); }
-    skewX(sx) { return DOMMatrix.fromMatrix(this).skewXSelf(sx); }
-    skewY(sy) { return DOMMatrix.fromMatrix(this).skewYSelf(sy); }
-    multiply(other) { return DOMMatrix.fromMatrix(this).multiplySelf(other); }
+    scale3d(scale = undefined, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scale3dSelf(scale, ox, oy, oz); }
+    rotate(rx = undefined, ry, rz) { return DOMMatrix.fromMatrix(this).rotateSelf(rx, ry, rz); }
+    rotateFromVector(x = undefined, y) { return DOMMatrix.fromMatrix(this).rotateFromVectorSelf(x, y); }
+    rotateAxisAngle(x = undefined, y, z, angle) { return DOMMatrix.fromMatrix(this).rotateAxisAngleSelf(x, y, z, angle); }
+    skewX(sx = undefined) { return DOMMatrix.fromMatrix(this).skewXSelf(sx); }
+    skewY(sy = undefined) { return DOMMatrix.fromMatrix(this).skewYSelf(sy); }
+    multiply(other = undefined) { return DOMMatrix.fromMatrix(this).multiplySelf(other); }
     flipX() { return make(DOMMatrix, product(this.#m, from2d([-1, 0, 0, 1, 0, 0])), this.#flat); }
     flipY() { return make(DOMMatrix, product(this.#m, from2d([1, 0, 0, -1, 0, 0])), this.#flat); }
     inverse() { return DOMMatrix.fromMatrix(this).invertSelf(); }
-    transformPoint(point) {
+    transformPoint(point = undefined) {
       if (!isMatrix(this)) throw new TypeError('Illegal invocation');
       return applyMatrix(this, pointInit(point));
     }
@@ -291,12 +294,15 @@
     }
   }
   class DOMMatrix extends DOMMatrixReadOnly {
-    multiplySelf(other) {
+    static fromMatrix(other = undefined) { const [m, flat] = matrixOf(other); return make(DOMMatrix, m.slice(), flat); }
+    static fromFloat32Array(array) { const [m, flat] = fromValues(floats(array, 'Float32')); return make(DOMMatrix, m, flat); }
+    static fromFloat64Array(array) { const [m, flat] = fromValues(floats(array, 'Float64')); return make(DOMMatrix, m, flat); }
+    multiplySelf(other = undefined) {
       const [o, otherFlat] = matrixOf(other), [m, flat] = state(this);
       setState(this, product(m, o), flat && otherFlat);
       return this;
     }
-    preMultiplySelf(other) {
+    preMultiplySelf(other = undefined) {
       const [o, otherFlat] = matrixOf(other), [m, flat] = state(this);
       setState(this, product(o, m), flat && otherFlat);
       return this;
@@ -359,9 +365,41 @@
   tag(DOMMatrix, 'DOMMatrix');
   expose('DOMMatrixReadOnly', DOMMatrixReadOnly);
   expose('DOMMatrix', DOMMatrix);
+  if (S.dom) expose('WebKitCSSMatrix', DOMMatrix);
+  const matrixParts = (o) => { if (!isMatrix(o)) return null; const [m, flat] = state(o); return [...m, flat]; };
+  S.cloned(DOMMatrix, matrixParts, (...v) => make(DOMMatrix, v, v.pop()));
+  S.cloned(DOMMatrixReadOnly, matrixParts, (...v) => make(DOMMatrixReadOnly, v, v.pop()));
   // For `svg.js`: the six numbers of a `DOMMatrix2DInit` of a script, and a matrix of six numbers.
   S.matrix2d = init2d;
   S.matrixFrom = (v) => make(DOMMatrix, from2d(v), true);
+
+  // ---- DOMQuad (Geometry Interfaces, section 5) ----
+
+  let quadPoints;
+  class DOMQuad {
+    #p;
+    constructor(p1 = undefined, p2 = undefined, p3 = undefined, p4 = undefined) { this.#p = [p1, p2, p3, p4].map((p) => new DOMPoint(...pointInit(p))); }
+    static fromRect(other = undefined) {
+      const [h, w, x, y] = ['height', 'width', 'x', 'y'].map((name) => num(member(other, name) ?? 0));
+      return quadOf([x, y], [x + w, y], [x + w, y + h], [x, y + h]);
+    }
+    static fromQuad(other = undefined) { return new DOMQuad(...['p1', 'p2', 'p3', 'p4'].map((name) => member(other, name))); }
+    get p1() { return this.#p[0]; }
+    get p2() { return this.#p[1]; }
+    get p3() { return this.#p[2]; }
+    get p4() { return this.#p[3]; }
+    getBounds() {
+      const ends = (i) => { const v = this.#p.map((p) => pointPart(p, i)); return v.some(Number.isNaN) ? [NaN, NaN] : [Math.min(...v), Math.max(...v)]; };
+      const [left, right] = ends(0), [top, bottom] = ends(1);
+      return S.rectList([left, top, right - left, bottom - top])[0];
+    }
+    toJSON() { const [p1, p2, p3, p4] = this.#p; return { p1, p2, p3, p4 }; }
+    static { quadPoints = (o) => (#p in o ? o.#p.map(pointParts) : null); }
+  }
+  const quadOf = (...p) => new DOMQuad(...p.map(([x, y, z, w]) => ({ __proto__: null, x, y, z, w })));
+  tag(DOMQuad, 'DOMQuad');
+  expose('DOMQuad', DOMQuad);
+  S.cloned(DOMQuad, quadPoints, quadOf);
 
   // ---- ImageData ----
 
@@ -387,7 +425,7 @@
     #width;
     #height;
     static { imageParts = (v) => (v !== null && typeof v === 'object' && #data in v ? [v.#data, v.#width, v.#height] : null); }
-    constructor(first, second, third, fourth) {
+    constructor(first, second, third = undefined, fourth) {
       if (arguments.length < 2) throw new TypeError('ImageData needs 2 arguments');
       if (ArrayBuffer.isView(first) && S.typedArrayName(first) === 'Uint8ClampedArray') {
         // Web IDL converts each argument before the steps read the data.
@@ -417,6 +455,7 @@
   }
   tag(ImageData, 'ImageData');
   expose('ImageData', ImageData);
+  S.cloned(ImageData, imageParts, (data, width) => new ImageData(data, width));
 
   // ---- TextMetrics ----
 
@@ -460,7 +499,7 @@
     const [a, b = a, c = a, d = b] = pairs;
     return [...a, ...b, ...c, ...d];
   };
-  const roundRect = function (x, y, w, h, radii) {
+  const roundRect = function (x, y, w, h, radii = undefined) {
     if (arguments.length < 4) throw new TypeError('roundRect needs 4 arguments');
     [x, y, w, h] = [num(x), num(y), num(w), num(h)];
     const corners = cornerRadii(radii);
@@ -469,7 +508,7 @@
   // The two interfaces of the 2D context have the same members. A worker has only the second one.
   const contextMembers = {
     roundRect,
-    setTransform(a, b, c, d, e, f) {
+    setTransform(a = undefined, b, c, d, e, f) {
       if (arguments.length <= 1) {
         const m = init2d(a);
         $.c2dSetTransform(this, ...m);
@@ -484,7 +523,7 @@
       if (arguments.length < 1) throw new TypeError('measureText needs 1 argument');
       return makeMetrics($.c2dMeasure(this, str(text)));
     },
-    createImageData(first, second, settings) {
+    createImageData(first, second = undefined, settings) {
       if (arguments.length < 1) throw new TypeError('createImageData needs 1 argument');
       if (arguments.length === 1) {
         const parts = imageParts(first);
@@ -495,7 +534,7 @@
       if (width === 0 || height === 0) fail('IndexSizeError', 'A side of the ImageData is zero');
       return new ImageData(width, height, settings);
     },
-    getImageData(sx, sy, sw, sh, settings) {
+    getImageData(sx, sy, sw, sh, settings = undefined) {
       if (arguments.length < 4) throw new TypeError('getImageData needs 4 arguments');
       [sx, sy, sw, sh] = [num(sx) | 0, num(sy) | 0, num(sw) | 0, num(sh) | 0];
       colorSpace(settings);
@@ -505,7 +544,7 @@
       const buffer = $.c2dGetImageData(this, sx, sy, sw, sh);
       return new ImageData(new Uint8ClampedArray(buffer), sw, sh);
     },
-    putImageData(image, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
+    putImageData(image, dx, dy, dirtyX = undefined, dirtyY, dirtyWidth, dirtyHeight) {
       if (arguments.length < 3) throw new TypeError('putImageData needs 3 arguments');
       const parts = imageParts(image);
       if (parts === null) throw new TypeError('The first argument is not an ImageData');
@@ -522,13 +561,13 @@
   mix(P('OffscreenCanvasRenderingContext2D'), contextMembers);
   mix(P('Path2D'), {
     roundRect,
-    addPath(path, transform) {
+    addPath(path, transform = undefined) {
       if (!$.isPath(path)) throw new TypeError('The argument of addPath is not a Path2D');
       $.pathAdd(this, path, ...init2d(transform));
     },
   });
   mix(P('CanvasPattern'), {
-    setTransform(transform) { $.patternTransform(this, ...init2d(transform)); },
+    setTransform(transform = undefined) { $.patternTransform(this, ...init2d(transform)); },
   });
   // A sequence with one value of the bindings, for a constructor that converts its argument (`new Blob(parts)`):
   // the conversion of the sequence reads no object that a script can change.
@@ -600,7 +639,7 @@
   });
   mix(P('OffscreenCanvas'), {
     // The engine encodes PNG only, and it does not use the quality.
-    convertToBlob(options) {
+    convertToBlob(options = undefined) {
       try {
         if (!$.isOffscreen(this)) throw new TypeError('Illegal invocation');
         const quality = member(options, 'quality');
@@ -637,7 +676,7 @@
   Object.defineProperty(P('HTMLCanvasElement'), 'width', dimension('width', 0, 300));
   Object.defineProperty(P('HTMLCanvasElement'), 'height', dimension('height', 1, 150));
   mix(P('HTMLCanvasElement'), {
-    toBlob(callback, type, quality) {
+    toBlob(callback, type = undefined, quality) {
       if (typeof callback !== 'function') throw new TypeError('The callback of toBlob is not a function');
       // The engine encodes PNG only, and it does not use the quality: it converts the type, as Web IDL says.
       if (type !== undefined) str(type);

@@ -8,7 +8,7 @@
   'use strict';
   if ($.touchPoints() === 0) return;
   const win = globalThis;
-  const { P, expose, num, member, seq, str, secret, eventType, exposeEvents, handlerAccessor } = S;
+  const { P, expose, num, member, seq, str, secret, eventType, exposeEvents, handlers } = S;
   const currentTargetOf = Object.getOwnPropertyDescriptor(win.Event.prototype, 'currentTarget').get;
   const tag = (C, name) => {
     Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -126,10 +126,5 @@
     return event;
   };
 
-  for (const kind of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
-    handlerAccessor(P('HTMLElement'), kind);
-    handlerAccessor(P('SVGElement'), kind);
-    handlerAccessor(P('Document'), kind);
-    handlerAccessor(win, kind);
-  }
+  for (const target of [P('HTMLElement'), P('SVGElement'), P('MathMLElement'), P('Document'), win]) handlers(target, ['touchstart', 'touchmove', 'touchend', 'touchcancel']);
 })

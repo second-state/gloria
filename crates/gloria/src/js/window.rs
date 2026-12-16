@@ -558,6 +558,17 @@ fn document_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(vm.str(&url))
 }
 
+/// `$.lastModified()`: the time of the `Last-Modified` header of the document in milliseconds, or null.
+fn last_modified(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    Ok(core(vm).and_then(|c| c.last_modified).map_or(Value::NULL, |t| Value::num(t as f64 * 1000.0)))
+}
+
+/// `$.isHtmlDocument(document)`.
+fn is_html_document(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let doc = super::node::this_doc(vm, arg(args, 0))?;
+    Ok(Value::bool(vm.doc_data(doc).html))
+}
+
 /// `$.originURL()`: the URL whose origin is the origin of the document (see `Core::origin_url`).
 fn origin_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     let url = core(vm).map(|c| c.origin_url().to_string()).unwrap_or_default();
@@ -783,7 +794,7 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let el = super::this_el(vm, arg(args, 1))?;
             let value = vm.control_value(el);
             let (a, b) = vm.selection(el);
-            let list = [Value::num(to_utf16(&value, a.min(b)) as f64), Value::num(to_utf16(&value, a.max(b)) as f64)];
+            let list = [Value::num(to_utf16(&value, a.min(b)) as f64), Value::num(to_utf16(&value, a.max(b)) as f64), Value::num(vm.selection_direction(el) as f64)];
             return Ok(Value::obj(vm.new_array(list.to_vec())));
         }
         "setSelection" => {
@@ -795,7 +806,15 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             };
             let (start, end) = (unit(vm, arg(args, 2))?, unit(vm, arg(args, 3))?);
             let (start, end) = (from_utf16(&value, start), from_utf16(&value, end));
-            vm.set_selection(el, start.min(end), end);
+            let direction = vm.to_number(arg(args, 4))?;
+            let (start, direction) = (start.min(end), if direction == 1.0 { 1 } else if direction == 2.0 { 2 } else { 0 });
+            // The caret of a backward selection is at its start.
+            if direction == 2 {
+                vm.set_selection(el, end, start);
+            } else {
+                vm.set_selection(el, start, end);
+            }
+            vm.set_selection_direction(el, direction);
             if let Some(c) = core(vm) {
                 c.mark_paint();
             }
@@ -857,6 +876,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("matchMedia", 2, match_media),
         ("url", 1, url),
         ("documentURL", 0, document_url),
+        ("lastModified", 0, last_modified),
+        ("isHtmlDocument", 1, is_html_document),
         ("originURL", 0, origin_url),
         ("innerText", 1, inner_text),
         ("page", 1, page),

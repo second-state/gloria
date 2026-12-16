@@ -33,6 +33,8 @@ pub(crate) struct EventData {
     /// The listener that runs now is passive: `preventDefault` does nothing.
     passive: bool,
     dispatching: bool,
+    /// `createEvent` made the event, and no function gave it a type (DOM Standard, the negation of the "initialized flag").
+    blank: bool,
     /// A listener threw an exception in the last dispatch (DOM Standard, "legacyOutputDidListenersThrowFlag").
     threw: bool,
     time: f64,
@@ -97,6 +99,7 @@ pub(crate) fn event_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R 
         canceled: false,
         passive: false,
         dispatching: false,
+        blank: false,
         threw: false,
         time: now(vm),
     };
@@ -341,6 +344,7 @@ fn ev_init(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         e.kind = Rc::from(kind.as_str());
         e.bubbles = bubbles;
         e.cancelable = cancelable;
+        e.blank = false;
         e.stop = false;
         e.stop_now = false;
         e.canceled = false;
@@ -349,6 +353,23 @@ fn ev_init(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         e.target = Value::NULL;
     }
     Ok(Value::UNDEFINED)
+}
+
+/// `$.setEvent(event, type, bubbles, cancelable)`: `initEvent` for the other functions with such a name. The result is
+/// false while the event is dispatched: the function does nothing then.
+fn set_event(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let e = ev(vm, arg(args, 0))?;
+    if e.dispatching {
+        return Ok(Value::FALSE);
+    }
+    ev_init(vm, arg(args, 0), &args[1..])?;
+    Ok(Value::TRUE)
+}
+
+/// `$.blankEvent(event)`: the event has no type until a function initializes it.
+fn blank_event(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    ev(vm, arg(args, 0))?.blank = true;
+    Ok(arg(args, 0))
 }
 
 /// `$.dispatch.call(target, event)`: `dispatchEvent` for an event that the bindings made. The event is trusted
@@ -477,7 +498,17 @@ fn remove_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 /// The event types whose handler attribute on `body` belongs to the window.
 const WINDOW_HANDLERS: &[&str] =
-    &["load", "unload", "beforeunload", "resize", "scroll", "scrollend", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "online", "offline", "storage", "beforeprint", "afterprint"];
+    &["load", "unload", "beforeunload", "resize", "scroll", "error", "focus", "blur", "hashchange", "popstate", "pageshow", "pagehide", "message", "messageerror", "online", "offline", "storage",
+      "afterprint", "beforeprint", "languagechange", "rejectionhandled", "unhandledrejection"];
+
+/// The event types with an older name (DOM, "inner invoke"): a trusted event that finds no listener for its type
+/// looks for a listener of the older one.
+const LEGACY_TYPES: &[(&str, &str)] = &[
+    ("animationend", "webkitAnimationEnd"),
+    ("animationiteration", "webkitAnimationIteration"),
+    ("animationstart", "webkitAnimationStart"),
+    ("transitionend", "webkitTransitionEnd"),
+];
 
 /// The source text of the handler attribute `on<kind>` of a target, and the element that has the attribute.
 fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)> {
@@ -490,7 +521,7 @@ fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)
         }
         None => return None,
     };
-    let source = vm.attr(el, &format!("on{kind}"))?.to_string();
+    let source = vm.attr(el, &format!("on{}", kind.to_ascii_lowercase()))?.to_string();
     Some((el, source))
 }
 
@@ -528,19 +559,25 @@ fn set_handler(vm: &mut Vm, target: Value, kind: &str, f: Value, first: bool) {
     }
 }
 
-/// `$.handler(target, type)` and `$.setHandler(target, type, f)`: the accessors `onclick` of the prelude use them.
-fn internal_handler(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let target = target_of(vm, arg(args, 0))?;
-    let kind = string(vm, arg(args, 1))?;
-    handler(vm, target, &kind)
+/// The value of an event handler IDL attribute (HTML, 8.1.8.1).
+pub(crate) fn handler_of(vm: &mut Vm, target: Value, kind: &str) -> R {
+    let target = target_of(vm, target)?;
+    handler(vm, target, kind)
 }
 
-fn internal_set_handler(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let target = target_of(vm, arg(args, 0))?;
-    let kind = string(vm, arg(args, 1))?;
-    let f = if arg(args, 2).is_object() { arg(args, 2) } else { Value::NULL };
-    set_handler(vm, target, &kind, f, false);
-    keep_media_list(vm, target, &kind)?;
+/// The event type of the event handler IDL attribute `name` (`onclick`).
+pub(crate) fn handler_type(name: &str) -> String {
+    let kind = &name["on".len()..];
+    let old = LEGACY_TYPES.iter().find(|t| t.1.eq_ignore_ascii_case(kind));
+    old.map_or(kind, |t| t.1).to_string()
+}
+
+/// An assignment to an event handler IDL attribute.
+pub(crate) fn set_handler_of(vm: &mut Vm, target: Value, kind: &str, f: Value) -> R {
+    let target = target_of(vm, target)?;
+    let f = if f.is_object() { f } else { Value::NULL };
+    set_handler(vm, target, kind, f, false);
+    keep_media_list(vm, target, kind)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -577,6 +614,11 @@ fn with_event<T>(vm: &mut Vm, event: Value, f: impl FnOnce(&mut EventData) -> T)
     f(vm.host_data_mut::<EventData>(event).expect("an event"))
 }
 
+/// `$.currentEvent()`: the event whose listener runs now (`window.event`).
+fn current_event(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    Ok(vm.document_data().current_event)
+}
+
 /// Calls the listeners of one target for one phase.
 fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option<bool>, phase: u8, checkpoint: bool) -> JsResult<()> {
     if with_event(vm, event, |e| e.stop) {
@@ -593,19 +635,34 @@ fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option
         None => return Ok(()),
     };
     if listeners.is_empty() {
-        return Ok(());
+        let Some((_, old)) = LEGACY_TYPES.iter().find(|t| t.0 == kind) else { return Ok(()) };
+        if with_event(vm, event, |e| !e.trusted) {
+            return Ok(());
+        }
+        let usual = with_event(vm, event, |e| std::mem::replace(&mut e.kind, Rc::from(*old)));
+        let r = invoke(vm, current, event, old, capture, phase, checkpoint);
+        with_event(vm, event, |e| e.kind = usual);
+        return r;
     }
     with_event(vm, event, |e| {
         e.current = current;
         e.phase = phase;
     });
     let is_window = current.as_obj() == Some(vm.realm.global);
+    let in_shadow = vm.has_shadow_trees() && NodeId::from_value(vm, current).is_some_and(|n| vm.containing_shadow_root(n).is_some() || vm.is_shadow_root_node(n));
     for l in listeners {
         if !listener_starts(vm, &l, current, event) {
             continue;
         }
         let result = match listener_call(vm, &l, current, event, kind, is_window) {
-            Ok(Some(call)) => vm.call(call.f, call.this, &call.args).map(|v| call.result(vm, event, v)),
+            Ok(Some(call)) => {
+                // `window.event` does not show an event of a listener in a shadow tree (DOM, 2.10).
+                let shown = if in_shadow { Value::UNDEFINED } else { event };
+                let before = std::mem::replace(&mut vm.document_data_mut().current_event, shown);
+                let result = vm.call(call.f, call.this, &call.args);
+                vm.document_data_mut().current_event = before;
+                result.map(|v| call.result(vm, event, v))
+            }
             Ok(None) => Ok(()),
             Err(e) => Err(e),
         };
@@ -1123,6 +1180,9 @@ fn dispatch_as(vm: &mut Vm, this: Value, args: &[Value], trusted: bool) -> R {
     if with_event(vm, event, |e| e.dispatching) {
         return dom_err(vm, "InvalidStateError", "The event is already being dispatched");
     }
+    if with_event(vm, event, |e| e.blank) {
+        return dom_err(vm, "InvalidStateError", "The event has no type: initialize it first");
+    }
     with_event(vm, event, |e| e.trusted = trusted);
     Ok(Value::bool(dispatch(vm, target, event, false)?))
 }
@@ -1276,10 +1336,11 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    vm.method(internal, "handler", 2, internal_handler);
-    vm.method(internal, "setHandler", 3, internal_set_handler);
     vm.method(internal, "dispatch", 1, internal_dispatch);
+    vm.method(internal, "setEvent", 4, set_event);
+    vm.method(internal, "blankEvent", 1, blank_event);
     vm.method(internal, "listens", 2, internal_listens);
+    vm.method(internal, "currentEvent", 0, current_event);
     vm.method(internal, "related", 1, internal_related);
     vm.method(internal, "setRelated", 2, internal_set_related);
     vm.method(internal, "focus", 1, internal_focus);

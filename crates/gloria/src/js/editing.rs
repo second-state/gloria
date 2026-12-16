@@ -79,6 +79,36 @@ fn sel_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(ok))
 }
 
+/// `$.caretAt(x, y)`: `[node, offset]` for the boundary point that is nearest to a point of the viewport, or null. The
+/// node of a text control is the control, with an offset in its value (CSSOM View, `caretPositionFromPoint`).
+fn caret_at(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let (x, y) = (vm.to_number(arg(args, 0))? as f32, vm.to_number(arg(args, 1))? as f32);
+    if !vm.doc_data(vm.document()).shown {
+        return Ok(Value::NULL);
+    }
+    vm.tick(MODIFY_STEPS)?;
+    let found = with_core(vm, |vm, core| {
+        core.update_layout(vm);
+        core.update_sticky(vm);
+        if !(x >= 0.0 && y >= 0.0 && x <= core.viewport.width && y <= core.viewport.height) {
+            return None;
+        }
+        let hit = core.hit_test(vm, x, y)?;
+        let within = if vm.is_element(hit) { Some(hit) } else { vm.flat_parent_element(hit) };
+        if let Some((units, steps)) = within.and_then(|n| core.caret_in_control(vm, n, x, y)) {
+            return Some((within?, units, steps));
+        }
+        let fragment = core.current_fragment(vm)?;
+        let map = Map::build(vm, fragment, core.scroll);
+        let pos = map.position_at(vm, core.hosts.text.get_mut().as_mut(), x, y, within, false)?;
+        Some((pos.node, to_units(vm, pos), map.lines.len() as u64 * MODIFY_LINE_STEPS))
+    })
+    .flatten();
+    let Some((node, offset, steps)) = found else { return Ok(Value::NULL) };
+    vm.tick(steps)?;
+    Ok(Value::obj(vm.new_array(vec![node.value(), Value::num(offset as f64)])))
+}
+
 /// The steps of the task for one `Selection.modify`, and for each line of the document: the call makes the
 /// places of the boundary points from the fragment tree.
 const MODIFY_STEPS: u64 = 200;
@@ -903,6 +933,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("selSet", 5, sel_set),
         ("selWatch", 1, sel_watch),
         ("selModify", 4, sel_modify),
+        ("caretAt", 2, caret_at),
         ("execCommand", 3, exec_command),
         ("commandSupported", 1, command_supported),
         ("commandEnabled", 2, command_enabled),
@@ -916,8 +947,6 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("clipboardRead", 1, clipboard_read),
     ];
     for (name, length, func) in list {
-        let key = vm.key(name);
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
-        vm.heap.add_prop(internal, key, WEC, f, Value::UNDEFINED);
+        vm.method(internal, name, *length, *func);
     }
 }

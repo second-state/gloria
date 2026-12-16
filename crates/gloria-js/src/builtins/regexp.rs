@@ -949,14 +949,12 @@ pub fn install(vm: &mut Vm) {
     ];
     for (names, get, has_setter) in getters {
         for name in names {
-            let g = Value::obj(vm.make_installed(&format!("get {name}"), 0, get));
-            let s = if has_setter { Value::obj(vm.make_installed(&format!("set {name}"), 1, legacy_set_input)) } else { Value::UNDEFINED };
             let k = vm.key(name);
-            vm.heap.add_prop(ctor, k, CONFIGURABLE | ACCESSOR, g, s);
+            vm.accessor_key(ctor, k, get, has_setter.then_some(legacy_set_input as NativeFn), CONFIGURABLE);
         }
     }
 
-    let exec = vm.method(proto, "exec", 1, regexp_proto_exec);
+    let exec = vm.method_now(proto, "exec", 1, regexp_proto_exec);
     vm.realm.intrinsics.insert("RegExpPrototypeExec", exec.as_obj().unwrap());
     vm.method(proto, "test", 1, regexp_proto_test);
     vm.method(proto, "toString", 0, regexp_proto_to_string);
@@ -975,11 +973,11 @@ pub fn install(vm: &mut Vm) {
     ] {
         vm.getter(proto, name, f);
     }
-    vm.method_sym(proto, sym_match, "[Symbol.match]", 1, regexp_match, WC);
-    vm.method_sym(proto, sym_match_all, "[Symbol.matchAll]", 1, regexp_match_all, WC);
-    vm.method_sym(proto, sym_replace, "[Symbol.replace]", 2, regexp_replace, WC);
-    vm.method_sym(proto, sym_search, "[Symbol.search]", 1, regexp_search, WC);
-    vm.method_sym(proto, sym_split, "[Symbol.split]", 2, regexp_split, WC);
+    vm.method_sym(proto, sym_match, 1, regexp_match, WC);
+    vm.method_sym(proto, sym_match_all, 1, regexp_match_all, WC);
+    vm.method_sym(proto, sym_replace, 2, regexp_replace, WC);
+    vm.method_sym(proto, sym_search, 1, regexp_search, WC);
+    vm.method_sym(proto, sym_split, 2, regexp_split, WC);
 
     let ip = vm.heap.alloc_object(Value::obj(vm.realm.iterator_proto), ObjectKind::Ordinary);
     vm.method(ip, "next", 0, string_iter_next);

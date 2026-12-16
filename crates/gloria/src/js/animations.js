@@ -14,7 +14,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, str, num, member, dispatch, secret, eventType, eventInit, DOMException, handlerAccessor } = S;
+  const { expose, fail, str, num, member, dispatch, secret, eventType, eventInit, DOMException, handlers } = S;
   const Promise = win.Promise, Map = win.Map, WeakMap = win.WeakMap, WeakRef = win.WeakRef, Object = win.Object, Number = win.Number;
   const doc = win.document;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -61,6 +61,8 @@
       const origin = originOf(this);
       return origin === null ? null : $.timelineNow(origin);
     }
+    // Only a timeline of a scroll has a duration.
+    get duration() { originOf(this); return null; }
   }
   tag(AnimationTimeline, 'AnimationTimeline');
   expose('AnimationTimeline', AnimationTimeline);
@@ -418,7 +420,7 @@
   let isKeyframeEffect;
   class KeyframeEffect extends AnimationEffect {
     #k = true;
-    constructor(target, keyframes, options = undefined) {
+    constructor(target, keyframes = undefined, options = undefined) {
       super(secret);
       const e = effectState(this);
       if (presetEffect !== null) {
@@ -580,6 +582,13 @@
     get currentTime() { return read(this)[2]; }
     set currentTime(value) { stateOf(this); run(this, 'currentTime', timeOrNull(value)); }
     get playbackRate() { return read(this)[4]; }
+    get overallProgress() {
+      const time = read(this)[2], effect = effectOf(this);
+      if (time === null || effect === null) return null;
+      const end = $.animComputed(timingList(timingOf(effectState(effect))), null)[0];
+      if (end === 0) return time < 0 ? 0 : 1;
+      return end === Infinity ? 0 : Math.min(Math.max(time / end, 0), 1);
+    }
     set playbackRate(value) { stateOf(this); run(this, 'rate', finite(value, 'playbackRate')); }
     get playState() { return PLAY_STATES[read(this)[0]]; }
     get replaceState() { return REPLACE_STATES[read(this)[5]]; }
@@ -606,7 +615,7 @@
       if (error !== null) fail(error, 'The animation cannot write the style of its target');
     }
   }
-  for (const kind of ['finish', 'cancel', 'remove']) handlerAccessor(Animation.prototype, kind);
+  handlers(Animation.prototype, ['finish', 'cancel', 'remove']);
   tag(Animation, 'Animation');
   expose('Animation', Animation);
 

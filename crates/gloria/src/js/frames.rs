@@ -218,6 +218,44 @@ fn x_same(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::bool(id.is_some_and(|id| can_read(vm, id))))
 }
 
+/// `$.windowName(name)`: the name of the window of the caller, after a change if there is an argument. A frame
+/// starts with the `name` attribute of its element, and a link finds a frame by this name.
+fn window_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let new = if args.is_empty() { None } else { Some(string(vm, arg(args, 0))?) };
+    let foreign = crate::frames::foreign_document(vm);
+    let Some(c) = core(vm) else { return Ok(vm.str("")) };
+    if let Some(name) = new {
+        // The name stays when the document goes away, so it is in a budget of the page.
+        match Charge::take(&c.workers.memory, name.len(), foreign) {
+            Some(charge) => {
+                let me = c.frame_id;
+                match c.frames.iter_mut().find(|f| f.id == me) {
+                    Some(f) => (f.name, f.name_charge) = (name, Some(charge)),
+                    None => c.window_name = (name, Some(charge)),
+                }
+            }
+            None => c.log(crate::page::LogLevel::Warn, "The page has no memory for the name of the window.".to_string()),
+        }
+    }
+    let me = c.frame_id;
+    let name = c.frames.iter().find(|f| f.id == me).map_or(&c.window_name.0, |f| &f.name).clone();
+    Ok(vm.str(&name))
+}
+
+/// `$.ancestorOrigins()`: the origins of the documents around the document of the caller, the nearest one first.
+fn ancestor_origins(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let mut out = Vec::new();
+    if let Some(c) = core(vm) {
+        let mut id = c.frame_id;
+        while let Some(f) = c.frames.iter().find(|f| f.id == id) {
+            out.push(f.parent_origin.serialize());
+            id = f.parent;
+        }
+    }
+    let values: Vec<Value> = out.iter().map(|o| vm.str(o)).collect();
+    Ok(Value::obj(vm.new_array(values)))
+}
+
 /// `$.scriptsOff()`: true if the `sandbox` attribute of the frame forbids the scripts of the document.
 fn scripts_off(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(Value::bool(core(vm).is_some_and(|c| c.sandbox.scripts)))
@@ -225,7 +263,10 @@ fn scripts_off(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 
 pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
     let global = vm.realm.global;
-    define(vm, global, &[], &[("parent", parent, None), ("top", top, None), ("frameElement", frame_element, None)]);
+    define(vm, global, &[], &[("parent", parent, None), ("frameElement", frame_element, None)]);
+    super::members::make_replaceable(vm, &["parent"]);
+    let key = vm.key("top");
+    vm.accessor_key(global, key, top, None, gloria_js::heap::ENUMERABLE);
     define(vm, protos["HTMLIFrameElement"], &[], &[("contentWindow", content_window, None), ("contentDocument", content_document, None)]);
 }
 
@@ -234,6 +275,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "frameCaller", 0, frame_caller);
     vm.method(internal, "ownOrigin", 0, own_origin);
     vm.method(internal, "frameTarget", 1, frame_target);
+    vm.method(internal, "windowName", 0, window_name);
+    vm.method(internal, "ancestorOrigins", 0, ancestor_origins);
     vm.method(internal, "xInfo", 1, x_info);
     vm.method(internal, "xWindow", 3, x_window);
     vm.method(internal, "xPost", 3, x_post);

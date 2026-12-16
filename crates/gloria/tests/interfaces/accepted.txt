@@ -1,0 +1,325 @@
+// The accepted differences between the interfaces of Chrome 159 and of Gloria. `tests/interfaces.rs` reads this file.
+//
+// `#` starts a group with its reason. The other lines are:
+//   missing NAME ...        Gloria does not have the interface (`NAME*`: each interface whose name starts with NAME)
+//   missing-in-worker NAME ...  only a worker of Gloria does not have the interface
+//   extra NAME ...          only Gloria has the interface
+//   - INTERFACE ITEM ...    Gloria does not have the member (`*` is each interface)
+//   + INTERFACE ITEM ...    only Gloria has the member
+//   ~ INTERFACE ITEM ...    the kind, the length, or the value of the member is different
+//   ! INTERFACE             the parent or the constructor is different
+// A line of an element has the name `html.a` or `svg.a`. The groups with missing things are in the order of their use on pages.
+
+# Media playback is not implemented. `canPlayType` of an unknown element is absent, so a page shows its other content.
+missing HTMLMediaElement HTMLVideoElement HTMLAudioElement Audio MediaError TimeRanges MediaSource MediaSourceHandle SourceBuffer SourceBufferList
+missing TextTrack TextTrackCue TextTrackCueList TextTrackList VTTCue TrackEvent MediaEncryptedEvent MediaKey* RemotePlayback PictureInPicture* VideoPlaybackQuality
+missing MediaCapabilities MediaMetadata MediaSession ChapterInformation ImageDecoder ImageTrack ImageTrackList Encoded* Video* AudioData AudioDecoder AudioEncoder
+- Document pictureInPictureElement pictureInPictureEnabled exitPictureInPicture
+- ShadowRoot pictureInPictureElement
+- HTMLTrackElement track
+- Navigator mediaCapabilities mediaSession requestMediaKeySystemAccess
+- WorkerNavigator mediaCapabilities
+! html.video
+! html.audio
+- html.video autoplay buffered controls controlsList crossOrigin currentSrc currentTime defaultMuted defaultPlaybackRate disablePictureInPicture disableRemotePlayback duration ended error height loading loop mediaKeys muted networkState paused playbackRate played playsInline poster preload preservesPitch readyState remote seekable seeking sinkId src srcObject textTracks videoHeight videoWidth volume webkitAudioDecodedByteCount webkitDecodedFrameCount webkitDroppedFrameCount webkitVideoDecodedByteCount width
+- html.audio autoplay buffered controls controlsList crossOrigin currentSrc currentTime defaultMuted defaultPlaybackRate disableRemotePlayback duration ended error loading loop mediaKeys muted networkState paused playbackRate played preload preservesPitch readyState remote seekable seeking sinkId src srcObject textTracks volume webkitAudioDecodedByteCount webkitVideoDecodedByteCount
+- html.track track
+
+# WebGL and WebGPU are not implemented.
+missing WebGL* GPU* WGSLLanguageFeatures
+- (global) GPUBufferUsage GPUColorWrite GPUMapMode GPUShaderStage GPUTextureUsage
+- Navigator gpu
+- WorkerNavigator gpu
+
+# Service workers, shared workers, their caches, and the things that need them are not implemented.
+missing ServiceWorker* SharedWorker Cache CacheStorage PushManager PushSubscription* SyncManager PeriodicSyncManager BackgroundFetch* NavigationPreloadManager CookieStoreManager
+- (global) caches
+- WorkerGlobalScope caches
+- Navigator serviceWorker
+
+# Notifications, positions, credentials, payments, sharing, and the wake lock are not implemented.
+missing Notification Geolocation* Credential CredentialsContainer PublicKeyCredential PasswordCredential FederatedCredential Authenticator* OTPCredential IdentityCredential* IdentityProvider DigitalCredential
+missing Payment* WakeLock WakeLockSentinel NavigatorLogin
+- Navigator geolocation credentials share canShare wakeLock login registerProtocolHandler unregisterProtocolHandler setAppBadge clearAppBadge getInstalledRelatedApps install
+! html.geolocation
+- html.geolocation accuracymode autolocate error initialPermissionStatus invalidReason isValid permissionStatus position watch
+
+# Web Audio is not implemented.
+missing AudioContext BaseAudioContext OfflineAudio* AudioNode AudioParam AudioParamMap AudioBuffer AudioBufferSourceNode AudioDestinationNode AudioListener AudioPlaybackStats AudioProcessingEvent AudioScheduledSourceNode AudioSinkInfo AudioWorklet AudioWorkletNode
+missing AnalyserNode BiquadFilterNode ChannelMergerNode ChannelSplitterNode ConstantSourceNode ConvolverNode DelayNode DynamicsCompressorNode GainNode IIRFilterNode MediaElementAudioSourceNode MediaStreamAudio* OscillatorNode PannerNode PeriodicWave ScriptProcessorNode StereoPannerNode WaveShaperNode Worklet
+- (CSS) paintWorklet
+
+# WebRTC, the camera, the microphone, and the capture of the screen are not implemented.
+missing RTC* MediaDevices MediaDeviceInfo MediaStream MediaStreamEvent MediaStreamTrack* MediaRecorder InputDeviceInfo OverconstrainedError BlobEvent CanvasCaptureMediaStreamTrack BrowserCaptureMediaStreamTrack CaptureController CropTarget RestrictionTarget ImageCapture
+- (global) webkitMediaStream webkitRTCPeerConnection onrtctransform
+- Navigator mediaDevices getUserMedia webkitGetUserMedia
+- HTMLCanvasElement captureStream
+
+# The Navigation API and view transitions are not implemented. `history` and `location` are there.
+missing Navigation NavigateEvent NavigationActivation NavigationCurrentEntryChangeEvent NavigationDestination NavigationHistoryEntry NavigationPrecommitController NavigationTransition ViewTransition* PageRevealEvent PageSwapEvent CSSViewTransitionRule
+- (global) navigation onpagereveal onpageswap
+- Document activeViewTransition startViewTransition
+- Element activeViewTransition startViewTransition
+- html.b activeViewTransition
+- svg.desc activeViewTransition
+
+# The performance timeline has the marks, the measures, the navigation, and the resources only. A page that observes another type gets no entry.
+missing PerformancePaintTiming LargestContentfulPaint LayoutShift LayoutShiftAttribution PerformanceEventTiming EventCounts PerformanceLongTaskTiming TaskAttributionTiming PerformanceLongAnimationFrameTiming PerformanceScriptTiming
+missing PerformanceElementTiming PerformanceServerTiming PerformanceSoftNavigation PerformanceTimingConfidence InteractionContentfulPaint VisibilityStateEntry NotRestoredReason*
+- Performance eventCounts interactionCount
+- PerformanceEntry navigationId
+- PerformanceNavigationTiming activationStart confidence criticalCHRestart notRestoredReasons
+- PerformanceResourceTiming contentEncoding finalResponseHeadersStart firstInterimResponseStart serverTiming workerCacheLookupStart workerFinalRouterSource workerFinalSourceType workerMatchedRouterSource workerMatchedSourceType workerRouterEvaluationStart
+- Element elementTiming
+- html.b elementTiming
+- svg.desc elementTiming
+
+# Trusted types, reports, and the permissions policy are not implemented.
+missing Trusted* ReportingObserver ReportBody CSPViolationReportBody IntegrityViolationReportBody CrashReportContext PermissionsPolicy FeaturePolicy
+- (global) trustedTypes crashReport
+- WorkerGlobalScope trustedTypes
+- Document featurePolicy
+- HTMLIFrameElement featurePolicy
+- html.iframe featurePolicy
+- HTMLScriptElement innerText textContent
+- html.script innerText textContent
+// Chrome has the conversion of trusted types for `null` here.
+~ html.script referrerPolicy
+
+# The property would have no effect: Gloria has no spell checker, no translation, no on-screen keyboard of its own, no priority of requests, no prerender, no preload of images, and no drawing that waits for a file.
+- HTMLElement spellcheck translate autocapitalize autocorrect writingSuggestions virtualKeyboardPolicy
+- html.b spellcheck translate autocapitalize autocorrect writingSuggestions virtualKeyboardPolicy
+- HTMLImageElement fetchPriority
+- Image fetchPriority
+- html.img fetchPriority
+- HTMLLinkElement fetchPriority blocking imageSizes imageSrcset
+- html.link fetchPriority blocking imageSizes imageSrcset
+- HTMLScriptElement fetchPriority blocking
+- html.script fetchPriority blocking
+- HTMLStyleElement blocking
+- html.style blocking
+- HTMLIFrameElement loading
+- html.iframe loading
+- SVGImageElement decoding decode
+- svg.image decoding
+- SVGScriptElement async
+- svg.script async
+- Document prerendering onprerenderingchange wasDiscarded onfreeze onresume
+- IntersectionObserver delay scrollMargin trackVisibility
+- IntersectionObserverEntry isVisible
+missing VirtualKeyboard VirtualKeyboardGeometryChangeEvent
+- Navigator virtualKeyboard keyboard
+missing Keyboard KeyboardLayoutMap
+
+# The page sends no request when the user follows a link with `ping`.
+- HTMLAnchorElement ping
+- HTMLAreaElement ping
+- SVGAElement ping
+- html.a ping
+- html.area ping
+- svg.a ping
+
+# Facts about the device or the program that the host does not give.
+missing NetworkInformation NavigatorUAData NavigatorManagedData BatteryManager Gamepad* Device* InputDeviceCapabilities Ink DelegatedInkTrailPresenter Viewport
+- (global) chrome ondevicemotion ondeviceorientation ondeviceorientationabsolute ongamepadconnected ongamepaddisconnected getScreenDetails styleMedia offscreenBuffering viewport
+- HTMLBodyElement ongamepadconnected ongamepaddisconnected
+- HTMLFrameSetElement ongamepadconnected ongamepaddisconnected
+- Navigator connection userAgentData deviceMemory getBattery getGamepads vibrate devicePosture cpuPerformance managed ink windowControlsOverlay
+- WorkerNavigator connection userAgentData deviceMemory
+- Performance memory
+- (console) context createTask memory profile profileEnd timeStamp
+- Screen isExtended onchange
+- UIEvent sourceCapabilities
+- WheelEvent momentum
+- PointerEvent persistentDeviceId
+missing ScreenDetailed ScreenDetails WindowControlsOverlay*
+
+# The pointer lock, the picture-in-picture document, the files of the user's disk, and the tools of an installed application are not implemented.
+missing DocumentPictureInPicture* FileSystem* BeforeInstallPromptEvent InstallResultEvent Launch* EyeDropper FontData ClipboardChangeEvent
+- Document exitPointerLock onpointerlockchange onpointerlockerror pointerLockElement
+- Element requestPointerLock
+- ShadowRoot pointerLockElement
+- (global) documentPictureInPicture launchQueue onappinstalled onbeforeinstallprompt oninstallresult queryLocalFonts showDirectoryPicker showOpenFilePicker showSaveFilePicker webkitRequestFileSystem webkitResolveLocalFileSystemURL webkitRequestFileSystemSync webkitResolveLocalFileSystemSyncURL
+- * oninstallresult
+- Window PERSISTENT TEMPORARY static.PERSISTENT static.TEMPORARY
+- DedicatedWorkerGlobalScope PERSISTENT TEMPORARY static.PERSISTENT static.TEMPORARY
+- Navigator webkitPersistentStorage webkitTemporaryStorage storageBuckets
+- WorkerNavigator storageBuckets
+missing StorageBucket*
+- StorageManager getDirectory
+- DataTransferItem getAsFileSystemHandle webkitGetAsEntry
+- HTMLInputElement webkitEntries
+- html.input webkitEntries
+- Clipboard onclipboardchange
+
+# Interfaces that a page can use later: small, and not done.
+missing URLPattern CookieStore CookieChangeEvent Sanitizer EditContext* TextFormat* TextUpdateEvent CharacterBoundsUpdateEvent IdleDetector
+missing ScrollTimeline ViewTimeline TimelineTrigger* AnimationTrigger SnapEvent ContentVisibilityAutoStateChangeEvent CSSPseudoElement StylePropertyMap* CSSStyleValue CSSImageValue CSSKeywordValue CSSMath* CSSMatrixComponent CSSNumeric* CSSPerspective CSSPositionValue
+missing CSSRotate CSSScale CSSSkew* CSSTransform* CSSTranslate CSSUnitValue CSSUnparsedValue CSSVariableReferenceValue CSSFontFeatureValuesRule CSSFontPaletteValuesRule CSSFunction* CSSPositionTryDescriptors FileReaderSync
+missing-in-worker UserActivation
+- (global) cookieStore onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
+- * onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
+- Animation rangeEnd rangeStart
+- AnimationEvent animation pseudoTarget
+- TransitionEvent animation pseudoTarget
+- UIEvent pseudoTarget
+- HTMLElement attributeStyleMap editContext
+- SVGElement attributeStyleMap
+- MathMLElement attributeStyleMap
+- html.b attributeStyleMap editContext
+- svg.desc attributeStyleMap
+- Element computedStyleMap pseudo
+- CSSStyleRule styleMap
+- (CSS) Hz Q cap ch cm cqb cqh cqi cqmax cqmin cqw deg dpcm dpi dppx dvb dvh dvi dvmax dvmin dvw em ex fr grad ic in kHz lh lvb lvh lvi lvmax lvmin lvw mm ms number pc percent pt px rad rcap rch rem rex ric rlh s svb svh svi svmax svmin svw turn vb vh vi vmax vmin vw x
+- FontFace sizeAdjust variant width
+- CanvasRenderingContext2D fontKerning fontStretch fontVariantCaps lang textRendering drawFocusIfNeeded
+- OffscreenCanvasRenderingContext2D fontKerning fontStretch fontVariantCaps lang textRendering
+- OffscreenCanvas oncontextlost oncontextrestored
+- Document hasStorageAccess requestStorageAccess
+- VisualViewport onscrollend
+- MessageEvent userActivation
+- SVGAnimationElement getCurrentTime getSimpleDuration getStartTime onbegin onend onrepeat
+- SVGSVGElement checkEnclosure checkIntersection getEnclosureList getIntersectionList
+- SVGTextContentElement selectSubString
+- SubtleCrypto decapsulateBits decapsulateKey encapsulateBits encapsulateKey getPublicKey static.supports
+
+# New things of Chrome: an experiment, or a feature that the other browsers do not have.
+missing LanguageModel LanguageDetector Summarizer Translator CreateMonitor Observable Subscriber Fence FencedFrameConfig FetchLaterResult FragmentDirective Origin OpaqueRange NodeRange InterestEvent ElementGeometryUpdateEvent ElementImage CanvasPaintEvent Profiler Scheduling
+missing HTMLFencedFrameElement HTMLSelectedContentElement HTMLCameraElement HTMLGeolocationElement HTMLInstallElement HTMLMicrophoneElement HTMLUserMediaElement WebSocketError WebSocketStream
+- (global) credentialless fence fetchLater requestResize
+- EventTarget when
+- Element afterHTML afterHTMLUnsafe appendHTML appendHTMLUnsafe ariaActionsElements ariaNotify beforeHTML beforeHTMLUnsafe customElementRegistry moveBefore prependHTML prependHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe setHTML streamAfterHTML streamAfterHTMLUnsafe streamAppendHTML streamAppendHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe
+- CharacterData afterHTML afterHTMLUnsafe beforeHTML beforeHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe streamAfterHTML streamAfterHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe
+- ShadowRoot appendHTML appendHTMLUnsafe customElementRegistry getSelection prependHTML prependHTMLUnsafe referenceTarget setHTML streamAppendHTML streamAppendHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe
+- Document ariaNotify customElementRegistry fragmentDirective hasPrivateToken hasRedemptionRecord hasUnpartitionedCookieAccess moveBefore static.parseHTML
+- DocumentFragment moveBefore
+- ElementInternals ariaActionsElements
+! CustomElementRegistry
+- CustomElementRegistry initialize
+- HTMLElement focusGroup focusGroupStart
+- SVGElement focusGroup focusGroupStart
+- MathMLElement focusGroup focusGroupStart
+- html.b ariaActionsElements customElementRegistry focusGroup focusGroupStart
+- svg.desc ariaActionsElements customElementRegistry focusGroup focusGroupStart
+- HTMLAnchorElement hrefTranslate interestForElement
+- HTMLAreaElement interestForElement
+- HTMLButtonElement interestForElement
+- SVGAElement interestForElement
+- html.a hrefTranslate interestForElement
+- html.area interestForElement
+- html.button interestForElement
+- svg.a interestForElement
+- HTMLTemplateElement htmlFor shadowRootCustomElementRegistry shadowRootReferenceTarget
+- html.template htmlFor shadowRootCustomElementRegistry shadowRootReferenceTarget
+- HTMLCanvasElement captureElementImage clearElementGeometry content getElementImageDefaultSize getElementTransform onelementgeometryupdate onpaint requestPaint updateElementGeometry
+- html.canvas content
+- CanvasRenderingContext2D drawElementImage
+- OffscreenCanvasRenderingContext2D drawElementImage
+- OffscreenCanvas clearElementGeometry getElementImageDefaultSize updateElementGeometry
+- HTMLIFrameElement allowPaymentRequest credentialless csp privateToken
+- html.iframe allowPaymentRequest credentialless csp privateToken
+- HTMLInputElement createValueRange
+- HTMLTextAreaElement createValueRange
+- ProcessingInstruction getAttribute getAttributeNames hasAttribute hasAttributes removeAttribute setAttribute toggleAttribute
+- Blob textStream
+- Request isHistoryNavigation isReloadNavigation targetAddressSpace textStream
+- Response textStream
+- XMLHttpRequest setPrivateToken
+- ImageData pixelFormat
+- CSSContainerRule conditions
+- IDBVersionChangeEvent dataLoss dataLossMessage
+- Navigator scheduling
+! html.fencedframe
+- html.fencedframe allow config height sandbox width
+! html.selectedcontent
+! Range
+! StaticRange
++ AbstractRange endContainer startContainer
+
+# Devices and hardware are not implemented.
+missing Bluetooth* USB* HID* Serial* MIDI* XR* Presentation* Pressure* Sensor SensorErrorEvent AbsoluteOrientationSensor Accelerometer GravitySensor Gyroscope LinearAccelerationSensor OrientationSensor RelativeOrientationSensor BarcodeDetector Speech* WebTransport*
+- (global) onbeforexrselect speechSynthesis webkitSpeechGrammar webkitSpeechGrammarList webkitSpeechRecognition webkitSpeechRecognitionError webkitSpeechRecognitionEvent
+- * onbeforexrselect
+- Navigator bluetooth usb hid serial requestMIDIAccess presentation xr
+- WorkerNavigator usb hid serial
+
+# Old names that new pages do not use.
+missing CDATASection DOMError HTMLAllCollection HTMLFrameElement HTMLMarqueeElement
+- (global) find onmousewheel onsearch
+- * onmousewheel onsearch onbeforecopy onbeforecut onbeforepaste onwebkitfullscreenchange onwebkitfullscreenerror
+- Document all webkitCancelFullScreen webkitCurrentFullScreenElement webkitExitFullscreen webkitFullscreenElement webkitFullscreenEnabled webkitIsFullScreen
+- Element webkitRequestFullScreen webkitRequestFullscreen
+~ Document xmlStandalone xmlVersion
+- HTMLInputElement incremental
+- html.input incremental
+- Range expand
+- ProcessingInstruction sheet
+- SVGFilterElement href
+- svg.filter href
+- SVGSVGElement SVG_ZOOMANDPAN_DISABLE SVG_ZOOMANDPAN_MAGNIFY SVG_ZOOMANDPAN_UNKNOWN static.SVG_ZOOMANDPAN_DISABLE static.SVG_ZOOMANDPAN_MAGNIFY static.SVG_ZOOMANDPAN_UNKNOWN zoomAndPan
+- SVGViewElement SVG_ZOOMANDPAN_DISABLE SVG_ZOOMANDPAN_MAGNIFY SVG_ZOOMANDPAN_UNKNOWN static.SVG_ZOOMANDPAN_DISABLE static.SVG_ZOOMANDPAN_MAGNIFY static.SVG_ZOOMANDPAN_UNKNOWN zoomAndPan
+- svg.svg zoomAndPan
+- svg.view zoomAndPan
+! html.frame
+- html.frame contentDocument contentWindow frameBorder longDesc marginHeight marginWidth name noResize scrolling src
+! html.marquee
+- html.marquee behavior bgColor direction height hspace loop scrollAmount scrollDelay trueSpeed vspace width
+// The HTML Standard says `HTMLUnknownElement`.
+! html.layer
+! html.nolayer
+
+# The survey uses a page without a touch screen and without a plug-in: Gloria has the touch events if the host states a touch screen.
+missing Touch TouchEvent TouchList MimeType Plugin
+
+# SVG 2 says that `SVGMatrix`, `SVGPoint`, and `SVGRect` are other names of `DOMMatrix`, `DOMPoint`, and `DOMRect`.
+! SVGMatrix
++ SVGMatrix invertSelf m11 m12 m13 m14 m21 m22 m23 m24 m31 m32 m33 m34 m41 m42 m43 m44 multiplySelf preMultiplySelf rotateAxisAngleSelf rotateFromVectorSelf rotateSelf scale3dSelf scaleSelf setMatrixValue skewXSelf skewYSelf static.fromFloat32Array static.fromFloat64Array static.fromMatrix translateSelf
+- SVGMatrix flipX flipY inverse multiply rotate rotateFromVector scale scaleNonUniform skewX skewY translate
+! SVGPoint
++ SVGPoint static.fromPoint w z
+- SVGPoint matrixTransform
+! SVGRect
++ SVGRect static.fromRect
+~ svg.svg currentTranslate
+
+# The standard has the member, and Chrome does not have it.
++ ReadableStream static.from
++ ClipboardItem presentationStyle
++ KeyframeEffect iterationComposite
++ TextMetrics emHeightAscent emHeightDescent
++ Element ariaOwnsElements
++ ElementInternals ariaOwnsElements
++ html.b ariaOwnsElements
++ svg.desc ariaOwnsElements
++ HTMLInputElement capture
++ html.input capture
++ Worker onmessageerror
+! IntersectionObserverEntry
+
+# Gloria gives `crypto.subtle` and `crypto.randomUUID` in each document (docs/browser-design.md, section 12, "`crypto.subtle`").
+extra CryptoKey SubtleCrypto
++ Crypto randomUUID subtle
+
+# A data property or an own property in place of an accessor: the global names that each script reads are faster. An assignment does nothing, as in Chrome.
+~ (global) document frames self window
++ (global) atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onoffline ononline onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone webkitURL
+- WorkerGlobalScope atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone
+- (global) cancelAnimationFrame requestAnimationFrame
+
+# An accessor of the prototype in place of an own property of each object: an object is smaller.
+missing (own-document) (own-event)
++ Document location
++ Event isTrusted
+
+# Small differences of the classes.
+! DOMException
+- CSSStyleDeclaration cssFloat
++ DOMMatrix setMatrixValue
++ DOMMatrixReadOnly toString
++ XMLHttpRequest responseXML
+extra FontFaceSetLoadEvent
+
+# The values of the standard: the default of `loading` is `eager`, a size of an image above 2147483647 is 0, `progress` writes the value that a script gives, and `as` has other known kinds.
+~ html.img height loading width
+~ html.progress value
+~ html.link as

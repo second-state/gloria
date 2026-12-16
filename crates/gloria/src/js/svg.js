@@ -29,7 +29,8 @@
   const illegal = (key) => { if (key !== secret) throw new TypeError('Illegal constructor'); };
   // Defines a class with the name of an interface.
   const define = (name, C) => { Object.defineProperty(C, 'name', { value: name, configurable: true }); Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true }); expose(name, C); return C; };
-  const constants = (C, names, from = 0) => names.forEach((name, i) => { for (const o of [C, C.prototype]) Object.defineProperty(o, name, { value: from + i, enumerable: true }); });
+  // `names` has the last part of each name. The values are 0, 1, and so on.
+  const constants = (C, prefix, names) => $.constants(C, prefix, 'UNKNOWN ' + names);
 
   // ---- The values ----
 
@@ -39,34 +40,29 @@
   const PIXELS = { '': 1, px: 1, cm: 96 / 2.54, mm: 96 / 25.4, in: 96, pt: 96 / 72, pc: 16 };
   const measure = (text) => /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(%|[a-z]*)$/i.exec(trimAscii(text));
   // `changed` tells a list that one of its items changed.
-  let attach, changed;
-  class Value {
-    #read;
-    #write;
-    #list = null;
-    // The class of the value: `instanceof` is not a brand check.
-    #kind;
-    constructor(key, read, write) { illegal(key); this.#read = read; this.#write = write; this.#kind = new.target; }
-    static {
-      attach = {
-        is: (o, C) => #read in o && o.#kind === C,
-        read: (o) => o.#read(),
-        write: (o, text) => { o.#write(text); if (o.#list !== null) changed(o.#list, o); },
-        list: (o) => o.#list,
-        set: (o, list) => { o.#list = list; },
-      };
-    }
-  }
+  let changed;
+  // The state of a value: its functions `read` and `write`, its list, and its class (`instanceof` is not a brand check).
+  const values = new WeakMap();
+  const valueOf = (o) => { const v = values.get(o); if (v === undefined) throw new TypeError('Illegal invocation'); return v; };
+  const begin = (o, C, key, read, write) => { illegal(key); values.set(o, { read, write, C, list: null }); };
+  const attach = {
+    is: (o, C) => values.get(o)?.C === C,
+    read: (o) => valueOf(o).read(),
+    write: (o, text) => { const v = valueOf(o); v.write(text); if (v.list !== null) changed(v.list, o); },
+    list: (o) => valueOf(o).list,
+    set: (o, list) => { valueOf(o).list = list; },
+  };
   // A value that no element has.
   const free = (C, text, ...more) => new C(secret, () => text, (t) => { text = t; }, ...more);
-  const SVGNumber = define('SVGNumber', class extends Value {
-    get value() { return numbers(attach.read(this))[0] ?? 0; }
+  const SVGNumber = define('SVGNumber', class {
+    constructor(key, read, write) { begin(this, SVGNumber, key, read, write); }
+    get value() { return Math.fround(numbers(attach.read(this))[0] ?? 0); }
     set value(v) { attach.write(this, String(float(v))); }
   });
-  const SVGLength = define('SVGLength', class extends Value {
+  const SVGLength = define('SVGLength', class {
     #el;
     #axis;
-    constructor(key, read, write, el, axis) { super(key, read, write); this.#el = el; this.#axis = axis; }
+    constructor(key, read, write, el, axis) { begin(this, SVGLength, key, read, write); this.#el = el; this.#axis = axis; }
     // The number, the unit, and the pixels of one unit.
     #parts() {
       const m = measure(attach.read(this));
@@ -102,10 +98,11 @@
     if (type < 1 || type > 10) fail('NotSupportedError', 'The unit is not known');
     return UNITS[type];
   };
-  constants(SVGLength, ['UNKNOWN', 'NUMBER', 'PERCENTAGE', 'EMS', 'EXS', 'PX', 'CM', 'MM', 'IN', 'PT', 'PC'].map((n) => 'SVG_LENGTHTYPE_' + n));
+  constants(SVGLength, 'SVG_LENGTHTYPE_', 'NUMBER PERCENTAGE EMS EXS PX CM MM IN PT PC');
   const DEGREES = { __proto__: null, '': 1, deg: 1, rad: 180 / Math.PI, grad: 0.9, turn: 360 };
   const ANGLES = ['', '', 'deg', 'rad', 'grad'];
-  const SVGAngle = define('SVGAngle', class extends Value {
+  const SVGAngle = define('SVGAngle', class {
+    constructor(key, read, write) { begin(this, SVGAngle, key, read, write); }
     #parts() { const m = measure(attach.read(this)); return m !== null && m[2].toLowerCase() in DEGREES ? [Number(m[1]), m[2].toLowerCase()] : [0, '']; }
     get unitType() { const i = ANGLES.lastIndexOf(this.#parts()[1]); return i < 0 ? 0 : i; }
     get value() { const [v, unit] = this.#parts(); return v * DEGREES[unit]; }
@@ -122,13 +119,14 @@
     if (type < 1 || type > 4) fail('NotSupportedError', 'The unit is not known');
     return ANGLES[type];
   };
-  constants(SVGAngle, ['UNKNOWN', 'UNSPECIFIED', 'DEG', 'RAD', 'GRAD'].map((n) => 'SVG_ANGLETYPE_' + n));
+  constants(SVGAngle, 'SVG_ANGLETYPE_', 'UNSPECIFIED DEG RAD GRAD');
 
   const TRANSFORMS = ['', 'matrix', 'translate', 'scale', 'rotate', 'skewX', 'skewY'];
   const times = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
   // The six numbers of the matrix of a transform.
   let six;
-  const SVGTransform = define('SVGTransform', class extends Value {
+  const SVGTransform = define('SVGTransform', class {
+    constructor(key, read, write) { begin(this, SVGTransform, key, read, write); }
     // The type and the arguments. The text has one function, or it is empty.
     #parts() {
       const m = /^([a-zA-Z]+)[\t\n\f\r ]*\(([^()]*)\)$/.exec(trimAscii(attach.read(this)));
@@ -161,7 +159,7 @@
     setSkewX(angle) { this.#set(5, [float(angle)]); }
     setSkewY(angle) { this.#set(6, [float(angle)]); }
   });
-  constants(SVGTransform, ['UNKNOWN', 'MATRIX', 'TRANSLATE', 'SCALE', 'ROTATE', 'SKEWX', 'SKEWY'].map((n) => 'SVG_TRANSFORM_' + n));
+  constants(SVGTransform, 'SVG_TRANSFORM_', 'MATRIX TRANSLATE SCALE ROTATE SKEWX SKEWY');
 
   // A point of a list, and the point of `createSVGPoint`: a `DOMPoint` that tells its list about a change.
   const points = new WeakMap();
@@ -222,7 +220,7 @@
       changed = (o, item) => {
         if (o.#texts === null) o.#texts = o.#items.map((item) => o.#kind.text(item));
         else if (item !== undefined) o.#texts[o.#items.indexOf(item)] = o.#kind.text(item);
-        o.#text = o.#texts.join(' ');
+        o.#text = o.#texts.join(o.#kind.glue ?? ' ');
         $.setAttr(o.#el, o.#attr, o.#text);
       };
     }
@@ -285,8 +283,19 @@
       return item;
     }
     appendItem(item) { item = this.#kind.take(item); this.#sync(); return this.#put(this.#items.length, 0, item); }
-    [Symbol.iterator]() { return itemsOf(this).slice().values(); }
   }
+  const lists = new WeakMap();
+  // A list is a `List` with the prototype of its interface, and each interface has the members itself.
+  const LIST_MEMBERS = ['numberOfItems', 'length', 'clear', 'initialize', 'getItem', 'insertItemBefore', 'replaceItem', 'removeItem', 'appendItem'];
+  const iterate = Array.prototype[Symbol.iterator];
+  const listClass = (name, kind) => {
+    const C = define(name, class { constructor() { illegal(); } });
+    $.copy(C.prototype, List.prototype, LIST_MEMBERS);
+    Object.defineProperty(C.prototype, Symbol.iterator, { value: iterate, writable: true, configurable: true });
+    lists.set(C, kind);
+    return C;
+  };
+  const newList = (C, el, attr) => Object.setPrototypeOf(new List(secret, el, attr, lists.get(C)), C.prototype);
   // A list of values of the class `C`. `split` gives the texts of the items.
   const listOf = (name, C, split) => {
     const make = (text, el = null, axis = X) => free(C, text, el, axis);
@@ -300,7 +309,7 @@
         return copy ? make(attach.read(item)) : item;
       },
     };
-    return define(name, class extends List { constructor(key, el, attr) { super(key, el, attr, kind); } });
+    return listClass(name, kind);
   };
   const words = (text) => text.split(/[\t\n\f\r ,]+/).filter((w) => w !== '');
   // The numbers of arguments that each function of a transform can have. A function with another number is an error: the
@@ -338,7 +347,14 @@
     owner: (item) => points.get(item) ?? null,
     take: (item, copy = false) => (!copy && isPoint(item) ? item : new Point(...at(item))),
   };
-  const SVGPointList = define('SVGPointList', class extends List { constructor(key, el, attr) { super(key, el, attr, pointKind); } });
+  const SVGPointList = listClass('SVGPointList', pointKind);
+  // The strings of `requiredExtensions` have spaces between them, and the ones of `systemLanguage` have commas (SVG 2, 5.8).
+  const SVGStringList = listClass('SVGStringList', null);
+  const stringKind = (split, glue) => ({ parse: split, text: (item) => item, own() {}, owner: () => null, take: (item) => str(item), glue });
+  const STRINGS = {
+    requiredExtensions: stringKind((text) => text.split(/[\t\n\f\r ]+/).filter((w) => w !== ''), ' '),
+    systemLanguage: stringKind((text) => text.split(',').map((w) => trimAscii(w)).filter((w) => w !== ''), ','),
+  };
 
   const SVGPreserveAspectRatio = define('SVGPreserveAspectRatio', class {
     #el;
@@ -354,8 +370,8 @@
     set meetOrSlice(v) { v = num(v) & 0xFFFF; if (v < 1 || v > 2) throw new TypeError('The value is not known'); this.#set(1, v === 2 ? 'slice' : 'meet'); }
   });
   const ALIGN = ['none', 'xMinYMin', 'xMidYMin', 'xMaxYMin', 'xMinYMid', 'xMidYMid', 'xMaxYMid', 'xMinYMax', 'xMidYMax', 'xMaxYMax'];
-  constants(SVGPreserveAspectRatio, ['UNKNOWN', ...ALIGN].map((n) => 'SVG_PRESERVEASPECTRATIO_' + n.toUpperCase()));
-  constants(SVGPreserveAspectRatio, ['UNKNOWN', 'MEET', 'SLICE'].map((n) => 'SVG_MEETORSLICE_' + n));
+  constants(SVGPreserveAspectRatio, 'SVG_PRESERVEASPECTRATIO_', 'NONE XMINYMIN XMIDYMIN XMAXYMIN XMINYMID XMIDYMID XMAXYMID XMINYMAX XMIDYMAX XMAXYMAX');
+  constants(SVGPreserveAspectRatio, 'SVG_MEETORSLICE_', 'MEET SLICE');
 
   // ---- The animated values ----
 
@@ -373,94 +389,80 @@
   });
   const A = {};
   for (const name of ['Length', 'Angle', 'LengthList', 'NumberList', 'TransformList', 'Rect', 'PreserveAspectRatio']) A[name] = animated(name, false);
-  for (const name of ['Number', 'String', 'Enumeration']) A[name] = animated(name, true);
-  // Each kind of attribute: a function that gives the object for an element.
+  for (const name of ['Number', 'String', 'Enumeration', 'Boolean', 'Integer']) A[name] = animated(name, true);
+  // Each kind of attribute of the table of Rust (`reflect.rs`, `Svg`): a function that gives the object for an element.
   const attr = (el, name, dflt) => $.attr(el, name) ?? dflt;
   const held = (C, value) => new C(secret, () => value);
   const heldList = (C, list) => new C(secret, () => { itemsOf(list); return list; });
+  const length = (el, name, axis, dflt) => held(A.Length, new SVGLength(secret, () => attr(el, name, dflt), (t) => $.setAttr(el, name, t), el, Number(axis)));
+  // One of the two numbers of an attribute. One number in the attribute is for both.
+  const pair = (C, read) => (el, name, i, dflt) => {
+    const both = () => { const v = numbers(attr(el, name, '')); return v.length === 0 ? [Number(dflt), Number(dflt)] : [v[0], v[1] ?? v[0]]; };
+    return new C(secret, () => Math.fround(both()[i]), (v) => { const now = both(); now[i] = read(v); $.setAttr(el, name, now.join(' ')); });
+  };
+  const long = (v) => num(v) | 0;
   const kinds = {
-    length: (name, axis, dflt = '0') => (el) => held(A.Length, new SVGLength(secret, () => attr(el, name, dflt), (t) => $.setAttr(el, name, t), el, axis)),
-    lengths: (name) => (el) => heldList(A.LengthList, new SVGLengthList(secret, el, name)),
-    numbers: (name) => (el) => heldList(A.NumberList, new SVGNumberList(secret, el, name)),
-    transforms: (name) => (el) => heldList(A.TransformList, new SVGTransformList(secret, el, name)),
-    box: () => (el) => { const box = new Box(); boxes.set(box, el); return held(A.Rect, box); },
-    aspect: () => (el) => held(A.PreserveAspectRatio, new SVGPreserveAspectRatio(secret, el)),
-    angle: (name) => (el) => held(A.Angle, new SVGAngle(secret, () => attr(el, name, '0'), (t) => $.setAttr(el, name, t))),
-    number: (name, dflt = 0) => (el) => new A.Number(secret, () => numbers(attr(el, name, ''))[0] ?? dflt, (v) => $.setAttr(el, name, String(float(v)))),
-    string: (name) => (el) => new A.String(secret, () => attr(el, name, ''), (v) => $.setAttr(el, name, str(v))),
-    // The values from 1. A text that is not in the list is 0.
-    choice: (name, values, dflt = values[0]) => (el) => new A.Enumeration(secret, () => { const v = attr(el, name, null); return (v === null ? values.indexOf(dflt) : values.indexOf(v)) + 1; }, (v) => {
+    length,
+    lengths: (el, name) => heldList(A.LengthList, newList(SVGLengthList, el, name)),
+    numbers: (el, name) => heldList(A.NumberList, newList(SVGNumberList, el, name)),
+    transforms: (el, name) => heldList(A.TransformList, newList(SVGTransformList, el, name)),
+    strings: (el, name) => Object.setPrototypeOf(new List(secret, el, name, STRINGS[name]), SVGStringList.prototype),
+    box: (el) => { const box = new Box(); boxes.set(box, el); return held(A.Rect, box); },
+    aspect: (el) => held(A.PreserveAspectRatio, new SVGPreserveAspectRatio(secret, el)),
+    angle: (el, name) => held(A.Angle, new SVGAngle(secret, () => attr(el, name, '0'), (t) => $.setAttr(el, name, t))),
+    number: (el, name, dflt = 0) => new A.Number(secret, () => Math.fround(numbers(attr(el, name, ''))[0] ?? dflt), (v) => $.setAttr(el, name, String(float(v)))),
+    integer: (el, name, dflt = 0) => new A.Integer(secret, () => Math.trunc(numbers(attr(el, name, ''))[0] ?? Number(dflt)), (v) => $.setAttr(el, name, String(long(v)))),
+    numberPair: pair(A.Number, float),
+    integerPair: pair(A.Integer, long),
+    flag: (el, name) => new A.Boolean(secret, () => attr(el, name, '') === 'true', (v) => $.setAttr(el, name, String(!!v))),
+    string: (el, name) => new A.String(secret, () => attr(el, name, ''), (v) => $.setAttr(el, name, str(v))),
+    // The values from 1, and the number of the default. A text that is not in the list is 0.
+    choice: (el, name, dflt, ...values) => new A.Enumeration(secret, () => { const v = attr(el, name, null); return v === null ? Number(dflt) : values.indexOf(v) + 1; }, (v) => {
       v = num(v) & 0xFFFF;
       if (v < 1 || v > values.length) throw new TypeError('The value is not known');
       $.setAttr(el, name, values[v - 1]);
     }),
     // `href`: the attribute without a namespace comes first.
-    href: () => (el) => new A.String(secret, () => $.svgHref(el) ?? '', (v) => $.setSvgHref(el, str(v))),
+    href: (el) => new A.String(secret, () => $.svgHref(el) ?? '', (v) => $.setSvgHref(el, str(v))),
+    offset: (el) => new A.Number(secret, () => { const t = trimAscii(attr(el, 'offset', '0')); return (numbers(t)[0] ?? 0) / (t.endsWith('%') ? 100 : 1); }, (v) => $.setAttr(el, 'offset', String(float(v)))),
+    orient: (el) => new A.Enumeration(secret, () => (trimAscii(attr(el, 'orient', '0')) === 'auto' ? 1 : 2), (v) => $.setAttr(el, 'orient', num(v) === 1 ? 'auto' : '0')),
+    textLength: (el) => held(A.Length, new SVGLength(secret, () => $.attr(el, 'textLength') ?? String(sum($.svgText(el), 1)), (t) => $.setAttr(el, 'textLength', t), el, X)),
   };
   // The object of an attribute is the same at each read.
   const made = new WeakMap();
-  const cached = (el, name, make) => {
+  hooks.svgAttribute = (el, name, attribute, kind) => {
     let all = made.get(el);
     if (all === undefined) made.set(el, all = new Map());
     let value = all.get(name);
-    if (value === undefined) all.set(name, value = make(el));
+    if (value === undefined) {
+      const [what, ...more] = kind.split(' ');
+      all.set(name, value = kinds[what](el, attribute, ...more));
+    }
+    if (kind === 'strings') itemsOf(value);
     return value;
   };
-  // `$.attr` checks that `this` is an element.
-  const reflect = (names, members) => {
-    for (const [name, make] of Object.entries(members)) {
-      const get = { get [name]() { $.attr(this, 'id'); return cached(this, name, make); } };
-      for (const i of names) mix(P(`SVG${i}Element`), get);
-    }
-  };
-  const { length, lengths, transforms, box, aspect, number, string, choice, href } = kinds;
-  const area = { x: length('x', X), y: length('y', Y), width: length('width', X, 'auto'), height: length('height', Y, 'auto') };
-  const region = { x: length('x', X, '-10%'), y: length('y', Y, '-10%'), width: length('width', X, '120%'), height: length('height', Y, '120%') };
-  const units = (name, first = false) => choice(name, ['userSpaceOnUse', 'objectBoundingBox'], first ? 'userSpaceOnUse' : 'objectBoundingBox');
-  reflect([''], { className: string('class') });
-  reflect(['Graphics', 'ClipPath'], { transform: transforms('transform') });
-  reflect(['Gradient'], { gradientTransform: transforms('gradientTransform'), gradientUnits: units('gradientUnits'), spreadMethod: choice('spreadMethod', ['pad', 'reflect', 'repeat']) });
-  reflect(['Pattern'], { patternTransform: transforms('patternTransform'), patternUnits: units('patternUnits'), patternContentUnits: units('patternContentUnits', true) });
-  reflect(['SVG', 'Symbol', 'Marker', 'Pattern', 'View'], { viewBox: box() });
-  reflect(['SVG', 'Symbol', 'Marker', 'Pattern', 'View', 'Image'], { preserveAspectRatio: aspect() });
-  reflect(['SVG', 'Use', 'Image', 'Rect', 'Pattern', 'ForeignObject'], { ...area });
-  reflect(['SVG'], { width: length('width', X, '100%'), height: length('height', Y, '100%') });
-  reflect(['Mask', 'Filter'], { ...region });
-  reflect(['Mask'], { maskUnits: units('maskUnits'), maskContentUnits: units('maskContentUnits', true) });
-  reflect(['Filter'], { filterUnits: units('filterUnits'), primitiveUnits: units('primitiveUnits', true) });
-  reflect(['ClipPath'], { clipPathUnits: units('clipPathUnits', true) });
-  reflect(['Rect'], { rx: length('rx', X, 'auto'), ry: length('ry', Y, 'auto') });
-  reflect(['Circle', 'Ellipse', 'RadialGradient'], { cx: length('cx', X), cy: length('cy', Y) });
-  reflect(['Circle'], { r: length('r', OTHER) });
-  reflect(['Ellipse'], { rx: length('rx', X, 'auto'), ry: length('ry', Y, 'auto') });
-  reflect(['RadialGradient'], { cx: length('cx', X, '50%'), cy: length('cy', Y, '50%'), r: length('r', OTHER, '50%'), fx: length('fx', X, '50%'), fy: length('fy', Y, '50%'), fr: length('fr', OTHER, '0%') });
-  reflect(['Line', 'LinearGradient'], { x1: length('x1', X), y1: length('y1', Y), x2: length('x2', X), y2: length('y2', Y) });
-  reflect(['LinearGradient'], { x2: length('x2', X, '100%') });
-  reflect(['Stop'], { offset: (el) => new A.Number(secret, () => { const t = trimAscii(attr(el, 'offset', '0')); return (numbers(t)[0] ?? 0) / (t.endsWith('%') ? 100 : 1); }, (v) => $.setAttr(el, 'offset', String(float(v)))) });
-  reflect(['Marker'], {
-    refX: length('refX', X), refY: length('refY', Y), markerWidth: length('markerWidth', X, '3'), markerHeight: length('markerHeight', Y, '3'),
-    markerUnits: choice('markerUnits', ['userSpaceOnUse', 'strokeWidth'], 'strokeWidth'), orientAngle: kinds.angle('orient'),
-    orientType: (el) => new A.Enumeration(secret, () => (trimAscii(attr(el, 'orient', '0')) === 'auto' ? 1 : 2), (v) => $.setAttr(el, 'orient', num(v) === 1 ? 'auto' : '0')),
-  });
-  reflect(['A', 'Use', 'Image', 'Gradient', 'Pattern', 'TextPath', 'Script', 'MPath'], { href: href() });
-  reflect(['A'], { target: string('target') });
-  reflect(['TextContent'], { textLength: (el) => held(A.Length, new SVGLength(secret, () => $.attr(el, 'textLength') ?? String(sum($.svgText(el), 1)), (t) => $.setAttr(el, 'textLength', t), el, X)), lengthAdjust: choice('lengthAdjust', ['spacing', 'spacingAndGlyphs']) });
-  reflect(['TextPositioning'], { x: lengths('x'), y: lengths('y'), dx: lengths('dx'), dy: lengths('dy'), rotate: kinds.numbers('rotate') });
-  reflect(['TextPath'], { startOffset: length('startOffset', OTHER), method: choice('method', ['align', 'stretch']), spacing: choice('spacing', ['auto', 'exact'], 'exact') });
-  reflect(['Geometry'], { pathLength: number('pathLength') });
   for (const [name, prefix, names] of [
     ['Gradient', 'SVG_SPREADMETHOD_', 'PAD REFLECT REPEAT'], ['Marker', 'SVG_MARKERUNITS_', 'USERSPACEONUSE STROKEWIDTH'], ['Marker', 'SVG_MARKER_ORIENT_', 'AUTO ANGLE'],
     ['TextContent', 'LENGTHADJUST_', 'SPACING SPACINGANDGLYPHS'], ['TextPath', 'TEXTPATH_METHODTYPE_', 'ALIGN STRETCH'], ['TextPath', 'TEXTPATH_SPACINGTYPE_', 'AUTO EXACT'],
-  ]) constants(win[`SVG${name}Element`], ['UNKNOWN', ...names.split(' ')].map((n) => prefix + n));
-  constants(define('SVGUnitTypes', class { constructor() { illegal(); } }), ['SVG_UNIT_TYPE_UNKNOWN', 'SVG_UNIT_TYPE_USERSPACEONUSE', 'SVG_UNIT_TYPE_OBJECTBOUNDINGBOX']);
+    ['TextPath', 'TEXTPATH_SIDETYPE_', 'LEFT RIGHT'],
+    ['FEBlend', 'SVG_FEBLEND_MODE_', 'NORMAL MULTIPLY SCREEN DARKEN LIGHTEN OVERLAY COLOR_DODGE COLOR_BURN HARD_LIGHT SOFT_LIGHT DIFFERENCE EXCLUSION HUE SATURATION COLOR LUMINOSITY'],
+    ['FEColorMatrix', 'SVG_FECOLORMATRIX_TYPE_', 'MATRIX SATURATE HUEROTATE LUMINANCETOALPHA'], ['FEComposite', 'SVG_FECOMPOSITE_OPERATOR_', 'OVER IN OUT ATOP XOR ARITHMETIC'],
+    ['FEConvolveMatrix', 'SVG_EDGEMODE_', 'DUPLICATE WRAP NONE'], ['FEDisplacementMap', 'SVG_CHANNEL_', 'R G B A'], ['FEMorphology', 'SVG_MORPHOLOGY_OPERATOR_', 'ERODE DILATE'],
+    ['FETurbulence', 'SVG_TURBULENCE_TYPE_', 'FRACTALNOISE TURBULENCE'], ['FETurbulence', 'SVG_STITCHTYPE_', 'STITCH NOSTITCH'],
+    ['ComponentTransferFunction', 'SVG_FECOMPONENTTRANSFER_TYPE_', 'IDENTITY TABLE DISCRETE LINEAR GAMMA'],
+  ]) constants(win[`SVG${name}Element`], prefix, names);
+  constants(define('SVGUnitTypes', class { constructor() { illegal(); } }), 'SVG_UNIT_TYPE_', 'USERSPACEONUSE OBJECTBOUNDINGBOX');
+  const setDeviation = { setStdDeviation(x, y) { $.attr(this, 'id'); S.needs(arguments, 2); $.setAttr(this, 'stdDeviation', `${float(x)} ${float(y)}`); } };
+  $.copy(P('SVGFEGaussianBlurElement'), setDeviation, ['setStdDeviation']);
+  $.copy(P('SVGFEDropShadowElement'), setDeviation, ['setStdDeviation']);
 
   // ---- The elements ----
 
-  const lists = new WeakMap();
+  const pointLists = new WeakMap();
   const pointsOf = (el) => {
     $.attr(el, 'id');
-    let list = lists.get(el);
-    if (list === undefined) lists.set(el, list = new SVGPointList(secret, el, 'points'));
+    let list = pointLists.get(el);
+    if (list === undefined) pointLists.set(el, list = newList(SVGPointList, el, 'points'));
     itemsOf(list);
     return list;
   };
@@ -483,8 +485,8 @@
       if (p === null) fail('InvalidStateError', 'The element has no path');
       return new Point(p[0], p[1]);
     },
-    isPointInFill(point) { return $.svgInside(this, ...at(point), false); },
-    isPointInStroke(point) { return $.svgInside(this, ...at(point), true); },
+    isPointInFill(point = undefined) { return $.svgInside(this, ...at(point), false); },
+    isPointInStroke(point = undefined) { return $.svgInside(this, ...at(point), true); },
   });
   mix(P('SVGMarkerElement'), {
     setOrientToAuto() { $.setAttr(this, 'orient', 'auto'); },
@@ -493,6 +495,7 @@
       $.setAttr(this, 'orient', attach.read(angle));
     },
   });
+  const selection = win.getSelection(), { removeAllRanges } = P('Selection'), deselect = () => removeAllRanges.call(selection);
   const svgElement = P('SVGSVGElement'), query = P('Element').querySelector;
   mix(svgElement, {
     get currentScale() { $.attr(this, 'id'); return 1; },
@@ -512,10 +515,11 @@
     animationsPaused() { return $.svgClock(this, 4, 0); },
     getCurrentTime() { return $.svgClock(this, 0, 0); },
     setCurrentTime(seconds) { $.attr(this, 'id'); $.svgClock(this, 1, float(seconds)); },
-    suspendRedraw() { return 0; },
-    unsuspendRedraw() {},
+    suspendRedraw(time) { return 0; },
+    unsuspendRedraw(id) {},
     unsuspendRedrawAll() {},
     forceRedraw() {},
+    deselectAll() { $.attr(this, 'id'); deselect(); },
   });
   mix(P('SVGAnimationElement'), {
     get targetElement() {
@@ -555,7 +559,7 @@
     getEndPositionOfChar(index) { const c = character(this, index); return new Point(c[4], c[5]); },
     getRotationOfChar(index) { return character(this, index)[6]; },
     getExtentOfChar(index) { return rect(character(this, index).slice(7)); },
-    getCharNumAtPosition(point) {
+    getCharNumAtPosition(point = undefined) {
       const [x, y] = at(point), v = $.svgText(this);
       let found = -1;
       for (let i = 0, n = 0; i < v.length; n += v[i], i += 11) if (x >= v[i + 7] && x < v[i + 7] + v[i + 9] && y >= v[i + 8] && y < v[i + 8] + v[i + 10]) found = n;

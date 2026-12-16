@@ -164,6 +164,14 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             let text = core(vm).map(|c| c.referrer.clone()).unwrap_or_default();
             Ok(vm.str(&text))
         }
+        "manualScroll" => {
+            let value = arg(args, 1);
+            let Some(c) = core(vm) else { return Ok(Value::FALSE) };
+            if !value.is_undefined() {
+                c.manual_scroll = value == Value::TRUE;
+            }
+            Ok(Value::bool(c.manual_scroll))
+        }
         "visible" => Ok(Value::bool(core(vm).is_none_or(|c| c.visible))),
         "open" => {
             let url = string(vm, arg(args, 1))?;

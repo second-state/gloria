@@ -877,8 +877,12 @@ pub(crate) struct FrameRec {
     /// (`frames::ensure_initial_realm`; a script read `contentWindow`). That document is the document of the
     /// insertion only while the attributes stay the same (`Page::load_frame`).
     pub(crate) first_key: Option<(Option<String>, Option<String>)>,
-    /// The `name` attribute of the element: a `target` attribute and `window.open` find the frame with it.
+    /// The name of the window: the `name` attribute of the element, or the name that a script gave to `window.name`.
+    /// A `target` attribute and `window.open` find the frame with it.
     pub(crate) name: String,
+    pub(crate) name_charge: Option<crate::budget::Charge>,
+    /// The `name` attribute that the page read last.
+    pub(crate) attr_name: String,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,
     /// True if a foreign document has the element (`frames::foreign_document`). The foreign frames are at most
@@ -941,6 +945,7 @@ frame_core! {
     third_party: bool = false,
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
+    manual_scroll: bool = false,
     clipboard_writes: u32 = 0,
     print_asked: bool = false,
     constructing: Vec<(NodeId, u64)> = Vec::new(),
@@ -954,6 +959,7 @@ frame_core! {
     waiting: Option<usize> = None,
     module_wait: Option<usize> = None,
     deferred: VecDeque<usize> = VecDeque::new(),
+    in_order: VecDeque<usize> = VecDeque::new(),
     load_reported: bool = true,
     has_focus: bool = false,
     shown: Option<crate::scroll::Shown> = None,
@@ -1018,6 +1024,8 @@ frame_core! {
     referrer: String = String::new(),
     referrer_policy: crate::navigate::ReferrerPolicy = crate::navigate::ReferrerPolicy::StrictOriginWhenCrossOrigin,
     next_policy: Option<crate::navigate::ReferrerPolicy> = None,
+    last_modified: Option<i64> = None,
+    next_last_modified: Option<i64> = None,
     csp: Rc<crate::csp::Policies> = Rc::default(),
     next_csp: Option<crate::csp::Policies> = None,
     base_checked: Option<(String, bool)> = None,
@@ -1249,6 +1257,8 @@ pub(crate) struct Core {
     pub(crate) realm: u16,
     /// The frames of the `iframe` elements of all documents of the page.
     pub(crate) frames: Vec<FrameRec>,
+    /// `window.name` of the top window. A frame has its name in `FrameRec`.
+    pub(crate) window_name: (String, Option<crate::budget::Charge>),
     pub(crate) next_frame_id: u32,
     /// The ids of the images of a document that went away. A display list can have them until the next update.
     pub(crate) stale_images: Vec<u32>,
@@ -1296,6 +1306,8 @@ pub(crate) struct Core {
     pub(crate) revalidate: bool,
     /// The time of the Clock of the last input event of the user in this document or in a frame in it.
     pub(crate) activated: f64,
+    /// `history.scrollRestoration` is `manual`.
+    pub(crate) manual_scroll: bool,
     /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
     pub(crate) clipboard_writes: u32,
     /// A script called `window.print()`, and the host did not get the request.
@@ -1319,6 +1331,8 @@ pub(crate) struct Core {
     /// waits for it.
     module_wait: Option<usize>,
     deferred: VecDeque<usize>,
+    /// The scripts of [`ScriptMode::InOrder`] that did not run.
+    in_order: VecDeque<usize>,
     /// False while the `iframe` element of the frame did not get the `load` event of this document.
     pub(crate) load_reported: bool,
     /// True if the keyboard goes to this frame: it is the top frame, or its `iframe` element has the focus in
@@ -1537,6 +1551,9 @@ pub(crate) struct Core {
     pub(crate) referrer_policy: crate::navigate::ReferrerPolicy,
     /// The policy of the header of the document that the next commit shows.
     pub(crate) next_policy: Option<crate::navigate::ReferrerPolicy>,
+    /// The time of the `Last-Modified` header of the document, in seconds (`document.lastModified`).
+    pub(crate) last_modified: Option<i64>,
+    pub(crate) next_last_modified: Option<i64>,
     /// The Content Security Policies of the document or of the worker (`crate::policy`). The document in the
     /// heap has the same list (`dom::DocumentData::csp`). A document that the page unloaded keeps it.
     pub(crate) csp: Rc<crate::csp::Policies>,
@@ -2679,6 +2696,23 @@ impl Core {
         self.text_ranges.get(&n).or_else(|| self.scroll_areas.get(&n)).copied().unwrap_or_default()
     }
 
+    /// The offset in the value of a text control at a point of the viewport, in UTF-16 code units, and the steps of the
+    /// work. The text of a composition does not count here.
+    pub(crate) fn caret_in_control(&mut self, dom: &Dom, n: NodeId, x: f32, y: f32) -> Option<(usize, u64)> {
+        use crate::input::text::{TextLayout, TextSource};
+        let kind = crate::input::text_control_kind(dom, n)?;
+        let style = dom.style(n)?.clone();
+        let b = self.boxes(dom)?.of(n).first().copied()?;
+        let content = b.rect.inset(&b.border).inset(&b.padding);
+        let value = dom.control_value(n);
+        let source = TextSource { value: &value, mask: kind == crate::input::TextInputKind::Password, multiline: kind == crate::input::TextInputKind::Multiline, preedit: None };
+        let layout = TextLayout::new(self.hosts.text.get_mut().as_mut(), &style, &source, content.width, content.height);
+        let scroll = dom.scroll_offset(n);
+        let at = layout.value_at(self.hosts.text.get_mut().as_mut(), x - content.x + scroll.x, y - content.y + scroll.y);
+        let units = value[..at].encode_utf16().count();
+        Some((units, value.len() as u64 / TEXT_BYTES_PER_STEP + layout.lines.len() as u64 * STEPS_PER_LINE))
+    }
+
     /// Makes the range of the scroll offset of a text control current for a script, and puts the offset into it. A new
     /// value gives no layout and no paint before the next frame. The text of a composition does not count here. Returns the
     /// steps of the work.
@@ -3506,6 +3540,9 @@ pub(crate) enum ScriptMode {
     Defer,
     /// The script runs when its load is complete.
     Async,
+    /// A script that a script added with `async = false`: it runs when its load is complete and the scripts of this
+    /// kind before it ran.
+    InOrder,
 }
 
 pub(crate) enum ScriptState {
@@ -3645,6 +3682,7 @@ impl Page {
             pinch: Default::default(),
             realm: 0,
             frames: Vec::new(),
+            window_name: Default::default(),
             next_frame_id: 1,
             pictures: Pictures::new(),
             stale_images: Vec::new(),
@@ -3666,6 +3704,7 @@ impl Page {
             third_party: false,
             revalidate: false,
             activated: f64::NEG_INFINITY,
+            manual_scroll: false,
             clipboard_writes: 0,
             print_asked: false,
             constructing: Vec::new(),
@@ -3681,6 +3720,7 @@ impl Page {
             waiting: None,
             module_wait: None,
             deferred: VecDeque::new(),
+            in_order: VecDeque::new(),
             load_reported: true,
             shown: None,
             script_focus: false,
@@ -3790,6 +3830,8 @@ impl Page {
             referrer: String::new(),
             referrer_policy: Default::default(),
             next_policy: None,
+            last_modified: None,
+            next_last_modified: None,
             csp: Rc::default(),
             next_csp: None,
             base_checked: None,
@@ -4174,7 +4216,8 @@ impl Page {
     pub(crate) fn frame_work(&mut self) {
         self.sync_focus();
         self.flush_requests();
-        while let Some(node) = self.c.dynamic_scripts.pop() {
+        while !self.c.dynamic_scripts.is_empty() {
+            let node = self.c.dynamic_scripts.remove(0);
             if self.dom.is_connected(node) {
                 self.start_script(node, false);
             }
@@ -4568,6 +4611,10 @@ impl Page {
         core.frames.clear();
         core.stale_images.clear();
         core.frames_version = None;
+        // A document of another origin does not read the name that the old document gave (HTML, 7.4.6.1).
+        if !DocOrigin::of_url(&core.top_url, 0).same(&DocOrigin::of_url(base_url, 1)) {
+            core.window_name = Default::default();
+        }
         core.top_url = base_url.to_string();
         core.messages.clear();
         core.channels.clear();
@@ -4642,6 +4689,7 @@ impl Page {
         core.time_origin = core.time.now_ms();
         self.c.scripts.clear();
         self.c.deferred.clear();
+        self.c.in_order.clear();
         self.c.waiting = None;
         self.c.module_wait = None;
         // The state of the interaction has nodes of the old document.
@@ -4745,7 +4793,8 @@ impl Page {
             (Some(_), true) if is_async => ScriptMode::Async,
             (Some(_), true) if defer || module => ScriptMode::Defer,
             (Some(_), true) => ScriptMode::Blocking,
-            (Some(_), false) => ScriptMode::Async,
+            (Some(_), false) if is_async || dom.force_async(node) => ScriptMode::Async,
+            (Some(_), false) => ScriptMode::InOrder,
             (None, true) if module => ScriptMode::Defer,
             (None, _) => ScriptMode::Blocking,
         };
@@ -4799,6 +4848,11 @@ impl Page {
                 self.c.deferred.push_back(index);
                 None
             }
+            ScriptMode::InOrder => {
+                self.c.in_order.push_back(index);
+                self.run_in_order();
+                None
+            }
             ScriptMode::Async => {
                 if !matches!(self.c.scripts[index].state, ScriptState::Loading) {
                     self.run_script(index, false);
@@ -4822,6 +4876,14 @@ impl Page {
         if !self.c.csp.is_empty() && !nonce.is_empty() {
             self.c.enter_modules();
             self.c.module_files.borrow_mut().scope().nonces.insert(url.to_string(), nonce);
+        }
+    }
+
+    /// Runs the scripts at the start of the list `in_order` whose files are there.
+    fn run_in_order(&mut self) {
+        while let Some(index) = self.c.in_order.front().copied().filter(|i| !matches!(self.c.scripts[*i].state, ScriptState::Loading)) {
+            self.c.in_order.pop_front();
+            self.run_script(index, false);
         }
     }
 
@@ -4989,8 +5051,10 @@ impl Page {
                 let Some(script) = self.c.scripts.get_mut(index) else { return };
                 script.url = load.url;
                 script.state = if ok { ScriptState::Ready(crate::navigate::decode_subresource(&load.data, encoding)) } else { ScriptState::Failed };
-                if script.mode == ScriptMode::Async {
-                    self.run_script(index, false);
+                match script.mode {
+                    ScriptMode::Async => self.run_script(index, false),
+                    ScriptMode::InOrder => self.run_in_order(),
+                    ScriptMode::Blocking | ScriptMode::Defer => {}
                 }
             }
             Pending::Module(asked) => {

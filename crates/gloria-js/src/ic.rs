@@ -245,7 +245,7 @@ impl Vm {
                 if flags & ACCESSOR != 0 {
                     return None;
                 }
-                let value = ob.slots[slot as usize];
+                let (value, _) = self.own_slots(cur, seen, key, slot, flags);
                 let e = if seen != cur {
                     self.heap.shapes[shape.0 as usize].ic_cached |= hop == 0;
                     IcEntry { shape: shape.0, slot, aux: seen.0, epoch: self.ic_epoch()? }
@@ -357,6 +357,7 @@ impl Vm {
             return;
         }
         let Some(epoch) = self.ic_epoch() else { return };
+        self.own_slots(g, seen, PropKey::Atom(name), slot, flags);
         self.heap.shapes[shape.0 as usize].ic_cached = true;
         c.set(IcEntry { shape: shape.0, slot, aux: if seen == g { NONE } else { seen.0 }, epoch });
     }

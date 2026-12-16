@@ -4,7 +4,6 @@ use super::collections::{self, Kind};
 use super::{arg, define, dom_err, hook, js, node_arg, nv, opt_node_arg, opt_str, string, string_or_empty, this_el, this_node, R};
 use crate::css::select::{parse_selectors, use_steps, with_steps, Impl, Matcher};
 use crate::dom::{self, Attr, DomTree, NodeId, NodeKind, QuirksMode, ReadyState};
-use gloria_js::heap::WEC;
 use gloria_js::{JsResult, ObjId, Value, Vm};
 use html5ever::{LocalName, Namespace, Prefix, QualName};
 use selectors::parser::SelectorList;
@@ -19,6 +18,8 @@ pub(crate) const SLOT_DATASET: usize = 4;
 pub(crate) const SLOT_ATTRIBUTES: usize = 5;
 /// The script of a `script` element started. It does not run a second time.
 pub(crate) const SLOT_STARTED: usize = 6;
+/// The `elements` of a form, or the `options` of a `select` element.
+pub(crate) const SLOT_LIST: usize = 7;
 /// The context object of a `canvas` element (`crate::canvas::Context`). The prelude does not use this slot.
 pub(crate) const SLOT_CANVAS: usize = 12;
 
@@ -667,7 +668,18 @@ fn clone_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     }
     let n = this_node(vm, this)?;
     if vm.kind(n) == NodeKind::Document {
-        return dom_err(vm, "NotSupportedError", "A document cannot be cloned");
+        let (html, content_type) = (vm.doc_data(n).html, vm.doc_data(n).content_type.clone());
+        let copy = vm.create_document(html, &content_type);
+        if vm.to_boolean(arg(args, 0)) {
+            let mut child = vm.first_child(n);
+            while let Some(c) = child {
+                let made = vm.clone_node(c, true);
+                vm.adopt(made, copy);
+                vm.append_child(copy, made);
+                child = vm.next_sibling(c);
+            }
+        }
+        return Ok(copy.value());
     }
     let deep = vm.to_boolean(arg(args, 0));
     Ok(vm.clone_node(n, deep).value())
@@ -944,6 +956,11 @@ pub(crate) fn comment_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> 
     })
 }
 
+/// `new Document()`: an XML document without an element.
+pub(crate) fn document_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    node_constructor(vm, |vm| Ok(vm.create_document(false, "application/xml")))
+}
+
 /// `new DocumentFragment()`.
 pub(crate) fn fragment_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     node_constructor(vm, |vm| Ok(vm.create_fragment()))
@@ -1094,6 +1111,14 @@ fn get_elements_by_tag_name(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     this_node(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     Ok(collections::new(vm, this, Kind::Tag(name)))
+}
+
+/// `getElementsByTagNameNS`. `*` is each namespace or each name.
+fn get_elements_by_tag_name_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    this_node(vm, this)?;
+    let ns = if arg(args, 0).is_null() { String::new() } else { string(vm, arg(args, 0))? };
+    let name = string(vm, arg(args, 1))?;
+    Ok(collections::new(vm, this, Kind::TagNs(ns, name)))
 }
 
 fn get_elements_by_class_name(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -1358,6 +1383,13 @@ fn class_list(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     Ok(collections::cached(vm, this, SLOT_CLASS_LIST, Kind::Tokens("class")))
 }
 
+fn set_class_list(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let text = string(vm, arg(args, 0))?;
+    set_attribute(vm, el, "class", &text)?;
+    Ok(Value::UNDEFINED)
+}
+
 fn attributes(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     this_el(vm, this)?;
     Ok(collections::cached(vm, this, SLOT_ATTRIBUTES, Kind::Attrs))
@@ -1375,9 +1407,7 @@ fn style(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn set_style(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
-    let text = string(vm, arg(args, 0))?;
-    collections::set_style(vm, el, &text)?;
-    Ok(Value::UNDEFINED)
+    collections::set_element_css(vm, el, arg(args, 0))
 }
 
 /// The nonce of an element. The `nonce` attribute can be empty (`dom::ElementPolicy`).
@@ -1488,7 +1518,7 @@ fn internal_split_ranges(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 // ---- Document ----
 
-fn this_doc(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
+pub(crate) fn this_doc(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
     match NodeId::from_value(vm, this).filter(|n| vm.kind(*n) == NodeKind::Document) {
         Some(n) => Ok(n),
         None => vm.type_err("Illegal invocation"),
@@ -1763,24 +1793,6 @@ fn writeln(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     write(vm, this, &all)
 }
 
-fn doc_collection(vm: &mut Vm, this: Value, kind: Kind) -> R {
-    this_doc(vm, this)?;
-    Ok(collections::new(vm, this, kind))
-}
-
-fn forms(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    doc_collection(vm, this, Kind::Tags(&["form"], false))
-}
-fn images(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    doc_collection(vm, this, Kind::Tags(&["img"], false))
-}
-fn links(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    doc_collection(vm, this, Kind::Tags(&["a", "area"], true))
-}
-fn scripts(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    doc_collection(vm, this, Kind::Tags(&["script"], false))
-}
-
 // ---- The internal functions of the prelude ----
 
 /// `$.insert(parent, node, before)`.
@@ -1827,6 +1839,23 @@ fn internal_attr_list(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn internal_is_html(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let name = string(vm, arg(args, 1))?;
     Ok(Value::bool(NodeId::from_value(vm, arg(args, 0)).is_some_and(|n| vm.is_html(n, &name))))
+}
+
+/// `$.isStyle(node)`: true for a `style` element of HTML or of SVG.
+/// `$.forceAsync(script)` and `$.clearForceAsync(script)`: the "force async" flag of a script element.
+fn internal_force_async(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    Ok(Value::bool(vm.force_async(el)))
+}
+
+fn internal_clear_force_async(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    vm.clear_force_async(el);
+    Ok(Value::UNDEFINED)
+}
+
+fn internal_is_style(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    Ok(Value::bool(NodeId::from_value(vm, arg(args, 0)).is_some_and(|n| vm.is_html(n, "style") || crate::svg::inline::is_svg(vm, n, "style"))))
 }
 
 /// `$.parseNumber(text, kind)`: the number that a microsyntax of HTML gives for the text, or null for an error.
@@ -2128,6 +2157,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("webkitMatchesSelector", 1, matches),
             ("closest", 1, closest),
             ("getElementsByTagName", 1, get_elements_by_tag_name),
+            ("getElementsByTagNameNS", 2, get_elements_by_tag_name_ns),
             ("getElementsByClassName", 1, get_elements_by_class_name),
         ],
         &[
@@ -2137,11 +2167,12 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("prefix", prefix, None),
             ("innerHTML", inner_html, Some(set_inner_html)),
             ("outerHTML", outer_html, Some(set_outer_html)),
-            ("classList", class_list, None),
+            ("classList", class_list, Some(set_class_list)),
             ("attributes", attributes, None),
         ],
     );
     define(vm, protos["HTMLElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style)), ("nonce", nonce, Some(set_nonce))]);
+    define(vm, protos["MathMLElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style)), ("nonce", nonce, Some(set_nonce))]);
     define(vm, protos["SVGElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style)), ("nonce", nonce, Some(set_nonce))]);
     define(vm, protos["CharacterData"], &[], &[("data", data, Some(set_data_native))]);
     define(vm, protos["DocumentFragment"], &[("getElementById", 1, get_element_by_id)], &[]);
@@ -2160,6 +2191,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("createProcessingInstruction", 2, create_processing_instruction),
             ("getElementById", 1, get_element_by_id),
             ("getElementsByTagName", 1, get_elements_by_tag_name),
+            ("getElementsByTagNameNS", 2, get_elements_by_tag_name_ns),
             ("getElementsByClassName", 1, get_elements_by_class_name),
             ("getElementsByName", 1, get_elements_by_name),
             ("write", 0, write),
@@ -2176,10 +2208,6 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("compatMode", compat_mode, None),
             ("contentType", content_type, None),
             ("doctype", doctype, None),
-            ("forms", forms, None),
-            ("images", images, None),
-            ("links", links, None),
-            ("scripts", scripts, None),
         ],
     );
 }
@@ -2197,6 +2225,9 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("splitRanges", 3, internal_split_ranges),
         ("kind", 1, internal_kind),
         ("isHtml", 2, internal_is_html),
+        ("forceAsync", 1, internal_force_async),
+        ("clearForceAsync", 1, internal_clear_force_async),
+        ("isStyle", 1, internal_is_style),
         ("attr", 2, internal_attr),
         ("attrList", 1, internal_attr_list),
         ("setAttr", 3, internal_set_attr),
@@ -2217,8 +2248,6 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("parseFragment", 2, parse_fragment),
     ];
     for (name, length, func) in list {
-        let key = vm.key(name);
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
-        vm.heap.add_prop(internal, key, WEC, f, Value::UNDEFINED);
+        vm.method(internal, name, *length, *func);
     }
 }

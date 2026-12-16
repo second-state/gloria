@@ -107,6 +107,7 @@ pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
         generator_proto,
         generator_function_proto,
         intrinsics: Default::default(),
+        later_members: false,
         array_iter_next: Value::UNDEFINED,
         array_values: Value::UNDEFINED,
         thrower: Value::UNDEFINED,
@@ -117,37 +118,41 @@ pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
 
 impl Vm {
     pub fn make_native(&mut self, name: &str, length: u32, func: NativeFn, ctor: bool) -> ObjId {
-        let f = self.heap.alloc_function(Value::obj(self.realm.function_proto), ObjectKind::Native { func, ctor }, if ctor { 3 } else { 2 });
-        self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
-        let n = self.heap.name_value(name);
-        self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
-        f
+        let name = self.heap.name_value(name);
+        self.make_function(self.heap.realm_id, ObjectKind::Native { func, ctor }, length, name)
     }
-    /// `make_native` for the getters and the setters of an interface: each realm makes them again, so their names
-    /// are interned names. `name` is a name of the engine or of the host, not a name of a script.
-    pub(crate) fn make_installed(&mut self, name: &str, length: u32, func: NativeFn) -> ObjId {
-        self.heap.atom(name);
-        self.make_native(name, length, func, false)
+    /// Make a native function of the realm `realm`.
+    pub(crate) fn make_function(&mut self, realm: u16, kind: ObjectKind, length: u32, name: Value) -> ObjId {
+        let proto = Value::obj(self.realm_ref(realm).function_proto);
+        let props = if matches!(kind, ObjectKind::Native { ctor: true, .. }) { 3 } else { 2 };
+        let f = self.heap.alloc_function(proto, kind, props);
+        self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
+        self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, name, Value::UNDEFINED);
+        f
     }
     pub fn key(&mut self, name: &str) -> PropKey {
         self.heap.key_from_str(name)
     }
-    pub fn method(&mut self, obj: ObjId, name: &str, length: u32, func: NativeFn) -> Value {
+    /// Define a method. The engine makes the function at the first read (`later.rs`).
+    pub fn method(&mut self, obj: ObjId, name: &str, length: u32, func: NativeFn) {
+        let k = self.key(name);
+        self.method_key(obj, k, length, func, WC);
+    }
+    /// Define a method and return its function.
+    pub fn method_now(&mut self, obj: ObjId, name: &str, length: u32, func: NativeFn) -> Value {
         // The function uses the string of the interned name.
         let k = self.key(name);
         let f = Value::obj(self.make_native(name, length, func, false));
         self.heap.add_prop(obj, k, WC, f, Value::UNDEFINED);
         f
     }
-    pub fn method_sym(&mut self, obj: ObjId, sym: SymId, name: &str, length: u32, func: NativeFn, flags: u8) -> Value {
-        let f = Value::obj(self.make_native(name, length, func, false));
-        self.heap.add_prop(obj, PropKey::Symbol(sym), flags, f, Value::UNDEFINED);
-        f
+    /// Define a method with a symbol as its key. The name of the function is the description in brackets.
+    pub fn method_sym(&mut self, obj: ObjId, sym: SymId, length: u32, func: NativeFn, flags: u8) {
+        self.method_key(obj, PropKey::Symbol(sym), length, func, flags);
     }
     pub fn getter(&mut self, obj: ObjId, name: &str, func: NativeFn) {
-        let f = Value::obj(self.make_installed(&format!("get {name}"), 0, func));
         let k = self.key(name);
-        self.heap.add_prop(obj, k, CONFIGURABLE | ACCESSOR, f, Value::UNDEFINED);
+        self.accessor_key(obj, k, func, None, CONFIGURABLE);
     }
     pub fn data(&mut self, obj: ObjId, name: &str, v: Value, flags: u8) {
         let k = self.key(name);
@@ -244,6 +249,7 @@ impl Vm {
     /// The code stays until the engine goes away, and it counts for the host account. The script has no name.
     pub fn eval_shared_trusted_script(&mut self, src: &'static str) -> JsResult<Value> {
         let proto = self.shared_code(src, true)?;
+        self.realm.later_members = true;
         self.run_program(proto)
     }
 
@@ -268,6 +274,8 @@ impl Vm {
     /// Make each object of the current realm a guarded object (docs/js-engine-design.md, section 2c).
     /// The host calls this after it made its bindings and before the first script of a page.
     pub fn guard_realm(&mut self) {
+        self.realm.later_members = false;
+        self.later_calls.clear();
         self.heap.guard_realm();
     }
 
@@ -1420,7 +1428,7 @@ pub fn install(vm: &mut Vm) {
     vm.method(function_proto, "apply", 2, function_proto_apply);
     vm.method(function_proto, "bind", 1, function_proto_bind);
     vm.method(function_proto, "toString", 0, function_proto_to_string);
-    vm.method_sym(function_proto, sym_has_instance, "[Symbol.hasInstance]", 1, function_proto_has_instance, 0);
+    vm.method_sym(function_proto, sym_has_instance, 1, function_proto_has_instance, 0);
 
     // Error and its subclasses.
     let names = ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"];
@@ -1460,7 +1468,7 @@ pub fn install(vm: &mut Vm) {
     vm.method(symbol_proto, "toString", 0, symbol_proto_to_string);
     vm.method(symbol_proto, "valueOf", 0, symbol_proto_value_of);
     vm.getter(symbol_proto, "description", symbol_proto_description);
-    vm.method_sym(symbol_proto, sym_to_primitive, "[Symbol.toPrimitive]", 1, symbol_proto_value_of, CONFIGURABLE);
+    vm.method_sym(symbol_proto, sym_to_primitive, 1, symbol_proto_value_of, CONFIGURABLE);
     let tag = vm.str("Symbol");
     vm.heap.add_prop(symbol_proto, PropKey::Symbol(sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
 
@@ -1488,7 +1496,7 @@ pub fn install(vm: &mut Vm) {
     vm.data(g, "Reflect", Value::obj(refl), WC);
 
     // %IteratorPrototype%
-    vm.method_sym(iterator_proto, sym_iterator, "[Symbol.iterator]", 0, iterator_proto_iterator, WC);
+    vm.method_sym(iterator_proto, sym_iterator, 0, iterator_proto_iterator, WC);
 
     // Generators.
     let (gp, gfp) = (vm.realm.generator_proto, vm.realm.generator_function_proto);

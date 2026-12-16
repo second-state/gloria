@@ -130,6 +130,7 @@ impl Page {
             }
         }
         self.dom.set_selection(n, buffer.anchor, buffer.focus);
+        self.dom.set_selection_direction(n, match buffer.anchor.cmp(&buffer.focus) { std::cmp::Ordering::Equal => 0, std::cmp::Ordering::Less => 1, std::cmp::Ordering::Greater => 2 });
         self.input.column = None;
         self.input.reveal_caret = true;
         self.input.blink_start = self.c.hosts.clock.now();

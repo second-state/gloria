@@ -613,6 +613,27 @@ Inline cache:
 - First step: monomorphic caches for own data properties. Then hits on the prototype chain (method calls). Then polymorphic caches (2 to 4 shapes).
 - The baseline JIT compiles the cache check to machine code: "compare the shape, read the slot". The address of the cache cell is a constant in the code.
 
+### Later functions
+
+A realm with the bindings of a page has thousands of functions, and a page reads few of them. Thus the engine makes
+such a function at the first read of its property (`crates/gloria-js/src/later.rs`). The slot holds a later value
+(`Value::later`): a source and an index.
+
+- **The sources.** The native functions of the host and of the engine without captured values share one list in the
+  heap (`Heap::later_natives`), so each realm has the same index for the same function. The methods, the getters, and
+  the setters of a class or of an object literal in trusted code have their call as the source (`LaterSource`): the
+  code and the variables.
+- **Where they are.** Only an object with a dictionary shape holds later values. Such a shape belongs to one object,
+  so a cache entry that objects share never finds one. Each read of a slot goes through `Vm::own_slots`, which makes
+  the function and writes it into the slot.
+- **No script sees a difference.** The name, the length, the realm, and the identity of the function are the ones of a
+  function that the engine makes at once. Its guard state is the state of the object that holds it.
+- `Vm::move_member` moves a member from one object to another without a read, so a later value stays later.
+
+`Vm::collect_after` collects the garbage of the steps of a long start, also when no collection is due. The bindings make
+much garbage at their start, and the next step then uses the same slots of the heap again.
+docs/performance.md, "The size of a new document", has the numbers.
+
 ### The collection of shapes
 
 Each realm makes a tree of shapes for its built-in objects, and a page makes a realm for each document. Before

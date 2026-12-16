@@ -5,7 +5,7 @@
   'use strict';
   const win = globalThis;
   const doc = win.document;
-  const { P, mix, dispatch, fail, setTimer, str, member, fill, props, eventType, eventInit, exposeEvents, expose, handlerAccessor, isNode, connected, ownerOf, tree, reflect, enumMember, ToggleEvent, exposeSource, isSignal, isAborted, follow } = S;
+  const { P, mix, dispatch, fail, setTimer, str, member, fill, props, eventType, eventInit, exposeEvents, expose, handlers, isNode, connected, ownerOf, tree, enumMember, ToggleEvent, exposeSource, isSignal, isAborted, follow } = S;
   const Event = win.Event;
 
   const isElement = (v) => isNode(v) && $.kind(v) === 1;
@@ -72,7 +72,7 @@
 
   class CloseWatcher extends win.EventTarget {
     #w;
-    constructor(options) {
+    constructor(options = undefined) {
       super();
       const signal = member(options, 'signal');
       if (signal !== undefined && !isSignal(signal)) throw new TypeError('The member signal is not an AbortSignal');
@@ -97,8 +97,8 @@
   }
   for (const name of ['requestClose', 'close', 'destroy']) Object.defineProperty(CloseWatcher.prototype, name, { enumerable: true });
   Object.defineProperty(CloseWatcher.prototype, Symbol.toStringTag, { value: 'CloseWatcher', configurable: true });
-  handlerAccessor(CloseWatcher.prototype, 'cancel');
-  handlerAccessor(CloseWatcher.prototype, 'close');
+  handlers(CloseWatcher.prototype, ['cancel']);
+  handlers(CloseWatcher.prototype, ['close']);
   expose('CloseWatcher', CloseWatcher);
 
   // ---- The toggle events ----
@@ -313,9 +313,9 @@
   mix(P('HTMLElement'), {
     get popover() { return popoverNames[$.popoverState(this)]; },
     set popover(v) { $.setAttr(this, 'popover', v === null || v === undefined ? null : str(v)); },
-    showPopover(options) { $.popoverState(this); showPopover(this, true, sourceOf(options)); },
+    showPopover(options = undefined) { $.popoverState(this); showPopover(this, true, sourceOf(options)); },
     hidePopover() { $.popoverState(this); hidePopover(this, true, true, true, null); },
-    togglePopover(options) {
+    togglePopover(options = undefined) {
       $.popoverState(this);
       let force, source = null;
       if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
@@ -424,7 +424,6 @@
   };
   // A form with the method `dialog` closes its dialog.
   hooks.closeDialog = closeDialog;
-  reflect('HTMLDialogElement', { open: 'bool' });
   mix(P('HTMLDialogElement'), {
     get returnValue() { return dialog(this).value; },
     set returnValue(v) { dialog(this).value = str(v); },
@@ -432,8 +431,8 @@
     set closedBy(v) { $.setAttr(this, 'closedby', str(v)); },
     show() { openDialog(this, false, null); },
     showModal() { openDialog(this, true, null); },
-    close(value) { dialog(this); closeDialog(this, value === undefined ? null : str(value), null); },
-    requestClose(value) { dialog(this); requestClose(this, value === undefined ? null : str(value), null); },
+    close(value = undefined) { dialog(this); closeDialog(this, value === undefined ? null : str(value), null); },
+    requestClose(value = undefined) { dialog(this); requestClose(this, value === undefined ? null : str(value), null); },
   });
 
   // ---- The Fullscreen API ----
@@ -454,22 +453,25 @@
   };
   hooks.fullscreenPopovers = hideOthers;
   mix(P('Element'), {
-    async requestFullscreen(options) {
+    async requestFullscreen(options = undefined) {
       if (!isElement(this)) throw new TypeError('Illegal invocation');
       enumMember(options, 'navigationUI', ['auto', 'show', 'hide']);
       return ask(this);
     },
   });
   mix(P('Document'), {
+    // The setters do nothing (`[LegacyLenientSetter]`).
     get fullscreenEnabled() { return $.fullscreenEnabled(this); },
+    set fullscreenEnabled(v) {},
     get fullscreen() { return $.fullscreenElement(this) !== null; },
+    set fullscreen(v) {},
     async exitFullscreen() {
       if (!isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation');
       return ask(this);
     },
   });
-  for (const name of ['Document', 'ShadowRoot']) mix(P(name), { get fullscreenElement() { return $.fullscreenElement(this); } });
-  for (const name of ['Document', 'Element']) for (const kind of ['fullscreenchange', 'fullscreenerror']) handlerAccessor(P(name), kind);
+  for (const name of ['Document', 'ShadowRoot']) mix(P(name), { get fullscreenElement() { return $.fullscreenElement(this); }, set fullscreenElement(v) {} });
+  for (const name of ['Document', 'Element']) handlers(P(name), ['fullscreenchange', 'fullscreenerror']);
 
   // ---- The light dismiss ----
 
@@ -539,14 +541,12 @@
     const p = named(el, 'popovertarget');
     return p !== null && isHTMLElement(p) && $.popoverState(p) !== 0 ? p : null;
   };
-  const popoverAction = ['enum', 'popovertargetaction', ['toggle', 'show', 'hide'], 'toggle'];
   const buttonMembers = {
     get popoverTargetElement() { $.popoverState(this); return named(this, 'popovertarget'); },
     set popoverTargetElement(v) { $.popoverState(this); setNamed(this, 'popovertarget', v); },
   };
   for (const name of ['HTMLButtonElement', 'HTMLInputElement']) {
     mix(P(name), buttonMembers);
-    reflect(name, { popoverTargetAction: popoverAction });
   }
   const COMMANDS = ['toggle-popover', 'show-popover', 'hide-popover', 'close', 'request-close', 'show-modal'];
   const commandOf = (el) => {
@@ -571,7 +571,7 @@
   const commandF = { source: null, command: '' };
   class CommandEvent extends Event {
     #d;
-    constructor(type, init) {
+    constructor(type, init = undefined) {
       super(eventType(arguments.length, type), eventInit(init));
       this.#d = fill(init, commandF);
       if (this.#d.source !== null && !isElement(this.#d.source)) throw new TypeError('The member source is not an Element');

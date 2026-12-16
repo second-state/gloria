@@ -10,7 +10,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, str, num, member, seq, eventType, eventInit, handlerAccessor, DOMException } = S;
+  const { secret, expose, fail, str, num, member, seq, eventType, eventInit, handlers, DOMException } = S;
   const Event = win.Event, EventTarget = win.EventTarget;
   // The requests that wait, the transactions that are not at their end, and the open connections of this global
   // scope, by their numbers. The GC does not free an object that can get an event.
@@ -70,6 +70,7 @@
   }
   define(DOMStringList);
   Object.defineProperty(DOMStringList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+  S.stringList = (items) => new DOMStringList(secret, items);
   const nameList = (names) => new DOMStringList(secret, [...names].sort());
 
   // ---- Keys and key ranges ----
@@ -159,10 +160,10 @@
     get transaction() { const { tx } = this.#r; return tx === null ? null : tx.object; }
     get readyState() { return this.#r.done ? 'done' : 'pending'; }
   }
-  for (const kind of ['success', 'error']) handlerAccessor(IDBRequest.prototype, kind);
+  handlers(IDBRequest.prototype, ['success', 'error']);
   define(IDBRequest);
   class IDBOpenDBRequest extends IDBRequest { constructor(...args) { super(...args); } }
-  for (const kind of ['blocked', 'upgradeneeded']) handlerAccessor(IDBOpenDBRequest.prototype, kind);
+  handlers(IDBOpenDBRequest.prototype, ['blocked', 'upgradeneeded']);
   define(IDBOpenDBRequest);
   // The request of an operation that Rust has.
   const request = (id, tx, source) => {
@@ -300,7 +301,7 @@
       });
     }
   }
-  for (const kind of ['abort', 'close', 'error', 'versionchange']) handlerAccessor(IDBDatabase.prototype, kind);
+  handlers(IDBDatabase.prototype, ['abort', 'close', 'error', 'versionchange']);
   define(IDBDatabase);
   const upgradeOf = (d) => {
     if (d.upgrade === null || stateOf(d.upgrade) === AT_END) fail('InvalidStateError', 'The database is not in an upgrade transaction');
@@ -345,7 +346,7 @@
       revert(t);
     }
   }
-  for (const kind of ['abort', 'complete', 'error']) handlerAccessor(IDBTransaction.prototype, kind);
+  handlers(IDBTransaction.prototype, ['abort', 'complete', 'error']);
   define(IDBTransaction);
   // `scope` has the object stores by their names. Null: an upgrade transaction has all object stores.
   const newTransaction = (id, db, mode, durability, scope) => {

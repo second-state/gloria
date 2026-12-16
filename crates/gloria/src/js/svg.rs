@@ -10,7 +10,6 @@ use crate::style::Display;
 use crate::svg::geometry::{self, Geometry, Measured};
 use crate::svg::inline::{href_text, is_svg, outermost, viewport_around};
 use crate::svg::{box_of, Tf};
-use gloria_js::heap::WEC;
 use gloria_js::{JsResult, NativeFn, ObjId, Value, Vm};
 use html5ever::QualName;
 use std::rc::Rc;
@@ -110,15 +109,16 @@ fn length(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// last path. The other shapes have lengths that follow the layout.
 fn measured(vm: &mut Vm, el: NodeId) -> JsResult<Option<Rc<Measured>>> {
     let keeps = ["path", "polyline", "polygon"].iter().any(|name| is_svg(vm, el, name));
-    let version = vm.tree_version();
-    let kept = |c: &Core| c.svgs.borrow().measured.as_ref().filter(|m| (m.0, m.1) == (el, version)).map(|m| m.2.clone());
+    // After a collection, a new element can have the id of a freed one.
+    let state = (el, vm.tree_version(), vm.heap.gc_count);
+    let kept = |c: &Core| c.svgs.borrow().measured.as_ref().filter(|m| m.0 == state).map(|m| m.1.clone());
     if let Some(found) = with_core(vm, |_, c| kept(c)).flatten().filter(|_| keeps) {
         return Ok(Some(found));
     }
     let Some(lines) = with_geometry(vm, el, false, |g, _| Rc::new(g.measured()))? else { return Ok(None) };
     if keeps && lines.points() <= MAX_KEPT {
         let keep = lines.clone();
-        with_core(vm, |vm, c| c.svgs.borrow_mut().measured = Some((el, vm.tree_version(), keep)));
+        with_core(vm, |vm, c| c.svgs.borrow_mut().measured = Some(((el, vm.tree_version(), vm.heap.gc_count), keep)));
     }
     Ok(Some(lines))
 }
@@ -256,7 +256,6 @@ pub fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("setSvgHref", 2, set_href),
     ];
     for (name, length, func) in INTERNAL {
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
-        vm.data(internal, name, f, WEC);
+        vm.method(internal, name, *length, *func);
     }
 }

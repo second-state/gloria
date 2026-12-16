@@ -38,7 +38,7 @@ static HOOKS: HostHooks = HostHooks { get_own: Some(get_own), delete: Some(|_, _
 /// True if an element of the document tree has the name for the window: an HTML element with the id, or one of
 /// four elements with the `name` attribute.
 pub(super) fn has_name(vm: &Vm, n: NodeId, name: &str) -> bool {
-    vm.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html) && (e.id() == Some(name) || (NAMED.iter().any(|t| e.is_html(t)) && e.attr("name") == Some(name))))
+    vm.element(n).is_some_and(|e| e.id() == Some(name) || (e.name.ns == html5ever::ns!(html) && (NAMED.iter().any(|t| e.is_html(t)) && e.attr("name") == Some(name))))
 }
 
 fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {

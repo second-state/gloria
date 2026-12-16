@@ -67,6 +67,38 @@ fn the_scripts_run_in_the_order_of_the_standard() {
     );
 }
 
+/// A script that a script made runs when its file is there. With `async = false` the scripts run in the order in which
+/// they came into the document.
+#[test]
+fn the_async_property_decides_the_order_of_the_scripts_of_a_script() {
+    let add = |value: &str| {
+        let mut h = empty();
+        let url = |name: &str| format!("{ORIGIN}/{name}");
+        for name in ["1.js", "2.js", "3.js"] {
+            h.net.respond("GET", &url(name), script(&format!("console.log('{name}');")));
+        }
+        h.net.respond("GET", &url("page"), ScriptedResponse::html("<!doctype html><body>"));
+        h.page.navigate(&url("page"));
+        h.settle();
+        h.net.hold("GET", &url("1.js"));
+        h.page
+            .eval(&format!("for (const n of ['1.js', '2.js', '3.js', 'missing.js']) {{ const s = document.createElement('script'); s.src = n; {value} s.onload = () => console.log('load', n); s.onerror = () => console.log('error', n); document.body.append(s); }}"))
+            .unwrap();
+        h.settle();
+        let before = log(&mut h);
+        h.net.release("GET", &url("1.js"));
+        h.settle();
+        (before, log(&mut h))
+    };
+    let missing = ["ERROR The script http://portal.test/missing.js did not load.", "error missing.js"];
+    let (before, after) = add("");
+    assert_eq!(before, [&["2.js", "load 2.js", "3.js", "load 3.js"][..], &missing].concat());
+    assert_eq!(after, ["1.js", "load 1.js"]);
+    let (before, after) = add("s.async = false;");
+    assert_eq!(before, [""; 0]);
+    assert_eq!(after, [&["1.js", "load 1.js", "2.js", "load 2.js", "3.js", "load 3.js"][..], &missing].concat());
+}
+
 #[test]
 fn the_timers_and_the_microtasks_run_in_order() {
     let mut h = harness(

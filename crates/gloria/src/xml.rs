@@ -382,6 +382,7 @@ impl<'a> Parser<'a> {
             attrs.push(Attr { name, value });
         }
         let node = dom.create_element_in(self.doc, element_name, attrs);
+        dom.clear_force_async(node);
         dom.append_child(parent, node);
         if empty {
             self.scope.truncate(scope);

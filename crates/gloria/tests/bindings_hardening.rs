@@ -150,7 +150,8 @@ var own;
   for (const [o, name] of work) {
     for (const k of ownKeys(o)) {
       const d = getDesc(o, k);
-      if (!d.configurable) continue;
+      // `NodeFilter` is a function without a prototype that has only constants.
+      if (!d.configurable || k === 'NodeFilter') continue;
       // The constructors keep their names: a script of a page reaches them only through the window.
       if (k === 'constructor' || (o === window && typeof d.value === 'function' && getDesc(d.value, 'prototype'))) continue;
       const id = name + '.' + label(k);
@@ -524,6 +525,72 @@ var say = (line) => { out[out.length] = line; };
 var D = (o) => { o.__proto__ = null; return o; };
 var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () => D({ done: i >= a.length, value: a[i++] }) }); }; return a; };
 var pair = (t) => D({ readable: t.readable, writable: t.writable });
+var members = () => {
+  const mouse = own(document.createEvent('MouseEvents'));
+  mouse.initMouseEvent('click', true, true, window, 1, 2, 3, 4, 5, true, false, true, false, 0, null);
+  const key = own(document.createEvent('KeyboardEvent'));
+  key.initKeyboardEvent('keydown', true, true, window, 'a', 0, true, false, false, false);
+  const ui = own(document.createEvent('UIEvent'));
+  ui.initUIEvent('x', true, true, window, 4);
+  const custom = own(document.createEvent('CustomEvent'));
+  custom.initCustomEvent('y', true, true, 'detail');
+  const message = own(document.createEvent('MessageEvent'));
+  message.initMessageEvent('message', false, false, 'data', 'o', 'id', null, L());
+  const stored = own(document.createEvent('StorageEvent'));
+  stored.initStorageEvent('storage', false, false, 'k', 'a', 'b', 'u', null);
+  const text = own(document.createEvent('TextEvent')), composed = own(document.createEvent('CompositionEvent'));
+  text.initTextEvent('textInput', true, true, window, 'abc');
+  composed.initCompositionEvent('compositionstart', true, true, window, 'de');
+  say('members init ' + mouse.clientX + mouse.ctrlKey + mouse.shiftKey + mouse.layerX + mouse.which + ' ' + key.key + key.ctrlKey + ' ' + ui.detail + ' ' + custom.detail + ' ' + message.data + message.origin + ' ' + stored.key + stored.newValue + ' ' + text.data + composed.data);
+  const wheel = own(new WheelEvent('wheel', D({ deltaY: 3, deltaMode: 1 }))), pointer = own(new PointerEvent('pointermove', D({ tiltX: 10, predictedEvents: L(new PointerEvent('a')) })));
+  const over = own(new MouseEvent('mouseover', D({ relatedTarget: document.body })));
+  document.documentElement.dispatchEvent(over);
+  say('members events ' + wheel.wheelDelta + wheel.wheelDeltaY + ' ' + pointer.tiltX + (pointer.altitudeAngle > 1) + pointer.getPredictedEvents().length + ' ' + over.fromElement.tagName + (over.toElement === null));
+  const form = own(document.createElement('form'));
+  form.innerHTML = '<input type=radio name=zg value=1 checked><input type=radio name=zg value=2><input id=zin value=abcdef><select id=zse><option id=o1>a</option><option>b</option></select><label for=zin>l</label>';
+  document.body.append(form);
+  const group = own(form.elements.zg), field = own(form.elements.zin), select = own(form.elements.zse), options = own(select.options);
+  group.value = '2';
+  field.setSelectionRange(1, 3, 'backward');
+  field.setRangeText('XY', 2, 4, 'select');
+  options.add(new Option('c', 'd'), 0);
+  options.length = 2;
+  options[2] = new Option('e');
+  options.remove(1);
+  options.selectedIndex = 1;
+  say('members form ' + group.value + group.length + ' ' + field.value + field.selectionStart + field.selectionEnd + field.selectionDirection + ' ' + select.value + options.length + options.item(0).value + (options.namedItem('o1') === null) + ' ' + field.labels.length + field.validity.valid + ' ' + form.elements.namedItem('zg').length);
+  for (const x of options) own(x);
+  form.remove();
+  const quad = own(DOMQuad.fromRect(D({ x: 1, y: 2, width: 3, height: 4 }))), square = own(DOMRect.fromRect(D({ x: 5, width: 6 })));
+  const bounds = own(new DOMQuad(D({ x: 1 }), D({ x: 2, y: 3 }))).getBounds();
+  say('members rects ' + quad.p3.x + quad.p3.y + quad.toJSON().p1.x + ' ' + square.right + square.toJSON().width + ' ' + bounds.width + bounds.height);
+  const copy = own(document.cloneNode(false)), caret = own(document.caretPositionFromPoint(5, 5)), style = own(document.createElement('style'));
+  style.textContent = 'zz { top: 0 }';
+  document.head.append(style);
+  style.disabled = true;
+  say('members document ' + copy.nodeType + copy.childNodes.length + ' ' + (caret.offsetNode !== null) + caret.offset + ' ' + style.disabled + style.sheet.disabled + ' ' + (document.lastModified.length > 10) + document.anchors.length + document.applets.length);
+  style.remove();
+  history.scrollRestoration = 'manual';
+  say('members window ' + history.scrollRestoration + ' ' + new QuotaExceededError('m', D({ quota: 4, requested: 5 })).requested + ' ' + navigator.plugins.length + navigator.mimeTypes.length + navigator.languages.length);
+  const copies = structuredClone(L(own(new DOMRect(1, 2, 3, 4)), quad, own(new DOMMatrix(L(1, 2, 3, 4, 5, 6))), own(new ImageData(1, 2)), own(new QuotaExceededError('m', D({ quota: 4 })))));
+  say('members clone ' + copies[0].right + copies[1].p3.x + copies[2].e + copies[3].height + copies[3].data.length + copies[4].quota + copies[4].requested);
+  const script = own(document.createElement('script'));
+  const was = script.async;
+  script.async = false;
+  say('members script ' + was + script.async + ' ' + (document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi').tabIndex));
+  const make = (name) => own(document.createElementNS('http://www.w3.org/2000/svg', name));
+  const blur = make('feGaussianBlur'), matrix = make('feConvolveMatrix'), group2 = make('g');
+  blur.setStdDeviation(1, 2);
+  blur.in1.baseVal = 'SourceAlpha';
+  matrix.orderX.baseVal = 5;
+  matrix.preserveAlpha.baseVal = true;
+  matrix.edgeMode.baseVal = 2;
+  matrix.kernelMatrix.baseVal.appendItem(matrix.ownerSVGElement === null ? make('svg').createSVGNumber() : null);
+  const languages = own(group2.systemLanguage);
+  languages.appendItem('en');
+  languages.appendItem('de');
+  say('members svg ' + blur.stdDeviationY.baseVal + blur.getAttribute('in') + blur.width.baseVal.valueAsString + ' ' + matrix.getAttribute('order') + matrix.getAttribute('edgeMode') + matrix.preserveAlpha.animVal + matrix.kernelMatrix.baseVal.numberOfItems + ' ' + group2.getAttribute('systemLanguage') + languages.getItem(1) + languages.length);
+};
 try {
   // The DOM tree.
   own(document);
@@ -1717,6 +1784,8 @@ try {
   say('edit2 ' + getSelection().toString().length + ' ' + document.designMode + ' ' + ed.isContentEditable + ' ' + ed.contentEditable);
   document.designMode = 'off';
   ed.remove();
+  // The members of the events of `createEvent`, of the controls, of the rectangles, of the documents, and of the SVG filters.
+  members();
   // The sheet of a `link` element.
   const styleLink = own(document.createElement('link'));
   styleLink.rel = 'stylesheet';
@@ -1843,9 +1912,10 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xml fragment <c/><d/> e", "xhr document posted", "xhr xml document posted", "sheet title T",
-        "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
+        "aborted fetch AbortError", "members 0 0 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 true", "highlights 2true2grammar-error 2truetrue rropstrueops2true 2falsefalseopsopsfalse0", "highlights 00", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
+        "members init 4truetrue41 true 4 detail datao kb abcde", "members events 33 10true1 BODYfalse", "members form 22 abXYef24none e2dtrue 1true 2", "members rects 461 116 23", "members document 90 true0 truetrue true00", "members window manual 5 001", "members clone 445284null", "members script truefalse -1", "members svg 2SourceAlpha100% 5 3wraptrue1 en,dede2",
         "edit2 6 on true inherit", "link sheet 1 2 data:text/css,u{top:0} false true", "visual 0 0 1 true", "visual resize", "no change", "media true m", "media list false (min-width: 9000px)", "scroll 16 0", "visible true true", "scrolled", "scroll end", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch", "hidden true ", "hidden false null", "hidden until-found until-found", "reflect nafullscreentrue", "visual2 0 0 true", "full true", "fullscreenchange true true false", "fullscreenchange false false false",
         "beforeprint true", "beforematch true", "afterprint true", "contextmenu true",
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
@@ -1890,6 +1960,8 @@ onclick = async () => {
     say('item ' + got.types.length + ' ' + html.type + ' ' + (await html.text()) + ' ' + item.presentationStyle + ' ' + ClipboardItem.supports('text/html'));
     try { await board.write(L(item, item)); } catch (e) { say('two ' + e.name); }
     try { await item.getType('a/b'); } catch (e) { say('type ' + e.name); }
+    const moved = own(new PointerEvent('pointermove', D({ coalescedEvents: L(new PointerEvent('a')) })));
+    say('coalesced ' + moved.getCoalescedEvents().length);
     const storage = own(navigator.storage), locks = own(navigator.locks);
     say('storage ' + (await storage.estimate()).usage + (await storage.persisted()) + (await storage.persist()));
     const c = own(new AbortController());
@@ -1923,7 +1995,7 @@ onclick = async () => {
         settle(&mut h);
         settle(&mut h);
         let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
-        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\n", "sweep: {sweep}");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\ncoalesced 1\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\n", "sweep: {sweep}");
         assert_eq!(eval(&mut h, "hits"), "");
     }
 }

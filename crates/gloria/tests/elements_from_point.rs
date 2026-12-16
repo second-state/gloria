@@ -91,10 +91,10 @@ fn a_slot_with_its_own_text_gives_the_slot() {
 #[test]
 fn the_top_layer_hides_the_inert_elements() {
     let mut h = harness(PAGE);
-    let code = "const top = document.createElement('dialog'); top.id = 'dl'; top.style = 'margin:0;padding:0;border:0;width:100px;height:100px';
-        document.body.append(top); top.showModal(); at(30, 30) + ' ' + at(220, 20)";
+    let code = "const modal = document.createElement('dialog'); modal.id = 'dl'; modal.style = 'margin:0;padding:0;border:0;width:100px;height:100px';
+        document.body.append(modal); modal.showModal(); at(30, 30) + ' ' + at(220, 20)";
     assert_eq!(js(&mut h, code), "dl,html dl,html");
-    let code = "top.close(); const po = document.createElement('div'); po.id = 'po'; po.popover = 'auto';
+    let code = "modal.close(); const po = document.createElement('div'); po.id = 'po'; po.popover = 'auto';
         po.style = 'margin:0;padding:0;border:0;width:100px;height:100px'; document.body.append(po); po.showPopover(); at(30, 30)";
     assert_eq!(js(&mut h, code), "po,b,a,html");
 }

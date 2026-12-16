@@ -197,6 +197,9 @@ pub enum Instr {
 
     // Functions and classes.
     Closure { dst: Reg, idx: u32 },
+    /// `Closure` for a method of a class or of an object literal. In the bindings of a host, `dst` can get a later
+    /// value (`later.rs`): the next `DefineMethod`, `DefineGetter`, or `DefineSetter` is the only reader of `dst`.
+    LaterClosure { dst: Reg, idx: u32 },
     /// Create a class: `ctor` is the closure of the constructor. `parent` is the parent class (a hole when there is no `extends`).
     /// Result: the prototype chain of `ctor` is set. `proto` = the prototype object.
     ClassSetup { ctor: Reg, parent: Reg, proto: Reg },
