@@ -435,6 +435,27 @@ fn a_copied_link_in_a_sandbox() {
     assert_eq!(run(&mut h, "return location.pathname"), "/page");
 }
 
+/// A drag that starts on a copied link is not a drag of the `use` element, and the page does not follow the link at its end
+/// in another place. A drag on the original link gives the link.
+#[test]
+fn a_drag_of_a_copied_link() {
+    for (content, data) in [
+        ("<defs><a id=l href='#x'><rect width=20 height=20 /></a></defs><use href='#l'/>", ""),
+        ("<a id=l href='#x'><rect width=20 height=20 /></a>", "http://portal.test/page#x"),
+    ] {
+        let mut h = load(&format!("<style>body {{ margin: 0 }}</style><svg width=300 height=200 style='display:block'>{content}</svg><p id=p>text"), &[]);
+        run(&mut h, "globalThis.data = ''; document.ondragstart = e => { data += e.dataTransfer.getData('text/uri-list') }");
+        h.clock.advance(1000.0);
+        h.moved(5.0, 5.0);
+        h.down(5.0, 5.0);
+        h.moved(100.0, 100.0);
+        h.moved(100.0, 120.0);
+        h.up(100.0, 120.0);
+        h.settle();
+        assert_eq!(run(&mut h, "return data + ' ' + location.hash"), format!("{data} "), "{content}");
+    }
+}
+
 /// The order of the focus, and the trees of the copies.
 #[test]
 fn the_focus_order_of_copies() {
@@ -538,4 +559,135 @@ fn random_files_have_the_colors_of_chrome() {
         }
     }
     assert!(wrong.is_empty(), "{} of {} cases are wrong:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+// The names in shadow trees.
+
+/// `filter`, `mask`, and `clip-path` of a box name an element of the tree of the declaration's element. The trees have
+/// the same names with other colors.
+#[test]
+fn a_name_in_a_shadow_tree() {
+    let defs = |color: &str| format!("<svg width=0 height=0 style='position:absolute'><filter id=f x=0 y=0 width=1 height=1><feFlood flood-color={color} /></filter></svg>");
+    let host = |mode: &str, content: &str, light: &str| format!("<div id=h><template shadowrootmode={mode}>{content}</template>{light}</div>");
+    let b = "<style>div, b { display: block; width: 20px; height: 20px; background: blue }</style>";
+    for (what, html, color) in [
+        ("document", format!("{}{b}<b id=x></b><style>#x {{ filter: url(#f) }}</style>", defs("red")), "red"),
+        ("shadow", format!("{}{}", defs("red"), host("open", &format!("{}{b}<b id=x></b><style>#x {{ filter: url(#f) }}</style>", defs("lime")), "")), "lime"),
+        ("closed", format!("{}{}", defs("red"), host("closed", &format!("{}{b}<b id=x></b><style>#x {{ filter: url(#f) }}</style>", defs("lime")), "")), "lime"),
+        ("only outside", format!("{}{}", defs("red"), host("open", &format!("{b}<b id=x></b><style>#x {{ filter: url(#f) }}</style>"), "")), "none"),
+        ("only inside", format!("{b}<b id=x></b><style>#x {{ filter: url(#f) }}</style>{}", host("closed", &defs("lime"), "")), "none"),
+        ("before", format!("{}{}", defs("red"), host("open", &format!("{}{b}<b id=x></b><style>#x {{ background: none }} #x::before {{ content: ''; display: block; height: 20px; background: blue; filter: url(#f) }}</style>", defs("lime")), "")), "lime"),
+        ("host", format!("{}{b}{}", defs("red"), host("open", &format!("{}<style>:host {{ filter: url(#f) }}</style>", defs("lime")), "")), "red"),
+        ("slotted", format!("{}{b}{}", defs("red"), host("open", &format!("{}<style>::slotted(b) {{ filter: url(#f) }}</style><slot></slot>", defs("lime")), "<b></b>")), "red"),
+        ("part", format!("{}<style>#h::part(p) {{ filter: url(#f) }}</style>{}", defs("red"), host("open", &format!("{}{b}<b part=p></b>", defs("lime")), "")), "lime"),
+        ("slot", format!("{}{b}{}<style>#x {{ filter: url(#f) }}</style>", defs("red"), host("open", &format!("{}<slot></slot>", defs("lime")), "<b id=x></b>")), "red"),
+    ] {
+        let mut h = load(&html, &[]);
+        let shown = filters(&h);
+        assert_eq!(shown, if color == "none" { vec![] } else { vec![color] }, "{what}");
+        // The same after an update.
+        run(&mut h, "document.body.append('x')");
+        h.settle();
+        assert_eq!(filters(&h), shown, "{what}");
+    }
+    // An element that goes to another tree takes the names of that tree.
+    let mut h = load(&format!("{}{b}<b id=x style='display: block; width: 20px; height: 20px; background: blue; filter: url(#f)'></b>{}", defs("red"), host("open", &defs("lime"), "")), &[]);
+    assert_eq!(filters(&h), ["red"]);
+    run(&mut h, "x = e('x'); e('h').shadowRoot.append(x)");
+    h.settle();
+    assert_eq!(filters(&h), ["lime"]);
+    run(&mut h, "e('h').shadowRoot.querySelector('filter').remove()");
+    h.settle();
+    assert_eq!(filters(&h), [""; 0]);
+    run(&mut h, "document.body.append(x)");
+    h.settle();
+    assert_eq!(filters(&h), ["red"]);
+}
+
+/// A `mask` and a `clip-path` take the elements of the tree too, in a closed root and after an update. The elements of the
+/// document hide the box, and the ones of the shadow tree show it.
+#[test]
+fn a_mask_and_a_clip_path_in_a_shadow_tree() {
+    let defs = |size: u32| {
+        format!("<svg width=0 height=0 style='position:absolute'><mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=50 height=50><rect width={size} height={size} fill=white /></mask><clipPath id=c><rect width={size} height={size} /></clipPath></svg>")
+    };
+    let shows = |h: &Harness| h.page.display_list().items.iter().any(|i| matches!(i, DisplayItem::Rect { color, .. } if color.b == 255 && color.r == 0)) && !covered(h);
+    for property in ["mask: url(#m)", "clip-path: url(#c)"] {
+        let b = format!("<b style='display: block; width: 20px; height: 20px; background: blue; {property}'></b>");
+        for mode in ["open", "closed"] {
+            for (what, outside, inside, light, shown) in [
+                ("inside", defs(0), format!("{}{b}", defs(50)), "", true),
+                ("outside", defs(50), format!("{}{b}", defs(0)), "", false),
+                ("slot", defs(50), format!("{}<slot></slot>", defs(0)), &*b, true),
+                ("slot, hidden", defs(0), format!("{}<slot></slot>", defs(50)), &*b, false),
+            ] {
+                let mut h = load(&format!("{outside}<div><template shadowrootmode={mode}>{inside}</template>{light}</div>"), &[]);
+                assert_eq!(shows(&h), shown, "{property} {mode} {what}");
+                run(&mut h, "document.body.append('x')");
+                h.settle();
+                assert_eq!(shows(&h), shown, "{property} {mode} {what}");
+            }
+        }
+    }
+}
+
+/// True if a mask of the page has no coverage in its middle.
+fn covered(h: &Harness) -> bool {
+    h.page.display_list().items.iter().any(|i| {
+        let DisplayItem::PushEffect { mask: Some(mask), .. } = i else { return false };
+        mask.layers.iter().any(|l| {
+            !l.items.iter().any(|i| {
+                let DisplayItem::Image { image, .. } = i else { return false };
+                h.page.image(*image).is_some_and(|i| i.rgba[((i.height / 2 * i.width + i.width / 2) * 4 + 3) as usize] > 0)
+            })
+        })
+    })
+}
+
+/// The flood colors of the SVG filters that the page shows.
+fn filters(h: &Harness) -> Vec<&'static str> {
+    let text = format!("{:?}", h.page.display_list());
+    text.split("Flood(Color { ").skip(1).map(|t| if t.starts_with("r: 255, g: 0") { "red" } else { "lime" }).collect()
+}
+
+// The pages of other origins.
+
+/// A file with styles of another origin takes the origin-clean flag of a canvas away, and one of the origin of the page does
+/// not. The page learns only the natural size, which comes from the attributes.
+#[test]
+fn a_canvas_with_a_file_of_another_origin() {
+    let mut h = empty();
+    let text = file("svg { width: 77px; height: 78px } rect { fill: lime; animation: k 1s infinite } @keyframes k { to { fill: red } }", "R");
+    for url in ["http://b.test/a.svg".to_string(), format!("{ORIGIN}/a.svg")] {
+        h.net.respond("GET", &url, ScriptedResponse::new(200, "image/svg+xml", text.as_bytes()));
+    }
+    let html = "<!doctype html><img src='http://b.test/a.svg'><img src='/a.svg'>";
+    h.net.respond("GET", &format!("{ORIGIN}/page"), ScriptedResponse::html(html));
+    h.page.navigate(&format!("{ORIGIN}/page"));
+    h.settle();
+    let script = "return [...document.images].map(i => {
+        const c = document.createElement('canvas').getContext('2d');
+        c.drawImage(i, 0, 0);
+        let pixel;
+        try { pixel = c.getImageData(5, 5, 1, 1).data.join() } catch (e) { pixel = e.name }
+        return [i.naturalWidth, i.naturalHeight, i.width, pixel, document.getAnimations().length].join(' ');
+    }).join()";
+    assert_eq!(run(&mut h, script), "20 20 20 SecurityError 0,20 20 20 0,255,0,255 0");
+}
+
+/// The styles of the files of a frame of another origin hold at most one half of the part of the looks, so the files of the
+/// page have room.
+#[test]
+fn the_looks_of_a_foreign_frame_leave_room_for_the_page() {
+    let text = "x ".repeat(40_000);
+    let css = format!("@media (width: 1px) {{ g {{ fill: red }} }} svg {{ --a: {text} }} rect {{ --b: var(--a) var(--a); fill: lime }}");
+    let heavy = file(&css, &"<rect width='20' height='20'/>".repeat(60));
+    let images: String = (0..30).map(|i| format!("<img src=http://portal.test/a.svg width={}>", 20 + i)).collect();
+    let mut h = load(&format!("<iframe sandbox srcdoc='{images}' height=100></iframe><img id=i src=/b.svg width=99>"), &[("/a.svg", heavy.clone()), ("/b.svg", heavy)]);
+    for _ in 0..30 {
+        wait(&mut h, 100.0);
+        assert!(h.page.layout_memory().0 <= 80 * MIB, "{}", h.page.layout_memory().0);
+    }
+    let at = sizes(&h).iter().position(|w| *w == 99).expect("the image of the page");
+    assert_eq!(centers(&h)[at], [0, 255, 0]);
 }
