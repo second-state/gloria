@@ -339,7 +339,13 @@ pub struct Function {
     pub uses_this: bool,
     /// The range `[start, end)` in the source, for `Function.prototype.toString`.
     pub span: (u32, u32),
+    /// The position of the `(` of the parameters. `NO_PARENS` for an arrow function, and for a function that has no
+    /// text of its own (a field initializer, for example).
+    pub params_at: u32,
 }
+
+/// See `Function::params_at`.
+pub const NO_PARENS: u32 = u32::MAX;
 
 #[derive(Debug, Clone)]
 pub struct Class {

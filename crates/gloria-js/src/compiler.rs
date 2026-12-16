@@ -228,6 +228,72 @@ struct Fs {
     positions: Vec<(u32, u32)>,
 }
 
+/// What the compiler needs to compile a function at its first call (`FunctionProto::later`).
+#[derive(Debug)]
+pub struct LaterCode {
+    /// The variables of the functions around the function that it can read, in the order of `FunctionProto::upvals`.
+    outer: Box<[(Atom, LKind)]>,
+    name: Option<Atom>,
+    kind: FunctionKind,
+    /// The function is a declaration: its name is not a variable of its own.
+    is_decl: bool,
+    /// The places in the source text (`parser::FunctionAt`).
+    start: u32,
+    params_at: u32,
+    code: std::cell::OnceCell<Rc<FunctionProto>>,
+}
+
+impl LaterCode {
+    /// The compiled function, if the function had a call.
+    pub fn code(&self) -> Option<&Rc<FunctionProto>> {
+        self.code.get()
+    }
+
+    pub(crate) fn into_code(self) -> Option<Rc<FunctionProto>> {
+        self.code.into_inner()
+    }
+}
+
+/// A function with less text than this compiles with the code around it: its code is not larger than a `LaterCode`.
+const LATER_TEXT: u32 = 40;
+
+/// Compile the function `f`, which has a `LaterCode`. The second call of this function gives the same result.
+pub(crate) fn compile_later(heap: &mut Heap, f: &FunctionProto) -> R<Rc<FunctionProto>> {
+    let Some(later) = &f.later else { return Err("internal error: the function has its code".into()) };
+    if let Some(p) = later.code.get() {
+        return Ok(p.clone());
+    }
+    let at = crate::parser::FunctionAt {
+        name: later.name.map(|n| heap.atom_to_rust(n).into()),
+        kind: later.kind,
+        is_async: f.is_async,
+        is_generator: f.is_generator,
+        start: later.start,
+        params_at: later.params_at,
+    };
+    // The first parse accepted the text. Thus an error is a limit of the nesting: the stack is low.
+    let Ok(tree) = crate::parser::parse_function_at(&f.origin.source, &at) else { return Err(TOO_DEEP.into()) };
+    let names = later.outer.iter().map(|(n, k)| (heap.atom_to_rust(*n).into(), *k)).collect();
+    let trusted = std::mem::replace(&mut heap.compile_trusted, f.trusted);
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin: f.origin.clone(), argc_read: false, outer: None };
+    // The level around the function. Each name that is not in `outer` is a global name.
+    let around = c.new_fs(HashSet::new(), true);
+    c.funcs.push(around);
+    c.outer = Some(OuterVars { names, boxes: f.upvals.to_vec() });
+    let r = complete(c.function(&tree, None, later.is_decl));
+    let around = c.funcs.swap_remove(0);
+    heap.compile_trusted = trusted;
+    r?;
+    let mut p = around.protos.into_iter().next().unwrap();
+    if let Some(p) = Rc::get_mut(&mut p) {
+        // The name can come from the place of the function, and the text of a class constructor is the class.
+        p.name = f.name;
+        p.span = f.span;
+    }
+    debug_assert!(p.upvals.len() == f.upvals.len() && p.length == f.length);
+    Ok(later.code.get_or_init(|| p).clone())
+}
+
 pub struct Compiler<'h> {
     heap: &'h mut Heap,
     funcs: Vec<Fs>,
@@ -239,12 +305,22 @@ pub struct Compiler<'h> {
     origin: Rc<crate::bytecode::Origin>,
     /// A read of `arguments.length` resolves `arguments` now: a variable of the kind `LKind::ArgCount` is permitted.
     argc_read: bool,
+    /// The variables of the functions around the function that `compile_later` compiles. The state of the function
+    /// takes them.
+    outer: Option<OuterVars>,
+}
+
+/// The variables of the functions around a function: the names and the kinds, and where the closure gets each box.
+#[derive(Default)]
+struct OuterVars {
+    names: Vec<(Name, LKind)>,
+    boxes: Vec<UpvalDesc>,
 }
 
 /// Compile a program into one function. With `is_eval`, the top-level `let` and `const` are local.
 pub fn compile_program(heap: &mut Heap, program: &Program, source: SourceText, is_eval: bool) -> R<Rc<FunctionProto>> {
     let origin = heap.new_origin(source);
-    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false };
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false, outer: None };
     complete(c.program(program, is_eval))
 }
 
@@ -274,7 +350,7 @@ pub struct CompiledModule {
 /// Compile a module. `heap.referrer` must hold the name of the module.
 pub fn compile_module(heap: &mut Heap, module: &Module, source: SourceText) -> R<CompiledModule> {
     let origin = heap.new_origin(source);
-    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false };
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false, outer: None };
     complete(c.module(module))
 }
 
@@ -282,7 +358,7 @@ pub fn compile_module(heap: &mut Heap, module: &Module, source: SourceText) -> R
 pub fn compile_eval(heap: &mut Heap, program: &Program, source: SourceText, site: &Rc<EvalSite>) -> R<Rc<FunctionProto>> {
     let dyn_depth = site.chain.iter().filter(|i| matches!(i, ChainItem::Dyn(..))).count() as u32;
     let origin = heap.new_origin(source);
-    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false };
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false, outer: None };
     complete(c.program(program, true))
 }
 
@@ -445,6 +521,7 @@ fn default_constructor(c: &Class) -> Function {
         uses_arguments: false,
         uses_this: true,
         span: c.span,
+        params_at: NO_PARENS,
     }
 }
 
@@ -1439,7 +1516,58 @@ impl<'h> Compiler<'h> {
             id: NEXT_PROTO_ID.fetch_add(1, Ordering::Relaxed),
             positions,
             origin: self.origin.clone(),
+            later: None,
         }
+    }
+
+    /// The function `f` compiles at its first call, if it can. Return its index in `protos` of the outer function.
+    ///
+    /// Only static text of the host does this. A program and the functions directly in it compile at once: a file
+    /// of the bindings is one function, and the host calls it at once.
+    #[inline(never)]
+    fn function_later(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<Option<u32>> {
+        let fixed = self.funcs.len() >= 2 && self.heap.compile_trusted && matches!(self.origin.source, SourceText::Static(_));
+        let has_text = f.params_at != NO_PARENS || f.kind == FunctionKind::Arrow;
+        if !fixed || !has_text || !f.strict || f.span.1 - f.span.0 < LATER_TEXT || self.dyn_depth != 0 {
+            return Ok(None);
+        }
+        // A function in a default value of a parameter: the names around it are not complete.
+        if self.funcs.iter().any(|fs| fs.param_scope.is_some() || fs.box_all) {
+            return Ok(None);
+        }
+        let Some(names) = scope::outer_names(f, is_decl) else { return Ok(None) };
+        let (mut outer, mut upvals) = (Vec::new(), Vec::new());
+        // The count of the arguments of the outer function can be one of the variables (`LKind::ArgCount`).
+        self.argc_read = true;
+        for n in &names {
+            let (desc, kind) = match self.resolve(n)? {
+                Loc::Global => continue,
+                Loc::Reg { .. } => return Err(format!("internal error: variable {n} is used by an inner function but is not boxed")),
+                Loc::Box { reg, kind } => (UpvalDesc { from_local: true, index: reg }, kind),
+                Loc::Upval { idx, kind } => (UpvalDesc { from_local: false, index: idx }, kind),
+            };
+            outer.push((self.atom(n), kind));
+            upvals.push(desc);
+        }
+        self.argc_read = false;
+        let name = f.name.as_deref().map(|n| self.atom(n));
+        let params_before_default = f.params.iter().take_while(|p| p.default.is_none()).count() as u16;
+        let plain = !f.is_async && !f.is_generator;
+        let mut fs = self.new_fs(HashSet::new(), true);
+        fs.is_arrow = f.kind == FunctionKind::Arrow;
+        fs.is_generator = f.is_generator;
+        fs.is_async = f.is_async;
+        fs.upvals = upvals;
+        let mut p = self.finish(fs, f.name.as_deref().or(hint), f.params.len() as u16, params_before_default, f.kind, f.span, plain);
+        let later = LaterCode { outer: outer.into(), name, kind: f.kind, is_decl, start: f.span.0, params_at: f.params_at, code: Default::default() };
+        let bytes = std::mem::size_of::<LaterCode>() + std::mem::size_of_val(&later.outer[..]);
+        self.heap.charge(bytes);
+        self.origin.count(bytes);
+        p.bytes += bytes;
+        p.later = Some(Box::new(later));
+        let parent = self.fs();
+        parent.protos.push(Rc::new(p));
+        Ok(Some((parent.protos.len() - 1) as u32))
     }
 
     /// Compile a function. Return its index in `protos` of the outer function.
@@ -1450,6 +1578,9 @@ impl<'h> Compiler<'h> {
     fn function(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
         if scope::too_deep() {
             return Err(TOO_DEEP.into());
+        }
+        if let Some(idx) = self.function_later(f, hint, is_decl)? {
+            return Ok(idx);
         }
         let (early_start, mapped_args) = self.function_start(f, is_decl)?;
         let (param_names, length) = self.function_params(f, mapped_args)?;
@@ -1469,6 +1600,8 @@ impl<'h> Compiler<'h> {
     fn function_start(&mut self, f: &Function, is_decl: bool) -> R<(bool, Option<(Reg, bool)>)> {
         let captured = scope::captured_names(f);
         let mut fs = self.new_fs(captured, f.strict);
+        let outer = self.outer.take().unwrap_or_default();
+        (fs.upval_names, fs.upvals) = (outer.names, outer.boxes);
         fs.cur_pos = f.span.0;
         let is_arrow = f.kind == FunctionKind::Arrow;
         fs.is_arrow = is_arrow;

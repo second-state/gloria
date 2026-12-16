@@ -12,9 +12,10 @@ mod stmt;
 
 use stmt::Ctx;
 
-use crate::ast::{Module, Name, Param, Pattern, Program};
+use crate::ast::{Expr, Function, FunctionKind, Module, Name, Param, Pattern, Program};
 use crate::lexer::{Kw, Lexer, LoneSurrogates, Tk, Token};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// The cause of a parse failure.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +89,38 @@ fn parse_script_with(source: &str, outer: &EvalOuter) -> Result<Program, ParseEr
         strict: p.f.strict,
         is_module: false,
     })
+}
+
+/// A function in a source text that the parser accepted before. The text is strict code.
+pub struct FunctionAt {
+    pub name: Option<Name>,
+    pub kind: FunctionKind,
+    pub is_async: bool,
+    pub is_generator: bool,
+    /// See `Function::span`.
+    pub start: u32,
+    /// See `Function::params_at`.
+    pub params_at: u32,
+}
+
+/// Parse one function of `source` again. The first parse of the full text found the early errors that need the code
+/// around the function. Thus this parse permits each form that only some places permit.
+pub fn parse_function_at(source: &str, at: &FunctionAt) -> Result<Rc<Function>, ParseError> {
+    let arrow = at.kind == FunctionKind::Arrow;
+    let mut p = Parser::start_at(source, &[], false, if arrow { at.start } else { at.params_at })?;
+    p.f = FnState { strict: true, super_prop: true, super_call: true, new_target: true, in_function: true, ..FnState::default() };
+    p.scopes.push(Scope::new(true));
+    // The private names go into this class. Nothing reads them: the first parse checked them.
+    p.classes.push(ClassScope::default());
+    if !arrow {
+        // The last item: the first parse checked the name.
+        let name = at.name.clone().map(|n| (n, at.start, true));
+        return p.parse_function_rest(name, at.kind, at.is_async, at.is_generator, at.start);
+    }
+    match p.parse_assign(None)? {
+        Expr::Function(f) => Ok(f),
+        _ => p.err(at.start, "an arrow function must be here"),
+    }
 }
 
 /// Parse the source as a module.
@@ -257,7 +290,15 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     /// A module does not permit HTML comments.
     fn new(src: &'a str, lone: &'a LoneSurrogates, is_module: bool) -> R<Parser<'a>> {
+        Parser::start_at(src, lone, is_module, 0)
+    }
+
+    /// A parser that starts at the byte `at` of the text. The start of a token is there.
+    fn start_at(src: &'a str, lone: &'a LoneSurrogates, is_module: bool, at: u32) -> R<Parser<'a>> {
         let mut lx = Lexer::new(src, lone, !is_module);
+        if at != 0 {
+            lx.go_to(at);
+        }
         let tok = lx.next_token()?;
         Ok(Parser {
             lx,

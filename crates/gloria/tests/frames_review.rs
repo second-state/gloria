@@ -1393,7 +1393,7 @@ fn s28_nested_foreign_frames_have_one_part_together() {
     let heap = h.page.heap_memory();
     assert!(heap.foreign_bytes < 12 * MIB && heap.bytes > 28 * MIB, "{heap:?}");
     // The frame of b.test has what the page left: 64 MiB minus the heap of the page.
-    assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(24 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
+    assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(29 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
     assert_eq!(h.page.eval_in_frame(1, "var some = new Uint8Array(4 << 20); origin").as_deref(), Ok("http://b.test"));
 }
 

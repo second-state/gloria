@@ -572,6 +572,40 @@ pub fn captured_names(f: &Function) -> HashSet<Name> {
     set
 }
 
+/// The names that a strict function can read from the functions around it, in a fixed order, or `None` if the
+/// function has a direct `eval`. Over-approximate: a name that only a block of the function declares is in the list.
+pub fn outer_names(f: &Function, is_decl: bool) -> Option<Vec<Name>> {
+    let mut set = HashSet::new();
+    walk_function(&mut AllNames(&mut set), f);
+    if set.contains(EVAL_ANY) {
+        return None;
+    }
+    if f.kind != FunctionKind::Arrow {
+        for n in [THIS, NEW_TARGET, ACTIVE_FN, "arguments"] {
+            set.remove(n);
+        }
+    }
+    let mut own = Vec::new();
+    f.params.iter().for_each(|p| binding_names(&p.target, &mut own));
+    if let Some(r) = &f.rest {
+        binding_names(r, &mut own);
+    }
+    if !is_decl {
+        own.extend(f.name.clone());
+    }
+    // A default value of a parameter does not see the declarations of the body.
+    if f.simple_params {
+        own.extend(var_names(&f.body).0);
+        lexical_names(&f.body, true, &mut own);
+    }
+    own.iter().for_each(|n| {
+        set.remove(n);
+    });
+    let mut names: Vec<Name> = set.into_iter().collect();
+    names.sort_unstable();
+    Some(names)
+}
+
 pub fn captured_names_in(stmts: &[Stmt]) -> HashSet<Name> {
     let mut set = HashSet::new();
     walk_stmts(&mut Captured(&mut set), stmts);

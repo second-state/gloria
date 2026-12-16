@@ -716,3 +716,21 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     vm.guard_realm();
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    /// Most functions of the bindings compile at their first call (docs/js-engine-design.md, section 2c). The load
+    /// of a file finds each syntax error. This test finds an error of the compiler in a function that no test calls.
+    #[test]
+    fn each_function_of_the_bindings_compiles() {
+        let mut e = gloria_js::Engine::new();
+        let prelude = [("prelude.js", super::PRELUDE)];
+        let files = super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude);
+        for (name, text) in files {
+            assert!(e.vm().eval_shared_trusted_script(text).is_ok(), "{name}");
+            let count = e.vm().compile_shared_code();
+            assert!(count.is_ok(), "{name}: {count:?}");
+        }
+        assert!(e.vm().compile_shared_code().unwrap() > 3000);
+    }
+}

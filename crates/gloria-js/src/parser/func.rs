@@ -317,6 +317,7 @@ impl<'a> Parser<'a> {
             uses_arguments: inner.uses_arguments,
             uses_this: inner.uses_this,
             span: (start, self.prev_end),
+            params_at: p.pos,
         }))
     }
 
@@ -481,6 +482,7 @@ impl<'a> Parser<'a> {
             uses_arguments: false,
             uses_this: true,
             span,
+            params_at: NO_PARENS,
         })
     }
 
@@ -782,6 +784,7 @@ impl<'a> Parser<'a> {
             uses_arguments: state.uses_arguments,
             uses_this: state.uses_this,
             span: (start, self.prev_end),
+            params_at: NO_PARENS,
         })
     }
 

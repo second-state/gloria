@@ -1916,6 +1916,7 @@ impl<'a> Parser<'a> {
             uses_arguments: inner.uses_arguments,
             uses_this: inner.uses_this,
             span: (start, self.prev_end),
+            params_at: NO_PARENS,
         })))
     }
 

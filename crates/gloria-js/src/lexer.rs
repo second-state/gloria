@@ -396,6 +396,12 @@ impl<'a> Lexer<'a> {
         lx
     }
 
+    /// Continue at the byte `at` of the text. A token starts there.
+    pub(crate) fn go_to(&mut self, at: u32) {
+        self.pos = at as usize;
+        self.line_start = false;
+    }
+
     #[inline]
     fn b(&self, off: usize) -> u8 {
         *self.src.as_bytes().get(self.pos + off).unwrap_or(&0)

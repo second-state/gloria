@@ -906,6 +906,45 @@ impl Vm {
         self.frames.last().map(|f| f.base + f.proto.nregs as usize).unwrap_or(0)
     }
 
+    /// The compiled code of the closure `func`, whose function compiles at its first call. The closure gets the
+    /// code, so its next call does not come here.
+    #[cold]
+    #[inline(never)]
+    fn code_of(&mut self, func: ObjId, proto: &FunctionProto) -> JsResult<Rc<FunctionProto>> {
+        // All realms share the code, so it is not memory of a guest (docs/js-engine-design.md, section 2b).
+        let guest = self.heap.enter_account(false);
+        let r = crate::compiler::compile_later(&mut self.heap, proto);
+        self.heap.enter_account(guest);
+        let code = match r {
+            Ok(p) => p,
+            // The parser and the compiler need more stack than the call has.
+            Err(w) if w == crate::compiler::TOO_DEEP => return self.range_err("Maximum call stack size exceeded"),
+            Err(w) => return self.unsupported(&w),
+        };
+        if let ObjectKind::Closure(c) = &mut self.heap.obj_mut(func).kind {
+            c.proto = code.clone();
+        }
+        Ok(code)
+    }
+
+    /// Compile each function of the shared code that waits for its first call, and return the number of all its
+    /// functions. A test uses it to find an error of the compiler in a function that no test calls.
+    pub fn compile_shared_code(&mut self) -> Result<usize, String> {
+        let mut work: Vec<Rc<FunctionProto>> = self.shared_code.values().cloned().collect();
+        let mut n = 0;
+        while let Some(p) = work.pop() {
+            n += 1;
+            work.extend(p.protos.iter().cloned());
+            if p.later.is_some() {
+                let guest = self.heap.enter_account(false);
+                let r = crate::compiler::compile_later(&mut self.heap, &p);
+                self.heap.enter_account(guest);
+                work.extend(r?.protos.iter().cloned());
+            }
+        }
+        Ok(n)
+    }
+
     /// Push the frame of a bytecode function. The arguments are already on the stack: `argc` slots that start at `base`.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
@@ -914,6 +953,7 @@ impl Vm {
             ObjectKind::Closure(c) => (c.proto.clone(), c.upvalues.clone()),
             _ => unreachable!(),
         };
+        let proto = if proto.later.is_some() { self.code_of(func, &proto)? } else { proto };
         if proto.is_class_ctor && !is_construct {
             return self.type_err("Class constructor cannot be invoked without 'new'");
         }

@@ -703,7 +703,38 @@ pub struct Object {
     pub marks: u8,
     pub kind: ObjectKind,
     /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.
-    pub private: Vec<(SymId, PrivateElement)>,
+    pub private: PrivateList,
+}
+
+/// The private elements of an object. Most objects have none: the list is one pointer then.
+#[derive(Default)]
+#[allow(clippy::box_collection)]
+pub struct PrivateList(Option<Box<Vec<(SymId, PrivateElement)>>>);
+
+impl std::ops::Deref for PrivateList {
+    type Target = [(SymId, PrivateElement)];
+    #[inline]
+    fn deref(&self) -> &[(SymId, PrivateElement)] {
+        self.0.as_ref().map_or(&[], |l| &l[..])
+    }
+}
+
+impl std::ops::DerefMut for PrivateList {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [(SymId, PrivateElement)] {
+        self.0.as_mut().map_or(&mut [], |l| &mut l[..])
+    }
+}
+
+impl PrivateList {
+    pub(crate) fn push(&mut self, e: (SymId, PrivateElement)) {
+        self.0.get_or_insert_default().push(e);
+    }
+
+    /// The bytes of the list in the count of the heap.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, |l| std::mem::size_of::<Vec<(SymId, PrivateElement)>>() + l.capacity() * std::mem::size_of::<(SymId, PrivateElement)>())
+    }
 }
 
 /// Dictionary shape: only one object owns it. It can change in place.
@@ -968,6 +999,8 @@ pub struct HeapParts {
     pub functions: usize,
     /// The number of compiled functions.
     pub function_count: usize,
+    /// The functions of `function_count` that have no code, because no code called them (`FunctionProto::later`).
+    pub waiting_count: usize,
     /// The slots of the function objects, their property values, and their lists of variables.
     pub function_objects: usize,
     /// The slots of the other objects, their property values, and the memory of their kinds.
@@ -1909,7 +1942,7 @@ impl Heap {
             kind => kind_bytes(kind),
         };
         self.count(2, Arena::<Object>::SLOT, payload);
-        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, marks: 0, kind, private: Vec::new() }))
+        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, marks: 0, kind, private: PrivateList::default() }))
     }
     /// A new function object with space for `props` property values. A function has few properties at its start,
     /// and a block that grows has space for four.
@@ -2527,7 +2560,7 @@ impl Heap {
         let mut work: Vec<Rc<FunctionProto>> = held.to_vec();
         for i in 0..self.objects.len as u32 {
             let Some(o) = self.objects.slot(i) else { continue };
-            let bytes = Arena::<Object>::SLOT + o.slots.capacity() * 8 + o.private.capacity() * size_of::<(SymId, PrivateElement)>() + kind_bytes(&o.kind);
+            let bytes = Arena::<Object>::SLOT + o.slots.capacity() * 8 + o.private.bytes() + kind_bytes(&o.kind);
             match &o.kind {
                 ObjectKind::Closure(c) => {
                     work.push(c.proto.clone());
@@ -2554,6 +2587,8 @@ impl Heap {
             p.constants += f.bytes - code - caches - f.positions.len() - size_of::<FunctionProto>();
             p.function_count += 1;
             work.extend(f.protos.iter().cloned());
+            work.extend(f.later.iter().filter_map(|l| l.code()).cloned());
+            p.waiting_count += f.later.as_ref().is_some_and(|l| l.code().is_none()) as usize;
         }
         for (s, info) in self.shapes.iter().zip(&self.shape_info) {
             if info & SHAPE_FREE == 0 {
@@ -2589,7 +2624,7 @@ impl Heap {
     fn trace_object(&self, o: ObjId, t: &mut Tracer) -> usize {
         let obj = self.obj(o);
         let shape = self.shape(obj.shape);
-        let mut bytes = obj.slots.capacity() * 8 + obj.private.capacity() * std::mem::size_of::<(SymId, PrivateElement)>() + kind_bytes(&obj.kind);
+        let mut bytes = obj.slots.capacity() * 8 + obj.private.bytes() + kind_bytes(&obj.kind);
         if let Some(d) = &shape.dict {
             bytes += d.bytes();
         }
@@ -2622,7 +2657,7 @@ impl Heap {
             }
             sid = shape.parent.unwrap();
         }
-        for (name, e) in &obj.private {
+        for (name, e) in obj.private.iter() {
             t.work.push(Value::sym(*name));
             match e {
                 PrivateElement::Field(v) | PrivateElement::Method(v) => t.work.push(*v),
@@ -2788,7 +2823,7 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_realm_field_does_not_grow_the_object() {
-        assert_eq!(std::mem::size_of::<Object>(), std::mem::size_of::<ObjectKind>() + 56);
+        assert_eq!(std::mem::size_of::<Object>(), std::mem::size_of::<ObjectKind>() + 40);
     }
 
     #[test]

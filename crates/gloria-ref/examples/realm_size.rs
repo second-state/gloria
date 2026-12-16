@@ -68,7 +68,8 @@ fn main() {
     for ((name, a), (_, b)) in rows(&one).into_iter().zip(rows(&all)) {
         println!("| {name} | {:.0} | {:.0} |", a as f64 / 1024.0, (b as f64 - a as f64) / 1024.0 / FRAMES as f64);
     }
-    println!("compiled functions: {} in the page, {} with {FRAMES} frames", one.function_count, all.function_count);
+    println!("functions: {} in the page, {} of them wait for the first call", one.function_count, one.waiting_count);
+    println!("functions: {} with {FRAMES} frames, {} of them wait for the first call", all.function_count, all.waiting_count);
     println!("a page with an empty document: {:.1} ms", time(21, || drop(new_page())));
     println!("a frame: {:.1} ms", time(20, || drop(page.eval(add))));
 }

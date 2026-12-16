@@ -185,6 +185,9 @@ fn the_copies_of_a_control_count_in_the_heap() {
         assert!(h.page.heap_memory().bytes < 128 << 20, "{id}: {}", h.page.heap_memory().bytes);
         let r = h.page.eval(&format!("globalThis.all = []; for (let i = 0; i < 200; i++) all.push($('{id}').cloneNode()); all.length"));
         assert!(r.is_err(), "{id}: {r:?}");
+        // The list fills the heap. The next control starts with a heap that has room.
+        eval(&mut h, "globalThis.all = null");
+        h.page.gc();
     }
 }
 

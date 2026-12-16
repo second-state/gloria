@@ -298,9 +298,11 @@ impl Drop for FunctionProto {
     fn drop(&mut self) {
         self.origin.uncount(self.bytes);
         let mut work = std::mem::take(&mut self.protos).into_vec();
+        work.extend(self.later.take().and_then(|l| l.into_code()));
         while let Some(p) = work.pop() {
             if let Ok(mut p) = Rc::try_unwrap(p) {
                 work.extend(std::mem::take(&mut p.protos));
+                work.extend(p.later.take().and_then(|l| l.into_code()));
             }
         }
     }
@@ -386,6 +388,10 @@ pub struct FunctionProto {
     pub positions: Box<[u8]>,
     /// The source text and its file. All functions of one compilation share it.
     pub origin: Rc<Origin>,
+    /// The function has no code: the first call compiles it (docs/js-engine-design.md, section 5, "Functions that
+    /// compile at the first call"). `code`, `caches`, `nums`, `rare`, `protos`, `positions`, `nregs`, `needs_args`,
+    /// and `argc_reg` have no value then.
+    pub later: Option<Box<crate::compiler::LaterCode>>,
     /// The bytes that this function holds, without the source text and without the functions in `protos`.
     /// The heap counts them while this function lives (`Origin::count`).
     pub bytes: usize,
