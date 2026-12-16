@@ -6,7 +6,7 @@
 mod common;
 
 use common::{empty, Harness, ORIGIN, PLAIN};
-use gloria::host::ScriptedResponse;
+use gloria::host::{Clock, ScriptedResponse};
 use gloria::input::{ContextMenu, MenuSource};
 use gloria::navigate::PageEvent;
 use gloria::page::{InputEvent, Key, Modifiers, PointerButton, TouchPhase};
@@ -39,6 +39,8 @@ fn wait(h: &mut Harness, ms: f64) {
 fn hold(h: &mut Harness, x: f32, y: f32) {
     finger(h, x, y, TouchPhase::Start);
     wait(h, 501.0);
+    // The first `pump` after the time waits for an `End` that is late.
+    wait(h, 16.0);
 }
 fn press(h: &mut Harness, x: f32, y: f32) {
     let button = PointerButton::Secondary;
@@ -64,6 +66,8 @@ fn a_long_press_selects_a_word_and_gives_the_host_a_menu() {
     wait(&mut h, 499.0);
     assert_eq!(js(&mut h, "take()"), "pointerdown touchstart");
     wait(&mut h, 2.0);
+    assert_eq!(js(&mut h, "take()"), "");
+    wait(&mut h, 16.0);
     assert_eq!(js(&mut h, "take()"), "contextmenu");
     assert_eq!(js(&mut h, "String(getSelection())"), "world");
     let m = menu(&mut h);
@@ -96,11 +100,13 @@ fn a_move_or_a_second_finger_or_a_listener_ends_the_long_press() {
     let mut h = page("<div style='height:1000px'>hello world</div>");
     finger(&mut h, 70.0, 10.0, TouchPhase::Start);
     finger(&mut h, 70.0, 25.0, TouchPhase::Move);
-    wait(&mut h, 1000.0);
+    wait(&mut h, 600.0);
+    wait(&mut h, 600.0);
     finger(&mut h, 70.0, 25.0, TouchPhase::End);
     finger(&mut h, 70.0, 10.0, TouchPhase::Start);
     h.page.handle_event(InputEvent::Touch { id: 2, x: 200.0, y: 10.0, phase: TouchPhase::Start });
-    wait(&mut h, 1000.0);
+    wait(&mut h, 600.0);
+    wait(&mut h, 600.0);
     h.page.handle_event(InputEvent::Touch { id: 2, x: 200.0, y: 10.0, phase: TouchPhase::End });
     finger(&mut h, 70.0, 10.0, TouchPhase::End);
     js(&mut h, "document.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false })");
@@ -416,7 +422,7 @@ fn a_page_does_not_steal_the_press_of_a_frame() {
         let (x, y) = if code.contains("left") { (20.0, 110.0) } else { (120.0, 110.0) };
         finger(&mut h, x, y, TouchPhase::Start);
         js(&mut h, code);
-        for _ in 0..3 {
+        for _ in 0..4 {
             wait(&mut h, 200.0);
         }
         finger(&mut h, x, y, TouchPhase::End);
@@ -438,4 +444,51 @@ fn a_script_cannot_make_a_menu() {
     js(&mut h, "a.dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true })); a.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true })); a.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true }))");
     h.settle();
     assert!(menus(&mut h).is_empty());
+}
+
+#[test]
+fn a_late_end_is_a_tap_and_not_a_long_press() {
+    let html = "<a id=a href=/next style='position:absolute;left:0;top:0;width:100px;height:40px'>link</a><script>a.onclick = (e) => e.preventDefault()</script>";
+    // The frame of the host is slow: it pumps after 700 ms, and then it gives the page the `End` that waited.
+    for late in [501.0, 700.0, 5000.0] {
+        let mut h = page(html);
+        finger(&mut h, 50.0, 20.0, TouchPhase::Start);
+        h.clock.advance(late);
+        let next = h.page.pump().next_timer.expect("the page wants a call");
+        assert!(next > h.clock.now() && next <= h.clock.now() + 16.0, "{next}");
+        // More calls at the same time change nothing.
+        h.settle();
+        finger(&mut h, 50.0, 20.0, TouchPhase::End);
+        wait(&mut h, 1000.0);
+        assert!(js(&mut h, "take()").ends_with("click"), "{late}");
+        assert!(menus(&mut h).is_empty(), "{late}");
+    }
+    // The `End` comes before the first `pump`.
+    let mut h = page(html);
+    finger(&mut h, 50.0, 20.0, TouchPhase::Start);
+    h.clock.advance(700.0);
+    finger(&mut h, 50.0, 20.0, TouchPhase::End);
+    wait(&mut h, 1000.0);
+    assert!(js(&mut h, "take()").ends_with("click"));
+    assert!(menus(&mut h).is_empty());
+    // A late `Move` is no long press.
+    let mut h = page(html);
+    finger(&mut h, 50.0, 20.0, TouchPhase::Start);
+    wait(&mut h, 700.0);
+    finger(&mut h, 80.0, 20.0, TouchPhase::Move);
+    wait(&mut h, 1000.0);
+    assert!(menus(&mut h).is_empty());
+    // A finger that stays is one, and the mark of one finger does not count for the next one.
+    let mut h = page(html);
+    for _ in 0..2 {
+        finger(&mut h, 50.0, 20.0, TouchPhase::Start);
+        wait(&mut h, 700.0);
+        assert!(menus(&mut h).is_empty());
+        wait(&mut h, 16.0);
+        assert_eq!(menu(&mut h).link_url.as_deref(), Some("http://portal.test/next"));
+        finger(&mut h, 50.0, 20.0, TouchPhase::End);
+        wait(&mut h, 1000.0);
+        assert!(!js(&mut h, "take()").contains("click"));
+        assert!(menus(&mut h).is_empty());
+    }
 }

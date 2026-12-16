@@ -111,13 +111,21 @@ pub(crate) struct Tap {
     pub mouse: bool,
 }
 
+/// A finger that can be a long press.
+#[derive(Clone, Copy)]
+struct Press {
+    at: f64,
+    /// `pump` saw that the time is over. The host can have an `End` that it did not give to the page yet, so the long
+    /// press starts in a later `pump`.
+    due: bool,
+}
+
 pub(crate) struct TouchState {
     next_pointer: u32,
     fingers: Vec<Finger>,
     gesture: Gesture,
     pub tap: Option<Tap>,
-    /// The time at which the finger that does not move is a long press.
-    press_at: Option<f64>,
+    press: Option<Press>,
     /// A tap that waits for a second one (`gesture`).
     pub(super) waiting: Option<super::gesture::Waiting>,
 }
@@ -125,7 +133,7 @@ pub(crate) struct TouchState {
 impl TouchState {
     pub fn new() -> TouchState {
         // The mouse is the pointer 1.
-        TouchState { next_pointer: 2, fingers: Vec::new(), gesture: Gesture::Tap, tap: None, press_at: None, waiting: None }
+        TouchState { next_pointer: 2, fingers: Vec::new(), gesture: Gesture::Tap, tap: None, press: None, waiting: None }
     }
 }
 
@@ -156,17 +164,21 @@ impl Page {
         matches!(self.touch.gesture, Gesture::Held(_))
     }
 
-    /// The time of the long press, while it can come.
+    /// The time of the next step of the long press, while it can come.
     pub(super) fn long_press_at(&self) -> Option<f64> {
-        self.touch.press_at.filter(|_| self.touch.gesture == Gesture::Tap && self.touch.fingers.len() == 1)
+        self.touch.press.filter(|_| self.touch.gesture == Gesture::Tap && self.touch.fingers.len() == 1).map(|p| p.at)
     }
 
-    /// The finger that does not move and that no listener took, if the time of its long press is over.
+    /// The finger that does not move and that no listener took, if the time of its long press is over. The first call
+    /// after the time only marks the press.
     pub(super) fn take_long_press(&mut self) -> Option<Finger> {
-        if self.touch.press_at.is_none_or(|t| t > self.c.hosts.clock.now()) {
+        let now = self.c.hosts.clock.now();
+        let press = self.touch.press.filter(|p| p.at <= now)?;
+        if !press.due {
+            self.touch.press = Some(Press { at: now + super::gesture::LATE_END_TIME, due: true });
             return None;
         }
-        self.touch.press_at = None;
+        self.touch.press = None;
         let [f] = self.touch.fingers[..] else { return None };
         (self.touch.gesture == Gesture::Tap && f.live && !f.no_default).then_some(f)
     }
@@ -250,7 +262,7 @@ impl Page {
         let permits = if popup { 0 } else { target.map_or(TouchAction::AUTO.0, |n| self.permits(frame, n)) };
         let finger = Finger { id, slot, pointer, frame, doc, origin: minus(at, local), start: at, at, screen_start: screen, screen, live: live && target.is_some(), no_mouse: false, no_default: false, permits };
         self.touch.fingers.push(finger);
-        self.touch.press_at = (first && finger.live).then(|| self.c.hosts.clock.now() + super::gesture::LONG_PRESS_TIME);
+        self.touch.press = (first && finger.live).then(|| Press { at: self.c.hosts.clock.now() + super::gesture::LONG_PRESS_TIME, due: false });
         self.pair_fingers();
         let Some(target) = target.filter(|_| live) else { return };
         let result = self.in_document(frame, doc, |page| {

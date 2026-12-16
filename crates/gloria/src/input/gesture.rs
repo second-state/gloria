@@ -15,6 +15,9 @@ pub(super) const DOUBLE_TAP_TIME: f64 = 300.0;
 /// The time in milliseconds after which a finger that does not move is a long press.
 pub(super) const LONG_PRESS_TIME: f64 = 500.0;
 
+/// The time in milliseconds that a host has after `LONG_PRESS_TIME` to give the page an `End` that is late: one frame.
+pub(super) const LATE_END_TIME: f64 = 16.0;
+
 /// The largest distance in pixels of the screen between the two taps.
 const DOUBLE_TAP_DISTANCE: f32 = 100.0;
 

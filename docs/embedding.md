@@ -792,8 +792,9 @@ impl Page {
 - A host that sends a finger as `PointerDown` and `PointerUp`, and its drag as `PointerCancel` and `Wheel`, still
   works. Its pages get the events of a mouse.
 - **The long press, the double tap, and the pinch** are in section 4.8. The page needs its `pump` at
-  `Pump::next_timer` for the first two. Give the page the events of the screen before you call `pump`: a late `End` is a
-  long press.
+  `Pump::next_timer` for the first two. Give the page all events of the screen that wait before each `pump`. The first
+  `pump` after the 500 ms of a long press only asks for one more `pump` 16 ms later, and that one starts the long press. If
+  a slow frame made the `End` late, give it to the page between the two: the page makes a tap of it.
 
 <!-- minimal_host: input -->
 ```rust

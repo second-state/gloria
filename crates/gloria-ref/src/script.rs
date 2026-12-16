@@ -138,8 +138,11 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 let (x, y) = point(words.next(), step)?;
                 page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::Start });
                 settle(page);
-                clock.advance(600.0);
-                settle(page);
+                // The first `pump` after the 500 ms waits 16 ms for an `End` that is late.
+                for ms in [584.0, 16.0] {
+                    clock.advance(ms);
+                    settle(page);
+                }
                 page.handle_event(InputEvent::Touch { id: 0, x, y, phase: TouchPhase::End });
             }
             "rightclick" => {

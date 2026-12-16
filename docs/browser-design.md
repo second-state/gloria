@@ -4005,10 +4005,12 @@ a navigation cannot leave a handle of an old heap.
   screen, with a range for the scale, and with `touch-action` that permits it has this zoom. Each other page gives the
   `click` at once, and its second fast tap gives `dblclick`.
 - **The long press** (tests: `tests/context_menu.rs`). One finger that stays in its 10 px for 500 ms. The time comes from
-  `Clock`, and `Page::pump` does the work (`Page::touch_tick`). The section "The context menu" has the events. The release
-  gives `pointerup` and `touchend`, and no `click`. Until then the finger does not scroll. It extends the selection by
-  words, or it drags an element with `draggable=true`. A canceled `touchstart` stops the long press, and a finger on a
-  slider has none.
+  `Clock`, and `Page::pump` does the work (`Page::touch_tick`). `InputEvent::Touch` has no time, so the page cannot see
+  that an `End` is late. Thus the first `pump` after the 500 ms only marks the press, and a `pump` at least 16 ms later
+  starts it (`LATE_END_TIME`). An `End` between the two is a tap: a slow frame of the host gives no menu. The section
+  "The context menu" has the events. The release gives `pointerup` and `touchend`, and no `click`. Until then the finger
+  does not scroll. It extends the selection by words, or it drags an element with `draggable=true`. A canceled
+  `touchstart` stops the long press, and a finger on a slider has none.
 - **`dblclick`.** `detail` of `mousedown`, `mouseup`, and `click` is the number of the fast presses at one place: 500 ms
   and 6 px for the mouse, 300 ms and 20 px for a finger. After the second `click`, the page dispatches `dblclick`.
 - **The scroll.** After the first `touchmove` that no listener canceled, the page decides. It scrolls if there is
