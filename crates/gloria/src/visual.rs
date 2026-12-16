@@ -57,6 +57,19 @@ pub(crate) struct View {
     pub rect: Rect,
 }
 
+/// A number of the host. A place or a distance that is not a number is 0: it would stay in the offsets of the page.
+pub(crate) fn number(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-1e9, 1e9) } else { 0.0 }
+}
+
+impl Viewport {
+    /// The viewport without sizes that are negative or that are no numbers.
+    pub(crate) fn checked(self) -> Viewport {
+        let ratio = self.device_pixel_ratio;
+        Viewport { width: number(self.width).clamp(0.0, 1e7), height: number(self.height).clamp(0.0, 1e7), device_pixel_ratio: if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 } }
+    }
+}
+
 impl View {
     pub fn offset(&self) -> Point {
         Point::new(self.rect.x, self.rect.y)
@@ -70,7 +83,7 @@ impl View {
 
     /// The place in the layout viewport of a point of the screen.
     pub fn point_in_page(&self, p: Point) -> Point {
-        Point::new(p.x / self.scale + self.rect.x, p.y / self.scale + self.rect.y)
+        Point::new(number(p.x) / self.scale + self.rect.x, number(p.y) / self.scale + self.rect.y)
     }
 
     /// A rectangle of the layout viewport on the screen.
@@ -109,9 +122,10 @@ impl View {
             }
             InputEvent::Wheel { x, y, dx, dy } => {
                 let (x, y) = at(x, y);
-                InputEvent::Wheel { x, y, dx: dx / self.scale, dy: dy / self.scale }
+                InputEvent::Wheel { x, y, dx: number(dx) / self.scale, dy: number(dy) / self.scale }
             }
             // A gesture has its distances in pixels of the screen: `Page::touch` does the change.
+            InputEvent::Touch { id, x, y, phase } => InputEvent::Touch { id, x: number(x), y: number(y), phase },
             other => other,
         }
     }
@@ -150,6 +164,8 @@ impl Core {
         let screen = self.shown_size(false);
         let fit = self.used_tag().fit(screen, if self.wide && self.touch_points > 0 { WIDE } else { screen.width });
         let reset = reset || self.pinch.scale == self.pinch.initial;
+        // On the full screen, the screen shows the full element until the user zooms.
+        let whole = self.fullscreen.on && self.pinch.scale == self.pinch.min;
         (self.pinch.min, self.pinch.max, self.pinch.initial) = (fit.min, fit.max, fit.initial);
         let new = Viewport { width: fit.layout.width, height: fit.layout.height, device_pixel_ratio: self.screen.device_pixel_ratio };
         let changed = new != self.viewport;
@@ -159,7 +175,12 @@ impl Core {
             self.style_dirty = true;
             self.reselect = true;
         }
-        self.set_view(if reset { fit.initial } else { self.pinch.scale }, self.pinch.offset);
+        let scale = match () {
+            _ if whole => fit.min,
+            _ if reset => fit.initial,
+            _ => self.pinch.scale,
+        };
+        self.set_view(scale, self.pinch.offset);
         changed
     }
 

@@ -4105,7 +4105,8 @@ a navigation cannot leave a handle of an old heap.
   can have changed the tree. The events go only to the document that the finger touched: if a listener moved a frame
   below the finger, the tap ends without a click. Thus a page cannot make a click of the user in a frame of another
   origin. A canceled `touchstart` or `touchend` stops the tap. A canceled `pointerdown` stops
-  only the mouse events. The hover state stays at the element until the next tap or the next scroll, as on a phone.
+  only the mouse events. The tap is one user activation, at `touchend`: the events of the pointer after it are no
+  second one. The hover state stays at the element until the next tap or the next scroll, as on a phone.
 - **The double tap** (`input/gesture.rs`; tests: `tests/double_tap.rs`). Two taps in 300 ms and 100 px zoom the page to the
   block at the point, and two more go back to the smallest scale. The block is the nearest ancestor with a block box; a
   frame is one block. The numbers are the ones of `AnimateDoubleTapZoom` of Chrome: a margin of 5 px, at most the scale 1,
@@ -4180,6 +4181,8 @@ other code works in the layout viewport. A new function of `Page` with a place m
 - **The coordinates of a script** are the ones of the layout viewport: `clientX`, `getBoundingClientRect`, and `pageX`.
   `visualViewport` has `offsetLeft`, `offsetTop`, `pageLeft`, `pageTop`, `width`, `height`, and `scale`.
 - **The keyboard.** `Page::set_keyboard_height` makes the visual viewport lower. The layout does not change.
+- **The numbers of the host.** A place, a distance, or a size that is not a finite number is 0 (`visual::number`), or it
+  would stay in an offset. A new function of `Page` that takes a place gets the same check from `View::point_in_page`.
 
 **The touch screen decides.** The viewport tag, the fallback of 980 pixels, the pinch, and the double tap have an effect
 only if `Page::set_touch_points` gave a number that is not 0. Chrome on a desktop computer ignores the tag too. Without a
@@ -4194,7 +4197,7 @@ the tests have numbers that Chrome gave.
 | Property | Values |
 |---|---|
 | `width` | `device-width`, `device-height`, or a number from 1 to 10000. The height follows the form of the screen. |
-| `initial-scale`, `minimum-scale`, `maximum-scale` | A number. The page limits it to 0.25 … 5. |
+| `initial-scale`, `minimum-scale`, `maximum-scale` | A number from 0.1 to 10. A text without a number is 0.1. Without limits in the tag, the limits are 0.25 and 5. `minimum-scale` alone does not go above 5. |
 | `user-scalable` | `no` and a number between -1 and 1 forbid each zoom of the user. |
 | `interactive-widget` | `resizes-visual` (default), `resizes-content` (the keyboard makes the layout viewport lower too), `overlays-content` (the keyboard changes nothing). |
 
@@ -4205,6 +4208,7 @@ the tests have numbers that Chrome gave.
 - A change by a script has its effect at the next update, or when the script reads `innerWidth`. The window gets `resize`,
   and then `visualViewport` gets it. The scale of the user stays, unless the new tag has another `initial-scale`. If a script
   removes the tag, the viewport stays.
+- The property `height` is not implemented: in Chrome it changes the height of the layout viewport.
 - Chrome also makes the smallest scale smaller if the content is wider than the layout viewport, and it starts at that
   scale. Gloria does not: the page scrolls.
 
@@ -4304,7 +4308,8 @@ with a transparent color above it. No new kind of display item exists. A change 
 only.
 
 Events: `selectstart` at the node of the start (it bubbles, and a script can cancel it). `selectionchange` at the
-document, one time in the `pump` after one or more changes, also for a change by a script.
+document, one time in the `pump` after one or more changes, also for a change by a script. If a script changes the
+selection late in a `pump`, `Pump::next_timer` asks for the next call at once: that call has the event and the paint.
 
 The handles of a selection: the host draws them (`input/handles.rs`; tests: `tests/selection_handles.rs`).
 `Page::selection_ends` gives the caret rectangle of each end on the screen, and `Page::move_selection_end` moves one
@@ -5800,7 +5805,8 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
 **Layout, paint, and input.**
 
 - The `iframe` box is a replaced box of 300 by 150 CSS pixels or of its attributes and its CSS size. Its content
-  box is the viewport of the child document. A change of the box is a `resize` in the frame.
+  box is the viewport of the child document. A change of the box is a `resize` in the frame. If a listener of that event
+  changes the document around the frame, `Page::update` makes its layout again (at most 3 times).
 - The display list has no new item. The builder of the parent emits `PushClip` (the content box), `PushTransform`
   (the place of the box), the items of the child, `PopTransform`, and `PopClip`. The canvas of a child is
   transparent if its root element and its `body` have no background.
@@ -7458,8 +7464,9 @@ document is on the full screen of its own document too. The root element only ma
 box of the document, under the top layer. The popovers that do not contain the element hide.
 `fullscreenElement` of a document or a shadow root gives the element that this tree can see.
 
-The visual viewport has its smallest scale on the full screen, so that the screen shows the full element. The zoom of the
-user comes back at the end.
+The visual viewport has its smallest scale on the full screen, so that the screen shows the full element. It stays the
+smallest one when the size of the screen or the viewport tag changes, until the user zooms. The zoom of the user before
+the full screen comes back at the end.
 
 **The end.** `exitFullscreen` takes the topmost element away, and the next element shows. If it was the last one, the document
 around the frame leaves too. An element that leaves the document, a document that goes away, the host, and the Escape
@@ -7643,13 +7650,15 @@ Rules:
   repeat an action of the server, so the page reads this response, up to 64 MiB. For a GET request the page stops the
   load at the headers, and `request` has the URL, the cookies, and the headers for the request of the host.
 - **A `blob:` URL** gives its bytes at the time of the click (`Action::SaveBlob`): most pages revoke the URL after
-  `click()`. The host shares the bytes (`FileData`), and they stay in the Blob budget until the host drops them.
+  `click()`. The host shares the bytes (`FileData`), and they stay in the Blob budget until the host drops them. The bytes
+  of a `data:` URL and of a response count there too. A `data:` URL without room gives no file.
 - **The name** is never a path. `clean_name` replaces the characters of a path and the characters that Windows does not
   permit. It removes each control character and each mark of the direction, so `gpj.exe` cannot look like another type. A name has at
   most 200 bytes and keeps its extension. A name without an extension gets one for a type of the list in `extension_of`.
 - **The limit.** One action of the user permits 10 files (`Page::set_download_limit`). Without an action in the last 5
   seconds, the page gives one file. Only an action of the user and `Page::navigate` start the count again, so a page
-  that navigates itself gets no more files.
+  that navigates itself gets no more files. The page knows the answer before it parses a `data:` URL, because a script
+  can click a link with a long URL in a loop.
 - **The sandbox.** A document without `allow-downloads` gets no file, and it cannot use the navigation of another frame
   for it (`Asker::no_downloads`). `DownloadBlocked` gives the reason.
 
@@ -7667,6 +7676,8 @@ Not done: the encoded words of RFC 2047 in `filename`, and a document from a `bl
   with the scheme `http:` or `https:` and without `rel=icon` has `/favicon.ico` of its server. The host selects the icon.
 - **The theme color** is the first `<meta name=theme-color>` with a color whose `media` matches.
 - **The manifest** is the URL of the first `<link rel=manifest>`. The page does not read the file.
+- **The schemes.** The URL of an icon or of the manifest has the scheme `http`, `https`, `data`, or the scheme of the
+  document: a page of the network gives the host no `file:` URL and no `javascript:` URL.
 - **The load.** The page loads an icon only after `Page::request_icon`. The request is the request of an `img` element: the
   directive `img-src`, mixed content, the blocked ports, the cookies with their `SameSite` rules, `crossorigin`,
   `referrerpolicy`, the HTTP cache, and the headers are the same. The load does not hold the `load` event, and it has no
@@ -7706,7 +7717,9 @@ the page. It does not start at the first match that the viewport shows.
 **The limits.** One call has 1 Mi steps: each node, each byte of text, and a part of the length of the text to find for each
 candidate. Then `FindResult::complete` is false, and `pump` continues and asks for its next call. The page keeps at most
 100000 matches and 400000 parts (`FindResult::limited`). The text to find has at most 4096 bytes after the folding. The marks of
-the paint count for the layout limit.
+the paint count for the layout limit. `Core::mark_matches` starts at the active match and goes to both sides, until the
+work or one eighth of the free memory of the layout limit is used. Then only the matches around the active match have a
+highlight.
 
 **The paint.** A match has a background and a text color in a clip above the selection and the highlights of scripts. The active
 match is orange, and the others are yellow. A match in an element with the dark color scheme has dark yellow and white text.
@@ -7732,7 +7745,9 @@ Implemented:
 
 - The focus: the focusable areas, the order of Tab and Shift+Tab with `tabindex`, the focus by a pointer press on the nearest
   focusable ancestor, `autofocus`, labels (`for` and nesting), `:focus`, `:focus-visible`, `:focus-within`, a focus ring in
-  the user agent sheet, and the scroll of the viewport that shows the element.
+  the user agent sheet, and the scroll of the viewport that shows the element. A press on an element does not scroll
+  the viewport, because the element is already below the finger or the pointer (`Page::focus_by_press`). A text control
+  is the exception: it must come above the on-screen keyboard.
 - The selection of a document by the user, `user-select`, `::selection`, the `selectstart` and `selectionchange`
   events, and the `copy`, `cut`, and `paste` events (section 7, "The selection of a document"; tests:
   `crates/gloria/tests/selection_user.rs`).

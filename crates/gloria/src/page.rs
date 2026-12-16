@@ -3615,6 +3615,7 @@ pub struct Page {
 
 impl Page {
     pub fn new(hosts: Hosts, viewport: Viewport) -> Page {
+        let viewport = viewport.checked();
         let mut entropy = hosts.entropy;
         // The secret of the edges of the steps of the clock of the scripts.
         let mut key = [0u8; 16];
@@ -5142,7 +5143,9 @@ impl Page {
             let svg_wake = page.c.svgs.get_mut().wake(page.frame);
             let effect_timer = [page.c.animator.next_wake(), svg_wake].into_iter().flatten().reduce(f64::min).map(|t| page.c.time.wake_for(t));
             let scroll_timer = page.c.motion.next_wake(page.c.clock_now());
-            let actions = (!page.c.actions.is_empty()).then(|| page.c.clock_now());
+            // A script changed the selection after the work of this call for it.
+            let selected = page.dom.document_data().selection_epoch != page.input.selection_seen;
+            let actions = (selected || !page.c.actions.is_empty()).then(|| page.c.clock_now());
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, and
@@ -5609,8 +5612,16 @@ impl Page {
             self.events.push(PageEvent::TitleChanged { title: self.c.title.clone() });
         }
         // The child frames get their viewports from this layout, and this display list has their lists.
-        if !self.c.frames.is_empty() && self.update_child_frames() {
-            self.c.paint_dirty = true;
+        // A listener of `resize` in a child frame can change the tree: the paint needs the boxes of the current tree.
+        for _ in 0..3 {
+            if self.c.frames.is_empty() {
+                break;
+            }
+            self.c.paint_dirty |= self.update_child_frames();
+            if self.c.fragment.is_none() || self.c.current_fragment(&self.dom).is_some() {
+                break;
+            }
+            self.update_layout();
         }
         // A script drew on a canvas: the display list gets the new image of the canvas.
         if self.c.canvas_seen != self.c.canvas_epoch {
@@ -5905,6 +5916,7 @@ impl Page {
     /// the document has no `<meta name=viewport>` that states another one (`visual_viewport`). If a text control has
     /// the focus, the next `pump` scrolls the page so that the control shows.
     pub fn set_viewport(&mut self, viewport: Viewport) {
+        let viewport = viewport.checked();
         if viewport != self.c.screen {
             self.c.screen = viewport;
             self.refit_viewport();
@@ -5966,7 +5978,7 @@ impl Page {
     /// host does not scroll for 150 ms.
     pub fn scroll_to(&mut self, x: f32, y: f32) {
         let from = self.c.scroll;
-        self.c.scroll_to(x, y);
+        self.c.scroll_to(crate::visual::number(x), crate::visual::number(y));
         let finger = self.holds_scroll();
         self.c.user_scrolled(&self.dom, None, from, finger, crate::scroll::Intent::End);
     }
@@ -5975,7 +5987,7 @@ impl Page {
     /// layout viewport.
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
         let scale = self.c.view().scale;
-        let rest = self.c.pan(Point::new(dx / scale, dy / scale));
+        let rest = self.c.pan(Point::new(crate::visual::number(dx) / scale, crate::visual::number(dy) / scale));
         self.scroll_to(self.c.scroll.x + rest.x, self.c.scroll.y + rest.y);
     }
 
@@ -6037,6 +6049,9 @@ impl Page {
         // The page did not paint the last picture of an animation that does not show.
         let now = self.c.script_clock();
         self.c.paint_dirty |= self.c.svgs.get_mut().is_late(self.frame, now);
+        // The text search belongs to one layout: the next `pump` searches the new one.
+        let find = self.c.find.take();
+        self.c.paint_dirty |= find.is_some();
         self.update();
         let dirty = self.c.dirty;
         let incremental = snapshot(self);
@@ -6044,6 +6059,7 @@ impl Page {
         self.c.containers = Default::default();
         self.update();
         self.c.dirty = dirty;
+        self.c.find = find;
         let full = snapshot(self);
         if incremental.0.len() != full.0.len() {
             return Err("the number of elements is different".to_string());

@@ -525,7 +525,7 @@ impl Page {
         let on_label = target.is_none() && to.is_some_and(|n| self.label_of(n).is_some());
         if !on_label {
             let ring = target.is_some_and(|n| text_control_kind(&self.dom, n).is_some());
-            self.focus_element(target, ring);
+            self.focus_by_press(target, ring);
         }
         match target.filter(|n| text_control_kind(&self.dom, *n).is_some()) {
             _ if self.input.press.as_ref().is_some_and(|p| p.keeps_selection()) => {}

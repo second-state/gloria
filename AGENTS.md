@@ -425,6 +425,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   context menu"; tests: `tests/double_tap.rs`, `tests/context_menu.rs`). The facts of a menu go only to the host
   (`PageEvent::ContextMenu`). A default action after a listener checks that its element is still at the point.
   The ends of a selection for the handles of a host are in `input/handles.rs` (tests: `tests/selection_handles.rs`).
+  A number of the host can be NaN or infinite: a new function that takes a place or a distance uses `visual::number`.
+  A press gives the focus with `Page::focus_by_press`, which does not scroll. One tap is one user activation.
+  `tests/gesture_review.rs` has the attack tests of an independent review.
   A change of a scroll offset goes only through `Core::scroll_node` (an element) or `Core::scroll_to` (the viewport):
   they record the container, and the next `pump` dispatches `scroll` and `scrollend` one time
   (`Page::scroll_events`; `docs/browser-design.md`, section 6; tests: `crates/gloria/tests/scroll_events.rs`).
@@ -689,6 +692,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   text search"; tests: `crates/gloria/tests/find.rs`). A new element that is one piece, or a new control that shows text, must
   be in `FrameFind::node`. A change of a text that a control shows without a layout must count in `DocumentData::shown_values`.
   `Page::reveal` shows the content of `hidden=until-found` and of a closed `details` element.
+- `tests/host_review.rs` has the attack tests of an independent review of the search, the icons, the downloads, the full
+  screen, and the print. Its random test mixes them with the touch input and the zoom: add a new function of the host to
+  `take_step`, and a new feature of a page to the scripts of `step`.
 - `::first-line` is done (`cascade::first_line`, `Builder::mark_first_line`, `layout/inline/first.rs`; `docs/browser-design.md`,
   sections 5 and 6, "The first line"; tests: `crates/gloria/tests/first_line.rs`, `first-line*.html` of
   `crates/gloria-ref/tests/chrome`). A paragraph with it has two sets of units. A new kind of unit that is not text must be

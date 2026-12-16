@@ -195,7 +195,7 @@ impl Page {
         for (parent, doc, element) in around.into_iter().rev() {
             self.in_document(parent, doc, |page| {
                 if page.dom.is_connected(element) {
-                    page.focus_element(Some(element), false);
+                    page.focus_by_press(Some(element), false);
                 }
             });
         }

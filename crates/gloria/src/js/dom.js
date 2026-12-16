@@ -155,7 +155,7 @@
 
   // ---- Event handlers (`onclick`) ----
 
-  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'error', 'focus', 'focusin', 'focusout', 'formdata',
+  const elementHandlers = ['abort', 'beforeinput', 'beforematch', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'error', 'focus', 'focusin', 'focusout', 'formdata',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
     'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
@@ -699,9 +699,9 @@
       const v = $.attr(this, 'hidden');
       return v !== null && (asciiLower(v) === 'until-found' ? 'until-found' : true);
     },
-    // The type is (boolean or unrestricted double or DOMString).
+    // The type is (boolean or unrestricted double or DOMString)?.
     set hidden(v) {
-      if (v !== null && typeof v !== 'boolean' && typeof v !== 'number') v = str(v);
+      if (v !== null && v !== undefined && typeof v !== 'boolean' && typeof v !== 'number') v = str(v);
       $.setAttr(this, 'hidden', !v ? null : typeof v === 'string' && asciiLower(v) === 'until-found' ? 'until-found' : '');
     },
     get draggable() {

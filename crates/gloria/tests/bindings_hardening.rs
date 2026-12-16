@@ -1765,6 +1765,22 @@ try {
   platform().catch(P((e) => say('ERROR ' + e + ' ' + e.stack)));
   const navigation = own(performance.getEntriesByType('navigation')[0]);
   say('navigation ' + navigation.type + navigation.responseStatus + navigation.toJSON().entryType + performance.timing.domContentLoadedEventStart);
+  // The host continues after the tap: the full screen, a search that shows hidden content, print, and the Escape key.
+  const full = document.createElement('div');
+  full.innerHTML = '<div popover>p</div><p hidden=until-found>hay needle</p><details><summary>s</summary>needle</details><a download=n>l</a><map><area download=m></map><iframe allow=fullscreen allowfullscreen></iframe>';
+  document.body.append(full);
+  own(full);
+  const hid = full.children[1], area = full.querySelector('area'), box = full.querySelector('iframe');
+  for (const v of [true, undefined, 'UNTIL-FOUND', D({ toString: () => 'until-found' })]) { hid.hidden = v; say('hidden ' + hid.hidden + ' ' + hid.getAttribute('hidden')); }
+  area.download = 'a'; box.allow = 'fullscreen'; box.allowFullscreen = true;
+  say('reflect ' + full.querySelector('a').download + area.download + box.allow + box.allowFullscreen);
+  say('visual2 ' + [visualViewport.offsetLeft, visualViewport.pageLeft, visualViewport.height === innerHeight].join(' '));
+  for (const k of ['beforematch', 'beforeprint', 'afterprint', 'contextmenu']) addEventListener(k, P((e) => say(k + ' ' + e.isTrusted)));
+  document.onfullscreenchange = P(() => say('fullscreenchange ' + (document.fullscreenElement === full) + ' ' + full.matches(':fullscreen') + ' ' + full.firstChild.matches(':popover-open')));
+  pad.addEventListener('click', P(() => {
+    full.firstChild.showPopover();
+    full.requestFullscreen().then(P(() => say('full ' + document.fullscreen)), P((e) => say('ERROR ' + e)));
+  }), D({ once: true }));
   for (const k of ['touchstart', 'touchend', 'gotpointercapture', 'mouseenter', 'click']) pad.addEventListener(k, P((e) => say('finger ' + k + ' ' + (e.touches ? e.touches.length + ' ' + e.changedTouches[0].target.tagName + ' ' + e.changedTouches[0].pageX : e.pointerType))));
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
@@ -1781,9 +1797,22 @@ fn operations(sweep: bool) -> (String, String) {
     serve(&mut h, "<script src=/sweep.js></script><script src=/operations.js></script>");
     settle(&mut h);
     settle(&mut h);
+    h.page.set_fullscreen_supported(true);
     for phase in [TouchPhase::Start, TouchPhase::End] {
         h.page.handle_event(InputEvent::Touch { id: 1, x: 12.0, y: 12.0, phase });
     }
+    settle(&mut h);
+    h.page.set_fullscreen(true);
+    settle(&mut h);
+    h.page.begin_print();
+    h.page.find("needle", Default::default());
+    settle(&mut h);
+    h.page.find_next(false);
+    settle(&mut h);
+    h.page.end_find(true);
+    h.page.end_print();
+    h.key("ContextMenu");
+    h.key("Escape");
     settle(&mut h);
     let hits = eval(&mut h, "hits");
     let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
@@ -1817,7 +1846,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 true", "highlights 2true2grammar-error 2truetrue rropstrueops2true 2falsefalseopsopsfalse0", "highlights 00", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
-        "edit2 6 on true inherit", "link sheet 1 2 data:text/css,u{top:0} false true", "visual 0 0 1 true", "visual resize", "no change", "media true m", "media list false (min-width: 9000px)", "scroll 16 0", "visible true true", "scrolled", "scroll end", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch",
+        "edit2 6 on true inherit", "link sheet 1 2 data:text/css,u{top:0} false true", "visual 0 0 1 true", "visual resize", "no change", "media true m", "media list false (min-width: 9000px)", "scroll 16 0", "visible true true", "scrolled", "scroll end", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch", "hidden true ", "hidden false null", "hidden until-found until-found", "reflect nafullscreentrue", "visual2 0 0 true", "full true", "fullscreenchange true true false", "fullscreenchange false false false",
+        "beforeprint true", "beforematch true", "afterprint true", "contextmenu true",
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
         "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [rgb(0, 0, 0)] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {

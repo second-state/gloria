@@ -1335,8 +1335,9 @@ impl Page {
         self.update_layout();
         // An action of the user in a frame is also an action in each frame around it (`Page::may_navigate`).
         // The release of the mouse is none: the press can be in another document (HTML Standard, "activation
-        // triggering input event"). A finger has its own rule (`Page::activate_frames`).
-        if matches!(&event, InputEvent::PointerDown { .. }) || matches!(&event, InputEvent::KeyDown { key, .. } if *key != crate::page::Key::Escape) {
+        // triggering input event"). A finger has its own rule (`Page::activate_frames`), and the mouse events of its tap are
+        // no second action.
+        if matches!(&event, InputEvent::PointerDown { .. } if self.touch.tap.is_none()) || matches!(&event, InputEvent::KeyDown { key, .. } if *key != crate::page::Key::Escape) {
             self.c.activated = self.c.hosts.clock.now();
             self.c.picker_spent = false;
             self.downloads = 0;
@@ -1386,7 +1387,7 @@ impl Page {
                     }
                     InputEvent::PointerDown { button, .. } => {
                         self.clear_validation();
-                        self.focus_element(Some(element), false);
+                        self.focus_by_press(Some(element), false);
                         InputEvent::PointerDown { x: at.x, y: at.y, button }
                     }
                     InputEvent::PointerUp { button, .. } => {
