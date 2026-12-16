@@ -1023,36 +1023,87 @@ type RootsKey = (*const Scope, Option<NodeId>, Option<NodeId>, NodeId);
 /// the roots of its parent, so nested roots and nested `@scope` rules do not multiply the work.
 #[derive(Default)]
 struct ScopeRoots {
-    /// The roots whose scope has the element, from the nearest root, with the number of steps.
-    known: HashMap<RootsKey, Roots>,
+    /// The roots whose scope has the element, from the nearest root, with their depths. An element whose roots are the
+    /// roots of its parent has the same list.
+    known: HashMap<RootsKey, (Roots, u32)>,
     /// The number of items in `known`.
     items: usize,
 }
 
-type Roots = Rc<[(NodeId, u32)]>;
+/// True if a selector of the list can have a different result for each scoping root.
+fn reads_root(list: &SelectorList<Impl>) -> bool {
+    list.slice().iter().any(|s| {
+        s.iter_raw_match_order().any(|c| {
+            !matches!(
+                c,
+                Component::Combinator(_)
+                    | Component::LocalName(_)
+                    | Component::ID(_)
+                    | Component::Class(_)
+                    | Component::ExplicitUniversalType
+                    | Component::DefaultNamespace(_)
+                    | Component::AttributeInNoNamespaceExists { .. }
+                    | Component::AttributeInNoNamespace { .. }
+            )
+        })
+    })
+}
+
+/// A list of scoping roots, from the nearest root. An element that is a root adds itself to the list of its parent, and it
+/// shares the rest: a copy for each element makes the time and the memory quadratic in the depth of the tree.
+type Roots = Option<Rc<Root>>;
+
+struct Root {
+    node: NodeId,
+    depth: u32,
+    /// The number of roots from this one. It is not more than two times `MAX_SCOPE_ROOTS`, so the `Drop` of a list
+    /// does not recurse deep.
+    len: usize,
+    next: Roots,
+}
+
+fn roots_of(list: &Roots) -> impl Iterator<Item = (NodeId, u32)> + '_ {
+    std::iter::successors(list.as_deref(), |r| r.next.as_deref()).map(|r| (r.node, r.depth)).take(MAX_SCOPE_ROOTS)
+}
+
+fn add_root((node, depth): (NodeId, u32), next: Roots) -> Roots {
+    let next = if next.as_ref().is_some_and(|r| r.len >= 2 * MAX_SCOPE_ROOTS) { list_of(&roots_of(&next).collect::<Vec<_>>()) } else { next };
+    let len = next.as_ref().map_or(0, |r| r.len) + 1;
+    Some(Rc::new(Root { node, depth, len, next }))
+}
+
+fn list_of(roots: &[(NodeId, u32)]) -> Roots {
+    roots.iter().rev().fold(None, |next, root| {
+        let len = next.as_ref().map_or(0, |r: &Rc<Root>| r.len) + 1;
+        Some(Rc::new(Root { node: root.0, depth: root.1, len, next }))
+    })
+}
 
 impl ScopeRoots {
     /// The scoping roots of the element `node` of the tree of the sheet. `host` is the host of that tree, if it is a
     /// shadow tree: the host can be a root, but it has no name and no class there (`Matcher::matches_host`).
-    fn find(&mut self, matcher: &mut Matcher, dom: &Dom, scope: &Rc<Scope>, owner: Option<NodeId>, node: NodeId, host: Option<NodeId>) -> Roots {
+    fn find(&mut self, matcher: &mut Matcher, dom: &Dom, scope: &Rc<Scope>, owner: Option<NodeId>, node: NodeId, host: Option<NodeId>) -> (Roots, u32) {
         // The function calls itself for the `@scope` rule around the rule.
         if crate::guard::stack_low() {
-            return Rc::new([]);
+            return (None, 0);
         }
-        let mut roots: Roots = Rc::new([]);
+        let mut roots: Roots = None;
         let mut todo = Vec::new();
+        let mut depth = 0;
         let mut cur = Some(node);
         while let Some(n) = cur {
             if let Some(known) = self.known.get(&(Rc::as_ptr(scope), owner, host, n)) {
-                roots = known.clone();
+                (roots, depth) = known.clone();
                 break;
             }
             todo.push(n);
             cur = if Some(n) == host { None } else { dom.parent_element(n).or(host) };
         }
+        let same_end = scope.end.as_ref().is_some_and(|end| !reads_root(end));
         while let Some(n) = todo.pop() {
+            depth += 1;
             // `@scope` around the rule: a root must be in its scope, and the start can name its root.
-            let outer = scope.outer.as_ref().map(|outer| self.find(matcher, dom, outer, owner, n, host));
+            let outer = scope.outer.as_ref().map(|outer| self.find(matcher, dom, outer, owner, n, host).0);
             let mut hit = |list: &SelectorList<Impl>, root: Option<NodeId>| {
                 matcher.set_scope(root);
                 let hit = list.slice().iter().any(|s| if Some(n) == host { matcher.matches_host(s, dom, n, None) } else { matcher.matches_scoped(s, dom, n, None, host) });
@@ -1060,21 +1111,38 @@ impl ScopeRoots {
                 hit
             };
             let starts = match (&scope.start, &outer) {
-                (None, outer) => owner == Some(n) && outer.as_ref().is_none_or(|roots| !roots.is_empty()),
+                (None, outer) => owner == Some(n) && outer.as_ref().is_none_or(Option::is_some),
                 (Some(start), None) => hit(start, None),
-                (Some(start), Some(outer)) => outer.iter().any(|(root, _)| hit(start, Some(*root))),
+                (Some(start), Some(outer)) => roots_of(outer).any(|(root, _)| hit(start, Some(root))),
             };
-            let all = starts.then_some((n, 0)).into_iter().chain(roots.iter().map(|(root, hops)| (*root, hops + 1)));
-            let inside = all.filter(|(root, _)| !scope.end.as_ref().is_some_and(|end| hit(end, Some(*root))));
-            roots = inside.take(MAX_SCOPE_ROOTS).collect();
-            self.items += roots.len() + 1;
-            if self.items > MAX_SCOPE_ITEMS {
-                self.known.clear();
-                self.items = roots.len() + 1;
+            // A limit without `:scope` is a limit for each root.
+            let closed = same_end && (starts || roots.is_some()) && scope.end.as_ref().is_some_and(|end| hit(end, None));
+            self.items += 1;
+            if closed {
+                roots = None;
+            } else {
+                if starts {
+                    self.items += 1;
+                    roots = add_root((n, depth), roots);
+                }
+                if let Some(end) = scope.end.as_ref().filter(|_| !same_end) {
+                    let all: Vec<_> = roots_of(&roots).collect();
+                    let inside: Vec<_> = all.iter().copied().filter(|(root, _)| !hit(end, Some(*root))).collect();
+                    if inside.len() != all.len() {
+                        self.items += inside.len();
+                        roots = list_of(&inside);
+                    }
+                }
             }
-            self.known.insert((Rc::as_ptr(scope), owner, host, n), roots.clone());
+            if self.items > MAX_SCOPE_ITEMS {
+                // The pass makes the lists again. Their bytes stay in the meter, so the pass does not do this for ever.
+                crate::layout::meter::add(self.items * std::mem::size_of::<Root>());
+                self.known.clear();
+                self.items = 1;
+            }
+            self.known.insert((Rc::as_ptr(scope), owner, host, n), (roots.clone(), depth));
         }
-        roots
+        (roots, depth)
     }
 }
 
@@ -1594,13 +1662,13 @@ impl<'a> Cx<'a> {
             How::Tree(host, at) => (at, host),
             How::Host => (node, Some(node)),
         };
-        let roots = self.scope_roots.find(&mut self.matcher, dom, scope, owner, at, host);
-        let hit = roots.iter().find(|(root, _)| {
+        let (roots, depth) = self.scope_roots.find(&mut self.matcher, dom, scope, owner, at, host);
+        let hit = roots_of(&roots).find(|(root, _)| {
             self.matcher.set_scope(Some(*root));
             matches(&mut self.matcher, rule, dom, node, pseudo, how)
         });
         self.matcher.set_scope(None);
-        hit.map(|(_, hops)| *hops)
+        hit.map(|(_, root)| depth - root)
     }
 
     /// Adds the declarations of the rules of other trees that match an element: `:host` of its shadow tree,

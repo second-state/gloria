@@ -882,6 +882,8 @@ struct Guest {
     peak: Cell<usize>,
     /// The guest account did not change since the last full collection: `bytes` is exact.
     exact: bool,
+    /// Above this count, the host does a full collection before the next call (`Heap::guest_stale`).
+    goal: usize,
 }
 
 pub struct Heap {
@@ -1182,6 +1184,7 @@ impl Heap {
     /// heap limit (`set_limit`).
     pub fn set_guest_part(&mut self, bytes: usize) {
         self.guest.part = if bytes == 0 { usize::MAX } else { bytes };
+        self.set_guest_goal();
         self.apply_limit();
         self.tune();
     }
@@ -1274,6 +1277,20 @@ impl Heap {
     /// change after it.
     pub(crate) fn guest_exact(&self) -> bool {
         self.guest.exact && !(self.guest.current && self.bytes.get() != self.guest.at)
+    }
+
+    /// A full collection calculated the count of the guest account: the next one is due when the count grew by one
+    /// half of the part that is free now, but not for less than one half of the reserve (see `tune`).
+    fn set_guest_goal(&mut self) {
+        let free = self.guest.part.saturating_sub(self.guest.bytes);
+        let reserve = (self.guest.part / RESERVE_PART).min(RESERVE_MAX);
+        self.guest.goal = self.guest.bytes.saturating_add((free / 2).max(reserve / 2));
+    }
+
+    /// The count of the guest account grew so much that its garbage can end a call of a guest realm. A collection
+    /// of the young items frees the garbage, but it cannot always take the bytes from the count.
+    pub(crate) fn guest_stale(&self) -> bool {
+        self.host_limit != usize::MAX && self.guest.part != usize::MAX && self.guest_bytes() > self.guest.goal && !self.guest_exact()
     }
 
     /// The largest value of `guest_bytes` that a collection or this function saw.
@@ -2531,6 +2548,7 @@ impl Heap {
                 self.guest.at = after;
                 self.guest.from = 0;
                 self.guest.exact = true;
+                self.set_guest_goal();
             }
             // The collection freed only items that the guest account made after it became current: the
             // count of the guest account becomes smaller with `bytes`.

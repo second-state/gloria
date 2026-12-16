@@ -581,7 +581,7 @@ impl PageText {
     /// The font of the host and the size for a text of the page.
     fn real(&self, font: FontId, size: f32) -> (FontId, f32) {
         match font.0.checked_sub(ADJUSTED).and_then(|i| self.adjusted.get(i as usize)) {
-            Some((font, factor)) => (*font, size * factor),
+            Some((font, factor)) => (*font, crate::css::values::limit_px(size * factor)),
             None => (font, size),
         }
     }

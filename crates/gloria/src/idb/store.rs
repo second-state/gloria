@@ -1,6 +1,7 @@
 //! The data of a database: the object stores, the indexes, and the records, with the operations and the undo list
 //! of a transaction (Indexed Database API 3.0, section 2 and section 6).
 
+use super::fuel::{Fuel, OVER};
 use super::key::{Key, Range};
 use super::record::{Clone as Text, KeyPath};
 use crate::budget::{Budget, Charge};
@@ -14,9 +15,13 @@ pub(crate) type Name = Rc<[u16]>;
 /// The name of the exception that ends an operation.
 pub(crate) type Failure = &'static str;
 
-/// The bytes that a record and an entry of an index count in the budgets in addition to their keys and values.
+/// The bytes that a record, the list of its keys in one index, and an entry of an index count in the budgets in
+/// addition to their keys and values.
 const RECORD_BYTES: usize = 128;
+const LIST_BYTES: usize = 128;
 const ENTRY_BYTES: usize = 64;
+/// The steps of the change of one entry of an index or of one record.
+const CHANGE_STEPS: usize = 16;
 /// The bytes that a database, an object store, and an index count in addition to the name and the key path.
 const THING_BYTES: usize = 256;
 /// The largest number of a key generator.
@@ -37,6 +42,11 @@ impl Memory {
         Some(Hold(Charge::take(&self.origin, bytes, false)?, Charge::take(&self.all, bytes, foreign)?))
     }
 
+    /// The bytes that a document can take now.
+    fn room(&self, foreign: bool) -> usize {
+        self.origin.room(false).min(self.all.room(foreign))
+    }
+
     /// The part of a database, of an object store, or of an index without records.
     pub(crate) fn thing(&self, name: &Name, path: Option<&KeyPath>, foreign: bool) -> Option<Rc<Hold>> {
         let path = match path {
@@ -52,26 +62,82 @@ impl Memory {
 pub(crate) struct Data {
     pub(crate) text: String,
     pub(crate) buffers: Vec<Rc<[u8]>>,
-    /// The part of the value in the budgets, and the part of the entries of the indexes.
+    /// The part of the value in the budgets, and the part of the key of the record.
     _hold: Hold,
-    _entries: Option<Hold>,
+    _key: Option<Hold>,
 }
 
 impl Data {
     /// `None`: the budgets have no room.
     pub(crate) fn new(text: String, buffers: Vec<Rc<[u8]>>, memory: &Memory, foreign: bool) -> Option<Data> {
         let hold = memory.take(text.len() + buffers.iter().map(|b| b.len()).sum::<usize>() + RECORD_BYTES, foreign)?;
-        Some(Data { text, buffers, _hold: hold, _entries: None })
+        Some(Data { text, buffers, _hold: hold, _key: None })
     }
 
-    /// The steps of one read of the value.
-    pub(crate) fn steps(&self) -> u64 {
-        self.text.len() as u64 / 64 + 1
+    /// Counts the key of the record. `None`: the budgets have no room.
+    pub(crate) fn hold_key(&mut self, key: &Key, memory: &Memory, foreign: bool) -> Option<()> {
+        self._key = Some(memory.take(key.bytes().len(), foreign)?);
+        Some(())
     }
 
-    fn keys(&self, path: &KeyPath, multi: bool) -> Vec<Key> {
-        Text::new(&self.text, &self.buffers).map_or_else(Vec::new, |t| t.index_keys(path, multi))
+    /// The text of the value for `Keys::of`. A damaged text of a host gives `Ok(None)`.
+    fn read<'a>(&'a self, fuel: &'a Fuel) -> Result<Option<Text<'a>>, Failure> {
+        let text = Text::new(&self.text, &self.buffers, fuel);
+        if fuel.is_empty() { Err(OVER) } else { Ok(text) }
     }
+}
+
+/// The keys of one record in one index, in their order. The index keeps them: the end of a record and an abort do
+/// not read the value again.
+pub(crate) struct Keys {
+    list: Vec<Key>,
+    _hold: Hold,
+}
+
+impl Keys {
+    /// The keys of a value for an index, with their part of the budgets. `None`: the value has no key.
+    fn of(text: &Text, index: &Index, primary: &Key, memory: &Memory, foreign: bool) -> Result<Option<Rc<Keys>>, Failure> {
+        let list = text.index_keys(&index.path, index.multi, memory.room(foreign))?;
+        if list.is_empty() {
+            return Ok(None);
+        }
+        let bytes = LIST_BYTES + list.iter().map(|k| k.bytes().len() + primary.bytes().len() + ENTRY_BYTES).sum::<usize>();
+        let hold = memory.take(bytes, foreign).ok_or("QuotaExceededError")?;
+        Ok(Some(Rc::new(Keys { list, _hold: hold })))
+    }
+}
+
+/// The entries of an index.
+#[derive(Clone, Default)]
+pub(crate) struct Entries {
+    /// The key of the index and the key of the record.
+    pub(crate) all: BTreeSet<(Key, Key)>,
+    /// The keys of each record, by the key of the record.
+    of: BTreeMap<Key, Rc<Keys>>,
+}
+
+impl Entries {
+    fn insert(&mut self, primary: &Key, keys: Rc<Keys>) {
+        for k in &keys.list {
+            self.all.insert((k.clone(), primary.clone()));
+        }
+        self.of.insert(primary.clone(), keys);
+    }
+
+    fn remove(&mut self, primary: &Key) -> Option<Rc<Keys>> {
+        let keys = self.of.remove(primary)?;
+        for k in &keys.list {
+            self.all.remove(&(k.clone(), primary.clone()));
+        }
+        Some(keys)
+    }
+}
+
+/// A record that a change took away: its value, and its keys in each index that has some.
+#[derive(Clone)]
+pub(crate) struct Old {
+    data: Rc<Data>,
+    keys: Vec<(u64, Rc<Keys>)>,
 }
 
 #[derive(Clone)]
@@ -80,18 +146,15 @@ pub(crate) struct Index {
     pub(crate) path: KeyPath,
     pub(crate) unique: bool,
     pub(crate) multi: bool,
-    /// The key of the index and the key of the record.
-    pub(crate) entries: BTreeSet<(Key, Key)>,
+    pub(crate) entries: Entries,
     /// The part of the name and of the key path.
     pub(crate) _hold: Rc<Hold>,
-    /// The part of the entries of the records that were there before the index.
-    _entries: Option<Rc<Hold>>,
 }
 
 impl Index {
     /// The first entry with a key, and the other entries with this key.
     fn same(&self, key: &Key) -> impl Iterator<Item = &(Key, Key)> {
-        self.entries.range((key.clone(), Key::least())..=(key.clone(), Key::most()))
+        self.entries.all.range((key.clone(), Key::least())..=(key.clone(), Key::most()))
     }
 }
 
@@ -111,9 +174,9 @@ pub(crate) struct Store {
 #[derive(Clone)]
 pub(crate) enum Undo {
     /// `hold` is the part of the key of a new record.
-    Record { store: u64, key: Key, old: Option<Rc<Data>>, _hold: Option<Rc<Hold>> },
+    Record { store: u64, key: Key, old: Option<Old>, _hold: Option<Rc<Hold>> },
     Generator { store: u64, old: u64 },
-    Cleared { store: u64, records: BTreeMap<Key, Rc<Data>>, entries: BTreeMap<u64, BTreeSet<(Key, Key)>> },
+    Cleared { store: u64, records: BTreeMap<Key, Rc<Data>>, entries: BTreeMap<u64, Entries> },
     StoreMade(u64),
     StoreGone(u64, Box<Store>),
     StoreName(u64, Name, Rc<Hold>),
@@ -159,6 +222,20 @@ pub(crate) enum Op {
     Cursor { at: Source, range: Range, direction: Direction, from: Position, count: usize, what: What },
     /// The request ends with this error: the budgets have no room for a value.
     Fail(Failure),
+}
+
+impl Op {
+    /// The bytes of the keys that the operation holds while it waits.
+    pub(crate) fn key_bytes(&self) -> usize {
+        let len = |k: &Option<Key>| k.as_ref().map_or(0, |k| k.bytes().len());
+        let of = |r: &Range| [&r.lower, &r.upper].into_iter().flatten().map(|(k, _)| k.bytes().len()).sum::<usize>();
+        match self {
+            Op::Put { key, .. } => len(key),
+            Op::Delete { range, .. } | Op::Get { range, .. } | Op::GetAll { range, .. } | Op::Count { range, .. } => of(range),
+            Op::Cursor { range, from, .. } => of(range) + len(&from.key) + len(&from.primary) + from.now.as_ref().map_or(0, |(a, b)| a.bytes().len() + b.bytes().len()),
+            Op::Clear { .. } | Op::Fail(_) => 0,
+        }
+    }
 }
 
 /// An object store, or an index of it (`index` is not 0).
@@ -259,15 +336,19 @@ impl Live {
         scope.iter().filter_map(|s| self.stores.get(s)).all(|[read, written]| !before(written) && !(write && before(read)))
     }
 
-    /// The transactions that can start after the end of a transaction with this scope.
-    pub(crate) fn next(&self, scope: &BTreeSet<u64>, write: bool) -> BTreeSet<u64> {
+    /// The transactions that can start after the end of the transaction `ended` with this scope. Only a transaction
+    /// after `ended` waited for it, and nothing after the next one that writes can start.
+    pub(crate) fn next(&self, ended: u64, scope: &BTreeSet<u64>, write: bool) -> BTreeSet<u64> {
         let mut out = BTreeSet::new();
         for [read, written] in scope.iter().filter_map(|s| self.stores.get(s)) {
             let writer = written.first().copied();
+            if writer.is_some_and(|w| w < ended) {
+                continue;
+            }
             out.extend(writer);
             // The end of a transaction that read changes nothing for the others that read.
             if write {
-                out.extend(read.range(..writer.unwrap_or(u64::MAX)));
+                out.extend(read.range(ended..writer.unwrap_or(u64::MAX)));
             }
         }
         out
@@ -357,57 +438,59 @@ impl Database {
     /// Makes an index and its entries for the records that exist. `ConstraintError`: two records have the same key
     /// in a unique index.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn make_index(&mut self, hold: Rc<Hold>, store: u64, id: u64, name: Name, path: KeyPath, unique: bool, multi: bool, foreign: bool) -> Result<(), Failure> {
+    pub(crate) fn make_index(&mut self, hold: Rc<Hold>, store: u64, id: u64, name: Name, path: KeyPath, unique: bool, multi: bool, foreign: bool, fuel: &Fuel) -> Result<(), Failure> {
         let memory = self.memory.clone();
         let s = self.store(store)?;
-        let mut index = Index { name, path, unique, multi, entries: BTreeSet::new(), _hold: hold, _entries: None };
-        let mut bytes = 0;
-        let mut twice = false;
+        let mut index = Index { name, path, unique, multi, entries: Entries::default(), _hold: hold };
+        let mut failure = None;
         for (primary, data) in &s.records {
-            for key in data.keys(&index.path, multi) {
-                twice |= unique && index.same(&key).next().is_some();
-                bytes += key.bytes().len() + primary.bytes().len() + ENTRY_BYTES;
-                index.entries.insert((key, primary.clone()));
+            let keys = data.read(fuel).and_then(|t| t.map_or(Ok(None), |t| Keys::of(&t, &index, primary, &memory, foreign)));
+            match keys {
+                Ok(None) => {}
+                Ok(Some(keys)) if unique && keys.list.iter().any(|k| index.same(k).next().is_some()) => failure = Some("ConstraintError"),
+                Ok(Some(keys)) => {
+                    failure = fuel.steps(keys.list.len() * CHANGE_STEPS).err();
+                    index.entries.insert(primary, keys);
+                }
+                Err(e) => failure = Some(e),
+            }
+            if failure.is_some() {
+                index.entries = Entries::default();
+                break;
             }
         }
-        let hold = memory.take(bytes, foreign);
-        let failure = if twice { Some("ConstraintError") } else if hold.is_none() { Some("QuotaExceededError") } else { None };
-        if failure.is_some() {
-            index.entries.clear();
-        }
-        index._entries = hold.map(Rc::new);
         s.indexes.insert(id, index);
         failure.map_or(Ok(()), Err)
     }
 
-    /// The steps of an operation (`Vm::tick`): the records that it can read, and the bytes of the value.
-    pub(crate) fn steps(&self, op: &Op) -> u64 {
-        let size = |store: &u64| self.stores.get(store).map_or(0, |s| s.records.len() as u64);
-        let part = |at: &Source, range: &Range| {
-            let s = self.stores.get(&at.store);
-            let all = if at.index == 0 { size(&at.store) } else { s.and_then(|s| s.indexes.get(&at.index)).map_or(0, |i| i.entries.len() as u64) };
-            if at.index == 0 && range.is_one() { 1 } else { all }
-        };
-        1 + match op {
-            Op::Put { store, data, .. } => data.steps() * (1 + self.stores.get(store).map_or(0, |s| s.indexes.len() as u64)),
-            Op::Delete { store, range } => part(&Source { store: *store, index: 0 }, range),
-            Op::Clear { .. } | Op::Get { .. } | Op::Fail(_) => 0,
-            Op::GetAll { at, range, count, .. } => part(at, range).min(*count as u64),
-            Op::Count { at, range } => part(at, range),
-            Op::Cursor { at, range, count, .. } => if *count > 1 { part(at, range).min(*count as u64) } else { 0 },
+    /// The largest number of records that an operation reads.
+    fn part(&self, at: &Source, range: &Range) -> usize {
+        let Some(s) = self.stores.get(&at.store) else { return 0 };
+        if at.index == 0 {
+            return if range.is_one() { 1 } else { s.records.len() };
         }
+        s.indexes.get(&at.index).map_or(0, |i| i.entries.all.len())
     }
 
-    /// Does an operation. An operation that fails changes nothing.
-    pub(crate) fn run(&mut self, op: Op, log: &mut Log, foreign: bool) -> Result<Answer, Failure> {
+    /// Does an operation. An operation that fails changes nothing. The work counts in `fuel` before it starts.
+    pub(crate) fn run(&mut self, op: Op, log: &mut Log, foreign: bool, fuel: &Fuel) -> Result<Answer, Failure> {
         let memory = self.memory.clone();
+        fuel.steps(match &op {
+            Op::GetAll { at, range, count, .. } | Op::Cursor { at, range, count, .. } if *count > 1 => 1 + self.part(at, range).min(*count),
+            Op::Count { at, range } => 1 + self.part(at, range),
+            _ => 1,
+        })?;
         match op {
             Op::Fail(name) => Err(name),
-            Op::Put { store, data, key, overwrite } => self.store(store)?.put(store, data, key, overwrite, log, &memory, foreign).map(Answer::Key),
+            Op::Put { store, data, key, overwrite } => self.store(store)?.put(store, data, key, overwrite, log, &memory, foreign, fuel).map(Answer::Key),
             Op::Delete { store, range } => {
                 let s = self.store(store)?;
                 let Some(bounds) = key_bounds(&range) else { return Ok(Answer::Nothing) };
-                let keys: Vec<Key> = s.records.range(bounds).map(|(k, _)| k.clone()).collect();
+                let mut keys = Vec::new();
+                for (key, _) in s.records.range(bounds) {
+                    fuel.steps(s.change_steps(key))?;
+                    keys.push(key.clone());
+                }
                 for key in keys {
                     let old = s.remove(&key);
                     log.push(Undo::Record { store, key, old, _hold: None });
@@ -442,7 +525,7 @@ impl Database {
                 let count = if at.index == 0 {
                     key_bounds(&range).map_or(0, |b| s.records.range(b).count())
                 } else {
-                    pair_bounds(&range).map_or(0, |b| s.index(at.index).map_or(0, |i| i.entries.range(b).count()))
+                    pair_bounds(&range).map_or(0, |b| s.index(at.index).map_or(0, |i| i.entries.all.range(b).count()))
                 };
                 Ok(Answer::Number(count as f64))
             }
@@ -467,6 +550,11 @@ impl Database {
 }
 
 impl Store {
+    /// Puts a record into an object store that has no index.
+    pub(crate) fn load(&mut self, key: Key, data: Data) {
+        self.records.insert(key, Rc::new(data));
+    }
+
     pub(crate) fn new(name: Name, path: Option<KeyPath>, auto: bool, hold: Rc<Hold>) -> Store {
         Store { name, path, auto, _hold: hold, next_key: 1, records: BTreeMap::new(), indexes: BTreeMap::new() }
     }
@@ -475,28 +563,29 @@ impl Store {
         self.indexes.get(&id).ok_or("InvalidStateError")
     }
 
-    fn remove(&mut self, key: &Key) -> Option<Rc<Data>> {
-        let old = self.records.remove(key)?;
-        for i in self.indexes.values_mut() {
-            for k in old.keys(&i.path, i.multi) {
-                i.entries.remove(&(k, key.clone()));
-            }
-        }
-        Some(old)
+    /// The steps of the end of a record: each index can have keys of it.
+    fn change_steps(&self, key: &Key) -> usize {
+        CHANGE_STEPS + self.indexes.values().map(|i| 1 + i.entries.of.get(key).map_or(0, |k| k.list.len() * CHANGE_STEPS)).sum::<usize>()
+    }
+
+    fn remove(&mut self, key: &Key) -> Option<Old> {
+        let data = self.records.remove(key)?;
+        let keys = self.indexes.iter_mut().filter_map(|(id, i)| Some((*id, i.entries.remove(key)?))).collect();
+        Some(Old { data, keys })
     }
 
     /// Puts a record whose keys in the indexes were checked already.
-    pub(crate) fn insert(&mut self, key: Key, data: Rc<Data>) {
-        for i in self.indexes.values_mut() {
-            for k in data.keys(&i.path, i.multi) {
-                i.entries.insert((k, key.clone()));
+    fn insert(&mut self, key: Key, record: Old) {
+        for (id, keys) in record.keys {
+            if let Some(i) = self.indexes.get_mut(&id) {
+                i.entries.insert(&key, keys);
             }
         }
-        self.records.insert(key, data);
+        self.records.insert(key, record.data);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn put(&mut self, id: u64, mut data: Data, key: Option<Key>, overwrite: bool, log: &mut Log, memory: &Memory, foreign: bool) -> Result<Key, Failure> {
+    fn put(&mut self, id: u64, mut data: Data, key: Option<Key>, overwrite: bool, log: &mut Log, memory: &Memory, foreign: bool, fuel: &Fuel) -> Result<Key, Failure> {
         let mut next_key = self.next_key;
         let key = match key {
             Some(key) => {
@@ -511,8 +600,9 @@ impl Store {
                     return Err("ConstraintError");
                 }
                 if let Some(KeyPath::One(path)) = &self.path {
-                    let text = Text::new(&data.text, &data.buffers).and_then(|t| t.with_key(path, next_key as f64)).ok_or("DataError")?;
-                    data.text = text;
+                    let text = Text::new(&data.text, &data.buffers, fuel).and_then(|t| t.with_key(path, next_key as f64)).ok_or(if fuel.is_empty() { OVER } else { "DataError" })?;
+                    // The text is longer than the text that the budgets count.
+                    data = Data::new(text, data.buffers, memory, foreign).ok_or("QuotaExceededError")?;
                 }
                 next_key += 1;
                 Key::number((next_key - 1) as f64)
@@ -521,17 +611,20 @@ impl Store {
         if !overwrite && self.records.contains_key(&key) {
             return Err("ConstraintError");
         }
-        // The keys for the indexes. The entries of the record that goes away do not count.
-        let mut bytes = key.bytes().len();
-        for i in self.indexes.values() {
-            for k in data.keys(&i.path, i.multi) {
-                if i.unique && i.same(&k).any(|(_, primary)| *primary != key) {
-                    return Err("ConstraintError");
-                }
-                bytes += k.bytes().len() + key.bytes().len() + ENTRY_BYTES;
+        // The keys for the indexes. The entries of the record that goes away are no conflict.
+        let mut lists = Vec::new();
+        let text = if self.indexes.is_empty() { None } else { data.read(fuel)? };
+        for (id, i) in &self.indexes {
+            let Some(text) = &text else { break };
+            let Some(keys) = Keys::of(text, i, &key, memory, foreign)? else { continue };
+            fuel.steps(keys.list.len() * CHANGE_STEPS)?;
+            if i.unique && keys.list.iter().any(|k| i.same(k).any(|(_, primary)| *primary != key)) {
+                return Err("ConstraintError");
             }
+            lists.push((*id, keys));
         }
-        data._entries = Some(memory.take(bytes, foreign).ok_or("QuotaExceededError")?);
+        fuel.steps(self.change_steps(&key))?;
+        data.hold_key(&key, memory, foreign).ok_or("QuotaExceededError")?;
         let hold = memory.take(key.bytes().len() + ENTRY_BYTES, foreign).ok_or("QuotaExceededError")?;
         if next_key != self.next_key {
             log.push(Undo::Generator { store: id, old: self.next_key });
@@ -539,7 +632,7 @@ impl Store {
         }
         let old = self.remove(&key);
         log.push(Undo::Record { store: id, key: key.clone(), old, _hold: Some(Rc::new(hold)) });
-        self.insert(key.clone(), Rc::new(data));
+        self.insert(key.clone(), Old { data: Rc::new(data), keys: lists });
         Ok(key)
     }
 
@@ -552,7 +645,7 @@ impl Store {
             let mut all = self.records.range(bounds).map(|(k, _)| k);
             return Ok(if first { all.next() } else { all.next_back() }.map(|k| (k.clone(), k.clone())));
         }
-        let mut all = self.index(index)?.entries.range((lower, upper));
+        let mut all = self.index(index)?.entries.all.range((lower, upper));
         Ok(if first { all.next() } else { all.next_back() }.cloned())
     }
 
@@ -610,7 +703,7 @@ impl Store {
                 out = part(self.records.range(bounds).map(|(k, _)| (k.clone(), k.clone())), forward, count);
             }
         } else if let Some(bounds) = pair_bounds(range) {
-            out = part(self.index(index)?.entries.range(bounds).cloned(), forward, count);
+            out = part(self.index(index)?.entries.all.range(bounds).cloned(), forward, count);
         }
         Ok(out)
     }

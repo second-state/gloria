@@ -780,7 +780,9 @@ impl Node {
             }
             Node::Product(items) => simplify_product(items),
             Node::Sum(items) => {
+                // One leaf for each unit, and the other parts. A search in the other parts makes the time quadratic.
                 let mut out: Vec<Node> = Vec::new();
+                let mut rest: Vec<Node> = Vec::new();
                 let mut add = |node: Node| match node {
                     Node::Leaf(v, unit) => match out.iter_mut().find_map(|n| match n {
                         Node::Leaf(w, u) if *u == unit => Some(w),
@@ -789,7 +791,7 @@ impl Node {
                         Some(w) => *w += v,
                         None => out.push(Node::Leaf(v, unit)),
                     },
-                    node => out.push(node),
+                    node => rest.push(node),
                 };
                 for i in items {
                     match i.simplify() {
@@ -797,6 +799,7 @@ impl Node {
                         node => add(node),
                     }
                 }
+                out.append(&mut rest);
                 if out.len() == 1 {
                     return out.remove(0);
                 }
@@ -926,7 +929,7 @@ fn finite(v: f64, most: f64) -> f32 {
 }
 
 /// The largest length of a math function, in pixels. Larger lengths make the sums of the layout infinite.
-const MAX_LENGTH: f64 = 33_554_432.0;
+pub(super) const MAX_LENGTH: f64 = 33_554_432.0;
 
 /// A calculation with a type.
 #[derive(Clone, Debug, PartialEq)]

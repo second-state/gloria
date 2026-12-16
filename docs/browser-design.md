@@ -485,7 +485,9 @@ There is no user style sheet.
 - **The scoping roots.** An element has a list of roots for each scope: itself and its ancestors that match the start,
   without the roots below which it or an ancestor of it is a limit. `cascade::ScopeRoots` makes the list of an
   element from the list of its parent, and it keeps the lists for the pass. Thus the work for an element is the
-  number of its roots, also for `@scope` rules in `@scope` rules. An element has at most 64 roots for one rule
+  number of its roots, also for `@scope` rules in `@scope` rules. An element shares the list of its parent, and a new
+  root is one item before it. `ScopeRoots` has a limit for its items. Above it, the pass makes the lists again, and the bytes of the
+  old lists stay in the meter of the pass. An element has at most 64 roots for one rule
   (`MAX_SCOPE_ROOTS`): the nearest ones. The cascade examines the roots only for a rule whose index key fits the
   element, so a page without `@scope` does nothing.
 - **The proximity.** The rule applies with the nearest root with which its selector matches. The number of steps to this
@@ -665,6 +667,9 @@ Each rule of a sheet has an object of the class of CSSOM, also the rules in the 
 - **`insertRule`** takes one valid rule for the place, or declarations in a style rule and in an `@scope` rule.
   `@import`, `@namespace`, and the rules that a style rule cannot have give a `HierarchyRequestError`.
   In a sheet the order is `@import`, `@namespace`, and the other rules.
+- **The steps.** Each native function that gives a text of a script to a parser of CSS counts one step for two bytes
+  (`js::count_css`): the rule objects, the style objects, `CSS.supports`, and the selectors of `matches` and
+  `querySelector`. The new text of a rule counts one step for 16 bytes.
 - **A removed rule** stays usable. Its `parentRule` and its `parentStyleSheet` are `null`, and it changes nothing.
 - **`CSSFontFaceRule.style`** has the descriptors, and the `style` of a keyframe has no `!important` and no property of an
   animation but `animation-timing-function` (`declarations::BlockKind`).
@@ -752,7 +757,9 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   percentage. Thus `calc(100vw / 1px)` is a number, and `calc(1px * 1px)` does not parse. Each property that takes a
   number, an integer, a length, a percentage, an angle, or a time takes a math function of that type.
 - **The range.** The result of a function goes into the range of the property: `width: calc(-5px)` is 0px, and
-  `z-index: calc(1.5)` is 2. NaN is zero. An infinite length is 33554432px, as in Chrome.
+  `z-index: calc(1.5)` is 2. NaN is zero. An infinite length is 33554432px, as in Chrome. This is the limit of
+  each length, also without a math function, of a percentage with its base, of the height of a line, and of a font size with
+  `font-size-adjust` (`values::limit_px`): the layout can add such lengths, and no sum is infinite or not a number.
 - **Percentages.** The layout knows the base of a percentage, so the computed value must be a function of the base.
   `LP` holds `px + percent * base` with one lower and one upper limit (`min()`, `max()`, `clamp()` of one percentage and
   lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). A function that `LP` cannot
@@ -1082,7 +1089,7 @@ are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
 - **The computed value.** `ComputedStyle::custom` keeps the computed value as text: a length is in pixels, a math function
   has its result, and a color has its serialization. `var()` puts this text into a declaration. A value that is not valid
   for the syntax is `unset`. A property with `inherits: false` has its initial value in each element without a
-  declaration (`Registry::reset_own`). A length in an initial value follows the size of the viewport.
+  declaration (`Registry::reset_own`). The registry keeps the last result: the children of one element get the same map. A length in an initial value follows the size of the viewport.
 - **The units of the font.** A value with `em` needs the font size of the element, and the font size can need a custom
   property. `Cx::font_units` first calculates the font size without the registered properties that have such a unit, then
   the line height, and then these properties. If the font size reads one of them, the two are in a cycle: the
@@ -5697,8 +5704,8 @@ site): a frame of the origin A in a frame of the origin B shares the channels of
 IndexedDB (Indexed Database API 3.0) is done for documents and for dedicated workers. The databases are in Rust:
 `crates/gloria/src/idb/` (`mod.rs`: connections, transactions, and events; `store.rs`: object stores, indexes, and
 the undo list; `key.rs`: keys; `record.rs`: key paths; `snapshot.rs`: the bytes for a host). The native functions are
-in `js/idb.rs`, and the interfaces are in `js/indexeddb.js`. The tests are `tests/indexed_db.rs` and
-`tests/indexed_db_security.rs`. `tests/idb/cases.js` has cases for the order of the events, the exceptions, and the
+in `js/idb.rs`, and the interfaces are in `js/indexeddb.js`. The tests are `tests/indexed_db.rs`,
+`tests/indexed_db_security.rs`, and `tests/indexed_db_review.rs` (the attack tests of an independent review). `tests/idb/cases.js` has cases for the order of the events, the exceptions, and the
 results. `tests/idb/chrome.py` runs the same cases in headless Chrome and writes `tests/idb/cases.txt`: Gloria must
 give the same lines, in a document and in a worker.
 
@@ -5725,10 +5732,25 @@ value is made when the event of its request comes.
 **Transactions.** A transaction starts when no earlier transaction with a common object store writes, or when both
 only read (`store::Live`). Each request has one event in the queue of the page. `Page::run_databases` (a stage of
 `pump`) runs one task for each event: the task does the operation, makes the result, and dispatches the event. Thus
-only one result is in memory, and the work counts as steps of the task. An upgrade transaction does its operations in the call
+only one result is in memory. An upgrade transaction does its operations in the call
 of the script, because `createIndex` and `deleteObjectStore` come after the operations before them; the lists of its
-results that wait have a limit of 64 MiB. A transaction changes the records at once and keeps an undo list
+results that wait share the limit of 64 MiB with the keys of the requests that wait. A transaction changes the records at once and keeps an undo list
 (`store::Log`); an abort reads the list backwards.
+
+A transaction without a request ends at once when it can start, and then the next one can start. `State::start_free` does this
+in a loop: a script selects the length of such a chain, so a recursion could fill the stack.
+
+**The work.** The work of an operation counts as steps of its task. An operation runs in `State`, which has no VM, so the
+bindings give it the steps that the task has left (`fuel::Fuel`, `with_fuel` in `js/idb.rs`). Each read of the text of a
+value counts its bytes. The length of the text is no limit for the work: a key path with many names can read one object
+again and again, and the values of a `multiEntry` array can share one large array. Each change of a record or of an entry of an
+index counts 16 steps, and an operation counts its work before it changes something. An operation that has too few steps
+ends the task, and the transaction aborts. A new loop over records, entries, or text must count in the `Fuel`. `load` has a
+limit for its work too, in proportion to the number of its bytes (`LoadError::TooLarge`).
+
+**The entries of an index.** An index keeps the keys of each record (`store::Entries`). The end of a record and an abort
+read this list and not the value. The bytes of the list belong to the record in that index, so they leave the quota
+with it.
 
 **The end of a transaction.** A new transaction is active until the microtasks of the task are complete
 (`js::run_jobs` calls `idb::checkpoint`). A transaction without a request commits by itself. An event goes to the request, the transaction, and the connection
@@ -5745,9 +5767,11 @@ connection: only `close` and the end of the document or of the worker do it.
 | The bytes of all databases. The documents that are foreign in their page write at most one half | 256 MiB (`Databases::set_limit`) | The same |
 | The databases of an origin, the object stores of a database, and the indexes of an object store | 256, 1024, 256 | `open` fails, or the method throws `QuotaExceededError` |
 | The connections of a page, with the requests for a connection | 1024; the foreign documents get 512 | `open` throws `QuotaExceededError` |
-| The transactions and the requests of a page that are not at their end | 65536 and 1048576; the foreign documents get one half | The method throws `QuotaExceededError` |
+| The transactions and the requests of a page that are not at their end. A transaction counts one more for each 16 object stores of its scope | 65536 and 1048576; the foreign documents get one half | The method throws `QuotaExceededError` |
+| The bytes of the keys of the requests that wait, and of the results that wait, for one `Databases` handle | 64 MiB; the foreign documents get one half | The method throws `QuotaExceededError` |
+| The keys of one value in one index | The room in the quota | The request fails with `QuotaExceededError` |
 | The length of a name | 4096 code units | The method throws `QuotaExceededError` |
-| The tasks of databases in one `pump` | 1024 | The other events wait for the next `pump` |
+| The tasks of databases in one `pump` | 1024, and no new task after 20 million steps | The other events wait for the next `pump` |
 
 A worker in a task that runs in slices gets its events after the task.
 
@@ -5784,11 +5808,13 @@ request.
 - The locks and the requests of a global scope end with it. A worker with a lock or a request stays alive.
 - The number of a request that a script could give to Rust is not a fact: `lockRelease` ends only a request of the
   global scope of the caller. The `clientId` is 16 random bytes for each global scope.
+- A name is a list of code units, so two names with different surrogates are two names. The requests of one name share
+  one key, and a comparison of two names is a comparison of two pointers.
 - The locks belong to one page. Two pages of one host do not see the locks of each other, also when they share a
   `Databases` handle.
 - The limit is 8192 locks, requests, and answers for a page. The foreign documents and their workers get one half. Above the limit a
   request gets a `QuotaExceededError`. The names count in the budget of the messages. Each call counts the list of
-  the requests as steps.
+  the requests and the bytes of the name as steps. `query` counts the names that it copies, and it asks the heap for their room.
 
 **`navigator.storage`** is there in a secure context. `estimate` gives the bytes of the IndexedDB databases of the origin
 and their quota. It does not count `localStorage`, as Chrome does not count it. `persist` (documents only) and `persisted` give
@@ -5805,7 +5831,7 @@ as the standard says for a permission that the browser does not support. The ans
 | `clipboard-write` | `granted` in such a document: a write needs an action of the user, and no question. `denied` in each other global scope |
 | `persistent-storage` | `denied` |
 
-The tests are `crates/gloria/tests/platform.rs`.
+The tests are `crates/gloria/tests/platform.rs` and `tests/platform_review.rs` (the attack tests of an independent review).
 
 ### The scheduler and the navigation entry
 
@@ -5817,6 +5843,7 @@ the order among the tasks of the scheduler only; they do not move a task before 
 `yield` takes the priority and the signal of the task of the scheduler that runs, also after an `await` in the same
 task of the page (`$.taskNumber`). After an `await` that ends in a later task, `yield` has the priority `user-visible`:
 the engine does not carry the scheduling state through a promise.
+A change of a priority goes through the dependent signals with a list, not with calls: a chain of signals has no limit.
 
 **`PerformanceNavigationTiming`**: `performance.getEntriesByType('navigation')` of a document has one entry. The
 type and the status come from `Core::navigation`, which `Page::commit` writes. The times of the events of the document are the times that

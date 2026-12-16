@@ -262,7 +262,7 @@ fn a_change_of_the_rule_needs_no_layout() {
     eval(&mut h, "document.getElementById('m').style.columnRule = '6px dashed #0f0'");
     h.settle();
     assert_eq!(color(&h), Some((gloria::geom::Color::rgb(0, 255, 0), 6.0)));
-    h.page.check_incremental();
+    h.page.check_incremental().unwrap();
 }
 
 #[test]
@@ -421,7 +421,7 @@ fn a_change_of_the_count_lays_out_again() {
     eval(&mut h, "document.getElementById('m').style.columnCount = '3'");
     h.settle();
     assert_eq!(h.rect("c").x, 800.0 / 3.0);
-    h.page.check_incremental();
+    h.page.check_incremental().unwrap();
     eval(&mut h, "document.getElementById('m').style.columnCount = 'auto'");
     h.settle();
     assert_eq!(h.rect("c"), r(0.0, 80.0, 400.0, 40.0));

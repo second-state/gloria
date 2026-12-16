@@ -4,6 +4,7 @@
 //! starts with its length. The entries of the indexes are not in the bytes: `load` makes them from the values.
 //! The bytes come from the host, so `load` checks each one, and it changes nothing before all checks pass.
 
+use super::fuel::{Fuel, OVER};
 use super::key::Key;
 use super::record::{Clone as Text, KeyPath};
 use super::store::{Data, Database, Live, Memory, Name, Store};
@@ -17,6 +18,10 @@ const MARK: &[u8] = b"GLORIADB";
 const FORMAT: u32 = 1;
 /// The largest version of a database, and the largest number of a key generator.
 const MAX_NUMBER: u64 = 1 << 53;
+/// The steps of one `load`. Small bytes can ask for much work: the values of an array can share one large array, and
+/// a key path can read one object again and again.
+const MIN_LOAD_STEPS: u64 = 1 << 24;
+const LOAD_STEPS_PER_BYTE: u64 = 64;
 
 /// The reason for which `Databases::load` did not take the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +230,7 @@ pub(super) fn load(s: &mut State, origin: &str, bytes: &[u8]) -> Result<(), Load
     if s.openings.iter().any(|o| &*o.origin == origin) || s.dbs.values().any(|d| &*d.origin == origin && used(d)) {
         return Err(LoadError::InUse);
     }
+    let fuel = Fuel::new(MIN_LOAD_STEPS + bytes.len() as u64 * LOAD_STEPS_PER_BYTE);
     let key: Rc<str> = Rc::from(origin);
     let held = Rc::new(Budget::new(s.quota, usize::MAX));
     let memory = Memory { origin: held.clone(), all: s.held.clone() };
@@ -257,11 +263,12 @@ pub(super) fn load(s: &mut State, origin: &str, bytes: &[u8]) -> Result<(), Load
                 for _ in 0..data.u32()? {
                     buffers.push(Rc::from(data.bytes()?));
                 }
-                if store.records.contains_key(&key) || Text::new(&text, &buffers).is_none() {
+                if store.records.contains_key(&key) || Text::new(&text, &buffers, &fuel).is_none() {
                     return Err(LoadError::Damaged);
                 }
-                let value = Data::new(text, buffers, &memory, false).ok_or(LoadError::TooLarge)?;
-                store.insert(key, Rc::new(value));
+                let mut value = Data::new(text, buffers, &memory, false).ok_or(LoadError::TooLarge)?;
+                value.hold_key(&key, &memory, false).ok_or(LoadError::TooLarge)?;
+                store.load(key, value);
             }
             let store_id = id();
             db.stores.insert(store_id, store);
@@ -273,8 +280,10 @@ pub(super) fn load(s: &mut State, origin: &str, bytes: &[u8]) -> Result<(), Load
                     return Err(LoadError::Damaged);
                 }
                 let hold = memory.thing(&name, Some(&path), false).ok_or(LoadError::TooLarge)?;
-                db.make_index(hold, store_id, id(), name, path, unique, multi, false)
-                    .map_err(|e| if e == "QuotaExceededError" { LoadError::TooLarge } else { LoadError::Damaged })?;
+                db.make_index(hold, store_id, id(), name, path, unique, multi, false, &fuel).map_err(|e| match e {
+                    "QuotaExceededError" | OVER => LoadError::TooLarge,
+                    _ => LoadError::Damaged,
+                })?;
             }
         }
         let db_id = id();

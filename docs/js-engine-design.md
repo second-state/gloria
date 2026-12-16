@@ -250,6 +250,13 @@ items of the guest account, and the count of the guest account becomes smaller b
 the count of the guest account stays until the next full collection. Thus the count is never less than the
 truth, and it can be more than the truth between two full collections.
 
+A host that calls the engine through a native function (a page does this for each task) gets only collections of
+the young items in its calls. They free the garbage of a guest, but the count can keep the bytes: without more, a
+guest with few live values comes to its limit. Thus `Vm::host_safepoint`, at the start of each call of the host,
+does a full collection when the count of the guest account grew by one half of the part that was free after the
+last full collection (`Heap::guest_stale`). It also does one before each of the two calls after an `OutOfMemory`:
+the first call can drop the memory, and the second one must not end because of memory that has no owner.
+
 The mark phase does not count four kinds of bytes: the shapes, the names of scripts, the interned property names
 with their strings, and the registered symbols. They count for the account that was current when they were made
 (`Guest::fixed`). A full collection that frees a shape or the name of a script takes its bytes from that account

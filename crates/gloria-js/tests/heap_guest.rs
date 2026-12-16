@@ -1,7 +1,8 @@
 //! The guest part of the heap (docs/js-engine-design.md, section 2b, "The guest part"): the guest realms of
 //! an engine hold at most a part of the heap limit together, so the other realms keep the rest.
 
-use gloria_js::{Engine, EngineError, Value};
+use gloria_js::interp::JsResult;
+use gloria_js::{Engine, EngineError, Value, Vm};
 
 const MIB: usize = 1 << 20;
 const LIMIT: usize = 32 * MIB;
@@ -216,4 +217,78 @@ fn without_a_guest_part_a_guest_realm_has_the_heap_limit() {
     let r = run_in(&mut e, guest, "var keep = []; for (;;) keep.push([1, 2, 3]);");
     assert!(matches!(r, Err(EngineError::OutOfMemory)), "{r:?}");
     assert!(e.heap_bytes_peak() <= LIMIT + SLACK, "{}", e.heap_bytes_peak());
+}
+
+/// A native function that calls the function `args[0]` in the realm `args[1]`, as the tasks of a page do. A native
+/// function is active for the full time of the call, so each collection in it frees only the young items.
+fn in_realm(vm: &mut Vm, _: Value, args: &[Value]) -> JsResult<Value> {
+    let from = vm.enter_realm(args[1].as_int().expect("a realm") as u16);
+    let r = vm.call(args[0], Value::UNDEFINED, &[]);
+    vm.leave_realm(from);
+    r
+}
+
+/// Calls the function `name` of the realm `realm` as a task.
+fn task(e: &mut Engine, realm: u16, name: &str) -> Result<Value, EngineError> {
+    let native = e.vm().make_native("inRealm", 0, in_realm, false);
+    let global = e.vm().realm_global(realm).unwrap();
+    let key = e.vm().key(name);
+    let f = e.vm().get(global, key, Value::obj(global)).ok().expect("the function");
+    e.call(Value::obj(native), Value::UNDEFINED, &[f, Value::int(i32::from(realm))])
+}
+
+/// A task of the host realm calls a guest function, and then the code of the host realm makes a collection due. That
+/// collection frees the garbage of the guest, but it cannot take the bytes from the count of the guest account. The
+/// count grew with the tasks, until a task of the guest ended at the limit with almost no live value. Thus the next task
+/// starts with a full collection.
+#[test]
+fn the_count_is_exact_again_before_garbage_fills_the_part() {
+    let (mut e, guest) = engine(LIMIT, PART);
+    run_in(&mut e, guest, "var n = 0; function one() { n++; } function work() { for (let i = 0; i < 22; i++) n += 'x'.repeat(100000 + i).length; }").unwrap();
+    let native = e.vm().make_native("inRealm", 2, in_realm, false);
+    let (global, key) = (e.vm().realm_global(guest).unwrap(), e.vm().key("work"));
+    let work = e.vm().get(global, key, Value::obj(global)).ok().expect("the function");
+    let host = e.vm().realm_global(0).unwrap();
+    for (name, v) in [("inRealm", Value::obj(native)), ("work", work), ("guest", Value::int(i32::from(guest)))] {
+        let key = e.vm().key(name);
+        assert!(e.vm().set(host, key, v, Value::obj(host)).is_ok());
+    }
+    e.eval_script("var m = 0; function both() { inRealm(work, guest); for (let i = 0; i < 70; i++) m += 'y'.repeat(100000 + i).length; }").unwrap();
+    for _ in 0..2 {
+        for _ in 0..2 {
+            task(&mut e, 0, "both").unwrap();
+        }
+        let count = e.vm().guest_heap_bytes();
+        assert!(stress() || count > 8 * MIB, "{count}");
+        task(&mut e, guest, "one").unwrap();
+        let count = e.vm().guest_heap_bytes();
+        assert!(count < MIB, "{count}");
+    }
+    // Tasks that make almost no garbage need no full collection.
+    e.vm().gc();
+    let before = e.vm().heap.gc_count;
+    for _ in 0..1000 {
+        task(&mut e, guest, "one").unwrap();
+    }
+    if !stress() {
+        assert_eq!(e.vm().heap.gc_count, before);
+    }
+}
+
+/// A task that drops the memory follows the task that ended at the limit. The task after it has the full part.
+#[test]
+fn the_tasks_work_again_when_the_memory_is_dropped() {
+    if stress() {
+        return;
+    }
+    let (mut e, guest) = engine(LIMIT, PART);
+    for realm in [0, guest] {
+        run_in(&mut e, realm, "var keep = []; function fill() { for (;;) keep.push(new Array(4096).fill(1.5)); } function drop() { keep = []; } function some() { for (let i = 0; i < 100; i++) keep.push(new Array(4096).fill(1.5)); }").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(task(&mut e, realm, "fill"), Err(EngineError::OutOfMemory)));
+            assert!(task(&mut e, realm, "drop").is_ok());
+            assert!(task(&mut e, realm, "some").is_ok());
+            assert!(task(&mut e, realm, "drop").is_ok());
+        }
+    }
 }

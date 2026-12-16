@@ -1,6 +1,6 @@
 //! The native functions of `platform.js`: `navigator.storage`, `navigator.locks`, and `navigator.permissions`.
 
-use super::{arg, core, dom_err, string, R};
+use super::{arg, core, dom_err, R};
 use crate::locks::Ask;
 use crate::worker::Home;
 use gloria_js::{JsResult, ObjId, Value, Vm};
@@ -34,9 +34,10 @@ fn here(vm: &mut Vm) -> JsResult<(Home, bool, String)> {
 /// `$.lockRequest(name, exclusive, ifAvailable, steal)`: the number of a new request.
 fn lock_request(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let (home, foreign, origin) = here(vm)?;
-    let name = string(vm, arg(args, 0))?;
+    let name = vm.to_str(arg(args, 0))?.as_str().map(|s| vm.heap.str_data(s).clone()).unwrap_or_default();
     let [exclusive, if_available, steal] = [1, 2, 3].map(|i| vm.to_boolean(arg(args, i)));
-    let steps = core(vm).map_or(0, |c| c.locks.steps());
+    // The request reads the list of the requests and its own name.
+    let steps = core(vm).map_or(0, |c| c.locks.steps()) + name.len() as u64 / super::BYTES_PER_STEP;
     vm.tick(steps)?;
     let id = core(vm).and_then(|c| {
         let mut bytes = [0; 16];
@@ -66,14 +67,16 @@ fn lock_release(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// show them, and two arrays of `[name, exclusive, client]`.
 fn lock_query(vm: &mut Vm, _: Value, _: &[Value]) -> R {
     let (home, _, origin) = here(vm)?;
-    let steps = core(vm).map_or(0, |c| c.locks.steps());
-    vm.tick(steps)?;
+    // The script gets a copy of each name.
+    let (steps, units) = core(vm).map_or((0, 0), |c| (c.locks.steps(), c.locks.name_units(&origin)));
+    vm.tick(steps + units as u64 / super::BYTES_PER_STEP)?;
+    vm.heap_room(2 * units, "The names of the locks are too large for the memory of the page")?;
     let Some((id, lists)) = core(vm).and_then(|c| c.locks.query(home, &origin)) else { return dom_err(vm, "QuotaExceededError", TOO_MANY) };
     let [held, pending] = lists.map(|list| {
         let list = list
             .into_iter()
             .map(|i| {
-                let item = vec![vm.str(&i.name), Value::bool(i.exclusive), vm.str(&i.client)];
+                let item = vec![vm.heap.str_from_u16(&i.name), Value::bool(i.exclusive), vm.str(&i.client)];
                 Value::obj(vm.new_array(item))
             })
             .collect();

@@ -2811,7 +2811,7 @@ impl ComputedStyle {
     pub fn line_height_px(&self, normal: f32) -> f32 {
         match self.line_height {
             LineHeight::Normal => normal,
-            LineHeight::Number(n) => n * self.font_size,
+            LineHeight::Number(n) => crate::css::values::limit_px(n * self.font_size),
             LineHeight::Px(px) => px,
         }
     }

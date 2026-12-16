@@ -11,7 +11,7 @@ use crate::js;
 use crate::page::Page;
 use crate::worker::{Home, Life};
 use gloria_js::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 /// The largest number of locks and of requests of a page. The foreign global scopes together get one half.
@@ -21,27 +21,27 @@ const MAX_TASKS: usize = 1024;
 /// The bytes that a request counts in the budget of the messages in addition to its name.
 const REQUEST_BYTES: usize = 256;
 
+/// A name of a lock: the text as the script gave it, also with a surrogate without its partner.
+pub(crate) type Name = Rc<[u16]>;
+
+/// The origin and the name of a lock. The requests of one name share one `Key`, so a comparison of two requests reads no
+/// text: a script selects the length of the names and the number of the requests.
+type Key = Rc<(String, Name)>;
+
 /// A request that waits, or a lock.
 struct Request {
     id: u64,
     home: Home,
     foreign: bool,
-    origin: String,
-    name: String,
+    key: Key,
     exclusive: bool,
     _charge: Charge,
-}
-
-impl Request {
-    fn same(&self, origin: &str, name: &str) -> bool {
-        self.origin == origin && self.name == name
-    }
 }
 
 /// What a script asks for.
 pub(crate) struct Ask {
     pub(crate) origin: String,
-    pub(crate) name: String,
+    pub(crate) name: Name,
     pub(crate) exclusive: bool,
     pub(crate) if_available: bool,
     pub(crate) steal: bool,
@@ -61,7 +61,7 @@ pub(crate) enum Answer {
 
 /// One entry of `navigator.locks.query()`: the name, the mode, and the client.
 pub(crate) struct Info {
-    pub(crate) name: String,
+    pub(crate) name: Name,
     pub(crate) exclusive: bool,
     pub(crate) client: String,
 }
@@ -69,6 +69,8 @@ pub(crate) struct Info {
 #[derive(Default)]
 pub(crate) struct Locks {
     last: u64,
+    /// The keys of the locks and of the requests.
+    keys: HashSet<Key>,
     held: Vec<Request>,
     /// The requests that wait, in the order in which they get their locks.
     queue: Vec<Request>,
@@ -84,34 +86,40 @@ impl Locks {
         if all().count() + self.answers.len() >= MAX_REQUESTS || (foreign && all().filter(|r| r.foreign).count() >= MAX_REQUESTS / 2) {
             return None;
         }
-        let charge = Charge::take(memory, REQUEST_BYTES + ask.name.len() + ask.origin.len(), foreign)?;
+        let charge = Charge::take(memory, REQUEST_BYTES + 2 * ask.name.len() + ask.origin.len(), foreign)?;
         self.clients.entry(home.doc).or_insert_with(client);
         self.last += 1;
         let Ask { origin, name, exclusive, if_available, steal } = ask;
-        let request = Request { id: self.last, home, foreign, origin, name, exclusive, _charge: charge };
+        let key = Rc::new((origin, name));
+        let key = self.keys.get(&key).cloned().unwrap_or_else(|| {
+            self.keys.insert(key.clone());
+            key
+        });
+        let request = Request { id: self.last, home, foreign, key: key.clone(), exclusive, _charge: charge };
         if steal {
             let (held, answers) = (&mut self.held, &mut self.answers);
             held.retain(|r| {
-                let stays = !r.same(&request.origin, &request.name);
+                let stays = !Rc::ptr_eq(&r.key, &key);
                 if !stays {
                     answers.push_back((r.home, r.id, Answer::Stolen));
                 }
                 stays
             });
             self.grant(request);
-        } else if if_available && (self.queue.iter().any(|r| r.same(&request.origin, &request.name)) || !self.is_free(&request)) {
+        } else if if_available && (self.queue.iter().any(|r| Rc::ptr_eq(&r.key, &key)) || !self.is_free(&request)) {
             self.answers.push_back((home, request.id, Answer::Busy));
         } else {
-            let (origin, name) = (request.origin.clone(), request.name.clone());
             self.queue.push(request);
-            self.advance(&origin, &name);
+            self.advance(&key);
         }
+        drop(key);
+        self.drop_keys();
         Some(self.last)
     }
 
     /// True if no lock stands against the request.
     fn is_free(&self, request: &Request) -> bool {
-        !self.held.iter().any(|r| (request.exclusive || r.exclusive) && r.same(&request.origin, &request.name))
+        !self.held.iter().any(|r| (request.exclusive || r.exclusive) && Rc::ptr_eq(&r.key, &request.key))
     }
 
     fn grant(&mut self, request: Request) {
@@ -120,14 +128,19 @@ impl Locks {
     }
 
     /// Gives the lock of a name to the first requests that can have it.
-    fn advance(&mut self, origin: &str, name: &str) {
-        while let Some(at) = self.queue.iter().position(|r| r.same(origin, name)) {
+    fn advance(&mut self, key: &Key) {
+        while let Some(at) = self.queue.iter().position(|r| Rc::ptr_eq(&r.key, key)) {
             if !self.is_free(&self.queue[at]) {
                 return;
             }
             let request = self.queue.remove(at);
             self.grant(request);
         }
+    }
+
+    /// Drops the keys that no request has.
+    fn drop_keys(&mut self) {
+        self.keys.retain(|key| Rc::strong_count(key) > 1);
     }
 
     /// The lock `id` of the global scope `doc` ends, or its request ends.
@@ -138,12 +151,19 @@ impl Locks {
             (None, Some(at)) => self.queue.remove(at),
             (None, None) => return,
         };
-        self.advance(&ended.origin, &ended.name);
+        self.advance(&ended.key);
+        drop(ended);
+        self.drop_keys();
     }
 
     /// The steps of one call (`Vm::tick`).
     pub(crate) fn steps(&self) -> u64 {
         (self.held.len() + self.queue.len()) as u64 + 1
+    }
+
+    /// The code units of the names that `query` gives.
+    pub(crate) fn name_units(&self, origin: &str) -> usize {
+        self.held.iter().chain(&self.queue).filter(|r| r.key.0 == origin).map(|r| r.key.1.len()).sum()
     }
 
     /// The locks and the requests of an origin now, and the number of the answer that permits to show them.
@@ -155,8 +175,8 @@ impl Locks {
         self.last += 1;
         self.answers.push_back((home, self.last, Answer::Listed));
         let lists = [&self.held, &self.queue].map(|list| {
-            let of = |r: &Request| Info { name: r.name.clone(), exclusive: r.exclusive, client: self.clients.get(&r.home.doc).cloned().unwrap_or_default() };
-            list.iter().filter(|r| r.origin == origin).map(of).collect()
+            let of = |r: &Request| Info { name: r.key.1.clone(), exclusive: r.exclusive, client: self.clients.get(&r.home.doc).cloned().unwrap_or_default() };
+            list.iter().filter(|r| r.key.0 == origin).map(of).collect()
         });
         Some((self.last, lists))
     }
@@ -171,11 +191,12 @@ impl Locks {
         while let Some(at) = self.held.iter().position(|r| r.home.doc == doc) {
             self.held.remove(at);
         }
-        let mut names: Vec<(String, String)> = self.queue.iter().map(|r| (r.origin.clone(), r.name.clone())).collect();
-        names.sort();
-        names.dedup();
-        for (origin, name) in names {
-            self.advance(&origin, &name);
+        self.drop_keys();
+        let mut keys: Vec<Key> = self.queue.iter().map(|r| r.key.clone()).collect();
+        keys.sort_by_key(Rc::as_ptr);
+        keys.dedup_by(|a, b| Rc::ptr_eq(a, b));
+        for key in keys {
+            self.advance(&key);
         }
     }
 

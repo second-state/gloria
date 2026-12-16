@@ -6,9 +6,11 @@
 //!
 //! The text can come from a host (`Databases::load`). Each function reads it with checks, and none is recursive.
 
+use super::fuel::{Fuel, OVER};
 use super::key::{Key, KeyBuilder, MAX_KEY_DEPTH};
+use super::store::Failure;
 use gloria_js::unicode;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 /// A key path: a string, or a list of strings.
@@ -41,6 +43,9 @@ impl KeyPath {
 pub(crate) struct Clone<'a> {
     text: &'a [u8],
     buffers: &'a [Rc<[u8]>],
+    /// Each read of the text counts its bytes here. A key path can read one record again and again (an object that
+    /// has itself as a property), so the length of the text is no limit for the work.
+    fuel: &'a Fuel,
     records: Vec<usize>,
     /// The position of the `]` after the last record.
     end: usize,
@@ -62,11 +67,14 @@ struct Object {
     at: usize,
 }
 
+/// The bytes that one value of a key counts in addition to its text.
+const VALUE_BYTES: usize = 32;
+
 const KINDS: &[&str] = &["Object", "Array", "Date", "ArrayBuffer", "View", "Blob", "File", "Boxed"];
 
 impl<'a> Clone<'a> {
-    pub(crate) fn new(text: &'a str, buffers: &'a [Rc<[u8]>]) -> Option<Clone<'a>> {
-        let mut out = Clone { text: text.as_bytes(), buffers, records: Vec::new(), end: 0 };
+    pub(crate) fn new(text: &'a str, buffers: &'a [Rc<[u8]>], fuel: &'a Fuel) -> Option<Clone<'a>> {
+        let mut out = Clone { text: text.as_bytes(), buffers, fuel, records: Vec::new(), end: 0 };
         let after = out.skip(out.eat(0, b'[')?)?;
         let mut at = out.eat(out.eat(after, b',')?, b'[')?;
         while out.text.get(at) != Some(&b']') {
@@ -87,9 +95,13 @@ impl<'a> Clone<'a> {
     /// The position after the string at `at`.
     fn skip_string(&self, mut at: usize) -> Option<usize> {
         at = self.eat(at, b'"')?;
+        let start = at;
         loop {
             match *self.text.get(at)? {
-                b'"' => return Some(at + 1),
+                b'"' => {
+                    self.fuel.bytes(at - start + 1).ok()?;
+                    return Some(at + 1);
+                }
                 b'\\' => at += 2,
                 _ => at += 1,
             }
@@ -98,6 +110,7 @@ impl<'a> Clone<'a> {
 
     /// The position after the value of JSON at `at`.
     fn skip(&self, mut at: usize) -> Option<usize> {
+        let start = at;
         let mut depth = 0usize;
         loop {
             match *self.text.get(at)? {
@@ -113,11 +126,13 @@ impl<'a> Clone<'a> {
                 _ if depth == 0 => {
                     let part = &self.text[at..];
                     let len = part.iter().position(|b| matches!(b, b',' | b']' | b'}')).unwrap_or(part.len());
+                    self.fuel.bytes(len).ok()?;
                     return (len > 0).then_some(at + len);
                 }
                 _ => at += 1,
             }
             if depth == 0 {
+                self.fuel.bytes(at - start).ok()?;
                 return Some(at);
             }
         }
@@ -301,6 +316,7 @@ impl<'a> Clone<'a> {
         let mut next = Some(start);
         loop {
             if let Some(at) = next.take() {
+                self.fuel.bytes(VALUE_BYTES).ok()?;
                 match *self.text.get(at)? {
                     b'"' => {
                         let (s, _) = self.string(at)?;
@@ -381,35 +397,48 @@ impl<'a> Clone<'a> {
         }
     }
 
-    /// The keys of the value for an index. `multi`: each value of an array is a key of its own, and a value that is
-    /// not a valid key gives no key.
-    pub(crate) fn index_keys(&self, path: &KeyPath, multi: bool) -> Vec<Key> {
+    /// The keys of the value for an index, in their order. `multi`: each value of an array is a key of its own, and
+    /// a value that is not a valid key gives no key. The keys have at most `room` bytes: the values of an array can
+    /// share one large array, so a small text can give many large keys.
+    pub(crate) fn index_keys(&self, path: &KeyPath, multi: bool, room: usize) -> Result<Vec<Key>, Failure> {
+        let out = self.keys_in(path, multi, room);
+        if self.fuel.is_empty() { Err(OVER) } else { out }
+    }
+
+    fn keys_in(&self, path: &KeyPath, multi: bool, room: usize) -> Result<Vec<Key>, Failure> {
         if let (true, KeyPath::One(text)) = (multi, path) {
             if let Some(Found::At(at)) = self.find(text) {
                 if let Some(o) = self.object(at).filter(|o| o.kind == "Array") {
-                    let mut out = Vec::new();
-                    self.each_element(&o, |found| {
+                    let mut out = BTreeSet::new();
+                    let mut bytes = 0;
+                    // The records that gave their key already.
+                    let mut seen = HashSet::new();
+                    self.each_element(&o, |at| {
+                        if bytes > room || self.record(at).is_some_and(|r| !seen.insert(r)) {
+                            return;
+                        }
                         let mut key = KeyBuilder::default();
-                        out.extend(self.add_key(found, &mut key).and_then(|()| key.finish()));
+                        if let Some(key) = self.add_key(Found::At(at), &mut key).and_then(|()| key.finish()) {
+                            let size = key.bytes().len();
+                            bytes += if out.insert(key) { size } else { 0 };
+                        }
                     });
-                    out.sort();
-                    out.dedup();
-                    return out;
+                    return if bytes > room { Err("QuotaExceededError") } else { Ok(out.into_iter().collect()) };
                 }
             }
         }
-        self.key(path).flatten().into_iter().collect()
+        Ok(self.key(path).flatten().into_iter().collect())
     }
 
-    /// Calls `f` for each value of an array that has an index as its name.
-    fn each_element(&self, o: &Object, mut f: impl FnMut(Found)) -> Option<()> {
+    /// Calls `f` with the position of each value of an array that has an index as its name.
+    fn each_element(&self, o: &Object, mut f: impl FnMut(usize)) -> Option<()> {
         let mut at = self.eat(self.entries(o)?, b'[')?;
         loop {
             let key = self.eat(at, b'[')?;
             let after = self.skip_string(key)?;
             let value = self.eat(after, b',')?;
             if self.text.get(key + 1..after - 1)?.iter().all(u8::is_ascii_digit) {
-                f(Found::At(value));
+                f(value);
             }
             at = self.eat(self.eat(self.skip(value)?, b']')?, b',')?;
         }
@@ -472,9 +501,10 @@ mod tests {
 
     #[test]
     fn a_key_path_reads_the_text_of_a_clone() {
+        let fuel = Fuel::new(u64::MAX);
         // { a: { b: [1, 'x'] }, 'é"': 2, u: undefined, when: Date(5), s: 'four' }
         let text = r#"[[0],[["Object",[["a",[1]],["é\"",2],["u",{"t":"u"}],["when",[3]],["s","four"],["inf",{"t":"n","v":"-Infinity"}]]],["Object",[["b",[2]]]],["Array",2,[["0",1],["1","x"]]],["Date",5]],[]]"#;
-        let c = Clone::new(text, &[]).expect("a text");
+        let c = Clone::new(text, &[], &fuel).expect("a text");
         let mut b = KeyBuilder::default();
         b.open();
         b.number(1.0);
@@ -488,18 +518,19 @@ mod tests {
         assert_eq!(c.key(&one("none")), None);
         assert_eq!(c.key(&one("a")), Some(None));
         assert_eq!(c.key(&KeyPath::Many(vec!["s.length".into(), "none".into()])), None);
-        assert_eq!(c.index_keys(&one("a.b"), true).len(), 2);
+        assert_eq!(c.index_keys(&one("a.b"), true, 1000).expect("keys").len(), 2);
         assert!(c.takes_key("a.c") && c.takes_key("x.y.z") && !c.takes_key("s.x") && !c.takes_key("when.x"));
         let with = c.with_key("x.y.z", 7.0).expect("a place");
-        let c = Clone::new(&with, &[]).expect("a text");
+        let c = Clone::new(&with, &[], &fuel).expect("a text");
         assert_eq!(c.key(&one("x.y.z")), Some(Some(Key::number(7.0))));
         assert_eq!(c.key(&one("s.length")), Some(Some(Key::number(4.0))));
-        let empty = Clone::new(r#"[[0],[["Object",[]]],[]]"#, &[]).expect("a text").with_key("id", 1.0);
+        let empty = Clone::new(r#"[[0],[["Object",[]]],[]]"#, &[], &fuel).expect("a text").with_key("id", 1.0);
         assert_eq!(empty.as_deref(), Some(r#"[[0],[["Object",[["id",1]]]],[]]"#));
     }
 
     #[test]
     fn arrays_with_cycles_and_holes_are_not_keys() {
+        let fuel = Fuel::new(u64::MAX);
         for (text, ok) in [
             (r#"[[0],[["Array",1,[["0",[0]]]]],[]]"#, false),
             (r#"[[0],[["Array",2,[["0",1]]]],[]]"#, false),
@@ -507,7 +538,7 @@ mod tests {
             (r#"[[0],[["Array",2,[["0",[1]],["1",[1]]]],["Array",0,[]]],[]]"#, true),
             (r#"[[0],[["Array",1,[["0",1],["name",2]]]],[]]"#, true),
         ] {
-            let c = Clone::new(text, &[]).expect("a text");
+            let c = Clone::new(text, &[], &fuel).expect("a text");
             assert_eq!(c.key(&one("")).flatten().is_some(), ok, "{text}");
         }
     }
@@ -515,14 +546,15 @@ mod tests {
     /// The text can come from a host: no text makes a function panic.
     #[test]
     fn a_damaged_text_gives_no_key() {
+        let fuel = Fuel::new(u64::MAX);
         let text = r#"[[0],[["Object",[["a",[1]],["b",[2]],["c",[3]]]],["File",0,null,"t","n",5],["View","Uint16Array",[4],0,2],["Array",1,[["0",1]]],["ArrayBuffer",0]],[]]"#;
         let buffers = [Rc::from([1u8, 2, 3, 4].as_slice())];
         let paths = ["a.size", "a.name", "a.lastModified", "b", "c", "c.length", "a.b.c"];
         let try_all = |text: &str| {
-            let Some(c) = Clone::new(text, &buffers) else { return 0 };
+            let Some(c) = Clone::new(text, &buffers, &fuel) else { return 0 };
             let mut keys = 0;
             for p in paths {
-                keys += c.index_keys(&one(p), true).len();
+                keys += c.index_keys(&one(p), true, 1000).expect("keys").len();
                 let _ = c.with_key(p, 1.0);
             }
             keys

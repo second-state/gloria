@@ -35,6 +35,12 @@ impl Default for LP {
     }
 }
 
+/// A length that the layout can add: the sums of larger lengths are infinite or not a number.
+pub(crate) fn limit_px(v: f32) -> f32 {
+    const MOST: f32 = super::math::MAX_LENGTH as f32;
+    if v.is_nan() { 0.0 } else { v.clamp(-MOST, MOST) }
+}
+
 impl LP {
     pub const ZERO: LP = LP::new(0.0, 0.0);
     /// The value `normal` of `row-gap` and `column-gap`: a length of zero that `is_normal` knows. Its lower
@@ -62,6 +68,8 @@ impl LP {
     }
     pub fn resolve(&self, base: f32) -> f32 {
         let v = self.px + self.percent * base;
+        // A large percentage makes a length that is not finite, and the layout then has sums without a value.
+        let v = if base.is_finite() { limit_px(v) } else { v };
         if let Some((step, by)) = self.step() {
             let v = step.apply(f64::from(v), f64::from(by)) as f32;
             return if v.is_finite() { v } else { 0.0 };
@@ -240,20 +248,21 @@ impl Len {
     pub const ZERO: Len = Len::Px(0.0);
 
     pub fn to_lp(&self, ctx: &Ctx) -> LP {
-        match self {
-            Len::Px(v) => LP::px(*v),
-            Len::Em(v) => LP::px(v * ctx.em),
-            Len::Rem(v) => LP::px(v * ctx.rem),
-            Len::Lh(v) => LP::px(v * ctx.lh),
-            Len::Rlh(v) => LP::px(v * ctx.rlh),
-            Len::Vw(v) => LP::px(v * ctx.vw / 100.0),
-            Len::Vh(v) => LP::px(v * ctx.vh / 100.0),
-            Len::Vmin(v) => LP::px(v * ctx.vw.min(ctx.vh) / 100.0),
-            Len::Vmax(v) => LP::px(v * ctx.vw.max(ctx.vh) / 100.0),
-            Len::Cq(c, v) => LP::px(v * c.one(ctx)),
-            Len::Pct(v) => LP::percent(*v),
-            Len::Calc(c) => c.length(ctx, 0.0),
-        }
+        let px = match self {
+            Len::Px(v) => *v,
+            Len::Em(v) => v * ctx.em,
+            Len::Rem(v) => v * ctx.rem,
+            Len::Lh(v) => v * ctx.lh,
+            Len::Rlh(v) => v * ctx.rlh,
+            Len::Vw(v) => v * ctx.vw / 100.0,
+            Len::Vh(v) => v * ctx.vh / 100.0,
+            Len::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,
+            Len::Vmax(v) => v * ctx.vw.max(ctx.vh) / 100.0,
+            Len::Cq(c, v) => v * c.one(ctx),
+            Len::Pct(v) => return LP::percent(*v),
+            Len::Calc(c) => return c.length(ctx, 0.0),
+        };
+        LP::px(limit_px(px))
     }
 
     /// The length in pixels. A percentage is a fraction of `percent_base`.

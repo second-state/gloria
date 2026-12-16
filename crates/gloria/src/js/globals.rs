@@ -77,9 +77,10 @@ fn source_line(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// `$.cssSupports(condition)` and `$.cssSupports(property, value)`: `CSS.supports`.
 fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let first = string(vm, arg(args, 0))?;
+    let first = css_arg(vm, args)?;
     let ok = if args.len() >= 2 {
         let value = string(vm, arg(args, 1))?;
+        super::count_css(vm, value.len())?;
         crate::css::sheet::supports_declaration(&first, &value)
     } else {
         // The text is a condition of `@supports`, or one declaration without its parentheses.
@@ -104,7 +105,7 @@ fn place(v: Value) -> crate::css::rule_text::Place {
 /// The text of the first argument. Its bytes are steps: a parser reads them.
 fn css_arg(vm: &mut Vm, args: &[Value]) -> Result<String, Value> {
     let text = string(vm, arg(args, 0))?;
-    vm.tick(text.len() as u64 / super::BYTES_PER_STEP + 1)?;
+    super::count_css(vm, text.len())?;
     Ok(text)
 }
 
@@ -187,7 +188,7 @@ fn block_text(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.propertyRule(text)`: `[cssText, name, syntax, inherits, initialValue]` of an `@property` rule, or `null` if the
 /// text is not such a rule. The initial value is `null` if the rule has none.
 fn property_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let text = string(vm, arg(args, 0))?;
+    let text = css_arg(vm, args)?;
     let Some(r) = crate::css::sheet::parse_property_rule(&text) else { return Ok(Value::NULL) };
     let initial = r.initial.as_ref().map_or(Value::NULL, |text| vm.str(text));
     let values = vec![vm.str(&r.css_text()), vm.str(&r.name), vm.str(&r.syntax_text), Value::bool(r.inherits), initial];
@@ -205,7 +206,7 @@ fn register_property(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         v => Some(string(vm, v)?),
     };
     let bytes = name.len() + syntax.len() + initial.as_ref().map_or(0, String::len);
-    vm.tick(bytes as u64 / super::BYTES_PER_STEP + 1)?;
+    super::count_css(vm, bytes)?;
     let foreign = super::worker::foreign(vm);
     let Some(c) = core(vm) else { return Ok(Value::NULL) };
     if c.registered.iter().any(|r| *r.name == *name) {
@@ -227,7 +228,7 @@ fn register_property(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.counterRule(text)`: the text of an `@counter-style` rule with its valid descriptors, or `null` if the text
 /// is not such a rule.
 fn counter_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let text = string(vm, arg(args, 0))?;
+    let text = css_arg(vm, args)?;
     match crate::css::sheet::parse_counter_style_rule(&text) {
         Some(rule) => Ok(vm.str(&rule.css_text())),
         None => Ok(Value::NULL),
@@ -237,7 +238,7 @@ fn counter_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.counterRuleGet(text, key)`: the name of an `@counter-style` rule (the key `name`), or the text of one of
 /// its descriptors. The text is empty if the rule does not have the descriptor.
 fn counter_rule_get(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let text = string(vm, arg(args, 0))?;
+    let text = css_arg(vm, args)?;
     let key = string(vm, arg(args, 1))?;
     let out = match crate::css::sheet::parse_counter_style_rule(&text) {
         Some(rule) if key == "name" => rule.name.to_string(),
@@ -250,9 +251,10 @@ fn counter_rule_get(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.counterRuleSet(text, key, value)`: the text of an `@counter-style` rule with a new name or a new value of
 /// a descriptor, or `null` if the value is not valid for the rule.
 fn counter_rule_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let text = string(vm, arg(args, 0))?;
+    let text = css_arg(vm, args)?;
     let key = string(vm, arg(args, 1))?;
     let value = string(vm, arg(args, 2))?;
+    super::count_css(vm, value.len())?;
     let next = crate::css::sheet::parse_counter_style_rule(&text).and_then(|rule| match key.as_str() {
         "name" => rule.with_name(&value),
         _ => rule.with_descriptor(&key, &value),

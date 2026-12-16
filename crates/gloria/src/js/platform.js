@@ -226,16 +226,30 @@
     }
     static {
       signalPriority = (s) => (#priority in s ? s.#priority : null);
-      changePriority = (s, priority) => {
-        if (s.#changing) fail('NotAllowedError', 'The priority changes now');
-        const previousPriority = s.#priority;
-        if (previousPriority === priority) return;
-        s.#changing = true;
-        s.#priority = priority;
-        move(s);
-        S.dispatch.call(s, new TaskPriorityChangeEvent('prioritychange', { __proto__: null, previousPriority }));
-        for (const d of s.#dependents) changePriority(d, priority);
-        s.#changing = false;
+      changePriority = (signal, priority) => {
+        if (signal.#changing) fail('NotAllowedError', 'The priority changes now');
+        // A list and no recursion: a script selects the length of a chain of dependent signals. The signals of the list
+        // change, and each entry has the place of the next dependent signal.
+        const list = [];
+        const enter = (s) => {
+          const previousPriority = s.#priority;
+          if (previousPriority === priority) return;
+          s.#changing = true;
+          s.#priority = priority;
+          list.push({ s, next: 0 });
+          move(s);
+          S.dispatch.call(s, new TaskPriorityChangeEvent('prioritychange', { __proto__: null, previousPriority }));
+        };
+        enter(signal);
+        while (list.length !== 0) {
+          const top = list[list.length - 1];
+          if (top.next < top.s.#dependents.length) {
+            enter(top.s.#dependents[top.next++]);
+          } else {
+            top.s.#changing = false;
+            list.pop();
+          }
+        }
       };
     }
     get priority() { return this.#priority; }

@@ -956,6 +956,7 @@ fn next_element_sibling(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 }
 
 fn selectors_of(vm: &mut Vm, text: &str) -> JsResult<SelectorList<Impl>> {
+    super::count_css(vm, text.len())?;
     let mut input = cssparser::ParserInput::new(text);
     let mut parser = cssparser::Parser::new(&mut input);
     match parse_selectors(&mut parser) {

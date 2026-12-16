@@ -276,6 +276,8 @@ pub struct Vm {
     /// A script or the host asked for a collection (`request_gc`). A safepoint collects if the number of marks
     /// is less than this value. A collection sets it to its number of marks. 0 means no request.
     gc_request: usize,
+    /// The number of the next calls of the host that start with a full collection (`host_safepoint`).
+    full_calls: u8,
     /// The memory that the host reported with `set_external_bytes`.
     external_bytes: usize,
     /// The value of `native_depth` in the innermost run of the interpreter.
@@ -417,6 +419,7 @@ impl Vm {
             safe_native: usize::MAX,
             gc_marks: Vec::new(),
             gc_request: 0,
+            full_calls: 0,
             kept_alive: HashMap::new(),
             new_target: Value::UNDEFINED,
             callee: Value::UNDEFINED,
@@ -690,6 +693,7 @@ impl Vm {
     pub fn out_of_memory<T>(&mut self) -> JsResult<T> {
         if self.fatal.is_none() {
             self.fatal = Some(EngineError::OutOfMemory);
+            self.full_calls = 2;
             self.heap.start_grace();
         }
         Err(Value::EMPTY)
@@ -1430,6 +1434,7 @@ impl Vm {
         let full = self.heap.over_limit();
         if full && self.fatal.is_none() {
             self.fatal = Some(EngineError::OutOfMemory);
+            self.full_calls = 2;
             self.heap.start_grace();
         }
         full
@@ -1472,10 +1477,14 @@ impl Vm {
     }
 
     /// A safepoint for the host, between two calls into the engine: a full collection if one is due.
+    /// A collection in a call that a native function makes frees only the young items. Thus this function also
+    /// collects when the count of the guest account can have much garbage, and before the two calls after an
+    /// `OutOfMemory`: the first of them can drop the memory, and the second one must not end because of it.
     /// `held` has the values that the host holds and that are not in a handle. Inside a native function this
     /// function does nothing.
     pub fn host_safepoint(&mut self, held: &[Value]) {
-        if self.native_depth == 0 && (self.heap.gc_due() || self.gc_request > 0) {
+        if self.native_depth == 0 && (self.heap.gc_due() || self.gc_request > 0 || self.full_calls > 0 || self.heap.guest_stale()) {
+            self.full_calls = self.full_calls.saturating_sub(1);
             self.gc_with(held);
         }
     }
