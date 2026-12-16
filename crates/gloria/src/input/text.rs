@@ -179,7 +179,7 @@ impl TextLayout {
             put_preedit(i, &mut display, &mut bounds);
             bounds.push((display.len(), i));
             display.push(match c {
-                _ if source.mask => BULLET,
+                _ if source.mask => style.inherited.text.security.mark().unwrap_or(BULLET),
                 '\n' | '\r' if !source.multiline => ' ',
                 c => c,
             });

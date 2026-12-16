@@ -2622,7 +2622,7 @@ impl Core {
         let own = placeholder.and_then(|_| dom.pseudo_style(n, crate::dom::Pseudo::Placeholder).cloned());
         let source = TextSource {
             value: placeholder.unwrap_or(&value),
-            mask: kind == crate::input::TextInputKind::Password && placeholder.is_none(),
+            mask: (kind == crate::input::TextInputKind::Password || style.inherited.text.security != crate::style::TextSecurity::None) && placeholder.is_none(),
             multiline: kind == crate::input::TextInputKind::Multiline,
             preedit: None,
         };

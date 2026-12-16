@@ -76,8 +76,9 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::Inset
         | Syn::FontSize
         | Syn::BorderWidth
+        | Syn::StrokeWidth
         | Syn::Spacing
-        | Syn::Layers(LayerSyn::Position | LayerSyn::Size)
+        | Syn::Layers(LayerSyn::Position | LayerSyn::Axis(_) | LayerSyn::Size)
         | Syn::Position2
         | Syn::BgSize
         | Syn::Radius
@@ -597,6 +598,14 @@ fn position_words(text: &str) -> String {
     }
 }
 
+/// The specified text of a position on each axis.
+pub(super) fn position_axes(source: &str) -> (String, String) {
+    let words = position_words(&normal(source, syntax_rules(Syn::Position2)));
+    let parts = components(&words);
+    let at = parts.iter().skip(1).position(|p| matches!(*p, "top" | "bottom" | "center")).map_or(1, |i| i + 1);
+    (parts[..at].join(" "), parts[at..].join(" "))
+}
+
 /// The text of `will-change`.
 pub fn will_change_text(names: &[std::rc::Rc<str>]) -> String {
     if names.is_empty() {
@@ -709,7 +718,16 @@ pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
     use super::properties::PValue;
     let (values, sources) = super::properties::parse_with_sources(name, text)?;
     let source = |value: &Sv| sources.iter().rev().find(|(v, _)| v == value).map(|(_, text)| text.as_str());
-    let one = |prop: Prop, value: &Sv| match source(value) {
+    // `left top` has one value for the two axes: each axis takes the text with a side of its own.
+    let on_axis = |value: &Sv, others: [&str; 2]| {
+        let own = |text: &str| !others.iter().any(|o| text.starts_with(o));
+        sources.iter().rev().find(|(v, text)| v == value && own(text)).map(|(_, text)| text.as_str())
+    };
+    let one = |prop: Prop, value: &Sv| match match prop.syntax() {
+        Syn::Layers(LayerSyn::Axis(false)) => on_axis(value, ["top", "bottom"]),
+        Syn::Layers(LayerSyn::Axis(true)) => on_axis(value, ["left", "right"]),
+        _ => source(value),
+    } {
         Some(text) => specified(prop.syntax(), value, text),
         None => initial_text(prop, value),
     };
@@ -731,6 +749,7 @@ pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
                         Some(text) => border_image_text(&normal(text, syntax_rules(prop.syntax()))),
                         None => BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == prop.name()).map_or(String::new(), |(_, text)| text.to_string()),
                     },
+                    PValue::Value(v @ Sv::List(_)) if matches!(prop.syntax(), Syn::Cursor) => normal(source(v).unwrap_or("auto"), syntax_rules(Syn::Cursor)),
                     PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::Indent) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(" "),
                     PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::TwoColors) => {
                         let color = |v: &Sv| source(v).map_or_else(|| initial_text(prop, v), |text| specified(Syn::Color, v, text));
@@ -818,7 +837,15 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             }
         }
         "marker" => return v.iter().all(|m| *m == v[0]).then(|| v[0].to_string()),
-        "background" | "mask" => return Some(layers(v, name == "mask", current.is_some())),
+        "background-position" | "mask-position" => return positions(v[0], v[1]),
+        "background" | "mask" => {
+            let mut v = v.to_vec();
+            let at = if name == "mask" { 1 } else { 2 };
+            let position = positions(v[at], v[at + 1])?;
+            v[at] = &position;
+            v.remove(at + 1);
+            return Some(layers(&v, name == "mask", current.is_some()));
+        }
         "border-image" if current.is_some() && v[0] == "none" || v.iter().zip(BORDER_IMAGE_INITIAL).all(|(v, i)| *v == i.1) => "none".to_string(),
         "border-image" if current.is_none() && v[1..].iter().zip(&BORDER_IMAGE_INITIAL[1..]).all(|(v, i)| *v == i.1) => v[0].to_string(),
         "border-image" => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
@@ -922,7 +949,8 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             (trim, "auto") => trim.to_string(),
             (trim, edge) => format!("{trim} {edge}"),
         },
-        "text-emphasis" if current.is_some() => v.join(" "),
+        "text-emphasis" | "-webkit-text-stroke" if current.is_some() => v.join(" "),
+        "-webkit-text-stroke" => join(&[(v[0], "0px"), (v[1], "currentcolor")], "0px"),
         "text-emphasis" => join(&[(v[0], "none"), (v[1], "currentcolor")], "none"),
         "transition" => return transition(v),
         "animation" => animation(v, current.is_some()),
@@ -1056,6 +1084,12 @@ fn shape_function(path: &ShapePath<LP>) -> String {
         C::Close => "close".to_string(),
     });
     format!("shape({}{})", if path.even_odd { "evenodd " } else { "" }, commands.collect::<Vec<_>>().join(", "))
+}
+
+/// The text of a list of positions from its two axes. `None`: the lists have different lengths.
+fn positions(x: &str, y: &str) -> Option<String> {
+    let (x, y) = (items(x), items(y));
+    (x.len() == y.len()).then(|| x.iter().zip(&y).map(|(x, y)| format!("{x} {y}")).collect::<Vec<_>>().join(", "))
 }
 
 /// The text of `background` or `mask`. A specified value has a layer for each value of the longest list. A computed
@@ -1382,6 +1416,11 @@ pub struct Computed<'a> {
     pub url: &'a dyn Fn(&str) -> String,
 }
 
+/// The values of a mask property. The values after the last image have no effect, and Chrome does not give them.
+fn of_masks<T: Clone>(s: &ComputedStyle, layers: &Layers<T>) -> Layers<T> {
+    Layers(layers.0.iter().take(s.mask_image.0.len()).cloned().collect())
+}
+
 fn list<T>(layers: &Layers<T>, text: impl Fn(&T) -> String) -> String {
     layers.0.iter().map(text).collect::<Vec<_>>().join(", ")
 }
@@ -1659,25 +1698,27 @@ impl Computed<'_> {
         use Prop as P;
         let s = self.style;
         let seconds = |ms: &f32| format!("{}s", number(ms / 1000.0));
-        let position = |p: &[LP; 2]| format!("{} {}", lp(&p[0]), lp(&p[1]));
         let tracks = |t: &[TrackSize<LP>]| t.iter().map(|t| track_text(t, &|l| lp(l))).collect::<Vec<_>>().join(" ");
         Some(match prop {
             P::BackgroundImage => list(&s.background_image, |i| self.image(i)),
-            P::BackgroundPosition => list(&s.background_position, position),
+            P::BackgroundPositionX => list(&s.background_position_x, lp),
+            P::BackgroundPositionY => list(&s.background_position_y, lp),
             P::BackgroundSize => list(&s.background_size, |v| self.size(v)),
             P::BackgroundRepeat => list(&s.background_repeat, |r| repeat_text(r.x, r.y)),
             P::BackgroundOrigin => list(&s.background_origin, |v| kw(v)),
             P::BackgroundClip => list(&s.background_clip, |v| kw(v)),
             P::BackgroundAttachment => list(&s.background_attachment, |v| kw(v)),
             P::BorderImageSource => self.image(&s.border_image_source),
-            P::MaskImage => list(&s.mask_image, |i| self.image(i)),
-            P::MaskPosition => list(&s.mask_position, position),
-            P::MaskSize => list(&s.mask_size, |v| self.size(v)),
-            P::MaskRepeat => list(&s.mask_repeat, |r| repeat_text(r.x, r.y)),
-            P::MaskOrigin => list(&s.mask_origin, |v| kw(v)),
-            P::MaskClip => list(&s.mask_clip, |v| kw(v)),
-            P::MaskComposite => list(&s.mask_composite, |v| kw(v)),
-            P::MaskMode => list(&s.mask_mode, |v| kw(v)),
+            P::MaskImage => list(&of_masks(s, &s.mask_image), |i| self.image(i)),
+            P::MaskPositionX => list(&of_masks(s, &s.mask_position_x), lp),
+            P::MaskPositionY => list(&of_masks(s, &s.mask_position_y), lp),
+            P::MaskSize => list(&of_masks(s, &s.mask_size), |v| self.size(v)),
+            P::MaskRepeat => list(&of_masks(s, &s.mask_repeat), |r| repeat_text(r.x, r.y)),
+            P::MaskOrigin => list(&of_masks(s, &s.mask_origin), |v| kw(v)),
+            P::MaskClip => list(&of_masks(s, &s.mask_clip), |v| kw(v)),
+            P::MaskComposite => list(&of_masks(s, &s.mask_composite), |v| kw(v)),
+            P::BackgroundBlendMode => list(&s.background_blend_mode, |v| v.name().to_string()),
+            P::MaskMode => list(&of_masks(s, &s.mask_mode), |v| kw(v)),
             P::TextDecorationLine => decor_text(s.text_decoration_line),
             P::VerticalAlign => match &s.vertical_align {
                 VerticalAlign::Length(l) => lp(l),
@@ -1762,6 +1803,7 @@ impl Computed<'_> {
             P::AnimationIterationCount => list(&s.animation_iteration_count, |n| number(*n)),
             P::AnimationDirection => list(&s.animation_direction, |v| kw(v)),
             P::AnimationFillMode => list(&s.animation_fill_mode, |v| kw(v)),
+            P::AnimationComposition => list(&s.animation_composition, |v| kw(v)),
             P::AnimationPlayState => list(&s.animation_play_state, |v| kw(v)),
             P::ListStylePosition => kw(&s.list_style_position),
             P::ListStyleImage => self.image(&s.list_style_image),
@@ -1784,6 +1826,10 @@ impl Computed<'_> {
                 TabSize::Px(v) => format!("{}px", number(v)),
             },
             P::TextAlignLast => kw(&s.inherited.text.text_align_last),
+            P::EmptyCells => kw(&s.inherited.text.empty_cells),
+            P::TextSecurity => kw(&s.inherited.text.security),
+            P::TextStrokeWidth => format!("{}px", number(s.inherited.text.stroke_width)),
+            P::UserDrag => kw(&s.user_drag),
             P::TextJustify => kw(&s.inherited.text.text_justify),
             P::HyphenateCharacter => s.inherited.text.hyphenate_character.0.as_ref().map_or("auto".to_string(), |t| quoted(t)),
             P::TextTransform => s.text_transform.text(),
@@ -1817,6 +1863,11 @@ impl Computed<'_> {
             P::FontSynthesisWeight => kw(&s.inherited.font.synthesis_weight),
             P::FontSynthesisStyle => kw(&s.inherited.font.synthesis_style),
             P::FontSynthesisSmallCaps => kw(&s.inherited.font.synthesis_small_caps),
+            P::WebkitBoxAlign => kw(&s.webkit_box_align),
+            P::WebkitBoxPack => kw(&s.webkit_box_pack),
+            P::WebkitBoxDirection => kw(&s.inherited.text.webkit_box_direction),
+            P::WebkitBoxFlex => number(s.webkit_box_flex),
+            P::WebkitBoxOrdinalGroup => s.webkit_box_ordinal_group.to_string(),
             P::WebkitBoxOrient => kw(&s.webkit_box_orient),
             P::ColorScheme => s.inherited.color_scheme.text(),
             P::Fill => self.svg(prop, &s.inherited.fill),

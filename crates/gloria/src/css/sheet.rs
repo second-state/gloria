@@ -506,6 +506,7 @@ pub struct Keyframe {
     pub offset: f32,
     /// The value of `animation-timing-function` in the keyframe. It applies from this keyframe to the next one.
     pub easing: Option<Easing>,
+    pub composition: Option<crate::style::AnimationComposition>,
     /// The declarations without `!important` and without the animation properties.
     pub declarations: Vec<Declaration>,
 }
@@ -1266,7 +1267,7 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
         input: &mut Parser<'i, 't>,
     ) -> Result<Vec<Keyframe>, ParseError<'i, ()>> {
         use super::properties::{PValue, Prop, Sv};
-        let mut easing = None;
+        let (mut easing, mut composition) = (None, None);
         let mut declarations = Vec::new();
         for d in parse_declaration_block(input, self.quirk) {
             match &d.decl {
@@ -1279,11 +1280,16 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
                         easing = Some(e.clone());
                     }
                 }
+                Decl::Longhand(Prop::AnimationComposition, PValue::Value(Sv::List(list))) => {
+                    if let Some(Sv::Kw(k)) = list.first() {
+                        composition = crate::style::AnimationComposition::from_kw(k);
+                    }
+                }
                 Decl::Longhand(p, _) if p.name().starts_with("animation-") || p.name().starts_with("transition-") => {}
                 _ => declarations.push(d),
             }
         }
-        Ok(offsets.into_iter().map(|offset| Keyframe { offset, easing: easing.clone(), declarations: declarations.clone() }).collect())
+        Ok(offsets.into_iter().map(|offset| Keyframe { offset, easing: easing.clone(), composition, declarations: declarations.clone() }).collect())
     }
 }
 

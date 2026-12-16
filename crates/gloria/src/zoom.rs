@@ -355,8 +355,8 @@ macro_rules! rare_lengths {
     ($then:ident, $style:expr, $with:expr) => {
         $then!($style, $with;
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
-            background_position background_size flex_basis row_gap column_gap outline_width outline_offset box_shadow
-            filter backdrop_filter transform transform_origin translate rotate scale object_position
+            background_position_x background_position_y background_size flex_basis row_gap column_gap outline_width outline_offset box_shadow
+            filter backdrop_filter transform transform_origin translate rotate scale
         );
     };
 }
@@ -364,7 +364,7 @@ macro_rules! rare_lengths {
 macro_rules! rarer_lengths {
     ($then:ident, $style:expr, $with:expr) => {
         $then!($style, $with;
-            border_image_width border_image_outset mask_position mask_size column_width column_rule_width
+            object_position border_image_width border_image_outset mask_position_x mask_position_y mask_size column_width column_rule_width
             grid_template_columns grid_template_rows grid_auto_columns grid_auto_rows clip_path shape_outside shape_margin clip
             perspective perspective_origin scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left
             scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left
@@ -436,6 +436,9 @@ impl ComputedStyle {
         let text = &self.inherited.text;
         if matches!(text.tab_size, TabSize::Px(_)) || matches!(text.underline_offset, Size::Lp(_)) || text.indent.length != LP::ZERO {
             scale!(self.inherited.text, f; tab_size underline_offset indent);
+        }
+        if self.inherited.text.stroke_width != 0.0 {
+            self.inherited.text.stroke_width *= f;
         }
         if self.has_initial_rare() {
             return;

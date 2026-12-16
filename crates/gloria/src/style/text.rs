@@ -30,6 +30,11 @@ pub struct TextStyle {
     pub orphans: Lines,
     pub widows: Lines,
     pub box_edge: TextBoxEdge,
+    pub empty_cells: EmptyCells,
+    pub security: TextSecurity,
+    pub stroke_width: f32,
+    pub stroke_color: CssColor,
+    pub webkit_box_direction: BoxDirection,
     pub hanging: HangingPunctuation,
     /// `-webkit-touch-callout`: if a long press on a link or on an image gives a menu.
     pub touch_callout: super::TouchCallout,
@@ -52,6 +57,11 @@ impl TextStyle {
             orphans: Lines(2),
             widows: Lines(2),
             box_edge: TextBoxEdge::Auto,
+            empty_cells: EmptyCells::Show,
+            security: TextSecurity::None,
+            stroke_width: 0.0,
+            stroke_color: CssColor::Current,
+            webkit_box_direction: BoxDirection::Normal,
             hanging: HangingPunctuation::NONE,
             touch_callout: super::TouchCallout::Default,
         }
@@ -74,6 +84,9 @@ impl TextStyle {
         s.caret_color = new.caret_color.clone();
         s.scrollbar_color = new.scrollbar_color.clone();
         s.touch_callout = new.touch_callout;
+        s.empty_cells = new.empty_cells;
+        s.stroke_width = new.stroke_width;
+        s.stroke_color = new.stroke_color.clone();
         s == *new
     }
 }
@@ -84,6 +97,25 @@ keywords!(TextAlignLast {
 keywords!(TextJustify { Auto = "auto", None = "none", InterWord = "inter-word", InterCharacter = "inter-character" | "distribute" });
 keywords!(SkipInk { Auto = "auto", None = "none", All = "all" });
 keywords!(DecorStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });
+keywords!(EmptyCells { Show = "show", Hide = "hide" });
+keywords!(TextSecurity { None = "none", Disc = "disc", Circle = "circle", Square = "square" });
+keywords!(UserDrag { Auto = "auto", None = "none", Element = "element" });
+
+impl TextSecurity {
+    /// The character that shows in the place of each character.
+    pub(crate) fn mark(self) -> Option<char> {
+        match self {
+            TextSecurity::None => None,
+            TextSecurity::Disc => Some('\u{2022}'),
+            TextSecurity::Circle => Some('\u{25E6}'),
+            TextSecurity::Square => Some('\u{25A0}'),
+        }
+    }
+}
+
+keywords!(BoxAlign { Stretch = "stretch", Start = "start", End = "end", Center = "center", Baseline = "baseline" });
+keywords!(BoxPack { Start = "start", End = "end", Center = "center", Justify = "justify" });
+keywords!(BoxDirection { Normal = "normal", Reverse = "reverse" });
 keywords!(BoxOrient { Horizontal = "horizontal" | "inline-axis", Vertical = "vertical" | "block-axis" });
 
 // `text-box-trim` and `text-box-edge` (CSS Inline 3, section 5). The second word of an edge is the one at the end.

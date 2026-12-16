@@ -9,6 +9,8 @@ use crate::style::*;
 struct Item<'a> {
     b: &'a LayoutBox,
     dims: Dims,
+    grow: f32,
+    shrink: f32,
     /// The flex base size and the hypothetical main size (content box).
     base: f32,
     hyp: f32,
@@ -159,7 +161,7 @@ fn is_row(style: &ComputedStyle) -> bool {
 fn flex_items(b: &LayoutBox) -> Vec<&LayoutBox> {
     let mut items: Vec<&LayoutBox> =
         b.children.iter().filter(|c| !c.is_out_of_flow() && !matches!(c.kind, BoxKind::Marker(_))).collect();
-    items.sort_by_key(|c| c.style.order);
+    items.sort_by_key(|c| c.style.flex_in(&b.style).2);
     items
 }
 
@@ -206,7 +208,8 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
             }
             let hyp = if limits { cx.clamp_width(c, w, 0.0, &dims) } else { w } + outer;
             let used = |v: f32| {
-                let fixed = if v > hyp { c.style.flex_grow == 0.0 } else { c.style.flex_shrink == 0.0 };
+                let (grow, shrink, _) = c.style.flex_in(style);
+                let fixed = if v > hyp { grow == 0.0 } else { shrink == 0.0 };
                 if fixed { hyp } else { v }
             };
             (cmin, cmax) = (used(cmin), used(cmax));
@@ -289,9 +292,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for c in flex_items(b) {
         let cs = &c.style;
         let idims = cx.dims(cs, content_w);
+        let (grow, shrink, _) = cs.flex_in(style);
         let mut item = Item {
             b: c,
             dims: idims,
+            grow,
+            shrink,
             base: 0.0,
             hyp: 0.0,
             min_main: 0.0,
@@ -453,7 +459,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let total_hyp: f32 = line.iter().map(|i| i.outer_hyp(row)).sum::<f32>() + gaps;
         let growing = total_hyp < main_size;
         for item in line.iter_mut() {
-            let factor = if growing { item.b.style.flex_grow } else { item.b.style.flex_shrink };
+            let factor = if growing { item.grow } else { item.shrink };
             item.main = item.hyp;
             item.frozen = factor == 0.0 || (growing && item.base > item.hyp) || (!growing && item.base < item.hyp);
         }
@@ -471,7 +477,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             let sum_factor: f32 = line
                 .iter()
                 .filter(|i| !i.frozen)
-                .map(|i| if growing { i.b.style.flex_grow } else { i.b.style.flex_shrink })
+                .map(|i| if growing { i.grow } else { i.shrink })
                 .sum();
             if sum_factor < 1.0 {
                 let scaled = initial_free * sum_factor;
@@ -479,7 +485,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                     remaining = scaled;
                 }
             }
-            let sum_scaled: f32 = line.iter().filter(|i| !i.frozen).map(|i| i.b.style.flex_shrink * i.base).sum();
+            let sum_scaled: f32 = line.iter().filter(|i| !i.frozen).map(|i| i.shrink * i.base).sum();
             let mut violation = 0.0f32;
             let mut clamped: Vec<(usize, f32, f32)> = Vec::new();
             for (k, item) in line.iter().enumerate() {
@@ -489,9 +495,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 let mut target = item.base;
                 if remaining != 0.0 {
                     if growing && sum_factor > 0.0 {
-                        target = item.base + remaining * item.b.style.flex_grow / sum_factor;
+                        target = item.base + remaining * item.grow / sum_factor;
                     } else if !growing && sum_scaled > 0.0 {
-                        target = item.base - remaining.abs() * (item.b.style.flex_shrink * item.base) / sum_scaled;
+                        target = item.base - remaining.abs() * (item.shrink * item.base) / sum_scaled;
                     }
                 }
                 let c = target.max(item.min_main).min(item.max_main.max(item.min_main)).max(0.0);

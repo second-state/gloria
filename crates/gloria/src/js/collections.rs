@@ -1029,6 +1029,9 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "image-rendering" => return prefixed(&s.image_rendering),
         "image-orientation" => return kw(&s.inherited.image_orientation),
         "font-style" => s.font_style.text(),
+        // The old flexible box is a flex container with the values of its own properties.
+        "flex-direction" if s.legacy_box => "row".to_string(),
+        "justify-content" | "align-items" if s.legacy_box => "normal".to_string(),
         "flex-direction" => return kw(&s.flex_direction),
         "flex-wrap" => return kw(&s.flex_wrap),
         "justify-content" => return Some(s.justify_content.text()),
@@ -1146,6 +1149,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "ruby-align" => return kw(&s.ruby_align),
         "text-emphasis-style" => emphasis_text(s),
         "-webkit-text-fill-color" => color(&s.inherited.text_fill_color, s),
+        "-webkit-text-stroke-color" => color(&s.inherited.text.stroke_color, s),
         "text-emphasis-color" => color(&s.inherited.text.emphasis_color, s),
         "accent-color" => s.inherited.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
         "caret-color" => color(s.inherited.text.caret_color.as_ref().unwrap_or(&crate::css::values::CssColor::Current), s),

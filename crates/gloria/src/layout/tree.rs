@@ -475,11 +475,12 @@ fn number(root: &mut LayoutBox, mut next: u32) -> u32 {
         b.order = next;
         next += 1;
         let start = work.len();
-        let items = matches!(b.kind, BoxKind::Flex | BoxKind::Grid);
+        let items = matches!(b.kind, BoxKind::Flex | BoxKind::Grid).then(|| b.style.clone());
         work.extend(b.children.iter_mut().rev());
-        if items && work[start..].iter().any(|c| c.style.order != 0) {
+        let Some(style) = items else { continue };
+        if style.legacy_box || work[start..].iter().any(|c| c.style.order != 0) {
             // The list has the last child first. An absolutely positioned child has the order 0 (CSS Flexbox, 4.1).
-            work[start..].sort_by_key(|c| std::cmp::Reverse(if c.is_out_of_flow() { 0 } else { c.style.order }));
+            work[start..].sort_by_key(|c| std::cmp::Reverse(if c.is_out_of_flow() { 0 } else { c.style.flex_in(&style).2 }));
         }
     }
     next
@@ -722,6 +723,14 @@ pub(crate) fn button_label(dom: &Dom, node: NodeId) -> Option<String> {
     };
     let value = dom.control_value(node);
     Some(if value.is_empty() { default.to_string() } else { value })
+}
+
+/// The text of a box with the style `style`: after `text-transform` and `-webkit-text-security`.
+fn shown_text(text: &str, style: &ComputedStyle) -> String {
+    match style.inherited.text.security.mark() {
+        Some(mark) => text.chars().map(|c| if matches!(c, ' ' | '\t' | '\n' | '\r') { c } else { mark }).collect(),
+        None => transform_text(text, style.text_transform),
+    }
 }
 
 /// The text after `text-transform`.
@@ -1056,7 +1065,7 @@ impl Builder<'_> {
                     }
                     let mut b = LayoutBox::new(style.clone(), None, kind_for(style.display));
                     let inner = self.anonymous(style, Display::Inline);
-                    let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(transform_text(&first, style.text_transform)));
+                    let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(shown_text(&first, style)));
                     letter.text_start = base + start as u32;
                     if let Some(line) = line {
                         let text = (line.text_transform != style.text_transform).then(|| LineText::new(&first, line.text_transform, style.text_transform));
@@ -1118,7 +1127,7 @@ impl Builder<'_> {
 
     /// A text box in a box with the style `style`. `s` is the style of the text box (`anonymous`).
     fn text_box_with(&self, s: Rc<ComputedStyle>, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
-        let mut b = LayoutBox::new(s, node, BoxKind::Text(transform_text(text, style.text_transform)));
+        let mut b = LayoutBox::new(s, node, BoxKind::Text(shown_text(text, style)));
         b.cjk = self.is_cjk(style, node, text);
         b
     }

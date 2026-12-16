@@ -24,6 +24,7 @@ mod timing;
 use crate::budget::{Budget, Charge};
 use crate::css::properties::{all_sets, shorthand, Decl, Declaration, PValue, Prop};
 use crate::css::sheet::Keyframes;
+use crate::css::grid::{Breadth, TrackEntry, TrackList, TrackSize};
 use crate::css::values::{CssColor, Ctx, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::Color;
@@ -123,6 +124,12 @@ pub(crate) enum Value {
     Filters(Rc<[FilterFn<f32>]>),
     Visibility(Visibility),
     LineHeight(LineHeight),
+    /// The positions of the layers of a background or of a mask on one axis.
+    Positions(Layers<LP>),
+    BgSizes(Layers<BgSize>),
+    Tracks(Rc<TrackList<LP>>),
+    AutoTracks(Rc<[TrackSize<LP>]>),
+    FontTags(FontTags),
     /// The value of `clip-path` or `shape-outside`.
     Shape(ShapeValue<LP>),
     /// The value of a property that has no other `Value`: a style that has the value. Two such values have no
@@ -276,8 +283,47 @@ animate_plain!(Rc<[TransformOp<LP>]>, Transform);
 animate_plain!(Visibility, Visibility);
 animate_plain!(LineHeight, LineHeight);
 animate_plain!(ShapeValue<LP>, Shape);
+animate_plain!(Layers<LP>, Positions);
+animate_plain!(Layers<BgSize>, BgSizes);
+animate_plain!(Rc<TrackList<LP>>, Tracks);
+animate_plain!(Rc<[TrackSize<LP>]>, AutoTracks);
+animate_plain!(FontTags, FontTags);
 
-/// `column-count`: an integer, or `auto`, which has no values between it and an integer.
+impl Animate for i32 {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Num(*self as f32)
+    }
+    fn from_value(v: &Value) -> Option<i32> {
+        if let Value::Num(n) = v { Some(whole(*n)) } else { None }
+    }
+}
+
+/// `font-weight`.
+impl Animate for u16 {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Num(*self as f32)
+    }
+    fn from_value(v: &Value) -> Option<u16> {
+        if let Value::Num(n) = v { Some(n.round().clamp(1.0, 1000.0) as u16) } else { None }
+    }
+}
+
+/// `caret-color` and `accent-color`: a color, or `auto`, which has no values between it and a color.
+impl Animate for Option<CssColor> {
+    fn value(&self, style: &ComputedStyle) -> Value {
+        self.as_ref().map_or(Value::Size(Size::Auto), |c| c.value(style))
+    }
+    fn from_value(v: &Value) -> Option<Option<CssColor>> {
+        if matches!(v, Value::Size(Size::Auto)) { Some(None) } else { CssColor::from_value(v).map(Some) }
+    }
+}
+
+/// The integer that is nearest to the value. The half goes up.
+fn whole(n: f32) -> i32 {
+    (n + 0.5).floor() as i32
+}
+
+/// `column-count` and `z-index`: an integer, or `auto`, which has no values between it and an integer.
 impl Animate for Option<i32> {
     fn value(&self, _style: &ComputedStyle) -> Value {
         match self {
@@ -287,7 +333,7 @@ impl Animate for Option<i32> {
     }
     fn from_value(v: &Value) -> Option<Option<i32>> {
         match v {
-            Value::Num(n) => Some(Some((n.round() as i32).max(1))),
+            Value::Num(n) => Some(Some(whole(*n))),
             Value::Size(Size::Auto) => Some(None),
             _ => None,
         }
@@ -368,14 +414,15 @@ impl Animate for SvgValue {
 fn svg_value(p: Prop, s: &ComputedStyle, v: Value) -> Value {
     let Value::Svg(text) = v else { return v };
     let text = match (&*text, p) {
-        ("", Prop::Fill | Prop::StopColor) => Rc::from("black"),
+        ("", Prop::Fill | Prop::StopColor | Prop::FloodColor) => Rc::from("black"),
         ("", Prop::Stroke | Prop::StrokeDasharray) => Rc::from("none"),
+        ("", Prop::LightingColor) => Rc::from("white"),
         ("", Prop::StrokeDashoffset) => Rc::from("0"),
         ("", Prop::StrokeMiterlimit) => Rc::from("4"),
         ("", _) => Rc::from("1"),
         _ => text,
     };
-    if matches!(p, Prop::Fill | Prop::Stroke | Prop::StopColor) {
+    if matches!(p, Prop::Fill | Prop::Stroke | Prop::StopColor | Prop::FloodColor | Prop::LightingColor) {
         match crate::svg::style::parse_color(&text) {
             Some(CssColor::Rgba(c)) => return Value::Color(c),
             Some(CssColor::Current) => return Value::Color(s.color),
@@ -441,11 +488,31 @@ animatable! {
     BorderBottomRightRadius => border_bottom_right_radius,
     BorderBottomLeftRadius => border_bottom_left_radius,
     BackgroundColor => background_color,
+    BackgroundPositionX => background_position_x,
+    BackgroundPositionY => background_position_y,
+    BackgroundSize => background_size,
+    MaskPositionX => mask_position_x,
+    MaskPositionY => mask_position_y,
+    MaskSize => mask_size,
+    GridTemplateColumns => grid_template_columns,
+    GridTemplateRows => grid_template_rows,
+    GridAutoColumns => grid_auto_columns,
+    GridAutoRows => grid_auto_rows,
+    Order => order,
+    ZIndex => z_index,
+    CaretColor => inherited.text.caret_color,
+    AccentColor => inherited.accent_color,
+    FontWeight => font_weight,
+    FontVariationSettings => inherited.font.variations,
+    FloodColor => svg.flood_color,
+    FloodOpacity => svg.flood_opacity,
+    LightingColor => svg.lighting_color,
     OutlineColor => outline_color,
     OutlineWidth => outline_width,
     OutlineOffset => outline_offset,
     TextDecorationColor => text_decoration_color,
     TextEmphasisColor => inherited.text.emphasis_color,
+    TextStrokeColor => inherited.text.stroke_color,
     TextFillColor => inherited.text_fill_color,
     FlexGrow => flex_grow,
     FlexShrink => flex_shrink,
@@ -520,6 +587,8 @@ fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
         if w.prop == p {
             p.copy(s, &w.style);
         }
+    } else if let (Prop::ColumnCount, Value::Num(n)) = (p, v) {
+        set_field(p, s, &Value::Num(n.max(1.0)));
     } else if non_negative(p) {
         let lp = |l: LP| if !l.has_percent() { LP::px(l.px.max(0.0)) } else { l };
         let v = match v {
@@ -543,7 +612,8 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 pub(crate) fn lp_mix(a: &LP, b: &LP, t: f32) -> Option<LP> {
     if a.is_linear() && b.is_linear() {
-        return Some(LP::new(lerp(a.px, b.px, t), lerp(a.percent, b.percent, t)));
+        let mixed = LP::new(lerp(a.px, b.px, t), lerp(a.percent, b.percent, t));
+        return Some(if mixed == LP::ZERO && (a.has_percent() || b.has_percent()) { LP::ZERO_PERCENT } else { mixed });
     }
     if a.is_normal() || b.is_normal() { None } else { crate::css::math::combine(a, 1.0 - t, b, t) }
 }
@@ -573,6 +643,21 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
         (Value::Transform(x), Value::Transform(y)) => Value::Transform(transform_mix(x, y, t)?),
         (Value::Shadows(x), Value::Shadows(y)) => Value::Shadows(shadows_mix(x, y, t)?),
         (Value::Filters(x), Value::Filters(y)) => Value::Filters(filters_mix(x, y, t)?),
+        (Value::Positions(x), Value::Positions(y)) => Value::Positions(layers_mix(x, y, |x, y| lp_mix(x, y, t))?),
+        (Value::BgSizes(x), Value::BgSizes(y)) => Value::BgSizes(layers_mix(x, y, |x, y| bg_size_mix(x, y, t))?),
+        (Value::Tracks(x), Value::Tracks(y)) => Value::Tracks(Rc::new(tracks_mix(x, y, t)?)),
+        (Value::AutoTracks(x), Value::AutoTracks(y)) if x.len() == y.len() => {
+            Value::AutoTracks(x.iter().zip(y.iter()).map(|(x, y)| track_mix(x, y, t)).collect::<Option<_>>()?)
+        }
+        (Value::FontTags(x), Value::FontTags(y)) => {
+            // The two lists need the same axes.
+            let axis = |(a, b): (&FontTag, &FontTag)| (a.0 == b.0).then(|| (a.0, lerp(a.1, b.1, t)));
+            let (x, y) = (x.list(), y.list());
+            if x.len() != y.len() || x.is_empty() {
+                return None;
+            }
+            Value::FontTags(FontTags(Some(x.iter().zip(y).map(axis).collect::<Option<_>>()?)))
+        },
         (Value::Shape(x), Value::Shape(y)) => Value::Shape(crate::shape::mix(x, y, t, &|a, b| lp_mix(a, b, t))?),
         (Value::LineHeight(LineHeight::Number(x)), Value::LineHeight(LineHeight::Number(y))) => Value::LineHeight(LineHeight::Number(lerp(*x, *y, t))),
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
@@ -599,8 +684,13 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
 /// (CSS Display 4, section 2.9): between `none` and another value, the box shows for the full time.
 fn mix(a: &Value, b: &Value, t: f32) -> Value {
     if let (Value::Discrete(x), Value::Discrete(y)) = (a, b) {
-        let (from_none, to_none) = (x.style.display == Display::None, y.style.display == Display::None);
-        if x.prop == Prop::Display && y.prop == Prop::Display && from_none != to_none {
+        let hidden = |w: &Whole| match w.prop {
+            Prop::Display => w.style.display == Display::None,
+            Prop::ContentVisibility => w.style.content_visibility == ContentVisibility::Hidden,
+            _ => false,
+        };
+        let (from_none, to_none) = (hidden(x), hidden(y));
+        if x.prop == y.prop && from_none != to_none {
             let shown = if from_none { b } else { a };
             return if t <= 0.0 {
                 a.clone()
@@ -612,6 +702,51 @@ fn mix(a: &Value, b: &Value, t: f32) -> Value {
         }
     }
     interpolate(a, b, t).unwrap_or_else(|| if t < 0.5 { a.clone() } else { b.clone() })
+}
+
+/// The largest number of layers between two lists. The lists of the keyframes of a page can have any length.
+const MAX_LAYERS: usize = 1000;
+
+/// The layers between two lists. The lists repeat up to the least common multiple of their lengths.
+fn layers_mix<T>(a: &Layers<T>, b: &Layers<T>, mix: impl Fn(&T, &T) -> Option<T>) -> Option<Layers<T>> {
+    let (n, m) = (a.0.len(), b.0.len());
+    let count = (1..=m).map(|k| n * k).find(|c| c % m == 0)?;
+    if count > MAX_LAYERS.max(n).max(m) {
+        return None;
+    }
+    (0..count).map(|i| mix(a.get(i), b.get(i))).collect::<Option<_>>().map(Layers)
+}
+
+fn bg_size_mix(a: &BgSize, b: &BgSize, t: f32) -> Option<BgSize> {
+    let side = |a: &Size, b: &Size| match (a, b) {
+        (Size::Lp(a), Size::Lp(b)) => lp_mix(a, b, t).map(|l| Size::Lp(if l.has_percent() { l } else { LP::px(l.px.max(0.0)) })),
+        (a, b) => (a == b).then(|| a.clone()),
+    };
+    match (a, b) {
+        (BgSize::Explicit(w, h), BgSize::Explicit(x, y)) => Some(BgSize::Explicit(side(w, x)?, side(h, y)?)),
+        (a, b) => (a == b).then(|| a.clone()),
+    }
+}
+
+/// The track lists between two lists (CSS Grid 2, section 7.2.6): each pair of tracks and each pair of line names has
+/// its own value. The lists need the same number of tracks, and no automatic `repeat()`.
+fn tracks_mix(a: &TrackList<LP>, b: &TrackList<LP>, t: f32) -> Option<TrackList<LP>> {
+    let entry = |(a, b): (&TrackEntry<LP>, &TrackEntry<LP>)| match (a, b) {
+        (TrackEntry::Track(a), TrackEntry::Track(b)) => track_mix(a, b, t).map(TrackEntry::Track),
+        (TrackEntry::Names(_), TrackEntry::Names(_)) => Some(if t < 0.5 { a.clone() } else { b.clone() }),
+        _ => None,
+    };
+    (a.len() == b.len()).then(|| a.iter().zip(b).map(entry).collect())?
+}
+
+fn track_mix(a: &TrackSize<LP>, b: &TrackSize<LP>, t: f32) -> Option<TrackSize<LP>> {
+    let side = |a: &Breadth<LP>, b: &Breadth<LP>| match (a, b) {
+        (Breadth::Len(a), Breadth::Len(b)) => lp_mix(a, b, t).map(Breadth::Len),
+        (Breadth::FitContent(a), Breadth::FitContent(b)) => lp_mix(a, b, t).map(Breadth::FitContent),
+        (Breadth::Fr(a), Breadth::Fr(b)) => Some(Breadth::Fr(lerp(*a, *b, t).max(0.0))),
+        (a, b) => Some(if t < 0.5 { a.clone() } else { b.clone() }),
+    };
+    Some(TrackSize { min: side(&a.min, &b.min)?, max: side(&a.max, &b.max)? })
 }
 
 fn shadows_mix(a: &[Shadow], b: &[Shadow], t: f32) -> Option<Rc<[Shadow]>> {
@@ -1258,6 +1393,16 @@ pub(crate) enum Composite {
     Replace,
     Add,
     Accumulate,
+}
+
+impl From<AnimationComposition> for Composite {
+    fn from(c: AnimationComposition) -> Composite {
+        match c {
+            AnimationComposition::Replace => Composite::Replace,
+            AnimationComposition::Add => Composite::Add,
+            AnimationComposition::Accumulate => Composite::Accumulate,
+        }
+    }
 }
 
 /// A keyframe that a script gave: its computed offset, its timing function, and its declarations.
@@ -2320,7 +2465,7 @@ impl Animator {
             (Body::Rule, Owner::Css { name, .. }) => {
                 if let Some(rule) = source.keyframes(name) {
                     for k in &rule.frames {
-                        add(k.offset as f64, k.easing.clone(), None, &k.declarations, &mut e.frames, &mut e.props);
+                        add(k.offset as f64, k.easing.clone(), k.composition.map(Composite::from), &k.declarations, &mut e.frames, &mut e.props);
                     }
                 }
             }
@@ -2698,6 +2843,7 @@ impl Animator {
                     // The keyframes of a script have their own timing functions.
                     if matches!(e.body, Body::Rule) {
                         e.default_easing = base.animation_timing_function.get(i).clone();
+                        e.composite = (*base.animation_composition.get(i)).into();
                     }
                 }
                 // A change of `animation-play-state` wins over a call of `play` or `pause` before it.

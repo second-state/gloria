@@ -234,6 +234,14 @@ impl Page {
             if ["input", "textarea", "select"].iter().any(|name| dom.is_html(n, name)) {
                 return None;
             }
+            match dom.style(n).map_or(crate::style::UserDrag::Auto, |s| s.user_drag) {
+                crate::style::UserDrag::Auto => {}
+                crate::style::UserDrag::Element => return Some(Press { at, node: n, what: What::Element }),
+                crate::style::UserDrag::None => {
+                    cur = dom.flat_parent_element(n);
+                    continue;
+                }
+            }
             match dom.attr(n, "draggable").map(str::to_ascii_lowercase).as_deref() {
                 Some("true") if dom.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html)) => return Some(Press { at, node: n, what: What::Element }),
                 Some("false") => {}

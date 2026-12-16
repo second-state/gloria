@@ -3034,7 +3034,25 @@ fn old_flexible_box(style: &mut ComputedStyle) {
     } else {
         style.display = if inline { Display::InlineFlex } else { Display::Flex };
         style.legacy_box = true;
-        style.flex_direction = if vertical { FlexDirection::Column } else { FlexDirection::Row };
+        style.flex_direction = match (vertical, style.inherited.text.webkit_box_direction == BoxDirection::Reverse) {
+            (false, false) => FlexDirection::Row,
+            (false, true) => FlexDirection::RowReverse,
+            (true, false) => FlexDirection::Column,
+            (true, true) => FlexDirection::ColumnReverse,
+        };
+        style.align_items = Alignment::new(match style.webkit_box_align {
+            BoxAlign::Stretch => AlignKind::Stretch,
+            BoxAlign::Start => AlignKind::FlowStart,
+            BoxAlign::End => AlignKind::FlowEnd,
+            BoxAlign::Center => AlignKind::Center,
+            BoxAlign::Baseline => AlignKind::Baseline,
+        });
+        style.justify_content = Alignment::new(match style.webkit_box_pack {
+            BoxPack::Start => AlignKind::FlowStart,
+            BoxPack::End => AlignKind::FlowEnd,
+            BoxPack::Center => AlignKind::Center,
+            BoxPack::Justify => AlignKind::SpaceBetween,
+        });
     }
 }
 

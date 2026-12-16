@@ -93,6 +93,8 @@ pub enum ItemSyn {
 pub enum LayerSyn {
     Image,
     Position,
+    /// The position on one axis. True for the vertical axis.
+    Axis(bool),
     Size,
     Repeat,
     Box,
@@ -104,6 +106,7 @@ pub enum LayerSyn {
     MaskClip,
     MaskComposite,
     MaskMode,
+    Blend,
 }
 
 /// The value of a declaration of a longhand.
@@ -189,6 +192,7 @@ pub struct Declaration {
 
 /// True for the flow-relative names of properties: the longhands depend on `writing-mode` and on `direction`.
 pub fn is_logical(name: &str) -> bool {
+    let name = flow_alias(name).unwrap_or(name);
     name.contains("inline")
         || name.contains("block")
         || matches!(
@@ -197,13 +201,44 @@ pub fn is_logical(name: &str) -> bool {
                 | "border-start-end-radius"
                 | "border-end-start-radius"
                 | "border-end-end-radius"
-                | "-webkit-margin-start"
-                | "-webkit-margin-end"
-                | "-webkit-margin-before"
-                | "-webkit-margin-after"
-                | "-webkit-padding-start"
-                | "-webkit-padding-end"
         )
+}
+
+/// The standard name of a flow-relative property with the prefix `-webkit-`.
+fn flow_alias(name: &str) -> Option<&'static str> {
+    Some(match name.strip_prefix("-webkit-")? {
+        "margin-start" => "margin-inline-start",
+        "margin-end" => "margin-inline-end",
+        "margin-before" => "margin-block-start",
+        "margin-after" => "margin-block-end",
+        "padding-start" => "padding-inline-start",
+        "padding-end" => "padding-inline-end",
+        "padding-before" => "padding-block-start",
+        "padding-after" => "padding-block-end",
+        "logical-width" => "inline-size",
+        "logical-height" => "block-size",
+        "min-logical-width" => "min-inline-size",
+        "min-logical-height" => "min-block-size",
+        "max-logical-width" => "max-inline-size",
+        "max-logical-height" => "max-block-size",
+        "border-start" => "border-inline-start",
+        "border-end" => "border-inline-end",
+        "border-before" => "border-block-start",
+        "border-after" => "border-block-end",
+        "border-start-width" => "border-inline-start-width",
+        "border-end-width" => "border-inline-end-width",
+        "border-before-width" => "border-block-start-width",
+        "border-after-width" => "border-block-end-width",
+        "border-start-style" => "border-inline-start-style",
+        "border-end-style" => "border-inline-end-style",
+        "border-before-style" => "border-block-start-style",
+        "border-after-style" => "border-block-end-style",
+        "border-start-color" => "border-inline-start-color",
+        "border-end-color" => "border-inline-end-color",
+        "border-before-color" => "border-block-start-color",
+        "border-after-color" => "border-block-end-color",
+        _ => return None,
+    })
 }
 
 /// The syntax of the value of a longhand.
@@ -235,6 +270,10 @@ pub enum Syn {
     /// A number or a percentage.
     Alpha,
     Int,
+    /// `-webkit-text-stroke-width`: the keywords are parts of the font size.
+    StrokeWidth,
+    /// An integer of one or more.
+    IntFrom1,
     ZIndex,
     LineHeight,
     Families,
@@ -506,7 +545,8 @@ properties! {
     Opacity, "opacity", opacity, false, Syn::Alpha;
     BackgroundColor, "background-color", background_color, false, Syn::Color;
     BackgroundImage, "background-image", background_image, false, Syn::Layers(LayerSyn::Image);
-    BackgroundPosition, "background-position", background_position, false, Syn::Layers(LayerSyn::Position);
+    BackgroundPositionX, "background-position-x", background_position_x, false, Syn::Layers(LayerSyn::Axis(false));
+    BackgroundPositionY, "background-position-y", background_position_y, false, Syn::Layers(LayerSyn::Axis(true));
     BackgroundSize, "background-size", background_size, false, Syn::Layers(LayerSyn::Size);
     BackgroundRepeat, "background-repeat", background_repeat, false, Syn::Layers(LayerSyn::Repeat);
     BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
@@ -517,8 +557,10 @@ properties! {
     BorderImageWidth, "border-image-width", border_image_width, false, Syn::BorderEdges(true);
     BorderImageOutset, "border-image-outset", border_image_outset, false, Syn::BorderEdges(false);
     BorderImageRepeat, "border-image-repeat", border_image_repeat, false, Syn::BorderRepeat;
+    BackgroundBlendMode, "background-blend-mode", background_blend_mode, false, Syn::Layers(LayerSyn::Blend);
     MaskImage, "mask-image", mask_image, false, Syn::Layers(LayerSyn::Image);
-    MaskPosition, "mask-position", mask_position, false, Syn::Layers(LayerSyn::Position);
+    MaskPositionX, "-webkit-mask-position-x", mask_position_x, false, Syn::Layers(LayerSyn::Axis(false));
+    MaskPositionY, "-webkit-mask-position-y", mask_position_y, false, Syn::Layers(LayerSyn::Axis(true));
     MaskSize, "mask-size", mask_size, false, Syn::Layers(LayerSyn::Size);
     MaskRepeat, "mask-repeat", mask_repeat, false, Syn::Layers(LayerSyn::Repeat);
     MaskOrigin, "mask-origin", mask_origin, false, Syn::Layers(LayerSyn::MaskBox);
@@ -533,6 +575,11 @@ properties! {
     TextUnderlineOffset, "text-underline-offset", inherited.text.underline_offset, true, Syn::AutoLp;
     LineClamp, "line-clamp", line_clamp, false, Syn::LineClamp;
     WebkitLineClamp, "-webkit-line-clamp", webkit_line_clamp, false, Syn::LineClamp;
+    WebkitBoxAlign, "-webkit-box-align", webkit_box_align, false, kw!(BoxAlign);
+    WebkitBoxPack, "-webkit-box-pack", webkit_box_pack, false, kw!(BoxPack);
+    WebkitBoxDirection, "-webkit-box-direction", inherited.text.webkit_box_direction, true, kw!(BoxDirection);
+    WebkitBoxFlex, "-webkit-box-flex", webkit_box_flex, false, Syn::NumNN;
+    WebkitBoxOrdinalGroup, "-webkit-box-ordinal-group", webkit_box_ordinal_group, false, Syn::IntFrom1;
     WebkitBoxOrient, "-webkit-box-orient", webkit_box_orient, false, kw!(BoxOrient);
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
     TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
@@ -581,7 +628,7 @@ properties! {
     GridColumnEnd, "grid-column-end", grid_column_end, false, Syn::GridLine;
     TableLayout, "table-layout", table_layout, false, kw!(TableLayout);
     OutlineWidth, "outline-width", outline_width, false, Syn::BorderWidth;
-    OutlineStyle, "outline-style", outline_style, false, Syn::Kw(|s| s == "auto" || border_style_kw(s).is_some());
+    OutlineStyle, "outline-style", outline_style, false, Syn::Kw(|s| s == "auto" || (s != "hidden" && border_style_kw(s).is_some()));
     OutlineColor, "outline-color", outline_color, false, Syn::Color;
     OutlineOffset, "outline-offset", outline_offset, false, Syn::Len;
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
@@ -634,6 +681,7 @@ properties! {
     AnimationIterationCount, "animation-iteration-count", animation_iteration_count, false, Syn::Items(ItemSyn::Count);
     AnimationDirection, "animation-direction", animation_direction, false, Syn::Items(ItemSyn::Kw(|s| AnimationDirection::from_kw(s).is_some()));
     AnimationFillMode, "animation-fill-mode", animation_fill_mode, false, Syn::Items(ItemSyn::Kw(|s| AnimationFillMode::from_kw(s).is_some()));
+    AnimationComposition, "animation-composition", animation_composition, false, Syn::Items(ItemSyn::Kw(|s| AnimationComposition::from_kw(s).is_some()));
     AnimationPlayState, "animation-play-state", animation_play_state, false, Syn::Items(ItemSyn::Kw(|s| AnimationPlayState::from_kw(s).is_some()));
     UnicodeBidi, "unicode-bidi", unicode_bidi, false, kw!(UnicodeBidi);
     Color, "color", color, true, Syn::Color;
@@ -665,6 +713,10 @@ properties! {
     RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
     RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
     TextEmphasisStyle, "text-emphasis-style", inherited.text.emphasis_style, true, Syn::Emphasis;
+    TextStrokeWidth, "-webkit-text-stroke-width", inherited.text.stroke_width, true, Syn::StrokeWidth;
+    TextStrokeColor, "-webkit-text-stroke-color", inherited.text.stroke_color, true, Syn::Color;
+    TextSecurity, "-webkit-text-security", inherited.text.security, true, kw!(TextSecurity);
+    UserDrag, "-webkit-user-drag", user_drag, false, kw!(UserDrag);
     TextFillColor, "-webkit-text-fill-color", inherited.text_fill_color, true, Syn::Color;
     TextEmphasisColor, "text-emphasis-color", inherited.text.emphasis_color, true, Syn::Color;
     TextBoxTrim, "text-box-trim", text_box_trim, false, kw!(TextBoxTrim);
@@ -689,6 +741,7 @@ properties! {
     Quotes, "quotes", quotes, true, Syn::Quotes;
     Cursor, "cursor", cursor, true, Syn::Cursor;
     Visibility, "visibility", visibility, true, kw!(Visibility);
+    EmptyCells, "empty-cells", inherited.text.empty_cells, true, kw!(EmptyCells);
     BorderCollapse, "border-collapse", border_collapse, true, kw!(BorderCollapse);
     BorderSpacing, "border-spacing", border_spacing, true, Syn::BorderSpacing;
     CaptionSide, "caption-side", caption_side, true, kw!(CaptionSide);
@@ -864,7 +917,8 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
             vec![
                 P::BackgroundColor,
                 P::BackgroundImage,
-                P::BackgroundPosition,
+                P::BackgroundPositionX,
+                P::BackgroundPositionY,
                 P::BackgroundSize,
                 P::BackgroundRepeat,
                 P::BackgroundOrigin,
@@ -872,8 +926,10 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundAttachment,
             ]
         }
+        "background-position" => vec![P::BackgroundPositionX, P::BackgroundPositionY],
+        "mask-position" => vec![P::MaskPositionX, P::MaskPositionY],
         "marker" => vec![P::MarkerStart, P::MarkerMid, P::MarkerEnd],
-        "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat, P::MaskOrigin, P::MaskClip, P::MaskComposite, P::MaskMode],
+        "mask" => vec![P::MaskImage, P::MaskPositionX, P::MaskPositionY, P::MaskSize, P::MaskRepeat, P::MaskOrigin, P::MaskClip, P::MaskComposite, P::MaskMode],
         "font" => vec![
             P::FontStyle,
             P::FontWeight,
@@ -921,6 +977,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
         "text-box" => vec![P::TextBoxTrim, P::TextBoxEdge],
+        "-webkit-text-stroke" => vec![P::TextStrokeWidth, P::TextStrokeColor],
         "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
@@ -943,13 +1000,13 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 70] = [
-    "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
+pub const SHORTHANDS: [&str; 73] = [
+    "-webkit-text-stroke", "animation", "background", "background-position", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
-    "margin", "margin-block", "margin-inline", "marker", "mask", "outline", "overflow", "overscroll-behavior", "padding",
+    "margin", "margin-block", "margin-inline", "marker", "mask", "mask-position", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
     "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-box", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
@@ -986,13 +1043,7 @@ pub fn standard_name(name: &str) -> Option<String> {
     if name.starts_with("--") {
         return Some(name.to_string());
     }
-    let name = match name {
-        "-webkit-margin-start" => "margin-inline-start",
-        "-webkit-margin-end" => "margin-inline-end",
-        "-webkit-margin-before" => "margin-block-start",
-        "-webkit-margin-after" => "margin-block-end",
-        "-webkit-padding-start" => "padding-inline-start",
-        "-webkit-padding-end" => "padding-inline-end",
+    let name = match flow_alias(name).unwrap_or(name) {
         name if LOGICAL_LONGHANDS.contains(&name) => name,
         name => canonical_name(name),
     };
@@ -1114,7 +1165,7 @@ pub(crate) fn position_try_property(name: &str) -> bool {
 }
 
 pub fn canonical_name(name: &str) -> &str {
-    let name = match name {
+    let name = match flow_alias(name).unwrap_or(name) {
         "word-wrap" => "overflow-wrap",
         "font-width" => "font-stretch",
         // Not `line-clamp`: the two have different rules (`ComputedStyle::clamp`).
@@ -1132,12 +1183,12 @@ pub fn canonical_name(name: &str) -> &str {
         "page-break-inside" | "-webkit-column-break-inside" => "break-inside",
         "-webkit-column-break-before" => "break-before",
         "-webkit-column-break-after" => "break-after",
-        "margin-inline-start" | "-webkit-margin-start" => "margin-left",
-        "margin-inline-end" | "-webkit-margin-end" => "margin-right",
-        "margin-block-start" | "-webkit-margin-before" => "margin-top",
-        "margin-block-end" | "-webkit-margin-after" => "margin-bottom",
-        "padding-inline-start" | "-webkit-padding-start" => "padding-left",
-        "padding-inline-end" | "-webkit-padding-end" => "padding-right",
+        "margin-inline-start" => "margin-left",
+        "margin-inline-end" => "margin-right",
+        "margin-block-start" => "margin-top",
+        "margin-block-end" => "margin-bottom",
+        "padding-inline-start" => "padding-left",
+        "padding-inline-end" => "padding-right",
         "padding-block-start" => "padding-top",
         "padding-block-end" => "padding-bottom",
         "inset-inline-start" => "left",
@@ -1239,11 +1290,9 @@ fn parse_display(input: &mut Parser) -> PR<String> {
         words.push(word);
     }
     if let [word] = &words[..] {
-        // The boxes in a `ruby` box that the engine makes itself.
-        let internal = matches!(word.as_str(), "ruby-base" | "ruby-base-container" | "ruby-text-container");
         return match word.as_str() {
             "flow" => Ok("block".to_string()),
-            word if Display::from_kw(word).is_some() && !internal => Ok(word.to_string()),
+            word if Display::from_kw(word).is_some() => Ok(word.to_string()),
             _ => Err(()),
         };
     }
@@ -1379,6 +1428,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num)
         }
         Syn::Int => parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32)),
+        Syn::IntFrom1 => parse_integer(input, 1).map(|i| Sv::Num(i as f32)),
         Syn::ZIndex => kw(input, &["auto"]).or_else(|_| parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32))),
         Syn::LineHeight => kw(input, &["normal"]).or_else(|_| {
             input
@@ -1443,6 +1493,10 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::FontWeight => kw(input, &["normal", "bold", "bolder", "lighter"]).or_else(|_| {
             parse_number_in(input, 1.0, 1000.0).map(Sv::Num)
         }),
+        Syn::StrokeWidth => match kw(input, &["thin", "medium", "thick"]) {
+            Ok(Sv::Kw(k)) => Ok(Sv::Len(Len::Em(match k.as_str() { "thin" => 1.0, "medium" => 3.0, _ => 5.0 } / 48.0))),
+            _ => parse_len_nonneg(input, false).map(Sv::Len),
+        },
         Syn::BorderWidth => kw(input, &["thin", "medium", "thick"]).or_else(|_| {
             parse_len_nonneg(input, false)
                 .or_else(|_| {
@@ -1455,7 +1509,8 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 .map(Sv::Len)
         }),
         Syn::Spacing => {
-            kw(input, &["normal"]).or_else(|_| parse_len(input, false, false).map(Sv::Len))
+            // A percentage is a part of the font size (CSS Text 4, section 10.1).
+            kw(input, &["normal"]).or_else(|_| parse_len(input, true, false).map(Sv::Len))
         }
         Syn::Image => parse_image(input).map(Sv::Image),
         Syn::Layers(layer) => {
@@ -2066,7 +2121,11 @@ fn parse_families(input: &mut Parser) -> PR<Vec<String>> {
                 return Err(());
             }
             // A generic name is in lower case, so that the host can compare it.
-            out.push(if is_generic(&name) { name.to_ascii_lowercase() } else { name });
+            out.push(match is_generic(&name) {
+                true if name.eq_ignore_ascii_case("BlinkMacSystemFont") => "system-ui".to_string(),
+                true => name.to_ascii_lowercase(),
+                false => name,
+            });
         }
         if input.try_parse(|i| i.expect_comma()).is_err() {
             break;
@@ -2083,7 +2142,28 @@ fn parse_layer(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
 fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
     match layer {
         LayerSyn::Image => parse_image(input).map(Sv::Image),
-        LayerSyn::Position => parse_position(input, 4).map(|(x, y)| Sv::Pair(x, y)),
+        LayerSyn::Position => {
+            let start = input.position();
+            let (x, y) = parse_position(input, 4)?;
+            SOURCES.with(|s| {
+                if let Some(list) = s.borrow_mut().as_mut() {
+                    let (a, b) = super::serialize::position_axes(input.slice_from(start));
+                    list.extend([(Sv::Len(x.clone()), a), (Sv::Len(y.clone()), b)]);
+                }
+            });
+            Ok(Sv::Pair(x, y))
+        }
+        LayerSyn::Axis(vertical) => {
+            let ends = if vertical { ["top", "bottom"] } else { ["left", "right"] };
+            let Ok(word) = ident_in(input, |s| s == "center" || ends.contains(&s)) else { return parse_len(input, true, false).map(Sv::Len) };
+            let offset = if word == "center" { None } else { input.try_parse(|i| parse_len(i, true, false)).ok() };
+            Ok(Sv::Len(match (word.as_str(), offset) {
+                ("center", _) => Len::Pct(0.5),
+                (word, offset) if word == ends[0] => offset.unwrap_or(Len::Pct(0.0)),
+                (_, Some(offset)) => Len::Calc(Box::new(super::math::Calc::from_end(&[offset]))),
+                _ => Len::Pct(1.0),
+            }))
+        }
         LayerSyn::Size => parse_longhand(Syn::BgSize, input, false),
         LayerSyn::Repeat => {
             if let Ok(s) = ident_in(input, |s| matches!(s, "repeat-x" | "repeat-y")) {
@@ -2119,6 +2199,7 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
                 _ => s,
             }))
         }
+        LayerSyn::Blend => ident_in(input, |s| crate::paint::BlendMode::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::MaskMode => ident_in(input, |s| MaskMode::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
     }
@@ -3476,6 +3557,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "background" => parse_background(input, out),
+        "background-position" | "mask-position" => {
+            let mut list = vec![parse_layer(LayerSyn::Position, input)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_layer(LayerSyn::Position, input)?);
+            }
+            push_positions(if name == "mask-position" { P::MaskPositionX } else { P::BackgroundPositionX }, list, out);
+            Ok(())
+        }
         "border-image" => parse_border_image(input, out),
         "marker" => {
             let value = parse_longhand(P::MarkerStart.syntax(), input, false)?;
@@ -3697,11 +3786,13 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             out.push((P::ListStyleImage, image.unwrap_or(Sv::Image(BgImage::None))));
             Ok(())
         }
-        "text-emphasis" => {
+        "text-emphasis" | "-webkit-text-stroke" => {
+            let stroke = name == "-webkit-text-stroke";
+            let syn = if stroke { Syn::StrokeWidth } else { Syn::Emphasis };
             let (mut style, mut color) = (None, None);
             loop {
                 if style.is_none() {
-                    style = input.try_parse(|i| parse_longhand(Syn::Emphasis, i, false)).ok();
+                    style = input.try_parse(|i| parse_longhand(syn, i, false)).ok();
                     if style.is_some() {
                         continue;
                     }
@@ -3717,8 +3808,12 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             if style.is_none() && color.is_none() {
                 return Err(());
             }
-            out.push((P::TextEmphasisStyle, style.unwrap_or(kwv("none"))));
-            out.push((P::TextEmphasisColor, color.unwrap_or(Sv::Color(CssColor::Current))));
+            let color = color.unwrap_or(Sv::Color(CssColor::Current));
+            if stroke {
+                out.extend([(P::TextStrokeWidth, style.unwrap_or(Sv::Len(Len::Px(0.0)))), (P::TextStrokeColor, color)]);
+            } else {
+                out.extend([(P::TextEmphasisStyle, style.unwrap_or(kwv("none"))), (P::TextEmphasisColor, color)]);
+            }
             Ok(())
         }
         "text-decoration" => {
@@ -3801,7 +3896,7 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         out,
         &[
             (P::BackgroundImage, LayerSyn::Image, Sv::Image(BgImage::None)),
-            (P::BackgroundPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+            (P::BackgroundPositionX, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
             (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
             (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
             (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
@@ -3821,7 +3916,7 @@ fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
         out,
         &[
             (P::MaskImage, LayerSyn::Image, Sv::Image(BgImage::None)),
-            (P::MaskPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+            (P::MaskPositionX, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
             (P::MaskSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
             (P::MaskRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
             (P::MaskOrigin, LayerSyn::MaskBox, kwv("border-box")),
@@ -3832,6 +3927,14 @@ fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
         false,
     )?;
     Ok(())
+}
+
+/// Gives the two longhands of a list of positions their values. `x` is the longhand of the horizontal axis.
+fn push_positions(x: Prop, list: Vec<Sv>, out: &mut Out) {
+    let y = if x == P::MaskPositionX { P::MaskPositionY } else { P::BackgroundPositionY };
+    let split = |v| if let Sv::Pair(x, y) = v { (Sv::Len(x), Sv::Len(y)) } else { (Sv::Len(Len::Pct(0.0)), Sv::Len(Len::Pct(0.0))) };
+    let (xs, ys) = list.into_iter().map(split).unzip();
+    out.extend([(x, Sv::List(xs)), (y, Sv::List(ys))]);
 }
 
 /// Parses the layers of `background` or `mask`. `props` has the longhands with their initial values: the position,
@@ -3890,8 +3993,12 @@ fn parse_layers(input: &mut Parser, out: &mut Out, props: &[(Prop, LayerSyn, Sv)
             break;
         }
     }
-    for ((prop, _, _), list) in props.iter().zip(lists) {
-        out.push((*prop, Sv::List(list)));
+    for (k, ((prop, _, _), list)) in props.iter().zip(lists).enumerate() {
+        if k == POSITION {
+            push_positions(*prop, list, out);
+        } else {
+            out.push((*prop, Sv::List(list)));
+        }
     }
     Ok(found)
 }
@@ -3979,6 +4086,8 @@ fn takes_keyword(p: Prop, k: &str) -> bool {
 pub fn has_effect(decls: &[Declaration]) -> bool {
     use crate::host::FontAbilities as A;
     decls.iter().all(|d| match &d.decl {
+        // `font: initial`: the longhands that the host does not read have no part in the answer.
+        Decl::Longhand(_, v) if decls.len() > 1 && !matches!(v, PValue::Value(_)) => true,
         // The initial value is in the shorthands, and it needs no ability of the host.
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) if FONT_ABILITIES.iter().any(|(list, _)| list.contains(p)) && matches!(k.as_str(), "normal" | "auto") => true,
         // The page itself selects the width of a web font.

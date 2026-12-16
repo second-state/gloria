@@ -1739,9 +1739,39 @@ impl<'a> Builder<'a> {
         }
         self.items.append(&mut lines.below);
         if !blank && glyphs {
+            let stroke = (style.inherited.text.stroke_width > 0.0).then(|| item.clone());
             self.items.push(item);
+            if let Some(item) = stroke {
+                self.text_stroke(&item, style, shadow, Rect::new(pos.x, pos.y, w, h));
+            }
         }
         self.items.append(&mut lines.above);
+    }
+
+    /// `-webkit-text-stroke`: a line on the outlines of the glyphs, above the glyphs. A host without outlines shows none.
+    fn text_stroke(&mut self, item: &DisplayItem, style: &ComputedStyle, shadow: Option<Color>, rect: Rect) {
+        use crate::svg::{path::Sub, stroke};
+        let width = style.inherited.text.stroke_width;
+        let color = shadow.unwrap_or_else(|| style.inherited.text.stroke_color.resolve(style.color));
+        if color.is_transparent() {
+            return;
+        }
+        let Some(contours) = (self.input.outline)(item, &mut self.text.points) else { return };
+        let closed = |c: Vec<Point>| Sub { pts: c.into_iter().map(|p| (p.x, p.y)).collect(), closed: true };
+        let subs: Vec<Sub> = contours.into_iter().map(closed).collect();
+        let line = stroke::StrokeStyle { width, cap: stroke::Cap::Butt, join: stroke::Join::Miter, miter_limit: 4.0, dashes: Vec::new(), dash_offset: 0.0 };
+        let mut points = Vec::new();
+        for polygon in stroke::stroke(&subs, &line, 0.1, &mut self.text.points) {
+            crate::shape::join(&mut points, &polygon.into_iter().map(|(x, y)| Point::new(x, y)).collect::<Vec<_>>());
+        }
+        if !points.is_empty() {
+            // A glyph can be larger than its line.
+            let room = style.font_size * 2.0 + width;
+            let rect = Rect::new(rect.x - room, rect.y - room, rect.width + room * 2.0, rect.height + room * 2.0);
+            self.items.push(DisplayItem::PushClipPolygon { points, even_odd: false });
+            self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
+            self.items.push(DisplayItem::PopClip);
+        }
     }
 
     fn outline(&mut self, f: &Fragment, pos: Point) {
@@ -1792,6 +1822,9 @@ impl<'a> Builder<'a> {
             return;
         }
         if style.visibility != Visibility::Visible || b.role == "viewport" {
+            return;
+        }
+        if style.inherited.text.empty_cells == EmptyCells::Hide && style.display == Display::TableCell && style.border_collapse == BorderCollapse::Separate && f.children.is_empty() {
             return;
         }
         if let BoxContent::Check { checked: true, .. } = b.content {
@@ -2096,11 +2129,18 @@ impl<'a> Builder<'a> {
             // An icon: the mask image shows in the color of the background, and no group is necessary.
             if let Some(source) = self.tile(&style.mask_image.0[0]).filter(|_| !rect.is_empty()) {
                 self.mask = Some([color.r, color.g, color.b, color.a]);
-                let layer = Layer { size: style.mask_size.get(0).clone(), repeat: *style.mask_repeat.get(0), position: style.mask_position.get(0).clone() };
+                let layer = Layer { size: style.mask_size.get(0).clone(), repeat: *style.mask_repeat.get(0), position: [style.mask_position_x.get(0).clone(), style.mask_position_y.get(0).clone()] };
                 self.background_layer(source, style, layer, origin_of(BgBox::BorderBox), rect, radii);
                 self.mask = None;
             }
             return;
+        }
+        // `background-blend-mode`: the layers blend with the layers below them, and not with the page.
+        let blends = |i: usize| *style.background_blend_mode.get(i) != super::BlendMode::Normal && !matches!(style.background_image.0[i], BgImage::None);
+        let group = |blend| DisplayItem::PushEffect { bounds: rect, opacity: 1.0, filters: Vec::new(), blend, backdrop: None, mask: None };
+        let isolated = (0..layers).any(blends);
+        if isolated {
+            self.items.push(group(super::BlendMode::Normal));
         }
         let (clip, clip_radii) = box_of(*style.background_clip.get(layers - 1));
         let is_text = |i: usize| *style.background_clip.get(i) == BgBox::Text;
@@ -2136,7 +2176,10 @@ impl<'a> Builder<'a> {
                 }
             };
             if !area.is_empty() && !clip.is_empty() {
-                let layer = Layer { size: style.background_size.get(i).clone(), repeat: *style.background_repeat.get(i), position: style.background_position.get(i).clone() };
+                if blends(i) {
+                    self.items.push(group(*style.background_blend_mode.get(i)));
+                }
+                let layer = Layer { size: style.background_size.get(i).clone(), repeat: *style.background_repeat.get(i), position: [style.background_position_x.get(i).clone(), style.background_position_y.get(i).clone()] };
                 if is_text(i) {
                     // One color for a host without outlines: the middle between the ends of the gradient. A picture
                     // gives the color of the text, if no color is below it.
@@ -2152,7 +2195,13 @@ impl<'a> Builder<'a> {
                 } else {
                     self.background_layer(source, style, layer, area, clip, clip_radii);
                 }
+                if blends(i) {
+                    self.items.push(DisplayItem::PopEffect);
+                }
             }
+        }
+        if isolated {
+            self.items.push(DisplayItem::PopEffect);
         }
     }
 
@@ -2203,7 +2252,7 @@ impl<'a> Builder<'a> {
             };
             let area = layer_origin(b, rect, *style.mask_origin.get(i));
             if let Some(source) = self.tile(image).filter(|_| !area.is_empty() && !clip.is_empty()) {
-                let layer = Layer { size: style.mask_size.get(i).clone(), repeat: *style.mask_repeat.get(i), position: style.mask_position.get(i).clone() };
+                let layer = Layer { size: style.mask_size.get(i).clone(), repeat: *style.mask_repeat.get(i), position: [style.mask_position_x.get(i).clone(), style.mask_position_y.get(i).clone()] };
                 self.background_layer(source, style, layer, area, clip, clip_radii);
             }
             self.full();

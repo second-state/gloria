@@ -66,7 +66,7 @@ impl Page {
         let value = self.dom.control_value(n);
         let (_, focus) = self.dom.selection(n);
         let focus = edit::floor_boundary(&value, focus);
-        let mask = kind == TextInputKind::Password;
+        let mask = kind == TextInputKind::Password || style.inherited.text.security != crate::style::TextSecurity::None;
         let preedit = self.input.composition.as_ref().filter(|c| c.node == n).map(|c| shown_preedit(c, mask));
         let content = geom.content();
         let source = TextSource {

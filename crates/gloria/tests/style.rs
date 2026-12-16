@@ -129,7 +129,7 @@ fn cascade_order() {
     assert_eq!(b.background_image, Layers::one(BgImage::Url("a.png".to_string())));
     assert_eq!(b.background_repeat, Layers::one(BgRepeat::NO_REPEAT));
     assert_eq!(b.background_size, Layers::one(BgSize::Cover));
-    assert_eq!(b.background_position, Layers::one([LP::percent(0.5), LP::percent(0.5)]));
+    assert_eq!([b.background_position_x.clone(), b.background_position_y.clone()], [Layers::one(LP::percent(0.5)), Layers::one(LP::percent(0.5))]);
     assert_eq!(b.font_style, FontStyle::Italic);
     assert_eq!(b.font_weight, 700);
     assert_eq!(b.font_size, 20.0);
@@ -686,9 +686,9 @@ fn background_layers_parse_to_lists() {
     assert!(matches!(a.background_image.0[1], BgImage::Gradient(_)));
     assert_eq!(a.background_image.0[2], BgImage::None);
     // `right 10px` is 100% - 10px.
-    assert_eq!(a.background_position.0[0], [LP::new(-10.0, 1.0), LP::new(-5.0, 1.0)]);
+    assert_eq!([a.background_position_x.0[0].clone(), a.background_position_y.0[0].clone()], [LP::new(-10.0, 1.0), LP::new(-5.0, 1.0)]);
     // The initial value is `0% 0%`.
-    assert_eq!(a.background_position.0[1], [LP::percent(0.0), LP::percent(0.0)]);
+    assert_eq!([a.background_position_x.0[1].clone(), a.background_position_y.0[1].clone()], [LP::percent(0.0), LP::percent(0.0)]);
     assert_eq!(a.background_size.0[0], BgSize::Explicit(Size::Lp(LP::px(20.0)), Size::Auto));
     assert_eq!(a.background_repeat.0[..2], [BgRepeat::NO_REPEAT, BgRepeat { x: RepeatMode::Space, y: RepeatMode::Round }]);
     assert_eq!(a.background_attachment.0[..], [BgAttachment::Fixed, BgAttachment::Scroll, BgAttachment::Scroll]);
@@ -702,7 +702,7 @@ fn background_layers_parse_to_lists() {
     assert_eq!(*b.background_repeat.get(0), BgRepeat { x: RepeatMode::Repeat, y: RepeatMode::NoRepeat });
     assert_eq!(*b.background_repeat.get(1), BgRepeat { x: RepeatMode::Round, y: RepeatMode::Round });
     assert_eq!(b.background_repeat.get(2), b.background_repeat.get(0));
-    assert_eq!(*b.background_position.get(2), [LP::px(10.0), LP::px(20.0)]);
+    assert_eq!([b.background_position_x.get(2).clone(), b.background_position_y.get(2).clone()], [LP::px(10.0), LP::px(20.0)]);
     assert_eq!(*b.background_size.get(1), BgSize::Explicit(Size::Lp(LP::percent(0.5)), Size::Auto));
     assert_eq!((*b.background_clip.get(2), *b.background_origin.get(1)), (BgBox::ContentBox, BgBox::ContentBox));
     assert_eq!(*b.background_attachment.get(1), BgAttachment::Local);
@@ -717,7 +717,7 @@ fn background_layers_parse_to_lists() {
     let BgImage::Gradient(g) = &d.background_image.0[0] else { panic!("a gradient") };
     assert_eq!(g.kind, GradientKind::Radial { ellipse: false, size: RadialSize::FarthestSide, at: [Len::Pct(0.25), Len::Px(10.0)] });
     assert!(matches!(g.stops[..], [GradientStop::Color(_, None), GradientStop::Hint(Len::Pct(_)), GradientStop::Color(_, Some(Len::Px(80.0)))]));
-    assert_eq!(d.background_position.0[0], [LP::percent(1.0), LP::px(3.0)]);
+    assert_eq!([d.background_position_x.0[0].clone(), d.background_position_y.0[0].clone()], [LP::percent(1.0), LP::px(3.0)]);
     let e = style(&dom, "e");
     let BgImage::Gradient(g) = &e.background_image.0[0] else { panic!("a gradient") };
     assert_eq!(g.kind, GradientKind::Conic { from: 90.0, at: [Len::Px(0.0), Len::Px(0.0)] });

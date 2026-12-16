@@ -85,7 +85,7 @@ keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(TextAlign {
-    Start = "start", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center",
+    Start = "start" | "-webkit-auto", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center",
     WebkitLeft = "-webkit-left", WebkitRight = "-webkit-right",
     Justify = "justify", End = "end",
 });
@@ -319,6 +319,7 @@ keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentB
 keywords!(MaskMode { MatchSource = "match-source", Alpha = "alpha", Luminance = "luminance" });
 keywords!(MaskComposite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
+keywords!(AnimationComposition { Replace = "replace", Add = "add", Accumulate = "accumulate" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
 keywords!(AnimationPlayState { Running = "running", Paused = "paused" });
@@ -782,7 +783,8 @@ impl FromSv for LP {
 impl FromSv for f32 {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<f32> {
         match sv {
-            Sv::Len(l) => Some(l.to_lp(ctx).px),
+            // Only `letter-spacing` and `word-spacing` accept a percentage here.
+            Sv::Len(l) => Some(l.to_lp(ctx).resolve(ctx.em)),
             Sv::Num(n) => Some(*n),
             Sv::Kw(s) => match s.as_str() {
                 "thin" => Some(1.0),
@@ -2091,7 +2093,8 @@ pub struct RareStyle {
     pub border_bottom_left_radius: [LP; 2],
     /// The background layers. The first image is the top layer. The other lists repeat to the number of images.
     pub background_image: Layers<BgImage>,
-    pub background_position: Layers<[LP; 2]>,
+    pub background_position_x: Layers<LP>,
+    pub background_position_y: Layers<LP>,
     pub background_size: Layers<BgSize>,
     pub background_repeat: Layers<BgRepeat>,
     pub background_origin: Layers<BgBox>,
@@ -2125,8 +2128,6 @@ pub struct RareStyle {
     pub rotate: Rc<[TransformOp<LP>]>,
     pub scale: Rc<[TransformOp<LP>]>,
     pub content: Content,
-    pub object_fit: ObjectFit,
-    pub object_position: [LP; 2],
     /// The properties that still fewer elements set.
     pub rarer: Shared<RarerStyle>,
 }
@@ -2158,13 +2159,17 @@ pub struct RarerStyle {
     pub border_image_repeat: (BorderRepeat, BorderRepeat),
     /// The mask layers (`paint::build`, `Builder::group_mask`). The first layer is the top layer.
     pub mask_image: Layers<BgImage>,
-    pub mask_position: Layers<[LP; 2]>,
+    pub mask_position_x: Layers<LP>,
+    pub mask_position_y: Layers<LP>,
     pub mask_size: Layers<BgSize>,
     pub mask_repeat: Layers<BgRepeat>,
     pub mask_origin: Layers<BgBox>,
     pub mask_clip: Layers<BgBox>,
     pub mask_composite: Layers<MaskComposite>,
     pub mask_mode: Layers<MaskMode>,
+    pub background_blend_mode: Layers<crate::paint::BlendMode>,
+    pub user_drag: UserDrag,
+    pub animation_composition: Layers<AnimationComposition>,
     /// `column-count`. `None` is `auto`.
     pub column_count: Option<i32>,
     /// `column-width`: `auto` or a length.
@@ -2252,6 +2257,13 @@ pub struct RarerStyle {
     pub line_clamp: LineClamp,
     pub webkit_line_clamp: LineClamp,
     pub webkit_box_orient: BoxOrient,
+    /// The properties of the old flexible box. They have an effect only with `legacy_box`.
+    pub webkit_box_align: BoxAlign,
+    pub webkit_box_pack: BoxPack,
+    pub webkit_box_flex: f32,
+    pub webkit_box_ordinal_group: i32,
+    pub object_fit: ObjectFit,
+    pub object_position: [LP; 2],
     /// The specified `display` was `-webkit-box` or `-webkit-inline-box`, and `display` is `flex` or `inline-flex`.
     pub legacy_box: bool,
     /// The same, but `-webkit-line-clamp` made `display` `flow-root` or `inline-block`.
@@ -2357,7 +2369,8 @@ impl RareStyle {
         content
             + self.length_bytes()
             + images_bytes(&self.background_image)
-            + layers_bytes(&self.background_position)
+            + layers_bytes(&self.background_position_x)
+            + layers_bytes(&self.background_position_y)
             + layers_bytes(&self.background_size)
             + layers_bytes(&self.background_repeat)
             + layers_bytes(&self.background_origin)
@@ -2382,13 +2395,16 @@ impl RarerStyle {
             + crate::shape::bytes(&self.clip_path)
             + crate::shape::bytes(&self.shape_outside)
             + images_bytes(&self.mask_image)
-            + layers_bytes(&self.mask_position)
+            + layers_bytes(&self.mask_position_x)
+            + layers_bytes(&self.mask_position_y)
             + layers_bytes(&self.mask_size)
             + layers_bytes(&self.mask_repeat)
             + layers_bytes(&self.mask_origin)
             + layers_bytes(&self.mask_clip)
             + layers_bytes(&self.mask_composite)
             + layers_bytes(&self.mask_mode)
+            + layers_bytes(&self.background_blend_mode)
+            + layers_bytes(&self.animation_composition)
             + image_bytes(&self.border_image_source)
             + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
             + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
@@ -2499,13 +2515,17 @@ impl ComputedStyle {
             border_image_outset: [const { BorderImageEdge::Number(0.0) }; 4],
             border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
             mask_image: Layers::one(BgImage::None),
-            mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
+            mask_position_x: Layers::one(LP::ZERO_PERCENT),
+            mask_position_y: Layers::one(LP::ZERO_PERCENT),
             mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             mask_repeat: Layers::one(BgRepeat::REPEAT),
             mask_origin: Layers::one(BgBox::BorderBox),
             mask_clip: Layers::one(BgBox::BorderBox),
             mask_composite: Layers::one(MaskComposite::Add),
             mask_mode: Layers::one(MaskMode::MatchSource),
+            background_blend_mode: Layers::one(crate::paint::BlendMode::Normal),
+            user_drag: UserDrag::Auto,
+            animation_composition: Layers::one(AnimationComposition::Replace),
             column_count: None,
             column_width: Size::Auto,
             column_rule_width: 3.0,
@@ -2582,6 +2602,12 @@ impl ComputedStyle {
             line_clamp: LineClamp(0),
             webkit_line_clamp: LineClamp(0),
             webkit_box_orient: BoxOrient::Horizontal,
+            webkit_box_align: BoxAlign::Stretch,
+            webkit_box_pack: BoxPack::Start,
+            webkit_box_flex: 0.0,
+            webkit_box_ordinal_group: 1,
+            object_fit: ObjectFit::Fill,
+            object_position: [const { LP::percent(0.5) }; 2],
             legacy_box: false,
             legacy_clamp: false,
             resize: Resize::None,
@@ -2594,7 +2620,8 @@ impl ComputedStyle {
             border_bottom_right_radius: [LP::ZERO; 2],
             border_bottom_left_radius: [LP::ZERO; 2],
             background_image: Layers::one(BgImage::None),
-            background_position: Layers::one([LP::ZERO_PERCENT; 2]),
+            background_position_x: Layers::one(LP::ZERO_PERCENT),
+            background_position_y: Layers::one(LP::ZERO_PERCENT),
             background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             background_repeat: Layers::one(BgRepeat::REPEAT),
             background_origin: Layers::one(BgBox::PaddingBox),
@@ -2626,8 +2653,6 @@ impl ComputedStyle {
             rotate: Rc::from(Vec::new()),
             scale: Rc::from(Vec::new()),
             content: Content::Normal,
-            object_fit: ObjectFit::Fill,
-            object_position: [const { LP::percent(0.5) }; 2],
             rarer: Shared::new(rarer),
         };
         let inherited = InheritedStyle {
@@ -2883,10 +2908,10 @@ impl ComputedStyle {
             let (to, from) = (&mut *s.rare, &*new.rare);
             copy!(to from
                 border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
-                background_image background_position background_size background_repeat background_origin
+                background_image background_position_x background_position_y background_size background_repeat background_origin
                 background_clip background_attachment
                 outline_width outline_style outline_color outline_offset box_shadow
-                mix_blend_mode isolation transform transform_origin translate rotate scale object_position
+                mix_blend_mode isolation transform transform_origin translate rotate scale
             );
             // A filter is a paint property, but `none` and a list give different containing blocks. The same is true
             // for a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for
@@ -2904,7 +2929,8 @@ impl ComputedStyle {
             let same_image = image(self) == image(new);
             let (to, from) = (&mut *s.rare.rarer, &*new.rarer);
             copy!(to from
-                mask_image mask_position mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
+                mask_image mask_position_x mask_position_y mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
+                background_blend_mode user_drag animation_composition
                 border_image_slice border_image_width border_image_outset border_image_repeat
                 column_rule_width column_rule_style column_rule_color
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
@@ -2913,7 +2939,7 @@ impl ComputedStyle {
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
                 overflow_clip_margin
                 container_name
-                text_decoration_style text_decoration_thickness resize scrollbar_gutter
+                text_decoration_style text_decoration_thickness resize scrollbar_gutter object_position
             );
             // These two make a containing block too, and they change seldom.
             if to.perspective.is_some() == from.perspective.is_some() {
@@ -3216,6 +3242,15 @@ impl ComputedStyle {
     /// True if the style asks for a transition with a time.
     pub fn has_transitions(&self) -> bool {
         self.transition_duration.0.iter().any(|d| *d > 0.0) || self.transition_delay.0.iter().any(|d| *d > 0.0)
+    }
+
+    /// The flex factors and the order of an item of the flex container `container`. The items of an old flexible box
+    /// (`display: -webkit-box`) have properties of their own.
+    pub(crate) fn flex_in(&self, container: &ComputedStyle) -> (f32, f32, i32) {
+        if container.legacy_box {
+            return (self.webkit_box_flex, self.webkit_box_flex, self.webkit_box_ordinal_group);
+        }
+        (self.flex_grow, self.flex_shrink, self.order)
     }
 
     /// True if the box makes a stacking context.

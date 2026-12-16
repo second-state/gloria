@@ -30,7 +30,7 @@ keywords!(ScrollbarGutter { Auto = "auto", Stable = "stable", StableBothEdges = 
 keywords!(FieldSizing { Fixed = "fixed", Content = "content" });
 
 keywords!(Resize {
-    None = "none", Both = "both", Horizontal = "horizontal", Vertical = "vertical", Block = "block", Inline = "inline",
+    None = "none", Both = "both" | "auto", Horizontal = "horizontal", Vertical = "vertical", Block = "block", Inline = "inline",
 });
 
 impl Resize {
