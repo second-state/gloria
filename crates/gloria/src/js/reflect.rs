@@ -499,6 +499,8 @@ fn get(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         }
         Url | UrlOrDocument | BaseUrl => {
             let Some(core) = super::core(vm) else { return Ok(vm.str(text.unwrap_or(""))) };
+            // The URL parser reads each byte of the two texts.
+            let work = (core.base_url.len() + text.map_or(0, str::len)) as u64;
             let url = match (kind, text) {
                 (Url, None) => String::new(),
                 (UrlOrDocument, None | Some("")) => core.url.clone(),
@@ -508,6 +510,7 @@ fn get(vm: &mut Vm, this: Value, _: &[Value]) -> R {
                 }
                 (_, text) => parse_url(&core.base_url, text.unwrap_or("")),
             };
+            vm.steps += work;
             vm.str(&url)
         }
         Enum(values, missing, invalid) => {

@@ -233,6 +233,10 @@ pub(crate) fn insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<No
         for n in nodes {
             connected(vm, n)?;
         }
+        // A script that had no text when it came into the document runs when it gets its text.
+        if vm.is_html(parent, "script") {
+            super::window::prepare_script(vm, parent)?;
+        }
     }
     Ok(())
 }

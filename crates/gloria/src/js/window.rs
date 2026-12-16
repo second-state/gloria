@@ -29,9 +29,25 @@ fn run_task(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 
 /// The steps for a `script` element that a script put into the document. A classic script with text runs now.
 /// A script with a `src` attribute and a module go to the page: they run after the current task.
+/// The script runs in the realm of its document: a script of another frame can put it there.
 pub(crate) fn prepare_script(vm: &mut Vm, node: NodeId) -> JsResult<()> {
+    let other = super::with_core(vm, |vm, c| {
+        let frame = vm.owner_document(node).and_then(|d| crate::frames::frame_of_document(vm, c, d));
+        let realm = frame.filter(|id| *id != c.frame_id).and_then(|id| c.realm_of(id));
+        realm.map(|realm| (realm, c.origin.clone()))
+    });
+    let Some((realm, origin)) = other.flatten() else { return prepare_here(vm, node) };
+    let from = vm.enter_realm(realm);
+    let same = core(vm).is_some_and(|c| c.origin.same(&origin));
+    let result = if same { prepare_here(vm, node) } else { Ok(()) };
+    vm.leave_realm(from);
+    result
+}
+
+fn prepare_here(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     use super::node::{set_slot, slot, SLOT_STARTED};
-    if slot(vm, node.value(), SLOT_STARTED) == Value::TRUE || !vm.is_connected(node) {
+    // The `sandbox` attribute of a frame can forbid the scripts of the document.
+    if slot(vm, node.value(), SLOT_STARTED) == Value::TRUE || !vm.is_connected(node) || core(vm).is_some_and(|c| c.sandbox.scripts) {
         return Ok(());
     }
     let ty = vm.attr(node, "type").map(|t| t.trim_ascii().to_ascii_lowercase());
@@ -47,11 +63,12 @@ pub(crate) fn prepare_script(vm: &mut Vm, node: NodeId) -> JsResult<()> {
         return Ok(());
     }
     if has_src || module {
+        // The script runs also if this task removes it later, and a copy or a move to another document does not
+        // start it again.
+        set_slot(vm, node.value(), SLOT_STARTED, Value::TRUE);
         vm.document_data_mut().pinned.push(node);
         if let Some(c) = core(vm) {
-            if !c.dynamic_scripts.contains(&node) {
-                c.dynamic_scripts.push(node);
-            }
+            c.dynamic_scripts.push_back(node);
         }
         return Ok(());
     }
@@ -793,6 +810,7 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "selection" => {
             let el = super::this_el(vm, arg(args, 1))?;
             let value = vm.control_value(el);
+            vm.steps += value.len() as u64 / 16;
             let (a, b) = vm.selection(el);
             let list = [Value::num(to_utf16(&value, a.min(b)) as f64), Value::num(to_utf16(&value, a.max(b)) as f64), Value::num(vm.selection_direction(el) as f64)];
             return Ok(Value::obj(vm.new_array(list.to_vec())));
@@ -800,6 +818,7 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "setSelection" => {
             let el = super::this_el(vm, arg(args, 1))?;
             let value = vm.control_value(el);
+            vm.steps += value.len() as u64 / 16;
             let unit = |vm: &mut Vm, v: Value| -> gloria_js::JsResult<usize> {
                 let n = vm.to_number(v)?;
                 Ok(if n.is_nan() || n < 0.0 { 0 } else { n.min(u32::MAX as f64) as usize })

@@ -5149,7 +5149,10 @@ impl Page {
 - **The order of scripts.** The parser stops at a classic script without `defer` and `async`, and it runs the script
   before it parses more. A script with `src` loads through `Network` (`ResourceKind::Script`). `defer` scripts and module
   scripts run after the parse, in document order. `async` scripts run when their load is complete. A script that a script
-  puts into the document runs at once if it is inline. Then come `readystatechange`, `DOMContentLoaded`, and, when the
+  puts into the document runs at once if it is inline. One with `src` is prepared at that time (`prepare_script`): it
+  runs after the task, also if the task removes it, and not if the task moves it to another document. It runs in the
+  realm of its document. The scripts with `async = false` run in the order of their insertion. Two loops start and run
+  these scripts (`Page::frame_work`, `Page::run_in_order`), and a loop never runs in itself: the stack does not grow. Then come `readystatechange`, `DOMContentLoaded`, and, when the
   style sheets, the images, and the scripts are complete, `load` and `pageshow`.
 - **Modules.** The module loader of the page does not wait. For a file that the page does not have, it notes the URL
   and answers `ModuleData::Pending`. The engine goes on with the other imports of the graph, so the page learns
